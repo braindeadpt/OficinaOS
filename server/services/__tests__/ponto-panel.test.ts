@@ -194,7 +194,10 @@ describe("emparelhamento sem overnight (decisão 2026-11-25)", () => {
     };
   }
 
-  function prismaCom(rows: unknown[]) {
+  function prismaCom(
+    rows: unknown[],
+    schedule?: { end: string; start: string }
+  ) {
     return {
       timeEntry: {
         findMany: vi.fn((args?: { distinct?: unknown }) =>
@@ -203,7 +206,15 @@ describe("emparelhamento sem overnight (decisão 2026-11-25)", () => {
       },
       user: {
         findMany: vi.fn(() =>
-          Promise.resolve([{ id: "u1", name: "Zé", username: "ze" }])
+          Promise.resolve([
+            {
+              id: "u1",
+              name: "Zé",
+              pontoScheduleEnd: schedule?.end ?? null,
+              pontoScheduleStart: schedule?.start ?? null,
+              username: "ze",
+            },
+          ])
         ),
       },
     } as unknown as DbClient;
@@ -257,6 +268,78 @@ describe("emparelhamento sem overnight (decisão 2026-11-25)", () => {
     expect(out.some((m) => m.date === "2026-01-05" && m.userId === "u1")).toBe(
       true
     );
+  });
+
+  it("correção da presumida depois da meia-noite fecha a véspera sem contar além da meia-noite", async () => {
+    // Entrada 20:00, presumida 23:55 e SAIDA real 00:10 que a substitui.
+    // As horas continuam cortadas à meia-noite (4h), mas a saída pertence
+    // ao turno da véspera: o dia não pode voltar a pedir correção manual.
+    const shiftOpen = "2026-01-05T20:00:00.000Z";
+    const presumedProofs = {
+      exitReminderPresumed: true,
+      exitReminderShiftOpenAt: shiftOpen,
+    };
+    const entrada = row("n1", shiftOpen, "ENTRADA", null);
+    const presumida = row("n2", "2026-01-05T23:55:00.000Z", "SAIDA", null);
+    presumida.proofs = presumedProofs;
+    (presumida as { corrections: unknown[] }).corrections = [{ id: "n3" }];
+    const correcao = row("n3", "2026-01-06T00:10:00.000Z", "SAIDA", null);
+    (correcao as unknown as { correctsId: string }).correctsId = "n2";
+    (correcao as { corrects: unknown }).corrects = {
+      at: new Date("2026-01-05T23:55:00.000Z"),
+      proofs: presumedProofs,
+    };
+    const umDia = {
+      end: new Date("2026-01-06T00:00:00.000Z"),
+      fromDate: "2026-01-05",
+      start: new Date("2026-01-05T00:00:00.000Z"),
+      toDate: "2026-01-05",
+    };
+
+    const prisma = prismaCom([entrada, presumida, correcao], {
+      end: "23:55",
+      start: "20:00",
+    });
+    const hours = await getHours(prisma, TZ, umDia, undefined);
+    const dia = hours.days.find((d) => d.date === "2026-01-05");
+    expect(dia?.hours.workedMinutes).toBe(240);
+    expect(dia?.hours.missingExit).toBe(false);
+    // A saída real foi DEPOIS do fim previsto (23:55 → 00:10). Cortar as
+    // horas à meia-noite não a transforma numa saída antecipada de 1425 min.
+    expect(dia?.hours.earlyExitMinutes).toBe(0);
+
+    const missing = await getMissingExits(
+      prismaCom([entrada, presumida, correcao]),
+      TZ,
+      umDia
+    );
+    expect(missing.some((m) => m.date === "2026-01-05")).toBe(false);
+
+    // Além do comportamento com as linhas devolvidas, a query tem de ir
+    // buscar correções fora do corte através do alvo e incluir esse alvo
+    // para derivar o dia do turno. O mock não pode depender de já trazer
+    // tudo “por acaso”.
+    const findMany = (
+      prisma as unknown as {
+        timeEntry: {
+          findMany: {
+            mock: { calls: [Record<string, unknown> | undefined][] };
+          };
+        };
+      }
+    ).timeEntry.findMany;
+    const computeArgs = findMany.mock.calls
+      .map(([arg]) => arg)
+      .find((arg) => arg && !("distinct" in arg));
+    expect(computeArgs).toMatchObject({
+      include: { corrects: { select: { at: true, proofs: true } } },
+      where: {
+        OR: [
+          { at: { gte: umDia.start, lt: umDia.end } },
+          { corrects: { is: { at: { gte: umDia.start, lt: umDia.end } } } },
+        ],
+      },
+    });
   });
 });
 

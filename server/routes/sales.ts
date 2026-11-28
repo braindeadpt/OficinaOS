@@ -5,6 +5,10 @@ import {
 } from "@shared/schemas/sale.schema";
 import type { FastifyPluginAsync } from "fastify";
 import { resolveUrls } from "../config/env.js";
+import {
+  documentLocaleQuerystringSchema,
+  parseDocumentLocaleQuery,
+} from "../lib/document-locale.js";
 import { requirePermission } from "../middlewares/rbac.js";
 import { findShopSettingsUnique } from "../repositories/settings.repository.js";
 import {
@@ -117,6 +121,7 @@ export const saleRoutes: FastifyPluginAsync = async (app) => {
           properties: { id: { type: "string" } },
           required: ["id"],
         },
+        querystring: documentLocaleQuerystringSchema,
       },
     },
     async (req, reply) => {
@@ -135,7 +140,7 @@ export const saleRoutes: FastifyPluginAsync = async (app) => {
         app.prisma,
         sale as unknown as Parameters<typeof renderSaleReceiptHtml>[1],
         baseUrl,
-        { locale: req.locale }
+        { locale: parseDocumentLocaleQuery(req.query) }
       );
 
       return reply
@@ -177,6 +182,7 @@ export const saleRoutes: FastifyPluginAsync = async (app) => {
           properties: { id: { type: "string" } },
           required: ["id"],
         },
+        querystring: documentLocaleQuerystringSchema,
       },
     },
     async (req, reply) => {
@@ -189,7 +195,7 @@ export const saleRoutes: FastifyPluginAsync = async (app) => {
       const data = buildSaleReceiptEscPos(
         settings,
         sale as unknown as Parameters<typeof buildSaleReceiptEscPos>[1],
-        { locale: req.locale }
+        { locale: parseDocumentLocaleQuery(req.query) }
       );
       await sendEscPos(settings, data);
       return reply.send({ ok: true });

@@ -5,6 +5,10 @@ import {
   updateTradeInSchema,
 } from "@shared/schemas/trade-in.schema";
 import type { FastifyPluginAsync } from "fastify";
+import {
+  documentLocaleQuerystringSchema,
+  parseDocumentLocaleQuery,
+} from "../lib/document-locale.js";
 import { requirePermission } from "../middlewares/rbac.js";
 import { renderTradeInReceiptHtml } from "../services/receipt.service.js";
 import {
@@ -183,6 +187,7 @@ export const tradeInsRoutes: FastifyPluginAsync = async (app) => {
           required: ["id"],
           type: "object",
         },
+        querystring: documentLocaleQuerystringSchema,
         summary: "Trade-in receipt HTML",
         tags: ["trade-ins"],
       },
@@ -191,7 +196,7 @@ export const tradeInsRoutes: FastifyPluginAsync = async (app) => {
       const { id } = req.params as { id: string };
       const tradeIn = await getTradeIn(app.prisma, id);
       const html = await renderTradeInReceiptHtml(app.prisma, tradeIn, {
-        locale: req.locale,
+        locale: parseDocumentLocaleQuery(req.query),
       });
       return reply.type("text/html").send(html);
     }

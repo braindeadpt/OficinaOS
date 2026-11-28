@@ -1136,6 +1136,76 @@ describe("SAIDA normal após presumida", () => {
     });
   });
 
+  it("SAIDA às 00:10 sem entrada no novo dia corrige a presumida da véspera", async () => {
+    // Regressão integral: comando recebido → validação → gravação. A
+    // ENTRADA foi às 20:00 da véspera; o lembrete gravou a presumida às
+    // 23:55 e a resposta ainda está viva quando o comando chega às 00:10.
+    const { ctx, message, sent, t } = setup();
+    mocks.todayPontoEntries.mockResolvedValue([]);
+    mocks.findOpenPresumedExit.mockResolvedValue({
+      at: new Date("2026-01-10T23:55:00.000Z"),
+      id: "presumida-vespera",
+    });
+    setPendingPontoExit("user-1", {
+      expiresAt: Date.now() + PONTO_EXIT_PENDING_TTL_MS,
+      presumedAt: "2026-01-10T23:55:00.000Z",
+      presumedEntryId: "presumida-vespera",
+      shiftOpenAt: "2026-01-10T20:00:00.000Z",
+      userId: "user-1",
+    });
+    const msg = {
+      ...message("SAIDA"),
+      createdAt: "2026-01-11T00:10:00.000Z",
+    };
+
+    await tryHandlePontoStaff(ctx, msg, t);
+
+    expect(mocks.recordPontoEntry).toHaveBeenCalledTimes(1);
+    const entry = mocks.recordPontoEntry.mock.calls[0]?.[1] as Record<
+      string,
+      unknown
+    >;
+    expect(entry).toMatchObject({
+      correctsId: "presumida-vespera",
+      reason: "saída registada pelo trabalhador",
+      status: "POR_VALIDAR",
+      transport: "WHATSAPP_META",
+      type: "SAIDA",
+      userId: "user-1",
+    });
+    expect((entry.at as Date).toISOString()).toBe("2026-01-11T00:10:00.000Z");
+    expect(sent.at(-1)).toContain("pendente de validação");
+    // O motivo interno fica na auditoria/validação; a resposta ao
+    // trabalhador não mistura uma frase operacional fora do fluxo i18n.
+    expect(sent.at(-1)).not.toContain("saída registada pelo trabalhador");
+    expect(getPendingPontoExit("user-1")).toBeNull();
+  });
+
+  it("SAIDA recusada sem entrada nem presumida elegível preserva a resposta ao lembrete", async () => {
+    // O pending só pode morrer quando o comando é aceite. Se a validação
+    // recusa («sem entrada hoje» e sem presumida corrigível), o trabalhador
+    // ainda tem de poder responder SIM/hora ao lembrete.
+    const { ctx, message, sent, t } = setup();
+    mocks.todayPontoEntries.mockResolvedValue([]);
+    setPendingPontoExit("user-1", {
+      expiresAt: Date.now() + PONTO_EXIT_PENDING_TTL_MS,
+      presumedAt: "2026-01-10T23:55:00.000Z",
+      presumedEntryId: "presumida-vespera",
+      shiftOpenAt: "2026-01-10T20:00:00.000Z",
+      userId: "user-1",
+    });
+    const msg = {
+      ...message("SAIDA"),
+      createdAt: "2026-01-11T00:10:00.000Z",
+    };
+
+    await tryHandlePontoStaff(ctx, msg, t);
+
+    expect(mocks.recordPontoEntry).not.toHaveBeenCalled();
+    expect(sent.at(-1)).toContain("Não tem entrada registada hoje");
+    expect(getPendingPontoExit("user-1")).not.toBeNull();
+  });
+
   it("entrada depois da presumida → SAIDA fecha o turno novo, presumida fica por validar", async () => {
     const { ctx, message, t } = setup({ smsAllowed: true, transport: "sms" });
     mocks.findOpenPresumedExit.mockResolvedValue({

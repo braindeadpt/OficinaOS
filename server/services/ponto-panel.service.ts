@@ -498,6 +498,7 @@ export async function createManualEntry(
  */
 const COMPUTE_INCLUDE = {
   corrections: { select: { id: true }, take: 1 },
+  corrects: { select: { at: true, proofs: true } },
   validations: {
     orderBy: [{ at: "desc" }, { id: "desc" }],
     select: { decision: true },
@@ -663,10 +664,35 @@ function scanDay(entries: ComputeRow[]): DayScan {
   return scan;
 }
 
+/** Dia ao qual uma correção de presumida pertence para efeitos de estado
+ *  do dia: o dia do turno guardado na presumida (a ENTRADA), não o dia
+ *  civil em que a resposta chegou. Só se aplica a correções de SAIDA de
+ *  lembretes — correções manuais comuns continuam no seu dia civil. */
+function presumedCorrectionShiftDay(
+  entry: ComputeRow,
+  tz: string
+): string | null {
+  if (entry.type !== "SAIDA" || !entry.corrects) {
+    return null;
+  }
+  const proofs = entry.corrects.proofs;
+  if (!proofs || typeof proofs !== "object" || Array.isArray(proofs)) {
+    return null;
+  }
+  const p = proofs as Record<string, unknown>;
+  if (p.exitReminderPresumed !== true) {
+    return null;
+  }
+  const rawOpen = p.exitReminderShiftOpenAt;
+  const shiftOpen =
+    typeof rawOpen === "string" ? new Date(rawOpen) : entry.corrects.at;
+  return localDateKey(tz, shiftOpen);
+}
+
 function groupByDay(entries: ComputeRow[], tz: string) {
   const map = new Map<string, ComputeRow[]>();
   for (const e of entries) {
-    const date = localDateKey(tz, e.at);
+    const date = presumedCorrectionShiftDay(e, tz) ?? localDateKey(tz, e.at);
     const list = map.get(date) ?? [];
     list.push(e);
     map.set(date, list);
@@ -720,15 +746,24 @@ function pushDayHours(
     scan.firstEntradaAt && startMin !== null
       ? Math.max(0, localMinutesOfDay(tz, scan.firstEntradaAt) - startMin)
       : 0;
+  // Uma correção de presumida pode estar agrupada neste dia apesar de
+  // ter instante real depois da meia-noite. Nesse caso ela é posterior
+  // ao fim previsto do turno — nunca uma saída antecipada. Comparar só
+  // os minutos do relógio transformaria 00:10 em 1425 min de atraso do
+  // relógio ao contrário. As horas continuam cortadas à meia-noite em
+  // pairWorkIntervals; isto afeta apenas o indicador de saída antecipada.
+  const saidaDepoisDoDia =
+    scan.lastSaidaAt !== null && localDateKey(tz, scan.lastSaidaAt) > date;
   const earlyExitMinutes =
-    scan.lastSaidaAt && endMin !== null
+    scan.lastSaidaAt && endMin !== null && !saidaDepoisDoDia
       ? Math.max(0, endMin - localMinutesOfDay(tz, scan.lastSaidaAt))
       : 0;
 
-  // "Saída em falta" = o dia acaba sem SAIDA. Um fecho no dia civil
-  // seguinte nunca resolve (sem overnight — decisão 2026-11-25): o dia
-  // fica esquecimento até o gestor o fechar à mão. O dia civil atual
-  // fica de fora: um turno em curso não é um esquecimento.
+  // "Saída em falta" = o dia acaba sem SAIDA. Um fecho comum no dia civil
+  // seguinte nunca resolve (sem overnight — decisão 2026-11-25). A única
+  // exceção é a correção de uma SAIDA presumida: ela pertence ao turno
+  // deste dia, embora o instante real possa cair depois da meia-noite. O
+  // dia civil atual fica de fora: um turno em curso não é um esquecimento.
   const missingExit =
     scan.lastType !== null &&
     scan.lastType !== "SAIDA" &&
@@ -778,7 +813,12 @@ async function loadUserHistories(
   range: PontoRange
 ): Promise<Map<string, ComputeRow[]>> {
   const rows = await findComputeEntries(prisma, {
-    at: { gte: range.start, lt: range.end },
+    OR: [
+      { at: { gte: range.start, lt: range.end } },
+      // Correções fora do corte cujo alvo está dentro dele — uma SAIDA
+      // 00:10 que substitui a presumida das 23:55 fecha o dia anterior.
+      { corrects: { is: { at: { gte: range.start, lt: range.end } } } },
+    ],
     userId: { in: userIds },
   });
   const byUser = new Map<string, ComputeRow[]>();

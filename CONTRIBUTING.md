@@ -100,7 +100,7 @@ These are documented more fully in `CLAUDE.md` at the repo root. Highlights:
 - **Security:** `server/plugins/security.ts` is the SSOT for backend security headers, CSRF, rate limiting, etc. Improve it rather than working around it. Note: this fork ships relaxed headers/cookies for trusted-LAN HTTP deployment — see `CLAUDE.md` before "fixing" them.
 - **No barrel files.** Use explicit imports.
 - **No suppressed lints.** Fix the underlying issue.
-- **i18n:** Add new strings to `src/i18n/locales/en.json`. Then run `bun run sync-locales` to sync and auto-translate the other locales, followed by `python scripts/fix-pt-pt.py` to normalize `pt.json` into European Portuguese (auto-translation leans Brazilian). Hard-coded user-facing strings will be rejected.
+- **i18n:** Add new strings to `src/i18n/locales/en.json`. Then run `bun run sync-locales` to sync and auto-translate the other locales, followed by `python scripts/fix-pt-pt.py` to normalize `pt.json` into European Portuguese (auto-translation leans Brazilian). Hard-coded user-facing strings will be rejected. **Exception:** the Windows installer/portable `.bat` scripts are operator-facing console launchers for the pt-PT portable package. They intentionally keep plain Portuguese messages and ASCII-safe text; do not route them through the web-app i18n files or build a batch translation system.
 - **Branding:** The product name is **OficinaOS**. Do not reintroduce "Reparilo" in user-facing strings — the upstream license does not cover the name.
 - **Database changes:** Every schema change needs a Prisma migration generated via `bun run db:migrate`. Don't ship schema edits without the migration file.
 
