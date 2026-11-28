@@ -746,15 +746,24 @@ function pushDayHours(
     scan.firstEntradaAt && startMin !== null
       ? Math.max(0, localMinutesOfDay(tz, scan.firstEntradaAt) - startMin)
       : 0;
+  // Uma correção de presumida pode estar agrupada neste dia apesar de
+  // ter instante real depois da meia-noite. Nesse caso ela é posterior
+  // ao fim previsto do turno — nunca uma saída antecipada. Comparar só
+  // os minutos do relógio transformaria 00:10 em 1425 min de atraso do
+  // relógio ao contrário. As horas continuam cortadas à meia-noite em
+  // pairWorkIntervals; isto afeta apenas o indicador de saída antecipada.
+  const saidaDepoisDoDia =
+    scan.lastSaidaAt !== null && localDateKey(tz, scan.lastSaidaAt) > date;
   const earlyExitMinutes =
-    scan.lastSaidaAt && endMin !== null
+    scan.lastSaidaAt && endMin !== null && !saidaDepoisDoDia
       ? Math.max(0, endMin - localMinutesOfDay(tz, scan.lastSaidaAt))
       : 0;
 
-  // "Saída em falta" = o dia acaba sem SAIDA. Um fecho no dia civil
-  // seguinte nunca resolve (sem overnight — decisão 2026-11-25): o dia
-  // fica esquecimento até o gestor o fechar à mão. O dia civil atual
-  // fica de fora: um turno em curso não é um esquecimento.
+  // "Saída em falta" = o dia acaba sem SAIDA. Um fecho comum no dia civil
+  // seguinte nunca resolve (sem overnight — decisão 2026-11-25). A única
+  // exceção é a correção de uma SAIDA presumida: ela pertence ao turno
+  // deste dia, embora o instante real possa cair depois da meia-noite. O
+  // dia civil atual fica de fora: um turno em curso não é um esquecimento.
   const missingExit =
     scan.lastType !== null &&
     scan.lastType !== "SAIDA" &&

@@ -194,7 +194,10 @@ describe("emparelhamento sem overnight (decisão 2026-11-25)", () => {
     };
   }
 
-  function prismaCom(rows: unknown[]) {
+  function prismaCom(
+    rows: unknown[],
+    schedule?: { end: string; start: string }
+  ) {
     return {
       timeEntry: {
         findMany: vi.fn((args?: { distinct?: unknown }) =>
@@ -203,7 +206,15 @@ describe("emparelhamento sem overnight (decisão 2026-11-25)", () => {
       },
       user: {
         findMany: vi.fn(() =>
-          Promise.resolve([{ id: "u1", name: "Zé", username: "ze" }])
+          Promise.resolve([
+            {
+              id: "u1",
+              name: "Zé",
+              pontoScheduleEnd: schedule?.end ?? null,
+              pontoScheduleStart: schedule?.start ?? null,
+              username: "ze",
+            },
+          ])
         ),
       },
     } as unknown as DbClient;
@@ -285,15 +296,17 @@ describe("emparelhamento sem overnight (decisão 2026-11-25)", () => {
       toDate: "2026-01-05",
     };
 
-    const hours = await getHours(
-      prismaCom([entrada, presumida, correcao]),
-      TZ,
-      umDia,
-      undefined
-    );
+    const prisma = prismaCom([entrada, presumida, correcao], {
+      end: "23:55",
+      start: "20:00",
+    });
+    const hours = await getHours(prisma, TZ, umDia, undefined);
     const dia = hours.days.find((d) => d.date === "2026-01-05");
     expect(dia?.hours.workedMinutes).toBe(240);
     expect(dia?.hours.missingExit).toBe(false);
+    // A saída real foi DEPOIS do fim previsto (23:55 → 00:10). Cortar as
+    // horas à meia-noite não a transforma numa saída antecipada de 1425 min.
+    expect(dia?.hours.earlyExitMinutes).toBe(0);
 
     const missing = await getMissingExits(
       prismaCom([entrada, presumida, correcao]),
@@ -301,6 +314,32 @@ describe("emparelhamento sem overnight (decisão 2026-11-25)", () => {
       umDia
     );
     expect(missing.some((m) => m.date === "2026-01-05")).toBe(false);
+
+    // Além do comportamento com as linhas devolvidas, a query tem de ir
+    // buscar correções fora do corte através do alvo e incluir esse alvo
+    // para derivar o dia do turno. O mock não pode depender de já trazer
+    // tudo “por acaso”.
+    const findMany = (
+      prisma as unknown as {
+        timeEntry: {
+          findMany: {
+            mock: { calls: [Record<string, unknown> | undefined][] };
+          };
+        };
+      }
+    ).timeEntry.findMany;
+    const computeArgs = findMany.mock.calls
+      .map(([arg]) => arg)
+      .find((arg) => arg && !("distinct" in arg));
+    expect(computeArgs).toMatchObject({
+      include: { corrects: { select: { at: true, proofs: true } } },
+      where: {
+        OR: [
+          { at: { gte: umDia.start, lt: umDia.end } },
+          { corrects: { is: { at: { gte: umDia.start, lt: umDia.end } } } },
+        ],
+      },
+    });
   });
 });
 
