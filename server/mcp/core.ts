@@ -284,17 +284,19 @@ async function getJob(
           brand: { select: { name: true } },
         },
       },
-      repairs: { select: { name: true, price: true } },
-      parts: can(ctx.auth.userRole, "parts", "viewCost")
-        ? {
-            select: {
-              name: true,
-              quantity: true,
-              unitPrice: true,
-              unitCost: true,
-            },
-          }
-        : { select: { name: true, quantity: true, unitPrice: true } },
+      // O schema chama-lhes repairName/partName (JobRepair/JobPart) e a
+      // relação é partsUsed — `name`/`parts` não existem e o Prisma
+      // rejeitava a consulta inteira: o get_job falhava sempre. Os nomes
+      // devolvidos ao cliente MCP mantêm-se (rename no mapeamento abaixo).
+      repairs: { select: { repairName: true, price: true } },
+      // Sem custo de peças no MCP: o schema não guarda custo real na linha
+      // — o totalCost é unitPrice × quantity na escrita (preço de venda,
+      // não custo). Devolvê-lo como «unitCost» atrás do viewCost era uma
+      // mentira bem formatada: um assistente calcularia margens erradas
+      // com confiança. Preferível não devolver nada.
+      partsUsed: {
+        select: { partName: true, quantity: true, unitPrice: true },
+      },
       notes: {
         select: { content: true, isCustomerVisible: true, createdAt: true },
         orderBy: { createdAt: "desc" as const },
@@ -305,8 +307,20 @@ async function getJob(
   if (!j) {
     return { error: "Reparação não encontrada", records: 0 };
   }
+  // Nomes estáveis para o cliente MCP: repairName→name, partName→name.
+  const { partsUsed, repairs, ...rest } = j;
   const out = {
-    ...j,
+    ...rest,
+    repairs: (repairs as { repairName: string; price: unknown }[]).map(
+      ({ repairName, ...r }) => ({ ...r, name: repairName })
+    ),
+    parts: (
+      partsUsed as {
+        partName: string;
+        quantity: number;
+        unitPrice: unknown;
+      }[]
+    ).map(({ partName, ...part }) => ({ ...part, name: partName })),
     customer: maskCustomer(
       j.customer as unknown as Record<string, unknown>,
       ctx.auth.showPii
