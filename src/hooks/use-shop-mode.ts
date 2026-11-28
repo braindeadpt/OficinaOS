@@ -17,8 +17,23 @@ export function useShopMode() {
     }
   }, [shopMode, error, fetchShopMode]);
 
+  // Fail-closed: enquanto o modo for desconhecido a UI nunca assume
+  // repair_shop — uma falha transitória de /ponto/mode não pode libertar
+  // a superfície completa de oficina numa instância só-ponto. Tenta de
+  // novo a cada 4 s até resolver; com a API em baixo nada funcionaria
+  // de qualquer forma.
+  useEffect(() => {
+    if (shopMode || !error) {
+      return;
+    }
+    const timer = setInterval(() => {
+      fetchShopMode().catch(() => undefined);
+    }, 4000);
+    return () => clearInterval(timer);
+  }, [shopMode, error, fetchShopMode]);
+
   return {
-    isLoading: shopMode === null && !error,
+    isLoading: shopMode === null,
     isPontoOnly: shopMode === "ponto_only",
     shopMode,
   };

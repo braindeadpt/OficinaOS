@@ -114,11 +114,18 @@ export const notificationsRoutes: FastifyPluginAsync = async (app) => {
           ),
         });
       }
+      // Em ponto_only as notificações de oficina (jobs, orçamentos,
+      // clientes) deixam de ser superfície válida: só os tipos ponto_*
+      // são devolvidos — os registos legados de reparações ficam
+      // invisíveis como no resto da API.
+      const settings = await getOrCreateShopSettings(app.prisma);
+      const pontoOnly = settings.shopMode === "ponto_only";
       const result = await getInAppNotifications(
         app.prisma,
         getUserId(req),
         parsed.data.filter,
-        parsed.data.limit
+        parsed.data.limit,
+        pontoOnly ? "ponto_" : undefined
       );
       return reply.send({
         notifications: result.notifications,
@@ -214,7 +221,13 @@ export const notificationsRoutes: FastifyPluginAsync = async (app) => {
       schema: { tags: ["notifications"], summary: "Get outbox logs" },
     },
     async (_req, reply) => {
-      const logs = await getOutboxLogs(app.prisma);
+      const settings = await getOrCreateShopSettings(app.prisma);
+      const pontoOnly = settings.shopMode === "ponto_only";
+      const logs = await getOutboxLogs(
+        app.prisma,
+        50,
+        pontoOnly ? "ponto_" : undefined
+      );
       return reply.send(logs);
     }
   );
