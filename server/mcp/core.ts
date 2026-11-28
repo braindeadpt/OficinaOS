@@ -289,16 +289,14 @@ async function getJob(
       // rejeitava a consulta inteira: o get_job falhava sempre. Os nomes
       // devolvidos ao cliente MCP mantêm-se (rename no mapeamento abaixo).
       repairs: { select: { repairName: true, price: true } },
-      partsUsed: can(ctx.auth.userRole, "parts", "viewCost")
-        ? {
-            select: {
-              partName: true,
-              quantity: true,
-              unitPrice: true,
-              totalCost: true,
-            },
-          }
-        : { select: { partName: true, quantity: true, unitPrice: true } },
+      // Sem custo de peças no MCP: o schema não guarda custo real na linha
+      // — o totalCost é unitPrice × quantity na escrita (preço de venda,
+      // não custo). Devolvê-lo como «unitCost» atrás do viewCost era uma
+      // mentira bem formatada: um assistente calcularia margens erradas
+      // com confiança. Preferível não devolver nada.
+      partsUsed: {
+        select: { partName: true, quantity: true, unitPrice: true },
+      },
       notes: {
         select: { content: true, isCustomerVisible: true, createdAt: true },
         orderBy: { createdAt: "desc" as const },
@@ -309,9 +307,7 @@ async function getJob(
   if (!j) {
     return { error: "Reparação não encontrada", records: 0 };
   }
-  // Nomes estáveis para o cliente MCP: repairName→name, partName→name e
-  // o custo unitário deriva do totalCost da linha (o schema não guarda
-  // custo unitário — guarda o total da linha).
+  // Nomes estáveis para o cliente MCP: repairName→name, partName→name.
   const { partsUsed, repairs, ...rest } = j;
   const out = {
     ...rest,
@@ -323,16 +319,8 @@ async function getJob(
         partName: string;
         quantity: number;
         unitPrice: unknown;
-        totalCost?: unknown;
       }[]
-    ).map(({ partName, totalCost, quantity, ...part }) => ({
-      ...part,
-      name: partName,
-      quantity,
-      ...(totalCost === undefined
-        ? {}
-        : { unitCost: Number(totalCost) / Math.max(quantity, 1) }),
-    })),
+    ).map(({ partName, ...part }) => ({ ...part, name: partName })),
     customer: maskCustomer(
       j.customer as unknown as Record<string, unknown>,
       ctx.auth.showPii

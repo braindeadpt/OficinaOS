@@ -172,7 +172,7 @@ beforeAll(async () => {
       category: "SCREEN",
       unitPrice: 45,
       quantity: 1,
-      totalCost: 30,
+      totalCost: 45,
       createdById: user.id,
     },
   });
@@ -299,6 +299,10 @@ describe.skipIf(skip)(
       expect(res.text).toContain("Substituição de ecrã");
       expect(res.text).toContain("Ecrã Modelo X");
       expect(res.text).toContain("Nota normal do técnico");
+      // o schema não guarda custo real na linha — o MCP não inventa um:
+      // nem unitCost nem o totalCost bruto saem na resposta
+      expect(res.text).not.toContain("unitCost");
+      expect(res.text).not.toContain("totalCost");
     });
 
     it("list_jobs_by_status lista o estado INTAKE", async () => {
