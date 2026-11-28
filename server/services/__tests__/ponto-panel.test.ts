@@ -258,6 +258,50 @@ describe("emparelhamento sem overnight (decisão 2026-11-25)", () => {
       true
     );
   });
+
+  it("correção da presumida depois da meia-noite fecha a véspera sem contar além da meia-noite", async () => {
+    // Entrada 20:00, presumida 23:55 e SAIDA real 00:10 que a substitui.
+    // As horas continuam cortadas à meia-noite (4h), mas a saída pertence
+    // ao turno da véspera: o dia não pode voltar a pedir correção manual.
+    const shiftOpen = "2026-01-05T20:00:00.000Z";
+    const presumedProofs = {
+      exitReminderPresumed: true,
+      exitReminderShiftOpenAt: shiftOpen,
+    };
+    const entrada = row("n1", shiftOpen, "ENTRADA", null);
+    const presumida = row("n2", "2026-01-05T23:55:00.000Z", "SAIDA", null);
+    presumida.proofs = presumedProofs;
+    (presumida as { corrections: unknown[] }).corrections = [{ id: "n3" }];
+    const correcao = row("n3", "2026-01-06T00:10:00.000Z", "SAIDA", null);
+    (correcao as unknown as { correctsId: string }).correctsId = "n2";
+    (correcao as { corrects: unknown }).corrects = {
+      at: new Date("2026-01-05T23:55:00.000Z"),
+      proofs: presumedProofs,
+    };
+    const umDia = {
+      end: new Date("2026-01-06T00:00:00.000Z"),
+      fromDate: "2026-01-05",
+      start: new Date("2026-01-05T00:00:00.000Z"),
+      toDate: "2026-01-05",
+    };
+
+    const hours = await getHours(
+      prismaCom([entrada, presumida, correcao]),
+      TZ,
+      umDia,
+      undefined
+    );
+    const dia = hours.days.find((d) => d.date === "2026-01-05");
+    expect(dia?.hours.workedMinutes).toBe(240);
+    expect(dia?.hours.missingExit).toBe(false);
+
+    const missing = await getMissingExits(
+      prismaCom([entrada, presumida, correcao]),
+      TZ,
+      umDia
+    );
+    expect(missing.some((m) => m.date === "2026-01-05")).toBe(false);
+  });
 });
 
 describe("photoSentAts — prova fotográfica na exportação de horas", () => {

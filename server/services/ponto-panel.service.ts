@@ -498,6 +498,7 @@ export async function createManualEntry(
  */
 const COMPUTE_INCLUDE = {
   corrections: { select: { id: true }, take: 1 },
+  corrects: { select: { at: true, proofs: true } },
   validations: {
     orderBy: [{ at: "desc" }, { id: "desc" }],
     select: { decision: true },
@@ -663,10 +664,35 @@ function scanDay(entries: ComputeRow[]): DayScan {
   return scan;
 }
 
+/** Dia ao qual uma correção de presumida pertence para efeitos de estado
+ *  do dia: o dia do turno guardado na presumida (a ENTRADA), não o dia
+ *  civil em que a resposta chegou. Só se aplica a correções de SAIDA de
+ *  lembretes — correções manuais comuns continuam no seu dia civil. */
+function presumedCorrectionShiftDay(
+  entry: ComputeRow,
+  tz: string
+): string | null {
+  if (entry.type !== "SAIDA" || !entry.corrects) {
+    return null;
+  }
+  const proofs = entry.corrects.proofs;
+  if (!proofs || typeof proofs !== "object" || Array.isArray(proofs)) {
+    return null;
+  }
+  const p = proofs as Record<string, unknown>;
+  if (p.exitReminderPresumed !== true) {
+    return null;
+  }
+  const rawOpen = p.exitReminderShiftOpenAt;
+  const shiftOpen =
+    typeof rawOpen === "string" ? new Date(rawOpen) : entry.corrects.at;
+  return localDateKey(tz, shiftOpen);
+}
+
 function groupByDay(entries: ComputeRow[], tz: string) {
   const map = new Map<string, ComputeRow[]>();
   for (const e of entries) {
-    const date = localDateKey(tz, e.at);
+    const date = presumedCorrectionShiftDay(e, tz) ?? localDateKey(tz, e.at);
     const list = map.get(date) ?? [];
     list.push(e);
     map.set(date, list);
@@ -778,7 +804,12 @@ async function loadUserHistories(
   range: PontoRange
 ): Promise<Map<string, ComputeRow[]>> {
   const rows = await findComputeEntries(prisma, {
-    at: { gte: range.start, lt: range.end },
+    OR: [
+      { at: { gte: range.start, lt: range.end } },
+      // Correções fora do corte cujo alvo está dentro dele — uma SAIDA
+      // 00:10 que substitui a presumida das 23:55 fecha o dia anterior.
+      { corrects: { is: { at: { gte: range.start, lt: range.end } } } },
+    ],
     userId: { in: userIds },
   });
   const byUser = new Map<string, ComputeRow[]>();
