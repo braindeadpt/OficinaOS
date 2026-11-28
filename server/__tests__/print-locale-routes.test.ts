@@ -67,12 +67,20 @@ function build() {
     done();
   });
   app.setErrorHandler((error, _req, reply) => {
+    const fastifyError = error as {
+      statusCode?: number;
+      validation?: unknown;
+    };
     const status = isAppError(error)
       ? error.status
-      : ((error as { statusCode?: number }).statusCode ?? 500);
-    return reply.status(status).send({
-      code: isAppError(error) ? error.code : "INTERNAL_ERROR",
-    });
+      : (fastifyError.statusCode ?? 500);
+    let code = "INTERNAL_ERROR";
+    if (isAppError(error)) {
+      code = error.code;
+    } else if (fastifyError.validation) {
+      code = "VALIDATION_ERROR";
+    }
+    return reply.status(status).send({ code });
   });
   app.register(receiptRoutes, { prefix: "/api/receipts" });
   app.register(saleRoutes, { prefix: "/api/sales" });
@@ -158,6 +166,7 @@ describe("língua explícita opcional nas rotas de impressão/documentos", () =>
       url: "/api/receipts/job1/receipt?locale=de",
     });
     expect(res.statusCode).toBe(400);
+    expect(res.json().code).toBe("VALIDATION_ERROR");
     await app.close();
   });
 });
