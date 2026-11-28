@@ -1028,8 +1028,7 @@ async function recordPresumedCommandCorrection(
     tzOf(settings),
     firstNameOf(staff.user),
     null,
-    "POR_VALIDAR",
-    reason
+    "POR_VALIDAR"
   );
   await say(`${text}${pontoNextHintText("SAIDA")}`);
 }

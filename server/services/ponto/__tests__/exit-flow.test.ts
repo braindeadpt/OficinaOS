@@ -1175,6 +1175,9 @@ describe("SAIDA normal após presumida", () => {
     });
     expect((entry.at as Date).toISOString()).toBe("2026-01-11T00:10:00.000Z");
     expect(sent.at(-1)).toContain("pendente de validação");
+    // O motivo interno fica na auditoria/validação; a resposta ao
+    // trabalhador não mistura uma frase operacional fora do fluxo i18n.
+    expect(sent.at(-1)).not.toContain("saída registada pelo trabalhador");
     expect(getPendingPontoExit("user-1")).toBeNull();
   });
 
