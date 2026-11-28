@@ -1,3 +1,6 @@
+import { AppError } from "@shared/errors/app-error.js";
+import { documentLocaleQuerySchema } from "@shared/schemas/receipt.schema";
+
 /**
  * Língua documental derivada do país configurado da loja — usada nas
  * superfícies ao cliente sem browser próprio (WhatsApp, SMS, email, bot),
@@ -43,4 +46,15 @@ export function resolveDocumentLocale(
     return explicit;
   }
   return documentLocaleForCountry(countryCode);
+}
+
+/** Valida o query param opcional `locale` das rotas de documentos. Um valor
+ *  fora das línguas suportadas é erro explícito — nunca um fallback
+ *  silencioso que imprima o documento na língua errada. */
+export function parseDocumentLocaleQuery(query: unknown): string | undefined {
+  const parsed = documentLocaleQuerySchema.safeParse(query ?? {});
+  if (!parsed.success) {
+    throw new AppError("VALIDATION_ERROR");
+  }
+  return parsed.data.locale;
 }
