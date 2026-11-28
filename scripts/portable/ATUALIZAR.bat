@@ -56,6 +56,7 @@ del "%TEMP%\oficinaos-env.bak" >nul 2>&1
 
 echo  A iniciar a versao nova (migracoes correm automaticamente)...
 call "%~dp0INICIAR.bat"
+if errorlevel 1 exit /b %errorlevel%
 exit /b 0
 
 :download_error
