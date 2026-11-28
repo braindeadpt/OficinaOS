@@ -1,6 +1,6 @@
-import { isAppError } from "@shared/errors/app-error.js";
 import Fastify from "fastify";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createSecurityErrorHandler } from "../plugins/security.js";
 import { receiptRoutes } from "../routes/receipts.js";
 import { saleRoutes } from "../routes/sales.js";
 import { tradeInsRoutes } from "../routes/trade-ins.js";
@@ -66,22 +66,9 @@ function build() {
     req.user = { id: "u1", role: "OWNER" } as never;
     done();
   });
-  app.setErrorHandler((error, _req, reply) => {
-    const fastifyError = error as {
-      statusCode?: number;
-      validation?: unknown;
-    };
-    const status = isAppError(error)
-      ? error.status
-      : (fastifyError.statusCode ?? 500);
-    let code = "INTERNAL_ERROR";
-    if (isAppError(error)) {
-      code = error.code;
-    } else if (fastifyError.validation) {
-      code = "VALIDATION_ERROR";
-    }
-    return reply.status(status).send({ code });
-  });
+  // Usa o handler real de produção: o teste falha se o contrato
+  // VALIDATION_ERROR do plugin de segurança mudar.
+  app.setErrorHandler(createSecurityErrorHandler(false));
   app.register(receiptRoutes, { prefix: "/api/receipts" });
   app.register(saleRoutes, { prefix: "/api/sales" });
   app.register(tradeInsRoutes, { prefix: "/api/trade-ins" });

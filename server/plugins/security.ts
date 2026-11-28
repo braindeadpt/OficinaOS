@@ -114,6 +114,68 @@ export function originMatchesRequestHost(
   }
 }
 
+/** Error handler global de segurança, exportado para testes usarem o
+ *  contrato real em vez de o duplicarem. */
+export function createSecurityErrorHandler(isProd: boolean) {
+  return (
+    error: FastifyError | Error,
+    _request: FastifyRequest,
+    reply: FastifyReply
+  ) => {
+    if (isAppError(error)) {
+      const payload: Record<string, unknown> = {
+        code: error.code,
+        message: error.message,
+      };
+      if (error.details !== undefined) {
+        payload.details = error.details;
+      }
+      reply.status(error.status).send(payload);
+      return;
+    }
+
+    // Prisma constraint violations surface as localized conflicts instead
+    // of a generic 500 — P2002 unique, P2003 foreign-key restrict.
+    const prismaCode = (error as { code?: string }).code;
+    if (prismaCode === "P2002" || prismaCode === "P2003") {
+      reply.status(409).send({
+        code: "CONFLICT",
+        message: "errors.conflict",
+      });
+      return;
+    }
+
+    const fastifyErr = error as FastifyError;
+    if (fastifyErr.validation) {
+      reply.status(fastifyErr.statusCode ?? 400).send({
+        code: "VALIDATION_ERROR",
+        message: "errors.validation_error",
+      });
+      return;
+    }
+
+    const statusCode = fastifyErr.statusCode ?? 500;
+    const isServerError = statusCode >= 500;
+
+    if (isServerError) {
+      _request.log.error({ err: error }, "Unhandled server error");
+    }
+
+    const payload: Record<string, unknown> = {
+      code: "INTERNAL_ERROR",
+      message: isProd
+        ? "An unexpected error occurred"
+        : (error.message ?? "Unknown error"),
+    };
+
+    if (!isProd) {
+      payload.stack = error.stack;
+    }
+
+    reply.status(statusCode).send(payload);
+  };
+}
+
 const securityPlugin: FastifyPluginAsync = async (app: FastifyInstance) => {
   const env = loadEnv();
   const IS_PROD = env.NODE_ENV === "production";
@@ -393,59 +455,7 @@ const securityPlugin: FastifyPluginAsync = async (app: FastifyInstance) => {
   });
 
   // ── Layer 7: Global Error Handler ──────────────────────────────────────
-  app.setErrorHandler((error: FastifyError | Error, _request, reply) => {
-    if (isAppError(error)) {
-      const payload: Record<string, unknown> = {
-        code: error.code,
-        message: error.message,
-      };
-      if (error.details !== undefined) {
-        payload.details = error.details;
-      }
-      reply.status(error.status).send(payload);
-      return;
-    }
-
-    // Prisma constraint violations surface as localized conflicts instead
-    // of a generic 500 — P2002 unique, P2003 foreign-key restrict.
-    const prismaCode = (error as { code?: string }).code;
-    if (prismaCode === "P2002" || prismaCode === "P2003") {
-      reply.status(409).send({
-        code: "CONFLICT",
-        message: "errors.conflict",
-      });
-      return;
-    }
-
-    const fastifyErr = error as FastifyError;
-    if (fastifyErr.validation) {
-      reply.status(fastifyErr.statusCode ?? 400).send({
-        code: "VALIDATION_ERROR",
-        message: "errors.validation_error",
-      });
-      return;
-    }
-
-    const statusCode = fastifyErr.statusCode ?? 500;
-    const isServerError = statusCode >= 500;
-
-    if (isServerError) {
-      _request.log.error({ err: error }, "Unhandled server error");
-    }
-
-    const payload: Record<string, unknown> = {
-      code: "INTERNAL_ERROR",
-      message: IS_PROD
-        ? "An unexpected error occurred"
-        : (error.message ?? "Unknown error"),
-    };
-
-    if (!IS_PROD) {
-      payload.stack = error.stack;
-    }
-
-    reply.status(statusCode).send(payload);
-  });
+  app.setErrorHandler(createSecurityErrorHandler(IS_PROD));
 
   // ── Layer 8: Audit Logging (fire-and-forget off the hot path) ──────────
   app.addHook("onResponse", (request, reply, done) => {
