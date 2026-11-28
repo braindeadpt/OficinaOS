@@ -18,6 +18,16 @@ const COUNTRY_DOCUMENT_LOCALE: Record<string, string> = {
 
 const SUPPORTED = new Set(["pt", "en", "es", "fr"]);
 
+/** JSON Schema partilhado para expor `locale` no OpenAPI das rotas de
+ *  impressão/documentos. A validação real continua em
+ *  parseDocumentLocaleQuery (zod/AppError coerente com a API). */
+export const documentLocaleQuerystringSchema = {
+  type: "object",
+  properties: {
+    locale: { type: "string", enum: ["pt", "en", "es", "fr"] },
+  },
+} as const;
+
 export function documentLocaleForCountry(
   countryCode: string | null | undefined
 ): string {

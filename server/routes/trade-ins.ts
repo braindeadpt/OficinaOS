@@ -5,7 +5,10 @@ import {
   updateTradeInSchema,
 } from "@shared/schemas/trade-in.schema";
 import type { FastifyPluginAsync } from "fastify";
-import { parseDocumentLocaleQuery } from "../lib/document-locale.js";
+import {
+  documentLocaleQuerystringSchema,
+  parseDocumentLocaleQuery,
+} from "../lib/document-locale.js";
 import { requirePermission } from "../middlewares/rbac.js";
 import { renderTradeInReceiptHtml } from "../services/receipt.service.js";
 import {
@@ -184,6 +187,7 @@ export const tradeInsRoutes: FastifyPluginAsync = async (app) => {
           required: ["id"],
           type: "object",
         },
+        querystring: documentLocaleQuerystringSchema,
         summary: "Trade-in receipt HTML",
         tags: ["trade-ins"],
       },

@@ -5,7 +5,10 @@ import {
 } from "@shared/schemas/sale.schema";
 import type { FastifyPluginAsync } from "fastify";
 import { resolveUrls } from "../config/env.js";
-import { parseDocumentLocaleQuery } from "../lib/document-locale.js";
+import {
+  documentLocaleQuerystringSchema,
+  parseDocumentLocaleQuery,
+} from "../lib/document-locale.js";
 import { requirePermission } from "../middlewares/rbac.js";
 import { findShopSettingsUnique } from "../repositories/settings.repository.js";
 import {
@@ -118,6 +121,7 @@ export const saleRoutes: FastifyPluginAsync = async (app) => {
           properties: { id: { type: "string" } },
           required: ["id"],
         },
+        querystring: documentLocaleQuerystringSchema,
       },
     },
     async (req, reply) => {
@@ -178,6 +182,7 @@ export const saleRoutes: FastifyPluginAsync = async (app) => {
           properties: { id: { type: "string" } },
           required: ["id"],
         },
+        querystring: documentLocaleQuerystringSchema,
       },
     },
     async (req, reply) => {

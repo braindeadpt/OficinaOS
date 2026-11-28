@@ -66,11 +66,14 @@ function build() {
     req.user = { id: "u1", role: "OWNER" } as never;
     done();
   });
-  app.setErrorHandler((error, _req, reply) =>
-    reply
-      .status(isAppError(error) ? error.status : 500)
-      .send({ code: isAppError(error) ? error.code : "INTERNAL_ERROR" })
-  );
+  app.setErrorHandler((error, _req, reply) => {
+    const status = isAppError(error)
+      ? error.status
+      : ((error as { statusCode?: number }).statusCode ?? 500);
+    return reply.status(status).send({
+      code: isAppError(error) ? error.code : "INTERNAL_ERROR",
+    });
+  });
   app.register(receiptRoutes, { prefix: "/api/receipts" });
   app.register(saleRoutes, { prefix: "/api/sales" });
   app.register(tradeInsRoutes, { prefix: "/api/trade-ins" });

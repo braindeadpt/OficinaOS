@@ -2,7 +2,10 @@ import { AppError } from "@shared/errors/app-error.js";
 import { jobIdParamSchema } from "@shared/schemas/receipt.schema";
 import type { FastifyPluginAsync } from "fastify";
 import { resolveUrls } from "../config/env.js";
-import { parseDocumentLocaleQuery } from "../lib/document-locale.js";
+import {
+  documentLocaleQuerystringSchema,
+  parseDocumentLocaleQuery,
+} from "../lib/document-locale.js";
 import { requirePermission } from "../middlewares/rbac.js";
 import { findShopSettingsUnique } from "../repositories/settings.repository.js";
 import {
@@ -31,6 +34,7 @@ export const receiptRoutes: FastifyPluginAsync = async (app) => {
           properties: { id: { type: "string" } },
           required: ["id"],
         },
+        querystring: documentLocaleQuerystringSchema,
       },
     },
     async (req, reply) => {
@@ -86,6 +90,7 @@ export const receiptRoutes: FastifyPluginAsync = async (app) => {
           properties: { id: { type: "string" } },
           required: ["id"],
         },
+        querystring: documentLocaleQuerystringSchema,
       },
     },
     async (req, reply) => {
@@ -144,11 +149,14 @@ export const receiptRoutes: FastifyPluginAsync = async (app) => {
       schema: {
         tags: ["receipts"],
         summary: "Loaner device responsibility term (A4 HTML)",
+        description:
+          "Optional locale chooses the language before signing; after signing, reprints stay frozen in the language the customer signed.",
         params: {
           type: "object",
           properties: { id: { type: "string" } },
           required: ["id"],
         },
+        querystring: documentLocaleQuerystringSchema,
       },
     },
     async (req, reply) => {
@@ -188,6 +196,7 @@ export const receiptRoutes: FastifyPluginAsync = async (app) => {
         querystring: {
           type: "object",
           properties: {
+            locale: documentLocaleQuerystringSchema.properties.locale,
             preview: { type: "string" },
           },
         },
