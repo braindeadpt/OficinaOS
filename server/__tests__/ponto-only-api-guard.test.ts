@@ -22,6 +22,8 @@ function buildApp() {
   });
   registerPontoOnlyApiGuard(app);
   app.get("/api/jobs", async () => ({ ok: true }));
+  app.get("/api/jobs/lookup", async () => ({ ok: true }));
+  app.get("/api/jobs/lookup-receipt", async () => ({ ok: true }));
   app.get("/api/parts/123", async () => ({ ok: true }));
   app.get("/api/reports/cash/session", async () => ({ ok: true }));
   app.get("/api/sales/abc", async () => ({ ok: true }));
@@ -39,6 +41,11 @@ describe("modo só ponto — guarda das APIs de oficina", () => {
 
   it.each([
     ["/api/jobs", "reparações"],
+    // tracking público do cliente — montado em /api/jobs, fecha com o
+    // prefixo (revisão da #228): o link antigo não lê estado nem recibo
+    // numa loja convertida a só-ponto
+    ["/api/jobs/lookup?code=AB&phone4=1234", "tracking público"],
+    ["/api/jobs/lookup-receipt?code=AB&phone4=1234", "recibo público"],
     ["/api/parts/123", "stock"],
     ["/api/reports/cash/session", "caixa"],
     ["/api/sales/abc", "POS"],
@@ -93,6 +100,8 @@ describe("modo só ponto — guarda das APIs de oficina", () => {
 
   it("o classificador usa fronteira de segmento, não substring", () => {
     expect(isPontoOnlyBlockedApiPath("/api/jobs/abc")).toBe(true);
+    expect(isPontoOnlyBlockedApiPath("/api/jobs/lookup")).toBe(true);
+    expect(isPontoOnlyBlockedApiPath("/api/jobs/lookup-receipt")).toBe(true);
     expect(isPontoOnlyBlockedApiPath("/api/jobs-settings")).toBe(false);
     expect(isPontoOnlyBlockedApiPath("/api/settings")).toBe(false);
   });
