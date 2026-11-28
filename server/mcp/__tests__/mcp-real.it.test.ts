@@ -278,7 +278,9 @@ const db = (): PrismaClient => {
 
 const skip = !serverReachable;
 
-async function call(tool: string, args: Record<string, unknown> = {}) {
+const INTAKE_TODAY_RE = /"jobsIntakeToday": 1/;
+
+function call(tool: string, args: Record<string, unknown> = {}) {
   return executeTool(db(), AUTH, tool, args);
 }
 
@@ -441,7 +443,7 @@ describe.skipIf(skip)(
       expect(res.text).toContain("2026-07-16");
       // exatamente 1 entrada de hoje na loja — a das 23:45 UTC; se fosse UTC
       // seriam 0 (ambas «dia 15») e se ignorasse o fuso seriam 2.
-      expect(res.text).toMatch(/"jobsIntakeToday": 1/);
+      expect(res.text).toMatch(INTAKE_TODAY_RE);
     });
   }
 );
