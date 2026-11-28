@@ -9,7 +9,10 @@ import {
   findPartWithJob,
 } from "../repositories/job-part.repository.js";
 import { createStockMovement } from "../repositories/stock-movement.repository.js";
-import { assertJobMutable } from "../utils/job-mutations.js";
+import {
+  assertJobFinanciallyMutable,
+  assertJobMutable,
+} from "../utils/job-mutations.js";
 import { createAuditLog } from "./audit.service.js";
 import { alertLowStock } from "./low-stock.service.js";
 import { markStoreDirtyIfListed } from "./storefront.service.js";
@@ -27,6 +30,10 @@ export async function add(
   const mutabilityError = assertJobMutable(job);
   if (mutabilityError) {
     return mutabilityError;
+  }
+  const invoiceError = assertJobFinanciallyMutable(job);
+  if (invoiceError) {
+    return invoiceError;
   }
 
   const totalCost = input.unitPrice * input.quantity;
@@ -110,6 +117,12 @@ export async function remove(
   const mutabilityError = assertJobMutable(part.job);
   if (mutabilityError) {
     return mutabilityError;
+  }
+  // Retirar peça de reparação faturada também fica bloqueado — a devolução
+  // de stock associada não pode acontecer depois do documento fiscal.
+  const invoiceError = assertJobFinanciallyMutable(part.job);
+  if (invoiceError) {
+    return invoiceError;
   }
 
   await prisma.$transaction(async (tx) => {

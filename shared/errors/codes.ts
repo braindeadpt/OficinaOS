@@ -367,6 +367,24 @@ export const ERRORS = {
     status: 409,
     message: "errors.already_invoiced",
   },
+  // Emissão com saldo em falta: a FR/FS certifica o valor total — emitir
+  // sem cobrança completa declarava ao fisco dinheiro que não entrou.
+  INVOICE_BALANCE_DUE: {
+    status: 409,
+    message: "errors.invoice_balance_due",
+  },
+  // Alterações financeiras (serviços, peças, preços, pagamentos) numa
+  // reparação/venda já faturada — a correção fiscal é nota de crédito.
+  JOB_INVOICED: {
+    status: 409,
+    message: "errors.job_invoiced",
+  },
+  // Conta ou chave recusadas pelo InvoiceXpress no teste de ligação ao
+  // gravar as definições (401/403/404 do provider).
+  INVOICING_CONNECTION_REJECTED: {
+    status: 400,
+    message: "errors.invoicing_connection_rejected",
+  },
   PASSWORD_CHANGE_REQUIRED: {
     status: 403,
     message: "errors.password_change_required",

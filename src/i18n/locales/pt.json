@@ -652,7 +652,10 @@
     "demo_disabled": "Indisponível na demo",
     "setup_already_done": "A oficina já foi configurada. Inicie sessão.",
     "setup_not_local": "Por segurança, a primeira configuração só pode ser feita no computador onde o OficinaOS está instalado.",
-    "demo_quota_exceeded": "Armazenamento de uploads cheio na demo — repõe de hora a hora"
+    "demo_quota_exceeded": "Armazenamento de uploads cheio na demo — repõe de hora a hora",
+    "job_invoiced": "Faturado – para corrigir precisa de uma nota de crédito",
+    "invoicing_connection_rejected": "Conta ou chave rejeitada pelo InvoiceXpress — verifique ambos os campos",
+    "invoice_balance_due": "Faltam {{amount}} por receber — registe o pagamento antes de faturar"
   },
   "failed_to_create_part": "Falha ao criar peça",
   "failed_to_delete_part": "Falha ao eliminar peça",
@@ -1426,7 +1429,8 @@
     "issue_invoice": "Emitir fatura",
     "invoice_issued": "Fatura {{number}} emitida",
     "invoice_open": "Abrir documento",
-    "invoice_failed": "Não foi possível emitir a fatura — verifique as definições de faturação"
+    "invoice_failed": "Não foi possível emitir a fatura — verifique as definições de faturação",
+    "invoice_balance_due_hint": "Faltam {{amount}} por receber — registe o pagamento antes de faturar"
   },
   "quotes": {
     "section_title": "Orçamentos",
@@ -2316,7 +2320,8 @@
     "max_items": "No máximo {{max}} elementos",
     "setup_login_invalid": "Introduza um email válido ou um nome de utilizador com 3 a 30 letras, números ou _.",
     "passwords_dont_match": "As palavras-passe não coincidem.",
-    "ponto_delivery_future": "A data de entrega não pode ser no futuro"
+    "ponto_delivery_future": "A data de entrega não pode ser no futuro",
+    "invalid_api_key_format": "Isto não se parece com uma chave API InvoiceXpress (não cole o URL da consola)"
   },
   "view_all_critical": "Ver todos os atrasos",
   "warranty_returns": "Devoluções de garantia",
@@ -2711,7 +2716,9 @@
     "tax_name": "Taxa de IVA predefinida",
     "enabled": "Ativar faturação",
     "saved": "Definições de faturação guardadas",
-    "save_failed": "Não foi possível guardar as definições de faturação"
+    "save_failed": "Não foi possível guardar as definições de faturação",
+    "connection_ok": "Ligação ao InvoiceXpress OK",
+    "connection_unverified": "Guardado, mas não foi possível verificar a ligação (InvoiceXpress incontactável) — é testada na primeira emissão"
   },
   "channels_settings": "Canais",
   "errors.sms_not_configured": "O gateway SMS não está configurado",
@@ -3276,5 +3283,6 @@
   "duplicates.confirm_merge": "Juntar agora",
   "duplicates.merged": "Clientes juntados. A junção ficou registada na auditoria.",
   "duplicates.error": "Não foi possível concluir a operação",
-  "duplicates.keep_this_merge": "Manter esta ficha, juntar «{{name}}»"
+  "duplicates.keep_this_merge": "Manter esta ficha, juntar «{{name}}»",
+  "invoiced_lock_notice": "Faturado ({{number}}) — para o corrigir precisa de uma nota de crédito"
 }

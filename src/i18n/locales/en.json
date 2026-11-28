@@ -652,7 +652,10 @@
     "demo_disabled": "Unavailable in demo",
     "setup_already_done": "This shop is already set up. Please sign in.",
     "setup_not_local": "For security, first-time setup can only be done on the computer where OficinaOS is installed.",
-    "demo_quota_exceeded": "Upload storage is full in demo — it resets every hour"
+    "demo_quota_exceeded": "Upload storage is full in demo — it resets every hour",
+    "job_invoiced": "Invoiced — to correct it you need a credit note",
+    "invoicing_connection_rejected": "Account or key rejected by InvoiceXpress — check both fields",
+    "invoice_balance_due": "There is still {{amount}} to receive — record the payment before invoicing"
   },
   "failed_to_create_part": "Failed to create part",
   "failed_to_delete_part": "Failed to delete part",
@@ -1426,7 +1429,8 @@
     "issue_invoice": "Issue invoice",
     "invoice_issued": "Invoice {{number}} issued",
     "invoice_open": "Open document",
-    "invoice_failed": "Could not issue the invoice — check invoicing settings"
+    "invoice_failed": "Could not issue the invoice — check invoicing settings",
+    "invoice_balance_due_hint": "{{amount}} still to receive — record the payment before invoicing"
   },
   "quotes": {
     "section_title": "Quotes",
@@ -2316,7 +2320,8 @@
     "max_items": "At most {{max}} items",
     "setup_login_invalid": "Enter a valid email or a username of 3 to 30 letters, numbers or _.",
     "passwords_dont_match": "Passwords do not match.",
-    "ponto_delivery_future": "The delivery date cannot be in the future"
+    "ponto_delivery_future": "The delivery date cannot be in the future",
+    "invalid_api_key_format": "That doesn't look like an InvoiceXpress API key (don't paste the console URL)"
   },
   "view_all_critical": "View All Overdue",
   "warranty_returns": "Warranty Returns",
@@ -2711,7 +2716,9 @@
     "tax_name": "Default VAT rate",
     "enabled": "Enable invoicing",
     "saved": "Invoicing settings saved",
-    "save_failed": "Could not save invoicing settings"
+    "save_failed": "Could not save invoicing settings",
+    "connection_ok": "InvoiceXpress connection OK",
+    "connection_unverified": "Saved, but the connection could not be verified (InvoiceXpress unreachable) — it will be tested on the first invoice"
   },
   "channels_settings": "Channels",
   "errors.sms_not_configured": "SMS gateway is not configured",
@@ -3276,5 +3283,6 @@
   "duplicates.confirm_merge": "Merge now",
   "duplicates.merged": "Customers merged. The removal is recorded in the audit log.",
   "duplicates.error": "Could not complete the operation",
-  "duplicates.keep_this_merge": "Keep this one, merge {{name}}"
+  "duplicates.keep_this_merge": "Keep this one, merge {{name}}",
+  "invoiced_lock_notice": "Invoiced ({{number}}) — to correct it you need a credit note"
 }

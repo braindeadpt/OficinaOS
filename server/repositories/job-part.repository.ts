@@ -16,7 +16,11 @@ export function findPartWithJob(
 ) {
   return prisma.jobPart.findFirst({
     where: { id: partId, jobId },
-    include: { job: { select: { status: true } } },
+    include: {
+      job: {
+        select: { invoiceDocId: true, invoiceIssuingAt: true, status: true },
+      },
+    },
   });
 }
 

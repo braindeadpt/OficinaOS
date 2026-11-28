@@ -652,7 +652,10 @@
     "demo_disabled": "Indisponible en démo",
     "setup_already_done": "L'atelier est déjà configuré. Connectez-vous.",
     "setup_not_local": "Par sécurité, la première configuration ne peut se faire que sur l'ordinateur où OficinaOS est installé.",
-    "demo_quota_exceeded": "Le stockage de téléchargement est plein dans la démo : il se réinitialise toutes les heures"
+    "demo_quota_exceeded": "Le stockage de téléchargement est plein dans la démo : il se réinitialise toutes les heures",
+    "job_invoiced": "Facturé — pour le corriger, vous avez besoin d'un avoir",
+    "invoicing_connection_rejected": "Compte ou clé rejeté par InvoiceXpress — vérifiez les deux champs",
+    "invoice_balance_due": "Il reste {{amount}} à encaisser — enregistrez le paiement avant de facturer"
   },
   "failed_to_create_part": "Échec de la création de la pièce",
   "failed_to_delete_part": "Échec de la suppression de la pièce",
@@ -1426,7 +1429,8 @@
     "issue_invoice": "Émettre une facture",
     "invoice_issued": "Facture {{number}} émise",
     "invoice_open": "Ouvrir le document",
-    "invoice_failed": "Impossible d'émettre la facture : vérifiez les paramètres de facturation"
+    "invoice_failed": "Impossible d'émettre la facture : vérifiez les paramètres de facturation",
+    "invoice_balance_due_hint": "Il reste {{amount}} à encaisser — enregistrez le paiement avant de facturer"
   },
   "quotes": {
     "section_title": "Devis",
@@ -2316,7 +2320,8 @@
     "max_items": "{{max}} éléments au maximum",
     "setup_login_invalid": "Saisissez un email valide ou un identifiant de 3 à 30 lettres, chiffres ou _.",
     "passwords_dont_match": "Les mots de passe ne correspondent pas.",
-    "ponto_delivery_future": "La date de remise ne peut pas être dans le futur"
+    "ponto_delivery_future": "La date de remise ne peut pas être dans le futur",
+    "invalid_api_key_format": "Cela ne ressemble pas à une clé API InvoiceXpress (ne collez pas l'URL de la console)"
   },
   "view_all_critical": "Voir tous les en retard",
   "warranty_returns": "Retours garantie",
@@ -2711,7 +2716,9 @@
     "tax_name": "Taux de TVA par défaut",
     "enabled": "Activer la facturation",
     "saved": "Paramètres de facturation enregistrés",
-    "save_failed": "Impossible d'enregistrer les paramètres de facturation"
+    "save_failed": "Impossible d'enregistrer les paramètres de facturation",
+    "connection_ok": "Connexion à InvoiceXpress OK",
+    "connection_unverified": "Enregistré, mais la connexion n'a pas pu être vérifiée (InvoiceXpress injoignable) — elle sera testée à la première émission"
   },
   "channels_settings": "Canaux",
   "errors.sms_not_configured": "La passerelle SMS n'est pas configurée",
@@ -3276,5 +3283,6 @@
   "duplicates.confirm_merge": "Fusionner maintenant",
   "duplicates.merged": "Clients fusionnés. La fusion est consignée dans le journal d'audit.",
   "duplicates.error": "Impossible de terminer l'opération",
-  "duplicates.keep_this_merge": "Conserver cette fiche et fusionner «{{name}}»"
+  "duplicates.keep_this_merge": "Conserver cette fiche et fusionner «{{name}}»",
+  "invoiced_lock_notice": "Facturé ({{number}}) — pour le corriger, vous avez besoin d'une note de crédit"
 }

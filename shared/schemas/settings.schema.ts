@@ -304,6 +304,12 @@ export const updateWhatsAppSettingsSchema = z
 
 // Faturação (módulo Pro "invoicing") — a conta InvoiceXpress e a API key
 // pertencem à loja; a key é encriptada antes de gravar e nunca volta à UI.
+// T7 — o endereço completo colado do browser resolve-se para o subdomínio;
+// e uma chave real nunca tem espaços, barras nem começa por http.
+const IX_ACCOUNT_URL_RE =
+  /^(?:https?:\/\/)?([a-z0-9-]+)\.(?:app|web)\.invoicexpress\.com(?:[/?#].*)?$/i;
+const IX_KEY_BAD_FORMAT_RE = /^(https?:|\s)|[\s/]/;
+
 export const updateInvoicingSettingsSchema = z
   .object({
     account: z
@@ -312,11 +318,33 @@ export const updateInvoicingSettingsSchema = z
         z
           .string()
           .trim()
-          .max(64)
-          .regex(/^[a-z0-9-]+$/i, { error: "validations.invalid_account" }),
+          .max(256)
+          // T7 — aceita o endereço completo colado do browser e extrai só
+          // o subdomínio (x.app/web.invoicexpress.com/...). Sem isto, o
+          // utilizador gravava a URL inteira e todas as chamadas falhavam
+          // com erros opacos.
+          .transform((v) => {
+            const m = v.match(IX_ACCOUNT_URL_RE);
+            return m ? m[1] : v;
+          })
+          .pipe(
+            z
+              .string()
+              .max(64)
+              .regex(/^[a-z0-9-]+$/i, { error: "validations.invalid_account" })
+          ),
       ])
       .optional(),
-    apiKey: z.string().max(256).optional(),
+    apiKey: z
+      .string()
+      .max(256)
+      // T7 — uma chave real nunca tem espaços, barras nem começa por http:
+      // esses formatos são o endereço da consola colado no campo errado.
+      .refine(
+        (v) => v === undefined || v === "" || !IX_KEY_BAD_FORMAT_RE.test(v),
+        { error: "validations.invalid_api_key_format" }
+      )
+      .optional(),
     enabled: z.boolean().optional(),
     taxName: z
       .union([

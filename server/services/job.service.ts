@@ -56,7 +56,10 @@ import { createPayment as createPaymentRepo } from "../repositories/payment.repo
 import { findShopSettingsUnique } from "../repositories/settings.repository.js";
 import type { DbClient } from "../repositories/types.js";
 import { generateJobCode } from "../utils/job-code.js";
-import { assertJobMutable } from "../utils/job-mutations.js";
+import {
+  assertJobMutable,
+  isJobInvoiceLocked,
+} from "../utils/job-mutations.js";
 import { logger } from "../utils/logger.js";
 import { toPublicShop } from "../utils/public-shop.js";
 import { createAuditLog } from "./audit.service.js";
@@ -1039,6 +1042,14 @@ export async function update(
   const mutabilityError = assertJobMutable(job);
   if (mutabilityError) {
     return mutabilityError;
+  }
+  // T6 — reparação faturada: campos financeiros congelados (o documento
+  // fiscal já saiu); estado, notas e restantes dados continuam editáveis.
+  if (
+    isJobInvoiceLocked(job) &&
+    (input.estimatedCost !== undefined || input.depositAmount !== undefined)
+  ) {
+    return { error: "JOB_INVOICED" as const };
   }
 
   const technicianError = await checkTechnicianChange(

@@ -90,6 +90,15 @@ const ENCRYPTED_PREFIX = /^v1:/;
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // T7 — o PUT testa agora a ligação ao InvoiceXpress; simular 200 OK.
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => ({
+      json: async () => ({ clients: [] }),
+      ok: true,
+      status: 200,
+    }))
+  );
 });
 
 describe("GET /api/invoicing/status", () => {
@@ -250,5 +259,74 @@ describe("PUT /api/settings/invoicing", () => {
     });
     expect(res.statusCode).toBe(400);
     expect(upsert).not.toHaveBeenCalled();
+  });
+});
+
+describe("T7 — PUT /api/settings/invoicing teste de ligação", () => {
+  it("ligação recusada pelo InvoiceXpress → erro claro, nada gravado", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({ json: async () => null, ok: false, status: 401 }))
+    );
+    const { prisma, upsert } = fakePrisma();
+    const app = buildApp(prisma);
+    const res = await app.inject({
+      method: "PUT",
+      payload: { account: "loja-fix", apiKey: "chave-errada" },
+      url: "/api/settings/invoicing",
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().code).toBe("INVOICING_CONNECTION_REJECTED");
+    expect(upsert).not.toHaveBeenCalled();
+  });
+
+  it("provider em baixo (500/rede) → grava na mesma e reporta unreachable", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({ json: async () => null, ok: false, status: 500 }))
+    );
+    const { prisma } = fakePrisma();
+    const app = buildApp(prisma);
+    const res = await app.inject({
+      method: "PUT",
+      payload: { account: "loja-fix", apiKey: "chave-boa" },
+      url: "/api/settings/invoicing",
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().connectionTest).toBe("unreachable");
+  });
+
+  it("erro de validação diz QUAL campo está errado", async () => {
+    const { prisma } = fakePrisma();
+    const app = buildApp(prisma);
+    const res = await app.inject({
+      method: "PUT",
+      payload: { apiKey: "https://x.app.invoicexpress.com" },
+      url: "/api/settings/invoicing",
+    });
+    expect(res.statusCode).toBe(400);
+    expect(
+      res.json().details?.errors ?? res.json().errors ?? {}
+    ).toHaveProperty("apiKey");
+  });
+});
+
+describe("revisão — desativar nunca fica preso ao teste de ligação", () => {
+  it("enabled:false grava mesmo com a chave revogada (401)", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({ json: async () => null, ok: false, status: 401 }))
+    );
+    const { prisma, upsert } = fakePrisma();
+    const app = buildApp(prisma);
+    const res = await app.inject({
+      method: "PUT",
+      payload: { enabled: false },
+      url: "/api/settings/invoicing",
+    });
+    expect(res.statusCode).toBe(200);
+    expect(upsert).toHaveBeenCalled();
+    // e o fetch nem sequer é chamado — desativar não testa nada
+    expect(fetch).not.toHaveBeenCalled();
   });
 });

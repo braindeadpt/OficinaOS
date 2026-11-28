@@ -27,6 +27,10 @@ export default function JobPartsSection({
   const isTerminal = INACTIVE_STATUSES.includes(
     job.status as (typeof INACTIVE_STATUSES)[number]
   );
+  // T6 — faturada: controlos de valores desativados; a correção fiscal é
+  // nota de crédito (FX4), nunca edição direta.
+  const isInvoiced = Boolean(job.invoiceDocId);
+  const isLocked = isTerminal || isInvoiced;
 
   const handleRemovePart = useCallback(
     async (partId: string, partData: JobPart) => {
@@ -71,7 +75,15 @@ export default function JobPartsSection({
         <h2 className="font-bold font-headline text-base text-on-surface">
           {t("jobs_parts_title")}
         </h2>
-        {!isTerminal && (
+        {isInvoiced && (
+          <p className="mb-2 rounded-xl bg-surface-container-high px-3 py-2 text-on-surface-variant text-xs">
+            {t("invoiced_lock_notice", {
+              number:
+                (job as { invoiceNumber?: string | null }).invoiceNumber ?? "",
+            })}
+          </p>
+        )}
+        {!isLocked && (
           <button
             className="flex min-h-[44px] items-center gap-1 rounded-lg px-3 font-bold font-label text-primary text-xs uppercase tracking-wider transition-colors hover:bg-surface-container-high"
             onClick={() => setShowAddDialog(true)}
@@ -95,7 +107,7 @@ export default function JobPartsSection({
           <p className="mt-1 font-body text-on-surface-variant/80 text-xs">
             {t("jobs_parts_empty_desc")}
           </p>
-          {!isTerminal && (
+          {!isLocked && (
             <button
               className="mt-3 flex min-h-[44px] items-center gap-1 rounded-lg bg-primary px-3 font-bold font-label text-on-primary text-xs uppercase tracking-wider transition-colors hover:bg-primary-container hover:text-on-primary-container"
               onClick={() => setShowAddDialog(true)}
@@ -131,7 +143,7 @@ export default function JobPartsSection({
                     {fmt(Number(part.totalCost))}
                   </span>
                 </Can>
-                {!isTerminal && (
+                {!isLocked && (
                   <RemovePartButton
                     onRemove={() => handleRemovePart(part.id, part)}
                   />

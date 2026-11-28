@@ -147,9 +147,20 @@ export default function JobPaymentsSection({
     }
   }, [jobId, onChanged, t]);
 
+  // T6 — faturada: acrescentar pagamentos é permitido até ao saldo em
+  // falta; retirar/alterar os registados e marcar PD fica bloqueado (a
+  // correção fiscal é nota de crédito, nunca edição direta dos valores).
+  // DESMARCAR PD continua possível — bloquear deixava a marcação presa e
+  // a entrega registava como pago um saldo por receber.
+  const paymentsLocked = invoiced;
+
+  // Resíduos de vírgula flutuante (79,90 + 9,90 = 89,7999…) não são saldo:
+  // comparações e avisos usam sempre o valor arredondado ao cêntimo.
+  const balanceDueCents = Math.round(balanceDue * 100);
+
   const canMarkPod =
-    !paymentOnDeliveryMethod &&
-    balanceDue > 0 &&
+    !(paymentsLocked || paymentOnDeliveryMethod) &&
+    balanceDueCents > 0 &&
     !POD_HIDDEN_STATUSES.has(status);
 
   // A fiscal document makes sense once the repair is finished/delivered —
@@ -280,15 +291,24 @@ export default function JobPaymentsSection({
 
       <Can perm={{ payments: ["create"] }}>
         {canInvoice && (
-          <button
-            className="mt-3 inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-primary/30 bg-primary-container/40 px-3 font-bold text-primary text-xs transition-colors hover:bg-primary-container/60 disabled:opacity-50"
-            disabled={invoiceBusy}
-            onClick={handleIssueInvoice}
-            type="button"
-          >
-            <Icon className="text-[16px]" name="receipt_long" />
-            {t("payments.issue_invoice")}
-          </button>
+          <>
+            <button
+              className="mt-3 inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-primary/30 bg-primary-container/40 px-3 font-bold text-primary text-xs transition-colors hover:bg-primary-container/60 disabled:opacity-50"
+              disabled={invoiceBusy || balanceDueCents > 0}
+              onClick={handleIssueInvoice}
+              type="button"
+            >
+              <Icon className="text-[16px]" name="receipt_long" />
+              {t("payments.issue_invoice")}
+            </button>
+            {balanceDueCents > 0 && (
+              <p className="mt-2 font-label text-on-surface-variant text-xs">
+                {t("payments.invoice_balance_due_hint", {
+                  amount: fmt(balanceDueCents / 100),
+                })}
+              </p>
+            )}
+          </>
         )}
       </Can>
 
@@ -347,7 +367,8 @@ export default function JobPaymentsSection({
                 ) : (
                   <button
                     aria-label={t("payments.remove")}
-                    className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full text-outline transition-colors hover:bg-surface-container-high hover:text-error"
+                    className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full text-outline transition-colors hover:bg-surface-container-high hover:text-error disabled:opacity-40"
+                    disabled={paymentsLocked}
                     onClick={() => setConfirmingId(p.id)}
                     type="button"
                   >

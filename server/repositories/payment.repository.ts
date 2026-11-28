@@ -6,6 +6,8 @@ export function findJobWithPayments(prisma: DbClient, jobId: string) {
     where: { id: jobId },
     select: {
       id: true,
+      invoiceDocId: true,
+      invoiceIssuingAt: true,
       status: true,
       depositAmount: true,
       paymentOnDeliveryMethod: true,
@@ -22,7 +24,16 @@ export function findJobWithPayments(prisma: DbClient, jobId: string) {
 export function findPaymentWithJob(prisma: DbClient, paymentId: string) {
   return prisma.payment.findUnique({
     where: { id: paymentId },
-    include: { job: { select: { id: true, status: true } } },
+    include: {
+      job: {
+        select: {
+          id: true,
+          invoiceDocId: true,
+          invoiceIssuingAt: true,
+          status: true,
+        },
+      },
+    },
   });
 }
 

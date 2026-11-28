@@ -36,6 +36,10 @@ export default function JobRepairsSection({
   const isTerminal = INACTIVE_STATUSES.includes(
     job.status as (typeof INACTIVE_STATUSES)[number]
   );
+  // T6 — faturada: controlos de valores desativados; a correção fiscal é
+  // nota de crédito (FX4), nunca edição direta.
+  const isInvoiced = Boolean(job.invoiceDocId);
+  const isLocked = isTerminal || isInvoiced;
 
   const handleSelectRepair = useCallback((repair: RepairCatalog) => {
     setSelectedRepair(repair);
@@ -116,7 +120,15 @@ export default function JobRepairsSection({
         <h2 className="font-bold font-headline text-base text-on-surface">
           {t("jobs_repairs_title")}
         </h2>
-        {!isTerminal && (
+        {isInvoiced && (
+          <p className="mb-2 rounded-xl bg-surface-container-high px-3 py-2 text-on-surface-variant text-xs">
+            {t("invoiced_lock_notice", {
+              number:
+                (job as { invoiceNumber?: string | null }).invoiceNumber ?? "",
+            })}
+          </p>
+        )}
+        {!isLocked && (
           <button
             className="flex min-h-[44px] items-center gap-1 rounded-lg px-3 font-bold font-label text-primary text-xs uppercase tracking-wider transition-colors hover:bg-surface-container-high"
             onClick={() => setShowForm(!showForm)}
@@ -215,7 +227,7 @@ export default function JobRepairsSection({
           <p className="mt-1 font-body text-on-surface-variant/80 text-xs">
             {t("jobs_repairs_empty_desc")}
           </p>
-          {!isTerminal && (
+          {!isLocked && (
             <button
               className="mt-3 flex min-h-[44px] items-center gap-1 rounded-lg bg-primary px-3 font-bold font-label text-on-primary text-xs uppercase tracking-wider transition-colors hover:bg-primary-container hover:text-on-primary-container"
               onClick={() => setShowForm(true)}
@@ -245,7 +257,7 @@ export default function JobRepairsSection({
                 <span className="font-bold font-headline text-on-surface text-xs">
                   {fmt(Number(repair.price))}
                 </span>
-                {!isTerminal && (
+                {!isLocked && (
                   <RemoveRepairButton
                     onRemove={() => handleRemoveRepair(repair.id, repair)}
                   />

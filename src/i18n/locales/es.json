@@ -652,7 +652,10 @@
     "demo_disabled": "No disponible en demostración",
     "setup_already_done": "El taller ya está configurado. Inicie sesión.",
     "setup_not_local": "Por seguridad, la primera configuración solo puede hacerse en el ordenador donde está instalado OficinaOS.",
-    "demo_quota_exceeded": "El almacenamiento de carga está lleno en la demostración: se reinicia cada hora"
+    "demo_quota_exceeded": "El almacenamiento de carga está lleno en la demostración: se reinicia cada hora",
+    "job_invoiced": "Facturado: para corregirlo necesitas una nota de crédito",
+    "invoicing_connection_rejected": "Cuenta o clave rechazada por InvoiceXpress: marque ambos campos",
+    "invoice_balance_due": "Aún faltan {{amount}} por cobrar — registre el pago antes de facturar"
   },
   "failed_to_create_part": "No se pudo crear la pieza",
   "failed_to_delete_part": "No se pudo eliminar la parte",
@@ -1426,7 +1429,8 @@
     "issue_invoice": "Emitir factura",
     "invoice_issued": "Factura {{number}} emitida",
     "invoice_open": "Abrir documento",
-    "invoice_failed": "No se pudo emitir la factura: verifique la configuración de facturación"
+    "invoice_failed": "No se pudo emitir la factura: verifique la configuración de facturación",
+    "invoice_balance_due_hint": "Aún faltan {{amount}} por cobrar — registre el pago antes de facturar"
   },
   "quotes": {
     "section_title": "Presupuestos",
@@ -2316,7 +2320,8 @@
     "max_items": "Como máximo {{max}} elementos",
     "setup_login_invalid": "Introduzca un email válido o un usuario de 3 a 30 letras, números o _.",
     "passwords_dont_match": "Las contraseñas no coinciden.",
-    "ponto_delivery_future": "La fecha de entrega no puede ser futura"
+    "ponto_delivery_future": "La fecha de entrega no puede ser futura",
+    "invalid_api_key_format": "Eso no parece una clave API de InvoiceXpress (no pegue la URL de la consola)"
   },
   "view_all_critical": "Ver todos los atrasados",
   "warranty_returns": "Devoluciones en garantía",
@@ -2711,7 +2716,9 @@
     "tax_name": "Tipo de IVA predeterminado",
     "enabled": "Habilitar facturación",
     "saved": "Configuración de facturación guardada",
-    "save_failed": "No se pudo guardar la configuración de facturación"
+    "save_failed": "No se pudo guardar la configuración de facturación",
+    "connection_ok": "Conexión con InvoiceXpress correcta",
+    "connection_unverified": "Guardado, pero no se pudo verificar la conexión (InvoiceXpress inaccesible) — se probará en la primera emisión"
   },
   "channels_settings": "Canales",
   "errors.sms_not_configured": "La puerta de enlace SMS no está configurada",
@@ -3276,5 +3283,6 @@
   "duplicates.confirm_merge": "Fusionar ahora",
   "duplicates.merged": "Clientes fusionados. La fusión quedó registrada en la auditoría.",
   "duplicates.error": "No se pudo completar la operación",
-  "duplicates.keep_this_merge": "Conservar esta ficha y fusionar «{{name}}»"
+  "duplicates.keep_this_merge": "Conservar esta ficha y fusionar «{{name}}»",
+  "invoiced_lock_notice": "Facturado ({{number}}) — para corregirlo necesitas una nota de crédito"
 }
