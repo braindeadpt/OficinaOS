@@ -112,10 +112,16 @@ export async function handleFailedSignIn(
 
 // The response carries the fresh session as a signed cookie
 // (`better-auth.session_token=<token>.<signature>`); the stored
-// Session.token is the part before the signature.
-const SESSION_TOKEN_COOKIE = /^better-auth\.session_token=([^;]+)/;
+// Session.token is the part before the signature. In HTTPS deployments
+// Better Auth emits it with the `__Secure-` prefix — this fork relaxes
+// that for trusted-LAN HTTP, but a deployment that keeps HTTPS must not
+// silently lose the server-side revoke of the other sessions.
+const SESSION_TOKEN_COOKIE =
+  /^(?:__Secure-)?better-auth\.session_token=([^;]+)/;
 
-function sessionTokenFromCookies(response: Response): string | undefined {
+export function sessionTokenFromCookies(
+  response: Response
+): string | undefined {
   for (const cookie of response.headers.getSetCookie()) {
     const match = SESSION_TOKEN_COOKIE.exec(cookie);
     if (match?.[1]) {
