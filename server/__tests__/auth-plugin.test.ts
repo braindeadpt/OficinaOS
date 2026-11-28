@@ -46,6 +46,7 @@ vi.mock("better-auth/crypto", () => ({
 }));
 
 const { default: authPlugin } = await import("../plugins/auth.js");
+const { sessionTokenFromCookies } = await import("../plugins/auth.js");
 const { originAllowed } = await import("../plugins/websocket.js");
 const { changePassword } = await import("../services/auth.service.js");
 
@@ -249,5 +250,29 @@ describe("WS origin guard", () => {
   it("rejects origins outside the trusted set even with matching suffixes", () => {
     expect(originAllowed("https://oficinaos.app.evil.com")).toBe(false);
     expect(originAllowed("null")).toBe(false);
+  });
+});
+
+describe("sessionTokenFromCookies", () => {
+  const build = (cookie: string) =>
+    new Response(null, {
+      headers: { "set-cookie": cookie },
+    });
+
+  it("reads the plain cookie emitted on HTTP", () => {
+    const res = build("better-auth.session_token=abc123.sig; Path=/; HttpOnly");
+    expect(sessionTokenFromCookies(res)).toBe("abc123");
+  });
+
+  it("reads the __Secure- prefixed cookie emitted on HTTPS", () => {
+    const res = build(
+      "__Secure-better-auth.session_token=abc123.sig; Path=/; HttpOnly; Secure"
+    );
+    expect(sessionTokenFromCookies(res)).toBe("abc123");
+  });
+
+  it("ignores unrelated cookies", () => {
+    const res = build("other=abc123.sig; Path=/");
+    expect(sessionTokenFromCookies(res)).toBeUndefined();
   });
 });
