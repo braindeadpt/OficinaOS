@@ -15,13 +15,22 @@ export async function getInAppNotifications(
   prisma: DbClient,
   userId: string,
   filter: "all" | "unread" | "read" = "all",
-  limit = 50
+  limit = 50,
+  typePrefix?: string
 ) {
   const where: Record<string, unknown> = { userId };
   if (filter === "unread") {
     where.readAt = null;
   } else if (filter === "read") {
     where.readAt = { not: null };
+  }
+  if (typePrefix) {
+    where.type = { startsWith: typePrefix };
+  }
+
+  const unreadWhere: Record<string, unknown> = { userId, readAt: null };
+  if (typePrefix) {
+    unreadWhere.type = { startsWith: typePrefix };
   }
 
   const [notifications, unreadCount] = await Promise.all([
@@ -32,7 +41,7 @@ export async function getInAppNotifications(
       { createdAt: "desc" },
       limit
     ),
-    countInAppNotifications(prisma, { userId, readAt: null }),
+    countInAppNotifications(prisma, unreadWhere),
   ]);
 
   return { notifications, unreadCount };

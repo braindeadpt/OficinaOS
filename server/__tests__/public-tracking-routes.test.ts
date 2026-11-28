@@ -352,6 +352,54 @@ describe("public pre-check endpoint", () => {
 describe("public signature endpoints", () => {
   const TOKEN = "a".repeat(64);
 
+  describe("modo só ponto — superfícies públicas de reparação fecham", () => {
+    it("POST /api/public/quote-respond devolve 404 e não consulta orçamentos", async () => {
+      const app = buildApp({ shopMode: "ponto_only" });
+
+      const res = await app.inject({
+        method: "POST",
+        url: "/api/public/quote-respond",
+        payload: {
+          code: "ABC123",
+          phone4: "1234",
+          quoteId: "q-1",
+          decision: "approve",
+        },
+      });
+
+      expect(res.statusCode).toBe(404);
+      expect(res.json().code).toBe("NOT_FOUND");
+      expect(mocks.respondToQuote).not.toHaveBeenCalled();
+    });
+
+    it("GET /api/public/sign/:token devolve 404 e não lê a sessão", async () => {
+      const app = buildApp({ shopMode: "ponto_only" });
+
+      const res = await app.inject({
+        method: "GET",
+        url: "/api/public/sign/tok-1",
+      });
+
+      expect(res.statusCode).toBe(404);
+      expect(res.json().code).toBe("NOT_FOUND");
+      expect(mocks.getPublicSignatureSession).not.toHaveBeenCalled();
+    });
+
+    it("POST /api/public/sign/:token devolve 404 e não submete assinatura", async () => {
+      const app = buildApp({ shopMode: "ponto_only" });
+
+      const res = await app.inject({
+        method: "POST",
+        url: "/api/public/sign/tok-1",
+        payload: { signatureDataUrl: "data:image/png;base64,xx" },
+      });
+
+      expect(res.statusCode).toBe(404);
+      expect(res.json().code).toBe("NOT_FOUND");
+      expect(mocks.submitSignatureSession).not.toHaveBeenCalled();
+    });
+  });
+
   it("GET /api/public/sign/:token does not 401 for anonymous customers", async () => {
     mocks.getPublicSignatureSession.mockResolvedValue({ signed: false });
     const app = buildApp();

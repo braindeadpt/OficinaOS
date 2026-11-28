@@ -72,6 +72,16 @@ function parseQuoteRespondBody(body: unknown) {
 // biome-ignore lint/suspicious/useAwait: FastifyPluginAsync requires async
 export const publicRoutes: FastifyPluginAsync = async (app) => {
   const codeLockout = createCodeLockout(app.prisma);
+
+  // Superfícies públicas de reparação fecham em ponto_only como as APIs
+  // autenticadas: uma instância convertida depois de ter dados não pode
+  // continuar a ler/mutar reparações pelos links públicos.
+  const assertRepairsPublicEnabled = async () => {
+    const settings = await getOrCreateShopSettings(app.prisma);
+    if (settings.shopMode === "ponto_only") {
+      throw new AppError("NOT_FOUND");
+    }
+  };
   app.post("/quote-respond", {
     schema: {
       tags: ["jobs"],
@@ -89,6 +99,7 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
       },
     },
     handler: async (req, reply) => {
+      await assertRepairsPublicEnabled();
       const input = parseQuoteRespondBody(req.body);
 
       if (await codeLockout.isLocked(input.code)) {
@@ -320,7 +331,8 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
   });
 
   app.get("/sign/:token", {
-    handler: (req) => {
+    handler: async (req) => {
+      await assertRepairsPublicEnabled();
       const { token } = req.params as { token: string };
       return getPublicSignatureSession(app.prisma, token);
     },
@@ -337,6 +349,7 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
 
   app.post("/sign/:token", {
     handler: async (req, reply) => {
+      await assertRepairsPublicEnabled();
       const { token } = req.params as { token: string };
       const body = (req.body ?? {}) as { signatureDataUrl?: unknown };
       await submitSignatureSession(app.prisma, token, body.signatureDataUrl, {

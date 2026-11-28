@@ -745,11 +745,12 @@ export function getSmsConfig(row: ShopSettingsRow | null): SmsChannels | null {
 
 export async function getOutboxLogs(
   prisma: DbClient,
-  limit = 50
+  limit = 50,
+  templatePrefix?: string
 ): Promise<OutboxEntry[]> {
   const entries = await findManyOutboxEntries(
     prisma,
-    {},
+    templatePrefix ? { templateName: { startsWith: templatePrefix } } : {},
     { createdAt: "desc" },
     limit
   );
