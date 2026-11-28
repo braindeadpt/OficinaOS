@@ -164,7 +164,7 @@ describe("segredos nunca aparecem", () => {
       },
       device: { model: "X", brand: { name: "B" } },
       repairs: [],
-      parts: [],
+      partsUsed: [],
       notes: [],
     });
     const res = await executeTool(prisma, OWNER_AUTH, "get_job", { id: "j1" });
@@ -642,7 +642,7 @@ describe("F1 — texto livre redigido", () => {
       },
       device: { model: "X", brand: { name: "B" } },
       repairs: [],
-      parts: [],
+      partsUsed: [],
       notes: [
         {
           content: "confirmar com +351912345678",
@@ -669,7 +669,7 @@ describe("F1 — texto livre redigido", () => {
       customer: { id: "c1", name: "Ana", phone: "912345678" },
       device: { model: "X", brand: { name: "B" } },
       repairs: [],
-      parts: [],
+      partsUsed: [],
       notes: [],
     });
     const res = await executeTool(

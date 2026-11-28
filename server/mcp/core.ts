@@ -284,17 +284,21 @@ async function getJob(
           brand: { select: { name: true } },
         },
       },
-      repairs: { select: { name: true, price: true } },
-      parts: can(ctx.auth.userRole, "parts", "viewCost")
+      // O schema chama-lhes repairName/partName (JobRepair/JobPart) e a
+      // relação é partsUsed — `name`/`parts` não existem e o Prisma
+      // rejeitava a consulta inteira: o get_job falhava sempre. Os nomes
+      // devolvidos ao cliente MCP mantêm-se (rename no mapeamento abaixo).
+      repairs: { select: { repairName: true, price: true } },
+      partsUsed: can(ctx.auth.userRole, "parts", "viewCost")
         ? {
             select: {
-              name: true,
+              partName: true,
               quantity: true,
               unitPrice: true,
-              unitCost: true,
+              totalCost: true,
             },
           }
-        : { select: { name: true, quantity: true, unitPrice: true } },
+        : { select: { partName: true, quantity: true, unitPrice: true } },
       notes: {
         select: { content: true, isCustomerVisible: true, createdAt: true },
         orderBy: { createdAt: "desc" as const },
@@ -305,8 +309,30 @@ async function getJob(
   if (!j) {
     return { error: "Reparação não encontrada", records: 0 };
   }
+  // Nomes estáveis para o cliente MCP: repairName→name, partName→name e
+  // o custo unitário deriva do totalCost da linha (o schema não guarda
+  // custo unitário — guarda o total da linha).
+  const { partsUsed, repairs, ...rest } = j;
   const out = {
-    ...j,
+    ...rest,
+    repairs: (repairs as { repairName: string; price: unknown }[]).map(
+      ({ repairName, ...r }) => ({ ...r, name: repairName })
+    ),
+    parts: (
+      partsUsed as {
+        partName: string;
+        quantity: number;
+        unitPrice: unknown;
+        totalCost?: unknown;
+      }[]
+    ).map(({ partName, totalCost, quantity, ...part }) => ({
+      ...part,
+      name: partName,
+      quantity,
+      ...(totalCost === undefined
+        ? {}
+        : { unitCost: Number(totalCost) / Math.max(quantity, 1) }),
+    })),
     customer: maskCustomer(
       j.customer as unknown as Record<string, unknown>,
       ctx.auth.showPii
