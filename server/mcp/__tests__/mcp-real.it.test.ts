@@ -140,6 +140,10 @@ beforeAll(async () => {
       customerId: customer.id,
       deviceId: device.id,
       reportedProblem: "Ecrã partido",
+      invoiceDocType: "FR",
+      invoiceNumber: "FR 2026/7",
+      invoicePermalink: "https://NAO-PODE-SAIR.example/FR-7",
+      invoicedAt: new Date("2026-11-28T10:00:00Z"),
       createdById: user.id,
     },
   });
@@ -303,6 +307,18 @@ describe.skipIf(skip)(
       // nem unitCost nem o totalCost bruto saem na resposta
       expect(res.text).not.toContain("unitCost");
       expect(res.text).not.toContain("totalCost");
+      // Cruzamento InvoiceXpress: número/tipo/data saem; o permalink NUNCA.
+      expect(res.text).toContain("FR 2026/7");
+      expect(res.text).toContain('"invoiceDocType": "FR"');
+      expect(res.text).not.toContain("invoicePermalink");
+      expect(res.text).not.toContain("NAO-PODE-SAIR");
+      // Totais da fonte computeJobBalance: 79,90 + 45 = 124,90; pagos 50 → 74,90
+      expect(res.text).toContain('"total": 124.9');
+      expect(res.text).toContain('"paidTotal": 50');
+      expect(res.text).toContain('"balanceDue": 74.9');
+      // Máscara RGPD sem showPii: telefone/email do cliente mascarados
+      expect(res.text).not.toContain("912345678");
+      expect(res.text).not.toContain("cli@it.pt");
     });
 
     it("list_jobs_by_status lista o estado INTAKE", async () => {
@@ -347,6 +363,10 @@ describe.skipIf(skip)(
       expect(res.isError).toBe(false);
       expect(res.text).toContain("Capa");
       expect(res.text).toContain("CARD");
+      // 45 pagos de 45 → saldo zero
+      expect(res.text).toContain('"paidTotal": 45');
+      expect(res.text).toContain('"balanceDue": 0');
+      expect(res.text).not.toContain("invoicePermalink");
     });
 
     it("cash_summary do dia corrente não falha", async () => {

@@ -269,6 +269,11 @@ async function getJob(
       qcChecklist: true,
       estimatedCost: true,
       depositAmount: true,
+      // Cruzamento com o InvoiceXpress: número/tipo/data do documento — o
+      // permalink NUNCA sai (é um link público com o documento completo).
+      invoiceDocType: true,
+      invoiceNumber: true,
+      invoicedAt: true,
       estimatedDate: true,
       holdReason: true,
       actualLaborHours: true,
@@ -295,8 +300,14 @@ async function getJob(
       // mentira bem formatada: um assistente calcularia margens erradas
       // com confiança. Preferível não devolver nada.
       partsUsed: {
-        select: { partName: true, quantity: true, unitPrice: true },
+        select: {
+          partName: true,
+          quantity: true,
+          totalCost: true,
+          unitPrice: true,
+        },
       },
+      payments: { select: { amount: true } },
       notes: {
         select: { content: true, isCustomerVisible: true, createdAt: true },
         orderBy: { createdAt: "desc" as const },
@@ -308,7 +319,26 @@ async function getJob(
     return { error: "Reparação não encontrada", records: 0 };
   }
   // Nomes estáveis para o cliente MCP: repairName→name, partName→name.
-  const { partsUsed, repairs, ...rest } = j;
+  const { partsUsed, repairs, payments: jobPayments, ...rest } = j;
+  const payments = jobPayments ?? [];
+  // Totais com a mesma fonte do computeJobBalance da faturação:
+  // serviços (price) + peças (totalCost da linha), menos sinal e
+  // pagamentos registados — tudo arredondado ao cêntimo.
+  const cents = (v: unknown) => Math.round(Number(v ?? 0) * 100);
+  const totalCents =
+    (repairs as { price: unknown }[]).reduce(
+      (sum, r) => sum + cents(r.price),
+      0
+    ) +
+    (partsUsed as { totalCost: unknown }[]).reduce(
+      (sum, pt) => sum + cents(pt.totalCost),
+      0
+    );
+  const paidCents =
+    (payments as { amount: unknown }[]).reduce(
+      (sum, pay) => sum + cents(pay.amount),
+      0
+    ) + cents(rest.depositAmount);
   const out = {
     ...rest,
     repairs: (repairs as { repairName: string; price: unknown }[]).map(
@@ -319,12 +349,20 @@ async function getJob(
         partName: string;
         quantity: number;
         unitPrice: unknown;
+        totalCost: unknown;
       }[]
-    ).map(({ partName, ...part }) => ({ ...part, name: partName })),
+    ).map(({ partName, totalCost: _tc, ...part }) => ({
+      ...part,
+      name: partName,
+    })),
     customer: maskCustomer(
       j.customer as unknown as Record<string, unknown>,
       ctx.auth.showPii
     ),
+    // Totais em euros com 2 casas — o assistente cruza-os com o documento.
+    total: totalCents / 100,
+    paidTotal: paidCents / 100,
+    balanceDue: Math.max(0, totalCents - paidCents) / 100,
   };
   return { data: out, records: 1 };
 }
@@ -561,6 +599,7 @@ async function getSale(
       createdAt: true,
       invoiceNumber: true,
       invoiceDocType: true,
+      invoicedAt: true,
       customer: { select: CUSTOMER_SELECT },
       items: {
         select: {
@@ -577,6 +616,13 @@ async function getSale(
   if (!s) {
     return { error: "Venda não encontrada", records: 0 };
   }
+  // Total pago e saldo — a venda não tem sinal; o total vem da coluna
+  // (soma das linhas na escrita), os pagamentos do histórico.
+  const paidCents = s.payments.reduce(
+    (sum, pay) => sum + Math.round(Number(pay.amount) * 100),
+    0
+  );
+  const totalCents = Math.round(Number(s.total ?? 0) * 100);
   const out = {
     ...s,
     customer: s.customer
@@ -585,6 +631,8 @@ async function getSale(
           ctx.auth.showPii
         )
       : null,
+    paidTotal: paidCents / 100,
+    balanceDue: Math.max(0, totalCents - paidCents) / 100,
   };
   return { data: out, records: 1 };
 }
