@@ -224,6 +224,46 @@ async function pushWhatsAppCredentialsAfterSave(
   }
 }
 
+/**
+ * T7 — valida conta+chave contra o InvoiceXpress com um pedido leve só de
+ * leitura. Usa a chave NOVA se vier no pedido; senão a gravada. Devolve:
+ * "ok" (2xx), "rejected" (401/403/404 — conta ou chave recusadas) ou
+ * "unreachable" (rede/5xx — não bloqueia a gravação: pode ser indisponibilidade
+ * temporária do provider).
+ */
+async function testInvoicingConnection(
+  prisma: Parameters<typeof getOrCreateShopSettings>[0],
+  input: { account?: string; apiKey?: string }
+): Promise<"ok" | "rejected" | "unreachable" | "skipped"> {
+  try {
+    const settings = await getOrCreateShopSettings(prisma);
+    const account = input.account ?? settings.invoicingAccount;
+    if (!account) {
+      return "skipped";
+    }
+    let apiKey: string | null = input.apiKey ?? null;
+    if (!apiKey && settings.invoicingApiKeyEncrypted) {
+      apiKey = decryptSecret(settings.invoicingApiKeyEncrypted);
+    }
+    if (!apiKey) {
+      return "skipped";
+    }
+    const res = await fetch(
+      `https://${account}.app.invoicexpress.com/clients.json?per_page=1&api_key=${encodeURIComponent(apiKey)}`,
+      { signal: AbortSignal.timeout(10_000) }
+    );
+    if (res.status >= 200 && res.status < 300) {
+      return "ok";
+    }
+    if (res.status === 401 || res.status === 403 || res.status === 404) {
+      return "rejected";
+    }
+    return "unreachable";
+  } catch {
+    return "unreachable";
+  }
+}
+
 // biome-ignore lint/suspicious/useAwait: FastifyPluginAsync requires async
 export const settingsRoutes: FastifyPluginAsync = async (app) => {
   app.addHook("preHandler", requirePermission({ settings: ["view"] }));
@@ -981,8 +1021,28 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
           throw new AppError("CLOUD_MODULE_REQUIRED");
         }
       }
+      // T7 — testar a ligação antes de aceitar a configuração: pedido leve
+      // só de leitura. Sem isto, conta/chave erradas só se descobriam na
+      // primeira fatura real. A chave nunca aparece em mensagens.
+      // DESATIVAR nunca testa: se a chave foi revogada, o teste falhava e
+      // a faturação ficava presa a ativa — desligar é sempre permitido.
+      const probing =
+        parsed.data.enabled !== false &&
+        (parsed.data.account !== undefined ||
+          parsed.data.apiKey !== undefined ||
+          parsed.data.enabled === true);
+      const probe = probing
+        ? await testInvoicingConnection(app.prisma, parsed.data)
+        : "skipped";
+      if (probe === "rejected") {
+        throw new AppError("INVOICING_CONNECTION_REJECTED");
+      }
       const updated = await upsertInvoicingSettings(app.prisma, parsed.data);
-      return reply.send({ ok: true, updated: Boolean(updated) });
+      return reply.send({
+        connectionTest: probe,
+        ok: true,
+        updated: Boolean(updated),
+      });
     }
   );
 };

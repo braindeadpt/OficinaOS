@@ -38,6 +38,7 @@ interface InvoiceLine {
 interface InvoiceCustomer {
   email?: string | null;
   id?: string;
+  invoicingClientCode?: string | null;
   name: string;
   taxId?: string | null;
 }
@@ -136,6 +137,9 @@ async function ixFetch(
   > | null;
   if (!res.ok) {
     throw new AppError("INVOICING_PROVIDER_FAILED", {
+      // 5xx: o provider pode ter gravado o documento antes de falhar —
+      // resultado ambíguo, nunca se repete às cegas.
+      ambiguous: res.status >= 500 || undefined,
       providerStatus: res.status,
       upstream: body?.errors,
     });
@@ -147,12 +151,356 @@ async function ixFetch(
  * Emite o documento: cria rascunho → finaliza (fica pago para FR). Devolve
  * refs para persistir no Sale/Job — a persistência é do caller.
  */
+interface IxClient {
+  email?: string;
+  fiscal_id?: string;
+  id?: number;
+  name?: string;
+}
+
+/** Envelope da API v2 para clientes. */
+function clientEnvelope(body: unknown): IxClient | null {
+  const b = body as Record<string, unknown> | null;
+  return (b?.client ?? null) as IxClient | null;
+}
+
+async function ixRaw(
+  account: string,
+  apiKey: string,
+  path: string,
+  init: { method?: string; body?: unknown } = {}
+): Promise<{ status: number; body: Record<string, unknown> | null }> {
+  assertNotDemoMode();
+  const res = await fetch(
+    `https://${account}.app.invoicexpress.com${path}${
+      path.includes("?") ? "&" : "?"
+    }api_key=${encodeURIComponent(apiKey)}`,
+    {
+      body: init.body === undefined ? undefined : JSON.stringify(init.body),
+      headers: { "content-type": "application/json" },
+      method: init.method ?? "GET",
+      signal: AbortSignal.timeout(15_000),
+    }
+  ).catch(() => null);
+  if (!res) {
+    throw new AppError("INVOICING_PROVIDER_FAILED", { ambiguous: true });
+  }
+  const body = (await res.json().catch(() => null)) as Record<
+    string,
+    unknown
+  > | null;
+  return { body, status: res.status };
+}
+
+const norm = (v: string | null | undefined): string => (v ?? "").trim();
+
+/**
+ * T5 — o cliente OFX-<id> no InvoiceXpress tem de refletir os dados atuais
+ * da app: sem este passo, mudar o nome na app e faturar de novo emitia o
+ * documento com o nome ANTIGO (os dados do documento são ignorados quando
+ * o cliente já existe pelo código). Exceção AT: se o NIF mudou depois de
+ * já haver documentos, não se altera lá — recusa-se a emissão com erro
+ * claro. «Consumidor final» (CF) nunca é tocado.
+ */
+const GENERIC_NIF = "999999990";
+
+/** Uma emissão encalhada (crash a meio) deixa de bloquear passado este tempo. */
+const ISSUING_LOCK_TTL_MS = 5 * 60 * 1000;
+const MAX_CLIENT_SUFFIX = 20;
+
+/**
+ * T5 — o cliente no InvoiceXpress tem de refletir os dados atuais da app.
+ * Regra do NIF (faturação certificada): NUNCA se altera o NIF de uma
+ * entidade que já tem documentos — o SAF-T ficaria inconsistente. Em vez
+ * disso:
+ *  - NIF remoto vazio ou genérico (999999990) → PUT atualiza-o;
+ *  - NIF real diferente → cria-se um cliente NOVO com código sufixado
+ *    (OFX-<id>-2, -3, …) e o NIF atual; esse código fica guardado na app
+ *    (invoicingClientCode) e é usado nesta e nas próximas emissões.
+ * «Consumidor final» (CF) nunca é tocado.
+ *
+ * Devolve o código de cliente a usar no documento.
+ */
+interface ProbeOutcome {
+  action: "use" | "next-suffix";
+  code: string;
+}
+
+/** Atualiza os dados de contacto (e o NIF, só quando gravável) se divergem. */
+async function updateIxClientIfStale(
+  account: string,
+  apiKey: string,
+  remote: IxClient & { id: number },
+  customer: InvoiceCustomer,
+  nifToWrite: string | undefined
+): Promise<void> {
+  const stale =
+    norm(remote.name) !== norm(customer.name) ||
+    norm(remote.email) !== norm(customer.email) ||
+    nifToWrite !== undefined;
+  if (!stale) {
+    return;
+  }
+  const updated = await ixRaw(account, apiKey, `/clients/${remote.id}.json`, {
+    body: {
+      client: {
+        // string vazia limpa o campo no provider — omitir (undefined)
+        // conservava o valor antigo e cada emissão futura repetia GET+PUT.
+        email: norm(customer.email),
+        fiscal_id: nifToWrite,
+        name: customer.name,
+      },
+    },
+    method: "PUT",
+  });
+  if (updated.status !== 200) {
+    throw new AppError("INVOICING_PROVIDER_FAILED", {
+      providerStatus: updated.status,
+    });
+  }
+}
+
+/**
+ * Sonda um código candidato e decide: usar este cliente, ou subir para o
+ * sufixo seguinte (NIF real divergente — nunca se altera o NIF de uma
+ * entidade com documentos, o SAF-T ficaria inconsistente).
+ */
+async function probeCandidate(
+  account: string,
+  apiKey: string,
+  code: string,
+  baseCode: string,
+  customer: InvoiceCustomer,
+  localNif: string
+): Promise<ProbeOutcome> {
+  const found = await ixRaw(
+    account,
+    apiKey,
+    `/clients/find-by-code.json?client_code=${encodeURIComponent(code)}`
+  );
+  if (found.status === 404) {
+    // Não existe neste código. Um código sufixado é criado explicitamente
+    // com os dados completos (o base fica para a criação automática).
+    if (code !== baseCode) {
+      await createIxClient(account, apiKey, code, customer, localNif);
+    }
+    return { action: "use", code };
+  }
+  if (found.status !== 200) {
+    throw new AppError("INVOICING_PROVIDER_FAILED", {
+      providerStatus: found.status,
+    });
+  }
+  const remote = clientEnvelope(found.body);
+  if (!remote?.id) {
+    return { action: "use", code };
+  }
+  const remoteNif = norm(remote.fiscal_id);
+  const nifWritable = remoteNif === "" || remoteNif === GENERIC_NIF;
+  if (!(nifWritable || remoteNif === localNif)) {
+    return { action: "next-suffix", code: nextSuffixCode(baseCode, code) };
+  }
+  const nifToWrite =
+    nifWritable && remoteNif !== localNif ? localNif : undefined;
+  await updateIxClientIfStale(
+    account,
+    apiKey,
+    { ...remote, id: remote.id },
+    customer,
+    nifToWrite
+  );
+  return { action: "use", code };
+}
+
+/**
+ * T5 — o cliente no InvoiceXpress tem de refletir os dados atuais da app.
+ * Regra do NIF (faturação certificada): NUNCA se altera o NIF de uma
+ * entidade que já tem documentos — o SAF-T ficaria inconsistente. Em vez
+ * disso:
+ *  - NIF remoto vazio ou genérico (999999990) → PUT atualiza-o;
+ *  - NIF real diferente → cria-se um cliente NOVO com código sufixado
+ *    (OFX-<id>-2, -3, …) e o NIF atual; esse código fica guardado na app
+ *    (invoicingClientCode) e é usado nesta e nas próximas emissões.
+ * «Consumidor final» (CF) nunca é tocado.
+ *
+ * Devolve o código de cliente a usar no documento.
+ */
+async function syncIxClient(
+  prisma: PrismaClient,
+  account: string,
+  apiKey: string,
+  customer: InvoiceCustomer
+): Promise<string> {
+  const baseCode = customer.id ? `OFX-${customer.id}` : "CF";
+  if (!(customer.id && customer.taxId?.trim())) {
+    return baseCode;
+  }
+  const localNif = norm(customer.taxId);
+
+  // O código base é sondado sempre primeiro: se o NIF lá voltou a bater
+  // certo (correção seguida de reversão), retoma-se o base em vez de
+  // acumular sufixos até ao teto — e a marca na app é limpa.
+  const baseOutcome = await probeCandidate(
+    account,
+    apiKey,
+    baseCode,
+    baseCode,
+    customer,
+    localNif
+  );
+  if (baseOutcome.action === "use") {
+    await persistIxCode(prisma, customer, baseCode, baseCode);
+    return baseCode;
+  }
+  // O base tem um NIF real diferente — segue-se a cadeia de sufixos DESDE
+  // o primeiro: cada código guarda o NIF com que foi criado, e voltar a um
+  // NIF anterior reutiliza o cliente que já o tem em vez de criar outro.
+  let code = baseOutcome.code;
+
+  for (let attempt = 0; attempt < MAX_CLIENT_SUFFIX; attempt += 1) {
+    const outcome = await probeCandidate(
+      account,
+      apiKey,
+      code,
+      baseCode,
+      customer,
+      localNif
+    );
+    if (outcome.action === "use") {
+      await persistIxCode(prisma, customer, outcome.code, baseCode);
+      return outcome.code;
+    }
+    code = outcome.code;
+  }
+  throw new AppError("INVOICING_PROVIDER_FAILED", {
+    detail: "too many client code suffixes",
+  });
+}
+
+const SUFFIX_RE = /-(\d+)$/;
+
+/** OFX-<id> → OFX-<id>-2 → OFX-<id>-3 … */
+function nextSuffixCode(baseCode: string, current: string): string {
+  if (current === baseCode) {
+    return `${baseCode}-2`;
+  }
+  const m = current.match(SUFFIX_RE);
+  const n = m ? Number.parseInt(m[1], 10) + 1 : 2;
+  return `${baseCode}-${n}`;
+}
+
+async function createIxClient(
+  account: string,
+  apiKey: string,
+  code: string,
+  customer: InvoiceCustomer,
+  localNif: string
+): Promise<void> {
+  const created = await ixRaw(account, apiKey, "/clients.json", {
+    body: {
+      client: {
+        code,
+        email: norm(customer.email),
+        fiscal_id: localNif,
+        name: customer.name,
+      },
+    },
+    method: "POST",
+  });
+  if (created.status !== 200 && created.status !== 201) {
+    throw new AppError("INVOICING_PROVIDER_FAILED", {
+      providerStatus: created.status,
+    });
+  }
+}
+
+/** Guarda o código em uso no cliente da app — ou limpa-o ao voltar ao base. */
+async function persistIxCode(
+  prisma: PrismaClient,
+  customer: InvoiceCustomer,
+  code: string,
+  baseCode: string
+): Promise<void> {
+  if (!customer.id) {
+    return;
+  }
+  const next = code === baseCode ? null : code;
+  if ((customer.invoicingClientCode ?? null) === next) {
+    return;
+  }
+  try {
+    await prisma.customer.update({
+      data: { invoicingClientCode: next },
+      where: { id: customer.id },
+    });
+  } catch {
+    // Não fatal — na pior das hipóteses a próxima emissão re-faz a procura.
+  }
+}
+
+/**
+ * Recuperação de emissão ambígua: procura na primeira página do tipo de
+ * documento um doc com o nosso proprietary_uid — ou, se a API não o
+ * devolver na listagem, com a nossa referência (jobCode/saleCode são
+ * únicos do nosso lado e viajam no campo reference do documento).
+ */
+async function findIssuedDocument(
+  account: string,
+  apiKey: string,
+  docPath: string,
+  uid: string,
+  reference: string
+): Promise<IxDocument | null> {
+  try {
+    const res = await ixRaw(
+      account,
+      apiKey,
+      `/${docPath}.json?per_page=50&page=1`
+    );
+    if (res.status !== 200) {
+      return null;
+    }
+    const docs = (res.body?.[docPath] ?? []) as Array<
+      IxDocument & { proprietary_uid?: string; reference?: string }
+    >;
+    return (
+      docs.find((d) => d.proprietary_uid === uid) ??
+      docs.find((d) => d.reference === reference) ??
+      null
+    );
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Cobrança completa antes de faturar — tudo em cêntimos para não flutuar.
+ * A FR/FS certifica o total do documento; com saldo em falta a emissão é
+ * recusada com o valor que falta receber.
+ */
+function assertNoBalanceDue(
+  totalCents: number,
+  depositCents: number,
+  paidCents: number
+): void {
+  const dueCents = totalCents - depositCents - paidCents;
+  // 1 cêntimo de tolerância — alinhado com a criação da venda (±0,01 € por
+  // arredondamento float) e com os resíduos de parcelas fracionárias; um
+  // cêntimo nunca é subfacturação real.
+  if (dueCents > 1) {
+    throw new AppError("INVOICE_BALANCE_DUE", {
+      amountDue: (dueCents / 100).toFixed(2),
+    });
+  }
+}
+
 async function issueDocument(
   prisma: PrismaClient,
   log: FastifyBaseLogger,
   input: {
     customer: InvoiceCustomer | null;
     lines: InvoiceLine[];
+    proprietaryUid: string;
     reference: string;
   }
 ): Promise<IssuedInvoice> {
@@ -162,33 +510,99 @@ async function issueDocument(
   const docPath = hasTaxId ? "invoice_receipts" : "simplified_invoices";
   const date = toDateString(new Date());
 
-  const created = await ixFetch(account, apiKey, `/${docPath}.json`, {
-    body: {
-      invoice: {
-        client: input.customer
-          ? {
-              code: input.customer.id ? `OFX-${input.customer.id}` : "CF",
-              email: input.customer.email || undefined,
-              fiscal_id: input.customer.taxId?.trim() || undefined,
-              name: input.customer.name,
-            }
-          : { code: "CF", name: "Consumidor final" },
-        date,
-        due_date: date,
-        items: input.lines.map((l) => ({
-          name: l.name,
-          quantity: l.quantity,
-          tax: { name: taxName },
-          unit_price: (
-            Math.round((l.unitPriceGrossCents / 100 / (1 + rate)) * 10_000) /
-            10_000
-          ).toFixed(4),
-        })),
-        reference: input.reference,
+  const clientCode = input.customer
+    ? await syncIxClient(prisma, account, apiKey, input.customer)
+    : "CF";
+
+  const createCall = () =>
+    ixFetch(account, apiKey, `/${docPath}.json`, {
+      body: {
+        invoice: {
+          client: input.customer
+            ? {
+                code: clientCode,
+                email: input.customer.email || undefined,
+                fiscal_id: input.customer.taxId?.trim() || undefined,
+                name: input.customer.name,
+              }
+            : { code: "CF", name: "Consumidor final" },
+          date,
+          due_date: date,
+          items: input.lines.map((l) => ({
+            name: l.name,
+            quantity: l.quantity,
+            tax: { name: taxName },
+            unit_price: (
+              Math.round((l.unitPriceGrossCents / 100 / (1 + rate)) * 10_000) /
+              10_000
+            ).toFixed(4),
+          })),
+          reference: input.reference,
+        },
+        // Idempotência do lado do provider (API v2): um segundo documento
+        // com o mesmo uid é recusado (409) — mesmo que o processo reinicie,
+        // um retry nunca emite duas faturas. Documentado em
+        // https://invoicexpress.com/api-v2/invoices/create
+        proprietary_uid: input.proprietaryUid,
       },
-    },
-    method: "POST",
-  });
+      method: "POST",
+    });
+
+  // Recuperação de emissão ambígua: timeout/5xx ou o 409 de uid duplicado
+  // significam que o documento PODE já existir no provider. Antes de
+  // desistir (ou de um retry futuro), procura-o pelo proprietary_uid e
+  // adota-o — nunca se emite um segundo documento fiscal às cegas.
+  let created: IxDocument;
+  try {
+    created = await createCall();
+  } catch (err) {
+    const found = await recoverOrThrow({
+      account,
+      apiKey,
+      docPath,
+      err,
+      log,
+      reference: input.reference,
+      uid: input.proprietaryUid,
+    });
+    if (!found) {
+      throw err;
+    }
+    // O documento adotado pode ser um RASCUNHO (se a falha aconteceu no
+    // create): sem o finalizar, a app registava uma «fatura emitida» que
+    // não vale fiscalmente e já não podia ser finalizada na app. Tenta
+    // finalizar; se já estiver finalizado o provider recusa e seguimos —
+    // o documento existe e é esse que interessa.
+    // O rascunho não tem número nem link — quem os tem é o documento
+    // finalizado, por isso a resposta do finalize é a fonte certa (com
+    // fallback para o que o rascunho tiver).
+    let finalizedMeta: IxDocument | null = null;
+    try {
+      finalizedMeta = await ixFetch(
+        account,
+        apiKey,
+        `/${docPath}/${found.id}/change-state.json`,
+        {
+          body: { invoice: { state: "finalized" } },
+          method: "PUT",
+        }
+      );
+    } catch (finalizeErr) {
+      log.info(
+        { docId: found.id, err: finalizeErr },
+        "recovered invoice finalize attempt failed — likely already finalized"
+      );
+    }
+    return {
+      docId: String(found.id),
+      docType: hasTaxId ? "FR" : "FS",
+      number:
+        finalizedMeta?.inverted_sequence_number ??
+        found.inverted_sequence_number ??
+        null,
+      permalink: finalizedMeta?.permalink ?? found.permalink ?? null,
+    };
+  }
 
   const docId = created.id;
   if (!docId) {
@@ -278,6 +692,56 @@ async function persistIssuedInvoice(opts: {
   }
 }
 
+/**
+ * Após falha ambígua (timeout/5xx) ou 409 de uid duplicado: procura o
+ * documento já criado no provider e, se existir, adota-o — gravando as
+ * refs na reparação/venda em vez de emitir um segundo documento fiscal.
+ */
+async function recoverOrThrow(opts: {
+  account: string;
+  apiKey: string;
+  docPath: string;
+  err: unknown;
+  log: FastifyBaseLogger;
+  reference: string;
+  uid: string;
+}): Promise<IxDocument | null> {
+  const ambiguous = isAmbiguousProviderFailure(opts.err);
+  // A API v2 documenta 422 enquanto o primeiro pedido está a ser gravado
+  // e 409 para uid já consumido — ambos significam «o documento pode já
+  // existir», por isso a recuperação procura antes de qualquer retry.
+  // 409 é sempre uid consumido. 422 só conta como conflito quando o erro
+  // fala do uid — a v2 também usa 422 para validação (ex.: campo em
+  // falta), e aí NÃO há documento nenhum para adotar: recuperar seria
+  // associar uma fatura estranha ou esconder o erro verdadeiro.
+  const conflict =
+    isAppError(opts.err) &&
+    opts.err.code === "INVOICING_PROVIDER_FAILED" &&
+    (opts.err.details?.providerStatus === 409 ||
+      (opts.err.details?.providerStatus === 422 &&
+        String(opts.err.details?.upstream ?? "")
+          .toLowerCase()
+          .includes("uid")));
+  if (!(ambiguous || conflict)) {
+    return null;
+  }
+  const found = await findIssuedDocument(
+    opts.account,
+    opts.apiKey,
+    opts.docPath,
+    opts.uid,
+    opts.reference
+  );
+  if (!found?.id) {
+    return null;
+  }
+  opts.log.info(
+    { docId: found.id, uid: opts.uid },
+    "invoice recovered from provider after ambiguous failure — adopting instead of re-issuing"
+  );
+  return found;
+}
+
 export async function issueInvoiceForSale(
   prisma: PrismaClient,
   saleId: string,
@@ -291,7 +755,11 @@ export async function issueInvoiceForSale(
   let ambiguousFailure = false;
   try {
     const sale = await prisma.sale.findUnique({
-      include: { customer: true, items: true },
+      include: {
+        customer: true,
+        items: true,
+        payments: { select: { amount: true } },
+      },
       where: { id: saleId },
     });
     if (!sale) {
@@ -304,6 +772,20 @@ export async function issueInvoiceForSale(
       throw new AppError("VALIDATION_ERROR");
     }
 
+    // Mesma regra da reparação: a FS/FR certifica o total — venda por
+    // receber não se fatura como liquidada.
+    assertNoBalanceDue(
+      sale.items.reduce(
+        (sum, i) => sum + Math.round(Number(i.lineTotal) * 100),
+        0
+      ),
+      0,
+      sale.payments.reduce(
+        (sum, pay) => sum + Math.round(Number(pay.amount) * 100),
+        0
+      )
+    );
+
     const issued = await issueDocument(prisma, log, {
       customer: sale.customer,
       lines: sale.items.map((i) => ({
@@ -311,6 +793,7 @@ export async function issueInvoiceForSale(
         quantity: i.quantity,
         unitPriceGrossCents: Math.round(Number(i.unitPrice) * 100),
       })),
+      proprietaryUid: claimKey,
       reference: sale.saleCode,
     });
 
@@ -369,9 +852,17 @@ export async function issueInvoiceForJob(
   }
   issuingKeys.add(claimKey);
   let ambiguousFailure = false;
+  // Só se limpa a marca de emissão quando foi ESTA emissão que a reclamou —
+  // uma tentativa concorrente recusada (count 0) não pode limpar a marca
+  // da emissão que a detém, senão as linhas ficavam editáveis a meio.
+  let lockAcquired = false;
   try {
+    // Validação leve ANTES do claim — os dados financeiros (pagamentos,
+    // depósito, linhas) só se leem DEPOIS de reclamada a marca, senão um
+    // pagamento removido entre a leitura e o bloqueio ainda contava para
+    // uma FR que o certificava.
     const job = await prisma.job.findUnique({
-      include: { customer: true },
+      select: { id: true, invoiceDocId: true, jobCode: true },
       where: { id: jobId },
     });
     if (!job) {
@@ -381,13 +872,51 @@ export async function issueInvoiceForJob(
       throw new AppError("ALREADY_INVOICED");
     }
 
-    const [repairs, parts] = await Promise.all([
+    // Bloqueio de emissão em curso: reclama a reparação ANTES de congelar
+    // as linhas. As mutações financeiras verificam esta marca (com TTL de
+    // 5 min para um encalhe por crash) e recusam-se enquanto ela existir —
+    // sem ela, uma peça adicionada durante a emissão ficava fora da fatura
+    // e bloqueada para sempre. É libertada no `finally` lá em baixo.
+    const claimed = await prisma.job.updateMany({
+      data: { invoiceIssuingAt: new Date() },
+      where: {
+        id: jobId,
+        invoiceDocId: null,
+        OR: [
+          { invoiceIssuingAt: null },
+          {
+            invoiceIssuingAt: {
+              lt: new Date(Date.now() - ISSUING_LOCK_TTL_MS),
+            },
+          },
+        ],
+      },
+    });
+    if (claimed.count === 0) {
+      throw new AppError("ALREADY_INVOICED");
+    }
+    lockAcquired = true;
+
+    const [lockedJob, repairs, parts] = await Promise.all([
+      prisma.job.findUnique({
+        select: {
+          customer: true,
+          depositAmount: true,
+          payments: { select: { amount: true } },
+        },
+        where: { id: jobId },
+      }),
       prisma.jobRepair.findMany({
         select: { price: true, repairName: true },
         where: { jobId },
       }),
       prisma.jobPart.findMany({
-        select: { partName: true, quantity: true, unitPrice: true },
+        select: {
+          partName: true,
+          quantity: true,
+          totalCost: true,
+          unitPrice: true,
+        },
         where: { jobId },
       }),
     ]);
@@ -407,9 +936,33 @@ export async function issueInvoiceForJob(
       throw new AppError("VALIDATION_ERROR");
     }
 
+    // Cobrança antes de faturar: a FR/FS certifica o valor TOTAL do
+    // documento — emitir com saldo em falta declarava ao fisco dinheiro
+    // que não entrou (reparação de 200 € com 50 € de sinal saía como FR
+    // liquidada de 200 €). Recusa com o valor em falta; o operador regista
+    // o pagamento e emite de seguida. Adiantamentos/fatura por pagar são
+    // FX8, propositadamente fora daqui.
+    // O total é o das linhas de cobrança (repairs.price + parts.totalCost)
+    // — a mesma fonte do computeJobBalance usado pelos pagamentos. Usar o
+    // unitPrice arredondado das linhas da fatura exigia diferenças de
+    // arredondamento que o registo de pagamentos recusa.
+    assertNoBalanceDue(
+      repairs.reduce((sum, r) => sum + Math.round(Number(r.price) * 100), 0) +
+        parts.reduce(
+          (sum, pt) => sum + Math.round(Number(pt.totalCost) * 100),
+          0
+        ),
+      Math.round(Number(lockedJob?.depositAmount ?? 0) * 100),
+      (lockedJob?.payments ?? []).reduce(
+        (sum, pay) => sum + Math.round(Number(pay.amount) * 100),
+        0
+      )
+    );
+
     const issued = await issueDocument(prisma, log, {
-      customer: job.customer,
+      customer: lockedJob?.customer ?? null,
       lines,
+      proprietaryUid: claimKey,
       reference: job.jobCode,
     });
 
@@ -453,6 +1006,19 @@ export async function issueInvoiceForJob(
   } finally {
     if (!ambiguousFailure) {
       issuingKeys.delete(claimKey);
+    }
+    // Libertar a marca de emissão em curso — sempre, mesmo em erro: um
+    // erro definitivo não deve deixar a reparação bloqueada 5 minutos, e
+    // um erro ambíguo fica protegido pelo hold em memória + recuperação.
+    if (lockAcquired) {
+      await prisma.job
+        .updateMany({
+          data: { invoiceIssuingAt: null },
+          where: { id: jobId },
+        })
+        .catch(() => {
+          // limpeza best-effort — um encalhe expira pelo TTL
+        });
     }
   }
 }

@@ -13,6 +13,7 @@ import {
   findJobWithPayments,
   findPaymentWithJob,
 } from "../repositories/payment.repository.js";
+import { isJobInvoiceLocked } from "../utils/job-mutations.js";
 import { createAuditLog } from "./audit.service.js";
 
 export interface JobBalance {
@@ -87,6 +88,10 @@ export async function add(
   if (isPaymentBlocked(job.status)) {
     return { error: "JOB_IN_TERMINAL_STATUS" as const };
   }
+  // Reparação faturada: acrescentar pagamentos é PERMITIDO até ao saldo em
+  // falta (uma FS por pagar tem de poder ser liquidada) — o teto é
+  // garantido pelo PAYMENT_EXCEEDS_BALANCE abaixo. O que fica bloqueado
+  // é retirar/alterar pagamentos já registados e marcar PD.
 
   const { balanceDue } = computeJobBalance(job);
   if (input.amount > balanceDue) {
@@ -171,6 +176,9 @@ export async function remove(
   if (isPaymentBlocked(payment.job.status)) {
     return { error: "JOB_IN_TERMINAL_STATUS" as const };
   }
+  if (isJobInvoiceLocked(payment.job)) {
+    return { error: "JOB_INVOICED" as const };
+  }
 
   await prisma.$transaction(async (tx) => {
     await deletePaymentById(tx, paymentId);
@@ -206,6 +214,9 @@ export async function setPaymentOnDelivery(
     }
     if (isPaymentBlocked(job.status)) {
       return { error: "JOB_IN_TERMINAL_STATUS" as const };
+    }
+    if (isJobInvoiceLocked(job)) {
+      return { error: "JOB_INVOICED" as const };
     }
     if (job.paymentOnDeliveryMethod) {
       return { error: "PAYMENT_ON_DELIVERY_ALREADY_MARKED" as const };

@@ -8,7 +8,10 @@ import {
   findJobById,
   findRepairWithJob,
 } from "../repositories/job-repair.repository.js";
-import { assertJobMutable } from "../utils/job-mutations.js";
+import {
+  assertJobFinanciallyMutable,
+  assertJobMutable,
+} from "../utils/job-mutations.js";
 import { createAuditLog } from "./audit.service.js";
 
 export async function add(
@@ -24,6 +27,10 @@ export async function add(
   const mutabilityError = assertJobMutable(job);
   if (mutabilityError) {
     return mutabilityError;
+  }
+  const invoiceError = assertJobFinanciallyMutable(job);
+  if (invoiceError) {
+    return invoiceError;
   }
 
   if (input.repairId) {
@@ -70,6 +77,10 @@ export async function remove(
   const mutabilityError = assertJobMutable(repair.job);
   if (mutabilityError) {
     return mutabilityError;
+  }
+  const invoiceError = assertJobFinanciallyMutable(repair.job);
+  if (invoiceError) {
+    return invoiceError;
   }
 
   await prisma.$transaction(async (tx) => {

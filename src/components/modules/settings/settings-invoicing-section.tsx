@@ -52,7 +52,7 @@ export default function SettingsInvoicingSection({
   async function handleSave() {
     setBusy(true);
     try {
-      await api.put("/settings/invoicing", {
+      const res = await api.put("/settings/invoicing", {
         account,
         enabled,
         taxName,
@@ -60,7 +60,17 @@ export default function SettingsInvoicingSection({
       });
       await refresh();
       onDirtyChange?.(false);
-      onToast(t("invoicing.saved"), "success");
+      // T7 — o servidor testa a ligação ao gravar; sem mostrar o resultado
+      // o administrador recebia a mesma confirmação com ou sem validação.
+      const probe = (res?.data as { connectionTest?: string } | undefined)
+        ?.connectionTest;
+      if (probe === "ok") {
+        onToast(t("invoicing.connection_ok"), "success");
+      } else if (probe === "unreachable") {
+        onToast(t("invoicing.connection_unverified"), "error");
+      } else {
+        onToast(t("invoicing.saved"), "success");
+      }
     } catch (err) {
       onToast(getErrorMessage(err, t("invoicing.save_failed")), "error");
     } finally {

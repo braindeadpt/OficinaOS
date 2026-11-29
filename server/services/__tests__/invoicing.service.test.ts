@@ -30,10 +30,15 @@ const SETTINGS = {
 };
 
 function fakePrisma(overrides: Record<string, unknown> = {}) {
+  // o job faz merge sobre o base — os overrides não precisam de repetir
+  // updateMany (marca de emissão) nem os outros métodos
+  const jobOverride = overrides.job as Record<string, unknown> | undefined;
   return {
     job: {
       findUnique: vi.fn(async () => null),
       update: vi.fn(async () => ({})),
+      updateMany: vi.fn(async () => ({ count: 1 })),
+      ...jobOverride,
     },
     jobPart: { findMany: vi.fn(async () => []) },
     jobRepair: { findMany: vi.fn(async () => []) },
@@ -41,10 +46,15 @@ function fakePrisma(overrides: Record<string, unknown> = {}) {
       findUnique: vi.fn(async () => null),
       update: vi.fn(async () => ({})),
     },
+    customer: {
+      update: vi.fn(async () => ({})),
+    },
     shopSettings: {
       findUnique: vi.fn(async () => ({ ...SETTINGS })),
     },
-    ...overrides,
+    ...Object.fromEntries(
+      Object.entries(overrides).filter(([k]) => k !== "job")
+    ),
   } as never;
 }
 
@@ -79,8 +89,10 @@ describe("issueInvoiceForSale", () => {
               name: "Capa",
               quantity: 1,
               unitPrice: 10,
+              lineTotal: 10,
             },
           ],
+          payments: [{ amount: 10 }],
         })),
         update: vi.fn(),
       },
@@ -110,7 +122,10 @@ describe("issueInvoiceForSale", () => {
             saleCode: "VND-1",
             invoiceDocId: null,
             customer: null,
-            items: [{ name: "Capa", quantity: 1, unitPrice: 10 }],
+            items: [
+              { name: "Capa", quantity: 1, unitPrice: 10, lineTotal: 10 },
+            ],
+            payments: [{ amount: 10 }],
           })),
           update: vi.fn(),
         },
@@ -135,9 +150,10 @@ describe("issueInvoiceForSale", () => {
           invoiceDocId: null,
           customer: null,
           items: [
-            { name: "Capa", quantity: 2, unitPrice: 12.3 },
-            { name: "Película", quantity: 1, unitPrice: 5 },
+            { name: "Capa", quantity: 2, unitPrice: 12.3, lineTotal: 24.6 },
+            { name: "Película", quantity: 1, unitPrice: 5, lineTotal: 5 },
           ],
+          payments: [{ amount: 29.6 }],
         })),
         update,
       },
@@ -216,19 +232,29 @@ describe("issueInvoiceForSale", () => {
             email: "a@b.pt",
             taxId: "509999999",
           },
-          items: [{ name: "Vidro", quantity: 1, unitPrice: 20 }],
+          items: [{ name: "Vidro", quantity: 1, unitPrice: 20, lineTotal: 20 }],
+          payments: [{ amount: 20 }],
         })),
         update: vi.fn(async () => ({})),
       },
     });
     fetchSpy
+      // T5 — a emissão agora procura primeiro o cliente pelo código:
+      // 404 = não existe no InvoiceXpress, a criação automática trata disso.
+      .mockResolvedValueOnce({
+        json: async () => null,
+        ok: false,
+        status: 404,
+      } as Response)
       .mockResolvedValueOnce(okDoc({ invoice_receipt: { id: 7 } }))
       .mockResolvedValueOnce(okDoc({ invoice_receipt: { id: 7 } }));
 
     const issued = await issueInvoiceForSale(prisma, "s1", log);
     expect(issued.docType).toBe("FR");
 
-    const [url, init] = fetchSpy.mock.calls[0] as [string, { body: string }];
+    // T5 — calls[0] é o find-by-code do sync; o create vem a seguir.
+    expect(fetchSpy.mock.calls[0][0]).toContain("find-by-code");
+    const [url, init] = fetchSpy.mock.calls[1] as [string, { body: string }];
     expect(url).toContain("/invoice_receipts.json");
     const payload = JSON.parse(init.body);
     expect(payload.invoice.client).toMatchObject({
@@ -246,7 +272,8 @@ describe("issueInvoiceForSale", () => {
           saleCode: "VND-1",
           invoiceDocId: "42",
           customer: null,
-          items: [{ name: "Capa", quantity: 1, unitPrice: 10 }],
+          items: [{ name: "Capa", quantity: 1, unitPrice: 10, lineTotal: 10 }],
+          payments: [{ amount: 10 }],
         })),
         update: vi.fn(),
       },
@@ -265,7 +292,8 @@ describe("issueInvoiceForSale", () => {
           saleCode: "VND-1",
           invoiceDocId: null,
           customer: null,
-          items: [{ name: "Capa", quantity: 1, unitPrice: 10 }],
+          items: [{ name: "Capa", quantity: 1, unitPrice: 10, lineTotal: 10 }],
+          payments: [{ amount: 10 }],
         })),
         update: vi.fn(),
       },
@@ -292,6 +320,7 @@ describe("issueInvoiceForJob", () => {
           jobCode: "JOB-77",
           invoiceDocId: null,
           customer: { id: "c1", name: "Ana", taxId: null },
+          payments: [{ amount: 129 }],
         })),
         update,
       },

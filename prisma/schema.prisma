@@ -310,6 +310,9 @@ model Customer {
   // NIF — needed to issue proper invoices (fatura/fatura-recibo) instead
   // of a simplified "consumidor final" document.
   taxId                String?
+  // Código do cliente InvoiceXpress em uso — ver migração
+  // 20261129120000_customer_invoicing_client_code.
+  invoicingClientCode  String?
   // WhatsApp status updates are only sent when the customer opted in.
   whatsappConsent      Boolean               @default(false)
   whatsappConsentAt    DateTime?             @db.Timestamptz
@@ -563,6 +566,9 @@ model Job {
   invoiceNumber    String?
   invoicePermalink String?
   invoicedAt       DateTime? @db.Timestamptz
+  // Emissão em curso — bloqueia mutações financeiras enquanto as linhas
+  // estão congeladas. Limpa no fim; um encalhe expira passados 5 min.
+  invoiceIssuingAt DateTime? @db.Timestamptz
 
   actualLaborHours Decimal? @db.Decimal(10, 2)
   holdReason       String?  @db.Text
