@@ -66,6 +66,30 @@ describe("createUser role guard", () => {
     expect(authApi.createUser).not.toHaveBeenCalled();
   });
 
+  it("writes staff cost directly instead of through Better Auth", async () => {
+    prisma.user.findFirst.mockResolvedValue(null);
+    authApi.createUser.mockResolvedValue({ user: { id: "u-new" } });
+    prisma.user.update.mockResolvedValue({});
+    prisma.user.findUnique.mockResolvedValue({ id: "u-new", role: "OWNER" });
+    prisma.auditLog.create.mockResolvedValue({});
+
+    await createUser(
+      prisma,
+      authApi,
+      {},
+      { ...createData, laborCostPerHour: 12.5 },
+      "u-caller",
+      "OWNER"
+    );
+
+    const authData = authApi.createUser.mock.calls[0][0].body.data;
+    expect(authData).not.toHaveProperty("laborCostPerHour");
+    expect(prisma.user.update).toHaveBeenCalledWith({
+      data: { laborCostPerHour: 12.5 },
+      where: { id: "u-new" },
+    });
+  });
+
   it("allows OWNER creation by an owner caller", async () => {
     prisma.user.findFirst.mockResolvedValue(null);
     authApi.createUser.mockResolvedValue({ user: { id: "u-new" } });

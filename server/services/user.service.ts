@@ -212,6 +212,7 @@ export async function createUser(
     throw new AppError(errorCode);
   }
 
+  const staffData = pontoUpdateData(pontoFields);
   const created = await authApi.createUser({
     headers,
     body: {
@@ -222,13 +223,18 @@ export async function createUser(
       data: {
         username,
         mustChangePassword: true,
-        ...pontoUpdateData(pontoFields),
       },
     },
   });
 
   if (!created?.user?.id) {
     throw new AppError("INTERNAL_ERROR");
+  }
+  if (Object.keys(staffData).length > 0) {
+    await prisma.user.update({
+      data: staffData,
+      where: { id: created.user.id },
+    });
   }
 
   const user = await userFindUniqueById(

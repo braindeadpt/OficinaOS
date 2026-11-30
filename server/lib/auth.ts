@@ -108,12 +108,6 @@ export function createAuth(prisma: PrismaClient) {
           defaultValue: null,
           input: false,
         },
-        laborCostPerHour: {
-          type: "number",
-          required: false,
-          defaultValue: null,
-          input: true,
-        },
       },
     },
     plugins: [
