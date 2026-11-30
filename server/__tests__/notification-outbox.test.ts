@@ -12,15 +12,26 @@ const mocks = vi.hoisted(() => ({
   decryptWhatsAppConfig: vi.fn(),
   sendSms: vi.fn(),
   decryptSmsConfig: vi.fn(),
-  formatTemplateVars: vi.fn((vars: Record<string, string | number>) =>
-    Object.fromEntries(
-      Object.entries(vars).map(([k, v]) => [k, String(v ?? "")])
-    )
+  formatTemplateVars: vi.fn(
+    (
+      vars: Record<string, string | number>,
+      _locale?: string,
+      _timeZone?: string
+    ) =>
+      Object.fromEntries(
+        Object.entries(vars).map(([k, v]) => [k, String(v ?? "")])
+      )
   ),
-  renderTemplate: vi.fn((body: string, vars: Record<string, string | number>) =>
-    body.replace(/\{\{(\w+)\}\}/g, (_: string, k: string) =>
-      String(vars[k] ?? "")
-    )
+  renderTemplate: vi.fn(
+    (
+      body: string,
+      vars: Record<string, string | number>,
+      _locale?: string,
+      _timeZone?: string
+    ) =>
+      body.replace(/\{\{(\w+)\}\}/g, (_: string, k: string) =>
+        String(vars[k] ?? "")
+      )
   ),
 }));
 
