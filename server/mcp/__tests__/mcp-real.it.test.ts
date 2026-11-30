@@ -295,10 +295,14 @@ function call(tool: string, args: Record<string, unknown> = {}) {
 
 // Extrai e faz parse do JSON dentro do envelope — os asserts de valores usam
 // toBe exato (um erro de um cêntimo falha o teste).
+const ENVELOPE_JSON_RE = /<oficinaos_dados>\n([\s\S]*?)\n<\/oficinaos_dados>/;
+
 function parseData(res: { text: string }): Record<string, unknown> {
-  const m = res.text.match(/<oficinaos_dados>\n([\s\S]*?)\n<\/oficinaos_dados>/);
-  expect(m, "envelope JSON presente").toBeTruthy();
-  return JSON.parse(m?.[1] ?? "") as Record<string, unknown>;
+  const m = res.text.match(ENVELOPE_JSON_RE);
+  if (!m) {
+    throw new Error("envelope JSON em falta na resposta");
+  }
+  return JSON.parse(m[1]) as Record<string, unknown>;
 }
 
 describe.skipIf(skip)(
