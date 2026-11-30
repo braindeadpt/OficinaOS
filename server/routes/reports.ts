@@ -28,6 +28,7 @@ import {
 } from "../services/reports.service.js";
 import { getRole } from "../utils/request.js";
 import { localizeZodIssues } from "../utils/resolve-validation-messages.js";
+import { todayRange } from "../utils/time-range.js";
 
 // biome-ignore lint/suspicious/useAwait: FastifyPluginAsync requires async
 export const reportsRoutes: FastifyPluginAsync = async (app) => {
@@ -275,6 +276,39 @@ export const reportsRoutes: FastifyPluginAsync = async (app) => {
       // biome-ignore lint/style/noNonNullAssertion: set by dashboardScope preHandler
       const scope = req.dashboardScope!;
       return await cashReport(app.prisma, scope, scope.shopTz);
+    }
+  );
+
+  // Leitura pura — NÃO abre sessão (ao contrário de /cash/session). Diz
+  // só se há uma sessão aberta no dia operacional atual, que é o que
+  // bloqueia a mudança de fuso nas definições (409 CASH_SESSION_OPEN).
+  app.get(
+    "/cash/open-status",
+    {
+      preHandler: [
+        requirePermission({ reports: ["viewShop"] }),
+        dashboardScope,
+      ],
+      schema: {
+        tags: ["reports"],
+        summary:
+          "Whether an open cash session exists for the current operational day (read-only)",
+      },
+    },
+    async () => {
+      const now = new Date();
+      const recentOpen = await app.prisma.cashSession.findMany({
+        select: { day: true, timezone: true },
+        where: {
+          status: "OPEN",
+          day: { gte: new Date(now.getTime() - 3 * 86_400_000) },
+        },
+      });
+      const open = recentOpen.some((row) => {
+        const range = todayRange(row.timezone, row.day);
+        return now >= range.start && now < range.end;
+      });
+      return { open };
     }
   );
 

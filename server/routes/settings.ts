@@ -77,6 +77,7 @@ import {
   resolveWhatsAppChannel,
   revokeWhatsAppCloudCredentials,
 } from "../services/whatsapp-channel.js";
+import { todayRange } from "../utils/time-range.js";
 
 // Campos de definições que mudam o corpo Meta dos templates WhatsApp
 // (blocos {{if}} expandidos por configuração) — um PUT que os toca tem de
@@ -1225,11 +1226,22 @@ export async function assertTimezoneChangeAllowed(
   if (effectiveBefore === effectiveAfter) {
     return;
   }
-  const openSession = await prisma.cashSession.findFirst({
-    select: { id: true },
-    where: { status: "OPEN" },
+  // Só bloqueia a sessão aberta do dia operacional atual — aquela que o
+  // fecho consegue fechar. Uma sessão esquecida aberta de dias anteriores
+  // (o fecho só atua no dia de hoje) não pode bloquear o fuso para sempre.
+  const now = new Date();
+  const recentOpen = await prisma.cashSession.findMany({
+    select: { day: true, timezone: true },
+    where: {
+      status: "OPEN",
+      day: { gte: new Date(now.getTime() - 3 * 86_400_000) },
+    },
   });
-  if (openSession) {
+  const blocking = recentOpen.some((row) => {
+    const range = todayRange(row.timezone, row.day);
+    return now >= range.start && now < range.end;
+  });
+  if (blocking) {
     throw new AppError("CASH_SESSION_OPEN");
   }
 }

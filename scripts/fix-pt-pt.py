@@ -105,6 +105,10 @@ SUBS = [
 
 # ── 2. Overrides exatos por key ──────────────────────────────────────────
 OVERRIDES = {
+    # Texto RGPD do REGISTOS — o gerúndio é intencional neste texto legal
+    # (restauro pedido pelo dono); sem o pin o SUB global voltava a
+    # escrever «a enviar».
+    "ponto.info_doc_rights_5": "Pode pedir os seus registos a qualquer momento enviando REGISTOS (ou REGISTOS MM/AAAA para um mês anterior) pelo mesmo canal que usa para picar o ponto: recebe um resumo do mês e um link de uso único, válido por 24 horas, para o PDF.",
     "front_desk.quick_intake": "Registo rápido",
     "front_desk.no_active_repairs": "Sem reparações ativas no momento",
     "tech_dashboard.my_repair_board": "O meu quadro de reparações",

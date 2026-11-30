@@ -231,10 +231,10 @@ function useCashSessionOpen(): boolean {
   useEffect(() => {
     let alive = true;
     api
-      .get("/reports/cash/session")
+      .get("/reports/cash/open-status")
       .then((res) => {
         if (alive) {
-          setOpen((res.data as { status?: string })?.status === "OPEN");
+          setOpen((res.data as { open?: boolean })?.open === true);
         }
       })
       .catch(() => undefined);

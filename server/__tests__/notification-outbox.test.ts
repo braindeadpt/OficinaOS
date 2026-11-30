@@ -15,10 +15,15 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("../services/notification-renderer.js", () => ({
+  formatTemplateVars: (vars: Record<string, string | number>) =>
+    Object.fromEntries(
+      Object.entries(vars).map(([k, v]) => [k, String(v ?? "")])
+    ),
   renderTemplate: (body: string, vars: Record<string, string | number>) =>
     body.replace(/\{\{(\w+)\}\}/g, (_: string, k: string) =>
       String(vars[k] ?? "")
     ),
+  safeResolveShopTimezone: (resolve: () => string) => resolve(),
 }));
 
 vi.mock("../services/notification-sender.js", () => ({

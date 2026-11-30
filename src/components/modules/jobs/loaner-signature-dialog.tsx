@@ -31,6 +31,19 @@ interface SessionStatus {
   signed: boolean;
 }
 
+/** Data do contrato no fuso em que foi escrita — o operador vê exatamente
+ * o que o cliente vai assinar. */
+function formatPreviewDate(
+  iso: string,
+  locale: string,
+  timeZone?: string | null
+): string {
+  return new Date(iso).toLocaleString(
+    locale,
+    timeZone ? { timeZone } : undefined
+  );
+}
+
 /** Redacted view of the loaner agreement — same shape /sign renders. */
 interface LoanerAgreementPreview {
   acceptance: string;
@@ -40,6 +53,9 @@ interface LoanerAgreementPreview {
   estimatedDelivery: string | null;
   note: string | null;
   problem: string;
+  /** Fuso em que as datas do contrato foram escritas — o operador vê
+   *  exatamente o que o cliente vai assinar, não o fuso do navegador. */
+  timeZone?: string | null;
   title: string;
 }
 
@@ -453,8 +469,10 @@ export default function LoanerSignatureDialog({
                         {t("sign_doc_delivery")}
                       </dt>
                       <dd className="font-medium text-on-surface">
-                        {new Date(preview.estimatedDelivery).toLocaleString(
-                          i18n.language
+                        {formatPreviewDate(
+                          preview.estimatedDelivery,
+                          i18n.language,
+                          preview.timeZone
                         )}
                       </dd>
                     </div>
