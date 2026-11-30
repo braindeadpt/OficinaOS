@@ -334,11 +334,10 @@ async function getJob(
       (sum, pt) => sum + cents(pt.totalCost),
       0
     );
-  const paidCents =
-    (payments as { amount: unknown }[]).reduce(
-      (sum, pay) => sum + cents(pay.amount),
-      0
-    ) + cents(rest.depositAmount);
+  const paidCents = (payments as { amount: unknown }[]).reduce(
+    (sum, pay) => sum + cents(pay.amount),
+    0
+  );
   const out = {
     ...rest,
     repairs: (repairs as { repairName: string; price: unknown }[]).map(
@@ -360,12 +359,13 @@ async function getJob(
       ctx.auth.showPii
     ),
     // Totais em euros com 2 casas — o assistente cruza-os com o documento.
-    // Nota: ao contrário do detalhe da app (que mostra o sinal à parte), aqui o
-    // paidTotal inclui o sinal — é a mesma soma do computeJobBalance, e o saldo
-    // em falta só bate certo com o documento fiscal assim.
+    // Como no computeJobBalance/detalhe da app: paidTotal é só os pagamentos
+    // registados; o sinal desconta apenas no saldo em falta.
     total: totalCents / 100,
     paidTotal: paidCents / 100,
-    balanceDue: Math.max(0, totalCents - paidCents) / 100,
+    // Mesma fórmula do computeJobBalance: o sinal desconta no saldo, não no pago.
+    balanceDue:
+      Math.max(0, totalCents - cents(rest.depositAmount) - paidCents) / 100,
   };
   return { data: out, records: 1 };
 }

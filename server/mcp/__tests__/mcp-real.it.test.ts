@@ -477,9 +477,10 @@ describe.skipIf(skip)(
       expect(res.text).toMatch(INTAKE_TODAY_RE);
     });
 
-    it("viragem do dia no cash_summary: 22:30 UTC é 23:30 do mesmo dia na loja", async () => {
-      // 15 jul 2026, 22:30 UTC = 23:30 Lisboa (WEST) — o relatório de caixa
-      // do dia 15 tem de o incluir e o do dia 16 não.
+    it("viragem do dia no cash_summary: 23:30 UTC já é dia 16 em Lisboa", async () => {
+      // 15 jul 2026, 23:30 UTC = 16 jul 2026, 00:30 em Lisboa (WEST, UTC+1).
+      // Discrimina o fuso: em UTC contaria para o dia 15; no fuso da loja tem
+      // de contar para o 16 — e não para o 15.
       const sale = await db().sale.findFirstOrThrow({
         where: { saleCode: "SALE-IT-1" },
       });
@@ -488,16 +489,16 @@ describe.skipIf(skip)(
           saleId: sale.id,
           amount: 10,
           method: "CASH",
-          createdAt: new Date("2026-07-15T22:30:00.000Z"),
+          createdAt: new Date("2026-07-15T23:30:00.000Z"),
         },
       });
-      const day15 = await call("cash_summary", { date: "2026-07-15" });
-      expect(day15.isError).toBe(false);
-      expect(day15.text).toContain('"method": "CASH"');
-      expect(day15.text).toContain('"total": 10');
       const day16 = await call("cash_summary", { date: "2026-07-16" });
       expect(day16.isError).toBe(false);
-      expect(day16.text).not.toContain('"total": 10');
+      expect(day16.text).toContain('"method": "CASH"');
+      expect(day16.text).toContain('"total": 10');
+      const day15 = await call("cash_summary", { date: "2026-07-15" });
+      expect(day15.isError).toBe(false);
+      expect(day15.text).not.toContain('"total": 10');
       await db().salePayment.deleteMany({
         where: { saleId: sale.id, amount: 10 },
       });
