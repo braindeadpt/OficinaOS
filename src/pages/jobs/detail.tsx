@@ -183,6 +183,7 @@ function buildFaturarJob(job: Job, balanceDue: number, deposit: number) {
     customerName: job.customer?.name ?? "",
     depositAmount: deposit,
     deviceModel: job.device?.model ?? "",
+    hasLoanerDevice: Boolean(job.hasLoanerDevice),
     id: job.id,
     jobCode: job.jobCode,
     lines: [
@@ -200,6 +201,10 @@ function buildFaturarJob(job: Job, balanceDue: number, deposit: number) {
         isAccessory: Boolean((pt as { isAccessory?: boolean }).isAccessory),
       })),
     ],
+    loanerNote: job.loanerNote ?? null,
+    loanerReturnedAt:
+      (job as { loanerReturnedAt?: string | null }).loanerReturnedAt ?? null,
+    paymentOnDeliveryMethod: job.paymentOnDeliveryMethod ?? null,
     status: job.status,
   };
 }
@@ -388,11 +393,15 @@ export default function JobDetailPage() {
   const deposit = toNum(job.depositAmount);
   const paidTotal = toNum(job.paidTotal);
   const estimate = optionalAmount(job.estimatedCost);
+  const invoiceDiscount =
+    toNum(
+      (job as { invoiceDiscountCents?: number | null }).invoiceDiscountCents
+    ) / 100;
   const balanceDue = Math.max(
     0,
-    partsTotal + repairsTotal - deposit - paidTotal
+    partsTotal + repairsTotal - invoiceDiscount - deposit - paidTotal
   );
-  const finalCost = partsTotal + repairsTotal - deposit;
+  const finalCost = partsTotal + repairsTotal - invoiceDiscount - deposit;
   const jobMargin = (job as Record<string, unknown>).margin as
     | number
     | undefined;

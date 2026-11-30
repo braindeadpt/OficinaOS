@@ -569,6 +569,11 @@ model Job {
   // Emissão em curso — bloqueia mutações financeiras enquanto as linhas
   // estão congeladas. Limpa no fim; um encalhe expira passados 5 min.
   invoiceIssuingAt DateTime? @db.Timestamptz
+  // Desconto global aplicado no documento fiscal emitido (cêntimos) — o
+  // saldo e o custo final da reparação medem-se contra o total COM este
+  // desconto, senão a reparação ficava eternamente «por pagar» do valor
+  // descontado. 0 = sem desconto.
+  invoiceDiscountCents Int @default(0)
 
   actualLaborHours Decimal? @db.Decimal(10, 2)
   holdReason       String?  @db.Text

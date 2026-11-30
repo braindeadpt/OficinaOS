@@ -107,6 +107,7 @@ export const CUSTOMER_JOB_VIEW_SELECT = {
   accessCode: true,
   color: true,
   depositAmount: true,
+  invoiceDiscountCents: true,
   device: {
     select: { brand: { select: { name: true } }, model: true },
   },

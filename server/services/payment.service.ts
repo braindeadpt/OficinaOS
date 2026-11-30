@@ -27,6 +27,9 @@ export interface JobBalance {
  */
 export function computeJobBalance(job: {
   depositAmount?: { toNumber: () => number } | null;
+  /** Desconto global aplicado no documento fiscal (cêntimos) — o saldo
+   * mede-se contra o total faturado, não contra a soma das linhas. */
+  invoiceDiscountCents?: number | null;
   payments?: { amount: { toNumber: () => number } }[];
   partsUsed: { totalCost: { toNumber: () => number } }[];
   repairs: { price: { toNumber: () => number } }[];
@@ -41,7 +44,11 @@ export function computeJobBalance(job: {
     0
   );
   const deposit = job.depositAmount?.toNumber() ?? 0;
-  const balanceDue = Math.max(0, partsSum + repairsSum - deposit - paidTotal);
+  const invoiceDiscount = (job.invoiceDiscountCents ?? 0) / 100;
+  const balanceDue = Math.max(
+    0,
+    partsSum + repairsSum - invoiceDiscount - deposit - paidTotal
+  );
   return { balanceDue, paidTotal };
 }
 
@@ -109,6 +116,7 @@ export async function add(
         where: { id: jobId },
         select: {
           depositAmount: true,
+          invoiceDiscountCents: true,
           payments: { select: { amount: true } },
           partsUsed: { select: { totalCost: true } },
           repairs: { select: { price: true } },
@@ -297,6 +305,7 @@ export async function settlePaymentOnDelivery(
       where: { id: jobId },
       select: {
         depositAmount: true,
+        invoiceDiscountCents: true,
         payments: { select: { amount: true } },
         partsUsed: { select: { totalCost: true } },
         repairs: { select: { price: true } },

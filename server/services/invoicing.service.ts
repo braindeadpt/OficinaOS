@@ -1222,6 +1222,15 @@ export async function issueInvoiceForJob(
       )
     );
 
+    const linesTotalCents =
+      repairs.reduce((sum, r) => sum + Math.round(Number(r.price) * 100), 0) +
+      parts.reduce(
+        (sum, pt) => sum + Math.round(Number(pt.totalCost) * 100),
+        0
+      );
+    const discountCents =
+      linesTotalCents - discountedTotalCents(linesTotalCents, options.discount);
+
     const issued = await issueDocument(prisma, log, {
       customer: lockedJob?.customer ?? null,
       lines,
@@ -1239,12 +1248,16 @@ export async function issueInvoiceForJob(
       ref: job.jobCode,
       writeDocIdOnly: () =>
         prisma.job.update({
-          data: { invoiceDocId: issued.docId },
+          data: {
+            invoiceDiscountCents: discountCents,
+            invoiceDocId: issued.docId,
+          },
           where: { id: job.id },
         }),
       writeFull: () =>
         prisma.job.update({
           data: {
+            invoiceDiscountCents: discountCents,
             invoiceDocId: issued.docId,
             invoiceDocType: issued.docType,
             invoiceNumber: issued.number,

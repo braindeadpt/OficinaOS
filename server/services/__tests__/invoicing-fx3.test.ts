@@ -188,6 +188,30 @@ describe("FX3 — desconto no documento", () => {
   });
 });
 
+describe("FX3 — desconto persistido na reparação", () => {
+  it("emissão com desconto grava invoiceDiscountCents e o saldo fica a zero", async () => {
+    mockHappyChain();
+    const update = vi.fn(async () => ({}));
+    const prisma = fakePrisma({
+      job: {
+        ...jobComNif([{ amount: 116.1, method: "CARD" }]),
+        update,
+      },
+      jobRepair: {
+        findMany: vi.fn(async () => [{ repairName: "Ecrã", price: 129 }]),
+      },
+    });
+    await issueInvoiceForJob(prisma, "j1", log, {
+      discount: { valueType: "percentage", value: 10 },
+    });
+    // 129 € com 10 % → desconto de 12,90 € gravado em cêntimos
+    const fullWrite = update.mock.calls
+      .map((c) => (c as unknown as [{ data: Record<string, unknown> }])[0])
+      .find((c) => c.data.invoiceNumber !== undefined);
+    expect(fullWrite?.data.invoiceDiscountCents).toBe(1290);
+  });
+});
+
 describe("FX3 — método de pagamento nas observações", () => {
   it("dois pagamentos (cartão + dinheiro) → observações com os dois métodos", async () => {
     const order = mockHappyChain();

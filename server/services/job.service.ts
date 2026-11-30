@@ -1212,6 +1212,7 @@ async function assertHandover(
     where: { id },
     select: {
       depositAmount: true,
+      invoiceDiscountCents: true,
       payments: { select: { amount: true } },
       partsUsed: { select: { totalCost: true } },
       repairs: { select: { price: true } },
