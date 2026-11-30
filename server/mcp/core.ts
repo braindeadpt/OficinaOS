@@ -360,6 +360,9 @@ async function getJob(
       ctx.auth.showPii
     ),
     // Totais em euros com 2 casas — o assistente cruza-os com o documento.
+  // Nota: ao contrário do detalhe da app (que mostra o sinal à parte), aqui o
+  // paidTotal inclui o sinal — é a mesma soma do computeJobBalance, e o saldo
+  // em falta só bate certo com o documento fiscal assim.
     total: totalCents / 100,
     paidTotal: paidCents / 100,
     balanceDue: Math.max(0, totalCents - paidCents) / 100,
