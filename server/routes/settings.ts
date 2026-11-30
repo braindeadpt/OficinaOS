@@ -1212,10 +1212,12 @@ function resolveEvolutionCallbackBase(requestHost: string): string | null {
  * segredo (ver public.ts) — e o host resolvido por
  * resolveEvolutionCallbackBase.
  */
-/** Mudar o fuso efetivo com a caixa aberta deixava a sessão a meio entre
- * dois fusos (relatórios impossíveis de encostar sem ambiguidade). Regra:
- * a caixa fecha-se primeiro — cada sessão vive inteira no fuso em que foi
- * aberta. Só bloqueia quando o fuso efetivo muda mesmo. */
+/** Mudar o fuso efetivo a meio de um dia com caixa deixava pagamentos
+ * contados em duplicado (um segundo fecho no fuso novo voltava a contar o
+ * que o primeiro já tinha fechado). Regra: o fuso só muda num dia sem
+ * nenhuma sessão de caixa — aberta ou fechada — no dia civil atual; cada
+ * sessão vive inteira no fuso em que foi aberta. Só bloqueia quando o
+ * fuso efetivo muda mesmo. */
 export async function assertTimezoneChangeAllowed(
   prisma: DbClient,
   previous: { countryCode?: string | null; timezone?: string | null },
@@ -1226,23 +1228,22 @@ export async function assertTimezoneChangeAllowed(
   if (effectiveBefore === effectiveAfter) {
     return;
   }
-  // Só bloqueia a sessão aberta do dia operacional atual — aquela que o
-  // fecho consegue fechar. Uma sessão esquecida aberta de dias anteriores
-  // (o fecho só atua no dia de hoje) não pode bloquear o fuso para sempre.
+  // Bloqueia qualquer sessão do dia operacional atual — aberta ou já
+  // fechada. Uma sessão de dias anteriores não bloqueia: o fecho só atua
+  // no dia de hoje, por isso nada do que lá está voltaria a ser contado.
   const now = new Date();
-  const recentOpen = await prisma.cashSession.findMany({
+  const recentSessions = await prisma.cashSession.findMany({
     select: { day: true, timezone: true },
     where: {
-      status: "OPEN",
       day: { gte: new Date(now.getTime() - 3 * 86_400_000) },
     },
   });
-  const blocking = recentOpen.some((row) => {
+  const blocking = recentSessions.some((row) => {
     const range = todayRange(row.timezone, row.day);
     return now >= range.start && now < range.end;
   });
   if (blocking) {
-    throw new AppError("CASH_SESSION_OPEN");
+    throw new AppError("CASH_SESSION_TODAY");
   }
 }
 

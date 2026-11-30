@@ -223,18 +223,21 @@ interface SettingsShopTabProps {
   ref?: React.Ref<SettingsShopTabHandle>;
 }
 
-/** true enquanto houver uma sessão de caixa aberta — com a caixa aberta o
- * fuso não pode mudar (regra do servidor: 409 CASH_SESSION_OPEN) e o campo
- * fica desativado com a explicação, em vez de falhar só ao gravar. */
-function useCashSessionOpen(): boolean {
-  const [open, setOpen] = useState(false);
+/** true quando já houve caixa hoje (sessão aberta ou fechada no dia
+ * operacional atual) — nesse caso o fuso não pode mudar (regra do
+ * servidor: 409 CASH_SESSION_TODAY) e o campo fica desativado com a
+ * explicação, em vez de falhar só ao gravar. */
+function useCashSessionToday(): boolean {
+  const [sessionToday, setSessionToday] = useState(false);
   useEffect(() => {
     let alive = true;
     api
-      .get("/reports/cash/open-status")
+      .get("/reports/cash/today-status")
       .then((res) => {
         if (alive) {
-          setOpen((res.data as { open?: boolean })?.open === true);
+          setSessionToday(
+            (res.data as { sessionToday?: boolean })?.sessionToday === true
+          );
         }
       })
       .catch(() => undefined);
@@ -242,7 +245,7 @@ function useCashSessionOpen(): boolean {
       alive = false;
     };
   }, []);
-  return open;
+  return sessionToday;
 }
 
 export default function SettingsShopTab({
@@ -362,7 +365,7 @@ export default function SettingsShopTab({
     }
   }
 
-  const cashOpen = useCashSessionOpen();
+  const cashToday = useCashSessionToday();
 
   // O fuso decide o dia operacional do ponto — em modo ponto_only é a
   // única definição regional que interessa, por isso renderiza-se fora do
@@ -380,7 +383,7 @@ export default function SettingsShopTab({
   let timezoneField = (
     <Field label={t("timezone")}>
       <Select
-        disabled={cashOpen}
+        disabled={cashToday}
         id="shop-timezone"
         onChange={(e) => {
           setShopForm((f) => ({ ...f, timezone: e.target.value }));
@@ -397,12 +400,12 @@ export default function SettingsShopTab({
       </Select>
     </Field>
   );
-  if (cashOpen) {
+  if (cashToday) {
     timezoneField = (
       <>
         {timezoneField}
         <p className="-mt-2 mb-4 text-on-surface-variant text-xs">
-          {t("timezone_close_cash_first")}
+          {t("timezone_cash_today")}
         </p>
       </>
     );

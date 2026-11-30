@@ -280,10 +280,10 @@ export const reportsRoutes: FastifyPluginAsync = async (app) => {
   );
 
   // Leitura pura — NÃO abre sessão (ao contrário de /cash/session). Diz
-  // só se há uma sessão aberta no dia operacional atual, que é o que
-  // bloqueia a mudança de fuso nas definições (409 CASH_SESSION_OPEN).
+  // só se já houve caixa no dia operacional atual (aberta ou fechada), que
+  // é o que bloqueia a mudança de fuso nas definições (409 CASH_SESSION_TODAY).
   app.get(
-    "/cash/open-status",
+    "/cash/today-status",
     {
       preHandler: [
         requirePermission({ reports: ["viewShop"] }),
@@ -292,23 +292,22 @@ export const reportsRoutes: FastifyPluginAsync = async (app) => {
       schema: {
         tags: ["reports"],
         summary:
-          "Whether an open cash session exists for the current operational day (read-only)",
+          "Whether a cash session already exists for the current operational day (read-only)",
       },
     },
     async () => {
       const now = new Date();
-      const recentOpen = await app.prisma.cashSession.findMany({
+      const recentSessions = await app.prisma.cashSession.findMany({
         select: { day: true, timezone: true },
         where: {
-          status: "OPEN",
           day: { gte: new Date(now.getTime() - 3 * 86_400_000) },
         },
       });
-      const open = recentOpen.some((row) => {
+      const sessionToday = recentSessions.some((row) => {
         const range = todayRange(row.timezone, row.day);
         return now >= range.start && now < range.end;
       });
-      return { open };
+      return { sessionToday };
     }
   );
 

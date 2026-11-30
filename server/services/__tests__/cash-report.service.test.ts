@@ -79,6 +79,34 @@ describe("cashReport", () => {
     expect(result.summary.userCount).toBe(2);
   });
 
+  it("sessão no fuso novo não inclui pagamentos de ontem", async () => {
+    // Depois de uma mudança de fuso aceite (dia sem caixa), a sessão
+    // seguinte reporta o dia civil no fuso novo: os pagamentos anteriores
+    // à meia-noite desse dia civil ficam de fora — os de ontem não voltam
+    // a ser contados. Lisboa no verão é UTC+1, por isso a meia-noite de
+    // 16 jul é 15 jul 23:00Z — distinta da meia-noite UTC, o que torna o
+    // teste discriminating.
+    const prisma = makePrisma();
+    const now = new Date("2026-07-16T10:00:00.000Z");
+    await cashReport(prisma, ownerScope, "Europe/Lisbon", now);
+    const dayFilter = {
+      gte: new Date("2026-07-15T23:00:00.000Z"),
+      lt: new Date("2026-07-16T23:00:00.000Z"),
+    };
+    expect(prisma.payment.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ createdAt: dayFilter }),
+      })
+    );
+    expect(prisma.salePayment.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          sale: expect.objectContaining({ createdAt: dayFilter }),
+        }),
+      })
+    );
+  });
+
   it("breaks down collections per user across job and POS payments", async () => {
     const prisma = makePrisma();
     (prisma.payment.groupBy as ReturnType<typeof vi.fn>).mockResolvedValue([]);

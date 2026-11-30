@@ -656,7 +656,7 @@
     "job_invoiced": "Facturado: para corregirlo necesitas una nota de crédito",
     "invoicing_connection_rejected": "Cuenta o clave rechazada por InvoiceXpress: marque ambos campos",
     "invoice_balance_due": "Aún faltan {{amount}} por cobrar — registre el pago antes de facturar",
-    "cash_session_open": "Cierre la caja antes de cambiar la zona horaria."
+    "cash_session_today": "Ya hubo caja hoy. Cambie la zona horaria antes de abrir la caja, o mañana."
   },
   "failed_to_create_part": "No se pudo crear la pieza",
   "failed_to_delete_part": "No se pudo eliminar la parte",
@@ -3289,5 +3289,5 @@
   "invoiced_lock_notice": "Facturado ({{number}}) — para corregirlo necesitas una nota de crédito",
   "timezone": "Zona horaria",
   "timezone_auto": "Automático (del país)",
-  "timezone_close_cash_first": "Cierre la caja antes de cambiar la zona horaria."
+  "timezone_cash_today": "Ya hubo caja hoy. Cambie la zona horaria antes de abrir la caja, o mañana."
 }

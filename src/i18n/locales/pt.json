@@ -656,7 +656,7 @@
     "job_invoiced": "Faturado – para corrigir precisa de uma nota de crédito",
     "invoicing_connection_rejected": "Conta ou chave rejeitada pelo InvoiceXpress — verifique ambos os campos",
     "invoice_balance_due": "Faltam {{amount}} por receber — registe o pagamento antes de faturar",
-    "cash_session_open": "Feche a caixa antes de mudar o fuso horário."
+    "cash_session_today": "Já houve caixa hoje. Mude o fuso antes de abrir a caixa, ou amanhã."
   },
   "failed_to_create_part": "Falha ao criar peça",
   "failed_to_delete_part": "Falha ao eliminar peça",
@@ -3289,5 +3289,5 @@
   "invoiced_lock_notice": "Faturado ({{number}}) — para o corrigir precisa de uma nota de crédito",
   "timezone": "Fuso horário",
   "timezone_auto": "Automático (do país)",
-  "timezone_close_cash_first": "Feche a caixa antes de mudar o fuso horário."
+  "timezone_cash_today": "Já houve caixa hoje. Mude o fuso antes de abrir a caixa, ou amanhã."
 }
