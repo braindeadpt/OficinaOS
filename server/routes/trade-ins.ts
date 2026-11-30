@@ -1,4 +1,4 @@
-import { AppError } from "@shared/errors/app-error.js";
+import { AppError, isAppError } from "@shared/errors/app-error.js";
 import {
   createTradeInSchema,
   tradeInStatusSchema,
@@ -14,10 +14,19 @@ import { renderTradeInReceiptHtml } from "../services/receipt.service.js";
 import {
   createTradeIn,
   getTradeIn,
+  getTradeInMarginReport,
   listTradeIns,
   transitionTradeIn,
   updateTradeIn,
 } from "../services/trade-in.service.js";
+import { renderTradeInDeclarationPdf } from "../services/trade-in-declaration.service.js";
+import {
+  deleteTradeInDocument,
+  listTradeInDocuments,
+  MAX_DOCUMENT_BYTES,
+  readTradeInDocument,
+  saveTradeInDocument,
+} from "../services/trade-in-documents.service.js";
 import { getUserId } from "../utils/request.js";
 import { resolveZodErrors } from "../utils/resolve-validation-messages.js";
 
@@ -89,6 +98,30 @@ export const tradeInsRoutes: FastifyPluginAsync = async (app) => {
         getUserId(req)
       );
       return reply.status(201).send(tradeIn);
+    }
+  );
+
+  app.get(
+    "/margins",
+    {
+      preHandler: [requirePermission({ parts: ["viewCost"] })],
+      schema: {
+        querystring: {
+          properties: {
+            from: { type: "string" },
+            to: { type: "string" },
+          },
+          type: "object",
+        },
+        summary: "Margin-scheme VAT report for sold trade-ins",
+        tags: ["trade-ins"],
+      },
+    },
+    async (req, reply) => {
+      const q = req.query as { from?: string; to?: string };
+      return reply.send(
+        await getTradeInMarginReport(app.prisma, { from: q.from, to: q.to })
+      );
     }
   );
 
@@ -173,6 +206,184 @@ export const tradeInsRoutes: FastifyPluginAsync = async (app) => {
       }
       const tradeIn = await transitionTradeIn(app.prisma, id, parsed.data);
       return reply.send(tradeIn);
+    }
+  );
+
+  app.get(
+    "/:id/documents",
+    {
+      preHandler: [requirePermission({ tradeins: ["viewDocuments"] })],
+      schema: {
+        params: {
+          properties: { id: { type: "string" } },
+          required: ["id"],
+          type: "object",
+        },
+        summary: "List trade-in document metadata",
+        tags: ["trade-ins"],
+      },
+    },
+    async (req, reply) => {
+      const { id } = req.params as { id: string };
+      return reply.send(await listTradeInDocuments(app.prisma, id));
+    }
+  );
+
+  app.post(
+    "/:id/documents",
+    {
+      preHandler: [requirePermission({ tradeins: ["viewDocuments"] })],
+      schema: {
+        consumes: ["multipart/form-data"],
+        params: {
+          properties: { id: { type: "string" } },
+          required: ["id"],
+          type: "object",
+        },
+        summary: "Upload encrypted trade-in document",
+        tags: ["trade-ins"],
+      },
+    },
+    async (req, reply) => {
+      const { id } = req.params as { id: string };
+      const data = await req.file({ limits: { fileSize: MAX_DOCUMENT_BYTES } });
+      if (!data) {
+        throw new AppError("NO_FILE_UPLOADED");
+      }
+      const buffer = await data.toBuffer();
+      const kind =
+        (data.fields.kind as { value?: string } | undefined)?.value ??
+        "ID_DOCUMENT";
+      const result = await saveTradeInDocument(
+        app.prisma,
+        id,
+        {
+          buffer,
+          fileName: data.filename,
+          kind,
+          mimeType: data.mimetype,
+        },
+        getUserId(req)
+      );
+      return reply.status(201).send(result);
+    }
+  );
+
+  app.get(
+    "/:id/documents/:documentId/content",
+    {
+      preHandler: [requirePermission({ tradeins: ["viewDocuments"] })],
+      schema: {
+        params: {
+          properties: {
+            documentId: { type: "string" },
+            id: { type: "string" },
+          },
+          required: ["id", "documentId"],
+          type: "object",
+        },
+        summary: "Download encrypted trade-in document",
+        tags: ["trade-ins"],
+      },
+    },
+    async (req, reply) => {
+      const { documentId, id } = req.params as {
+        documentId: string;
+        id: string;
+      };
+      let doc: Awaited<ReturnType<typeof readTradeInDocument>>;
+      try {
+        doc = await readTradeInDocument(
+          app.prisma,
+          documentId,
+          getUserId(req),
+          id
+        );
+      } catch (error) {
+        if (
+          isAppError(error) &&
+          error.code === "TRADE_IN_DOCUMENT_UNREADABLE"
+        ) {
+          return reply.status(error.status).send({
+            code: error.code,
+            message: "Anexo ilegível ou corrompido",
+          });
+        }
+        throw error;
+      }
+      const asciiName = doc.fileName
+        .replace(/[^\x20-\x7E]/g, "_")
+        .replace(/"/g, "_");
+      return reply
+        .header(
+          "content-disposition",
+          `${doc.safeInline ? "inline" : "attachment"}; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(doc.fileName)}`
+        )
+        .header("cache-control", "no-store")
+        .type(doc.mimeType)
+        .send(doc.buffer);
+    }
+  );
+
+  app.delete(
+    "/:id/documents/:documentId",
+    {
+      preHandler: [requirePermission({ tradeins: ["viewDocuments"] })],
+      schema: {
+        params: {
+          properties: {
+            documentId: { type: "string" },
+            id: { type: "string" },
+          },
+          required: ["id", "documentId"],
+          type: "object",
+        },
+        summary: "Delete trade-in document",
+        tags: ["trade-ins"],
+      },
+    },
+    async (req, reply) => {
+      const { documentId, id } = req.params as {
+        documentId: string;
+        id: string;
+      };
+      return reply.send(
+        await deleteTradeInDocument(app.prisma, documentId, getUserId(req), id)
+      );
+    }
+  );
+
+  app.get(
+    "/:id/declaration.pdf",
+    {
+      preHandler: [requirePermission({ tradeins: ["view"] })],
+      schema: {
+        params: {
+          properties: { id: { type: "string" } },
+          required: ["id"],
+          type: "object",
+        },
+        querystring: documentLocaleQuerystringSchema,
+        summary: "Printable trade-in purchase declaration PDF",
+        tags: ["trade-ins"],
+      },
+    },
+    async (req, reply) => {
+      const { id } = req.params as { id: string };
+      const tradeIn = await getTradeIn(app.prisma, id);
+      const pdf = await renderTradeInDeclarationPdf(
+        app.prisma,
+        tradeIn,
+        parseDocumentLocaleQuery(req.query)
+      );
+      return reply
+        .header(
+          "content-disposition",
+          `inline; filename="${tradeIn.code}-declaracao-compra.pdf"`
+        )
+        .header("cache-control", "no-store")
+        .type("application/pdf")
+        .send(pdf);
     }
   );
 

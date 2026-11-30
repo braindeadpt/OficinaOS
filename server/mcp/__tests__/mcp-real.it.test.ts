@@ -162,6 +162,7 @@ beforeAll(async () => {
   });
   const part = await db.partsCatalog.create({
     data: {
+      code: "P-TEST-SCREEN",
       name: "Ecrã Modelo X",
       category: "SCREEN",
       defaultPrice: 45,
@@ -248,7 +249,12 @@ beforeAll(async () => {
     },
   });
   await db.repairCatalog.create({
-    data: { name: "Troca de bateria", category: "HARDWARE", defaultPrice: 39 },
+    data: {
+      code: "SRV-TEST-BATERIA",
+      name: "Troca de bateria",
+      category: "HARDWARE",
+      defaultPrice: 39,
+    },
   });
   await db.timeEntry.create({
     data: {

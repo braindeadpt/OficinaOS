@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   createTradeIn,
   getTradeIn,
+  getTradeInMarginReport,
   listTradeIns,
   transitionTradeIn,
   updateTradeIn,
@@ -30,6 +31,9 @@ function makePrisma(overrides: Record<string, unknown> = {}) {
   return {
     tradeIn,
     $queryRaw: vi.fn().mockResolvedValue([{ lastSeq: 7 }]),
+    tradeInDocumentAttachment: {
+      findFirst: vi.fn().mockResolvedValue({ id: "doc-1" }),
+    },
     customer: {
       findUnique: vi.fn().mockResolvedValue({ id: "cust-1" }),
       ...(overrides.customer as object),
@@ -44,6 +48,8 @@ const baseInput = {
   deviceModel: "iPhone 12",
   paymentMethod: "CASH" as const,
   purchasePrice: 150,
+  color: "Preto",
+  sellerAddress: "Rua Central, 1",
   sellerIdNumber: "12345678",
   sellerIdType: "CC" as const,
 };
@@ -116,8 +122,10 @@ describe("updateTradeIn", () => {
       },
     });
     await updateTradeIn(prisma, "ti-1", { purchasePrice: 200 });
-    expect(prisma.tradeIn.update).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { id: "ti-1" } })
+    expect(prisma.tradeIn.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: "ti-1", status: "OFFERED" },
+      })
     );
   });
 
@@ -131,6 +139,23 @@ describe("updateTradeIn", () => {
     });
     await expect(
       updateTradeIn(prisma, "ti-1", { purchasePrice: 200 })
+    ).rejects.toMatchObject({ code: "TRADE_IN_INVALID_STATE" });
+  });
+
+  it("rejeita uma edição que perde a corrida para a conclusão da compra", async () => {
+    const prisma = makePrisma({
+      tradeIn: {
+        findUnique: vi
+          .fn()
+          .mockResolvedValue({ id: "ti-1", status: "OFFERED" }),
+        updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+      },
+    });
+    await expect(
+      updateTradeIn(prisma, "ti-1", {
+        idDocumentVerified: false,
+        signatureDataUrl: null,
+      })
     ).rejects.toMatchObject({ code: "TRADE_IN_INVALID_STATE" });
   });
 });
@@ -161,6 +186,21 @@ describe("transitionTradeIn", () => {
     ).rejects.toMatchObject({ code: "TRADE_IN_SIGNATURE_REQUIRED" });
   });
 
+  it("requires the verified-ID checkbox or a digital ID copy before PURCHASED", async () => {
+    const prisma = prismaWith("OFFERED", "data:image/png;base64,x");
+    (
+      prisma as {
+        tradeInDocumentAttachment: {
+          findFirst: ReturnType<typeof vi.fn>;
+        };
+      }
+    ).tradeInDocumentAttachment.findFirst.mockResolvedValue(null);
+    await expect(
+      transitionTradeIn(prisma, "ti-1", "PURCHASED")
+    ).rejects.toMatchObject({ code: "TRADE_IN_ID_DOCUMENT_REQUIRED" });
+    expect(prisma.tradeIn.updateMany).not.toHaveBeenCalled();
+  });
+
   it("rejects skipping straight to SOLD", async () => {
     const prisma = prismaWith("OFFERED");
     await expect(
@@ -168,12 +208,12 @@ describe("transitionTradeIn", () => {
     ).rejects.toMatchObject({ code: "TRADE_IN_INVALID_STATE" });
   });
 
-  it("moves PURCHASED to SOLD and blocks further transitions", async () => {
+  it("blocks direct PURCHASED to SOLD — resale must be a linked sale/repair line", async () => {
     const purchased = prismaWith("PURCHASED");
-    await transitionTradeIn(purchased, "ti-1", "SOLD");
-    expect(purchased.tradeIn.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({ data: { status: "SOLD" } })
-    );
+    await expect(
+      transitionTradeIn(purchased, "ti-1", "SOLD")
+    ).rejects.toMatchObject({ code: "TRADE_IN_INVALID_STATE" });
+    expect(purchased.tradeIn.updateMany).not.toHaveBeenCalled();
 
     const sold = prismaWith("SOLD");
     await expect(
@@ -187,5 +227,92 @@ describe("transitionTradeIn", () => {
     expect(prisma.tradeIn.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({ data: { status: "CANCELLED" } })
     );
+  });
+});
+
+describe("getTradeInMarginReport", () => {
+  it("calcula margem e IVA da margem por aparelho; margem negativa apura zero", async () => {
+    const prisma = {
+      shopSettings: {
+        findUnique: vi.fn().mockResolvedValue({ fiscalRegion: "CONTINENTE" }),
+      },
+      saleItem: {
+        findMany: vi.fn().mockResolvedValue([
+          {
+            lineTotal: 223,
+            sale: { createdAt: new Date("2026-01-10") },
+            tradeIn: {
+              code: "RET-2026-000001",
+              deviceBrand: "Apple",
+              deviceModel: "iPhone 12",
+              id: "ti-1",
+              purchasePrice: 100,
+            },
+          },
+          {
+            lineTotal: 90,
+            sale: { createdAt: new Date("2026-01-11") },
+            tradeIn: {
+              code: "RET-2026-000002",
+              deviceBrand: "Samsung",
+              deviceModel: "A54",
+              id: "ti-2",
+              purchasePrice: 100,
+            },
+          },
+        ]),
+      },
+      jobPart: { findMany: vi.fn().mockResolvedValue([]) },
+    } as never;
+
+    const report = await getTradeInMarginReport(prisma, {});
+
+    expect(report.items[0]).toMatchObject({
+      marginCents: 12_300,
+      purchasePriceCents: 10_000,
+      salePriceCents: 22_300,
+      vatOnMarginCents: 2300,
+    });
+    expect(report.items[1]).toMatchObject({
+      marginCents: 0,
+      vatOnMarginCents: 0,
+    });
+    expect(report.totals).toEqual({
+      marginCents: 12_300,
+      vatOnMarginCents: 2300,
+    });
+  });
+
+  it("usa o custo congelado da linha antes do preço de compra atual da retoma", async () => {
+    const prisma = {
+      shopSettings: {
+        findUnique: vi.fn().mockResolvedValue({ fiscalRegion: "CONTINENTE" }),
+      },
+      saleItem: {
+        findMany: vi.fn().mockResolvedValue([
+          {
+            lineTotal: 203,
+            sale: { createdAt: new Date("2026-01-10") },
+            tradeIn: {
+              code: "RET-2026-000001",
+              deviceBrand: "Apple",
+              deviceModel: "iPhone 12",
+              id: "ti-1",
+              purchasePrice: 100,
+            },
+            unitCostAtUse: 80,
+          },
+        ]),
+      },
+      jobPart: { findMany: vi.fn().mockResolvedValue([]) },
+    } as never;
+
+    const report = await getTradeInMarginReport(prisma, {});
+
+    expect(report.items[0]).toMatchObject({
+      marginCents: 12_300,
+      purchasePriceCents: 8000,
+      vatOnMarginCents: 2300,
+    });
   });
 });

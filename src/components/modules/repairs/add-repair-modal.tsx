@@ -14,6 +14,7 @@ import { REPAIR_CATEGORY_ICONS } from "@/lib/category-display";
 export interface RepairFormData {
   basePrice: string;
   category: RepairCategoryType;
+  code: string;
   name: string;
 }
 
@@ -25,6 +26,7 @@ function parseAmount(raw: string): number {
 
 const INITIAL_FORM: RepairFormData = {
   basePrice: "",
+  code: "",
   category: "HARDWARE",
   name: "",
 };
@@ -53,6 +55,7 @@ function isDirty(
   if (editingRepair) {
     return (
       form.name !== editingRepair.name ||
+      form.code !== editingRepair.code ||
       form.category !== (editingRepair.category as RepairCategoryType) ||
       parseAmount(form.basePrice) !==
         Number.parseFloat(String(editingRepair.defaultPrice))
@@ -60,6 +63,7 @@ function isDirty(
   }
   return (
     form.name !== INITIAL_FORM.name ||
+    form.code !== INITIAL_FORM.code ||
     form.category !== INITIAL_FORM.category ||
     form.basePrice !== INITIAL_FORM.basePrice
   );
@@ -80,6 +84,7 @@ export default function AddRepairModal({
     if (editingRepair) {
       return {
         name: editingRepair.name,
+        code: editingRepair.code,
         category: editingRepair.category as RepairCategoryType,
         basePrice: String(editingRepair.defaultPrice),
       };
@@ -96,6 +101,7 @@ export default function AddRepairModal({
     if (editingRepair) {
       setForm({
         name: editingRepair.name,
+        code: editingRepair.code,
         category: editingRepair.category as RepairCategoryType,
         basePrice: String(editingRepair.defaultPrice),
       });
@@ -237,6 +243,22 @@ export default function AddRepairModal({
                   </button>
                 ))}
               </div>
+            </div>
+
+            <div>
+              <Label className="mb-2 block" htmlFor="repair-code">
+                {t("article_code")}
+              </Label>
+              <Input
+                autoComplete="off"
+                id="repair-code"
+                onChange={(e) => update("code", e.target.value)}
+                placeholder="SRV-000001"
+                value={form.code}
+              />
+              <p className="mt-1 text-on-surface-variant text-xs">
+                {t("article_code_hint")}
+              </p>
             </div>
 
             <div>

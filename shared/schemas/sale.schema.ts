@@ -1,27 +1,36 @@
 import { PaymentMethod } from "@shared/constants";
 import { z } from "zod";
 
-export const saleItemSchema = z.object({
-  partId: z.string().optional(),
-  name: z.string().min(1, { error: "validations.part_name_required" }).max(120),
-  category: z.enum([
-    "SCREEN",
-    "BATTERY",
-    "CHARGING_PORT",
-    "CAMERA",
-    "SPEAKER",
-    "MICROPHONE",
-    "MOTHERBOARD",
-    "HOUSING",
-    "BUTTON",
-    "OTHER",
-  ]),
-  unitPrice: z
-    .number()
-    .min(0, { error: "validations.valid_cost" })
-    .max(99_999_999.99, { error: "validations.valid_cost" }),
-  quantity: z.number().int().min(1).max(10_000),
-});
+export const saleItemSchema = z
+  .object({
+    partId: z.string().optional(),
+    // Retoma vendida nesta linha (um equipamento único → quantidade 1).
+    tradeInId: z.string().optional(),
+    name: z
+      .string()
+      .min(1, { error: "validations.part_name_required" })
+      .max(120),
+    category: z.enum([
+      "SCREEN",
+      "BATTERY",
+      "CHARGING_PORT",
+      "CAMERA",
+      "SPEAKER",
+      "MICROPHONE",
+      "MOTHERBOARD",
+      "HOUSING",
+      "BUTTON",
+      "OTHER",
+    ]),
+    unitPrice: z
+      .number()
+      .min(0, { error: "validations.valid_cost" })
+      .max(99_999_999.99, { error: "validations.valid_cost" }),
+    quantity: z.number().int().min(1).max(10_000),
+  })
+  .refine((data) => !(data.partId && data.tradeInId), {
+    message: "validations.invalid_trade_in_line",
+  });
 
 export const salePaymentSchema = z.object({
   method: z.enum([

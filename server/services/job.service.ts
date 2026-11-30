@@ -178,11 +178,21 @@ async function seedJobRepairs(
   if (uniqueRepairIds.size !== repairIds.length) {
     throw new AppError("DUPLICATE_REPAIR");
   }
+  const catalogRepairs = repairIds.length
+    ? await prisma.repairCatalog.findMany({
+        select: { code: true, id: true },
+        where: { id: { in: repairIds } },
+      })
+    : [];
+  const codeByRepairId = new Map(catalogRepairs.map((r) => [r.id, r.code]));
   await createJobRepairs(
     prisma,
     repairs.map((repair) => ({
       category: repair.category as RepairCategory,
       createdById: userId,
+      itemCode:
+        (repair.repairId ? codeByRepairId.get(repair.repairId) : undefined) ??
+        "SRV-REPARACAO",
       jobId,
       price: repair.price,
       repairId: repair.repairId ?? null,
@@ -1297,14 +1307,38 @@ async function applyTransition(
       await tx.$queryRaw`SELECT "id" FROM "jobs" WHERE "id" = ${id} FOR UPDATE`;
       const fresh = await tx.job.findUnique({
         where: { id },
-        select: { status: true },
+        select: {
+          invoiceDocId: true,
+          invoiceIssuingAt: true,
+          status: true,
+        },
       });
       if (!fresh || fresh.status !== args.fromStatus) {
         throw new AppError("CONFLICT_STATUS_TRANSITION");
       }
 
+      if (args.newStatus === JobStatus.CANCELLED && isJobInvoiceLocked(fresh)) {
+        throw new AppError("JOB_INVOICED");
+      }
+
       if (args.newStatus === JobStatus.DELIVERED) {
         await assertHandover(tx, id, args.userId, args.payment);
+      }
+
+      if (args.newStatus === JobStatus.CANCELLED) {
+        const linked = await tx.jobPart.findMany({
+          select: { tradeInId: true },
+          where: { jobId: id, tradeInId: { not: null } },
+        });
+        const tradeInIds = linked
+          .map((part) => part.tradeInId)
+          .filter((value): value is string => Boolean(value));
+        if (tradeInIds.length > 0) {
+          await tx.tradeIn.updateMany({
+            data: { status: "PURCHASED" },
+            where: { id: { in: tradeInIds }, status: "SOLD" },
+          });
+        }
       }
 
       const updatedJob = await jobUpdate(tx, id, args.updateData, JOB_INCLUDE);
@@ -1332,6 +1366,9 @@ async function applyTransition(
       return updatedJob;
     });
   } catch (error) {
+    if (error instanceof AppError && error.code === "JOB_INVOICED") {
+      return { error: "JOB_INVOICED" as const };
+    }
     if (
       error instanceof AppError &&
       error.code === "CONFLICT_STATUS_TRANSITION"
@@ -1432,6 +1469,9 @@ export async function transitionStatus(
   }
 
   if (newStatus === JobStatus.CANCELLED) {
+    if (isJobInvoiceLocked(job)) {
+      return { error: "JOB_INVOICED" as const };
+    }
     const cancelCheck = await validateCancellation(
       prisma,
       job,

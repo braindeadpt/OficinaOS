@@ -16,6 +16,9 @@ function mockPrisma() {
       findFirst: vi.fn(),
       delete: vi.fn(),
     },
+    repairCatalog: {
+      findUnique: vi.fn().mockResolvedValue({ code: "SRV-000001" }),
+    },
     $transaction: vi.fn(async (callback) =>
       callback({ ...mock, $executeRaw: vi.fn(async () => 1) })
     ),

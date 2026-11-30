@@ -181,6 +181,10 @@ export const ERRORS = {
 
   // ── Server ─────────────────────────────────────────────────────────────
   INTERNAL_ERROR: { status: 500, message: "errors.internal_error" },
+  ENCRYPTED_PAYLOAD_INVALID: {
+    status: 500,
+    message: "errors.encrypted_payload_invalid",
+  },
 
   // ── Returns ────────────────────────────────────────────────────────────
   RETURN_CLAIM_NOT_FOUND: {
@@ -280,6 +284,26 @@ export const ERRORS = {
   TRADE_IN_SIGNATURE_REQUIRED: {
     status: 400,
     message: "errors.trade_in_signature_required",
+  },
+  TRADE_IN_ID_DOCUMENT_REQUIRED: {
+    status: 400,
+    message: "errors.trade_in_id_document_required",
+  },
+  TRADE_IN_DOCUMENT_NOT_FOUND: {
+    status: 404,
+    message: "errors.trade_in_document_not_found",
+  },
+  TRADE_IN_DOCUMENT_UNREADABLE: {
+    status: 422,
+    message: "errors.trade_in_document_unreadable",
+  },
+  PRODUCT_CODE_LOCKED: {
+    status: 409,
+    message: "errors.product_code_locked",
+  },
+  DUPLICATE_PRODUCT_CODE: {
+    status: 409,
+    message: "errors.duplicate_product_code",
   },
 
   // ── Remote signature sessions (public /sign/:token page) ─────────────────
@@ -402,6 +426,12 @@ export const ERRORS = {
   INVOICING_CONNECTION_REJECTED: {
     status: 400,
     message: "errors.invoicing_connection_rejected",
+  },
+  // O imposto normal da região fiscal não existe na conta InvoiceXpress —
+  // nada é emitido porque o provider aplicaria o imposto errado.
+  INVOICING_REGION_TAX_MISSING: {
+    status: 400,
+    message: "errors.invoicing_region_tax_missing",
   },
   PASSWORD_CHANGE_REQUIRED: {
     status: 403,

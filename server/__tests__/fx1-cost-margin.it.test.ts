@@ -129,6 +129,7 @@ const createPart = async (tag: string, stockQuantity = 0) =>
   await db().partsCatalog.create({
     data: {
       category: "SCREEN",
+      code: `P-FX1-${tag}`,
       defaultPrice: 100,
       name: `Part-${tag}`,
       stockQuantity,

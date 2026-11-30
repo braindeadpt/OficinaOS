@@ -58,6 +58,14 @@ function fakePrisma(overrides: Record<string, unknown> = {}) {
   } as never;
 }
 
+function okTaxes() {
+  return {
+    json: async () => ({ taxes: [{ name: "IVA23", value: 23 }] }),
+    ok: true,
+    status: 200,
+  } as Response;
+}
+
 function okDoc(body: object) {
   return {
     json: async () => body,
@@ -175,6 +183,7 @@ describe("issueInvoiceForSale", () => {
       },
     });
     fetchSpy
+      .mockResolvedValueOnce(okTaxes())
       .mockResolvedValueOnce(
         okDoc({ simplified_invoice: { id: 42, items: createdItems } })
       )
@@ -198,7 +207,7 @@ describe("issueInvoiceForSale", () => {
       taxRate: expected,
     });
 
-    const [url, init] = fetchSpy.mock.calls[0] as [string, { body: string }];
+    const [url, init] = fetchSpy.mock.calls[1] as [string, { body: string }];
     expect(url).toBe(
       "https://loja-fix.app.invoicexpress.com/simplified_invoices.json?api_key=secret-api-key"
     );
@@ -211,13 +220,17 @@ describe("issueInvoiceForSale", () => {
     // unit_price is net of IVA23: 12.30 gross → 10.0000 net
     expect(payload.invoice.items).toEqual([
       {
-        name: "Capa",
+        code: "ART-GENERICO",
+        description: "Capa",
+        name: "ART-GENERICO",
         quantity: 2,
         tax: { name: "IVA23" },
         unit_price: "10.0000",
       },
       {
-        name: "Película",
+        code: "ART-GENERICO",
+        description: "Película",
+        name: "ART-GENERICO",
         quantity: 1,
         tax: { name: "IVA23" },
         unit_price: "4.0650",
@@ -225,7 +238,7 @@ describe("issueInvoiceForSale", () => {
     ]);
 
     // Finalize call hits change-state.
-    const [url2] = fetchSpy.mock.calls[1] as [string];
+    const [url2] = fetchSpy.mock.calls[2] as [string];
     expect(url2).toContain("/simplified_invoices/42/change-state.json");
 
     expect(update).toHaveBeenCalledWith({
@@ -275,6 +288,7 @@ describe("issueInvoiceForSale", () => {
         },
       });
       fetchSpy
+        .mockResolvedValueOnce(okTaxes())
         .mockResolvedValueOnce(okDoc({ simplified_invoice: { id: 42 } }))
         .mockResolvedValueOnce(
           okDoc({
@@ -287,7 +301,7 @@ describe("issueInvoiceForSale", () => {
         );
 
       await issueInvoiceForSale(prisma, "s1", log);
-      const [, init] = fetchSpy.mock.calls[0] as [string, { body: string }];
+      const [, init] = fetchSpy.mock.calls[1] as [string, { body: string }];
       const payload = JSON.parse(init.body);
       expect(payload.invoice.date).toBe("16/07/2026");
       expect(payload.invoice.due_date).toBe("16/07/2026");
@@ -321,6 +335,7 @@ describe("issueInvoiceForSale", () => {
       },
     });
     fetchSpy
+      .mockResolvedValueOnce(okTaxes())
       // T5 — a emissão agora procura primeiro o cliente pelo código:
       // 404 = não existe no InvoiceXpress, a criação automática trata disso.
       .mockResolvedValueOnce({
@@ -335,8 +350,8 @@ describe("issueInvoiceForSale", () => {
     expect(issued.docType).toBe("FR");
 
     // T5 — calls[0] é o find-by-code do sync; o create vem a seguir.
-    expect(fetchSpy.mock.calls[0][0]).toContain("find-by-code");
-    const [url, init] = fetchSpy.mock.calls[1] as [string, { body: string }];
+    expect(fetchSpy.mock.calls[1][0]).toContain("find-by-code");
+    const [url, init] = fetchSpy.mock.calls[2] as [string, { body: string }];
     expect(url).toContain("/invoice_receipts.json");
     const payload = JSON.parse(init.body);
     expect(payload.invoice.client).toMatchObject({
@@ -419,6 +434,9 @@ describe("issueInvoiceForJob", () => {
     });
     fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
       const u = String(url);
+      if (u.includes("/taxes.json")) {
+        return Promise.resolve(okTaxes());
+      }
       if (init?.method === "POST" && u.includes(".json")) {
         return Promise.resolve(okDoc({ simplified_invoice: { id: 55 } }));
       }
@@ -446,8 +464,8 @@ describe("issueInvoiceForJob", () => {
     const payload = JSON.parse(init.body);
     expect(payload.invoice.reference).toBe("JOB-77");
     expect(payload.invoice.items).toHaveLength(2);
-    expect(payload.invoice.items[0].name).toBe("Substituição de ecrã");
-    expect(payload.invoice.items[1].name).toBe("Ecrã iPhone 12");
+    expect(payload.invoice.items[0].description).toBe("Substituição de ecrã");
+    expect(payload.invoice.items[1].description).toBe("Ecrã iPhone 12");
     expect(update).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: "j1" } })
     );

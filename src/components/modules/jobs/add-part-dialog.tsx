@@ -6,12 +6,18 @@ import { toast } from "sonner";
 import { Icon } from "@/components/ui/icon";
 import { useFormatCurrency } from "@/hooks/use-format-currency";
 import type { ApiError } from "@/lib/api";
+import { fetchAllPurchasedTradeIns, type TradeIn } from "@/lib/api-trade-ins";
 import { useJobsStore } from "@/stores/jobs";
 import { usePartsCatalogStore } from "@/stores/parts-catalog";
 
 const PART_CATEGORIES = Object.values(PartCategory);
+const MODE_TABS: Array<{ id: Mode; labelKey: string }> = [
+  { id: "catalog", labelKey: "jobs_parts_catalog_tab" },
+  { id: "custom", labelKey: "jobs_parts_custom_tab" },
+  { id: "tradein", labelKey: "tradeins.title" },
+];
 
-type Mode = "catalog" | "custom";
+type Mode = "catalog" | "custom" | "tradein";
 
 interface FormData {
   category: string;
@@ -19,6 +25,7 @@ interface FormData {
   partName: string;
   quantity: string;
   supplier: string;
+  tradeInId?: string;
   unitPrice: string;
 }
 
@@ -50,6 +57,7 @@ export default function AddPartDialog({
   const [catalogSearch, setCatalogSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [tradeIns, setTradeIns] = useState<TradeIn[]>([]);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const fetchedRef = useRef(false);
   const dirtyRef = useRef(false);
@@ -69,6 +77,9 @@ export default function AddPartDialog({
     setMode("catalog");
     setSubmitError(null);
     fetchedRef.current = false;
+    fetchAllPurchasedTradeIns()
+      .then(setTradeIns)
+      .catch(() => setTradeIns([]));
     document.body.style.overflow = "hidden";
     return () => {
       document.body.style.overflow = "";
@@ -133,6 +144,7 @@ export default function AddPartDialog({
     try {
       await useJobsStore.getState().addPart(jobId, {
         ...(form.partId ? { partId: form.partId } : {}),
+        ...(form.tradeInId ? { tradeInId: form.tradeInId } : {}),
         partName: form.partName.trim(),
         category: form.category,
         unitPrice,
@@ -172,8 +184,10 @@ export default function AddPartDialog({
     form.quantity !== "1" ||
     form.supplier !== "" ||
     form.category !== "OTHER" ||
-    form.partId !== undefined;
+    form.partId !== undefined ||
+    form.tradeInId !== undefined;
   dirtyRef.current = isFormDirty;
+  const hasSelectedItem = Boolean(form.partId || form.tradeInId);
 
   return (
     <div
@@ -202,7 +216,7 @@ export default function AddPartDialog({
         </div>
 
         <div className="flex border-outline-variant border-b">
-          {(["catalog", "custom"] as Mode[]).map((m) => (
+          {MODE_TABS.map(({ id: m, labelKey }) => (
             <button
               className={`flex-1 py-3 text-center font-bold font-label text-xs uppercase tracking-wide transition-colors ${
                 mode === m
@@ -216,11 +230,7 @@ export default function AddPartDialog({
               }}
               type="button"
             >
-              {t(
-                m === "catalog"
-                  ? "jobs_parts_catalog_tab"
-                  : "jobs_parts_custom_tab"
-              )}
+              {t(labelKey)}
             </button>
           ))}
         </div>
@@ -273,7 +283,42 @@ export default function AddPartDialog({
             </div>
           )}
 
-          {mode === "catalog" && form.partId && (
+          {mode === "tradein" && !form.tradeInId && (
+            <div className="mb-4 max-h-48 overflow-y-auto rounded-xl bg-surface-container-low">
+              {tradeIns.map((item) => (
+                <button
+                  className="flex w-full items-center gap-3 px-4 py-2.5 text-start transition-colors hover:bg-surface-container-high"
+                  key={item.id}
+                  onClick={() =>
+                    setForm({
+                      ...INITIAL_FORM,
+                      category: "OTHER",
+                      partName: `${item.deviceBrand} ${item.deviceModel} (${item.code})`,
+                      quantity: "1",
+                      tradeInId: item.id,
+                    })
+                  }
+                  type="button"
+                >
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-bold font-headline text-on-surface text-sm">
+                      {item.deviceBrand} {item.deviceModel}
+                    </p>
+                    <p className="font-label text-on-surface-variant text-xs">
+                      {item.code}
+                    </p>
+                  </div>
+                </button>
+              ))}
+              {tradeIns.length === 0 && (
+                <p className="px-4 py-3 font-body text-on-surface-variant text-sm">
+                  {t("tradeins.empty_title")}
+                </p>
+              )}
+            </div>
+          )}
+
+          {hasSelectedItem && (
             <div className="mb-4 flex items-center gap-2 rounded-lg bg-primary/10 px-3 py-2">
               <Icon className="text-primary text-sm" name="check_circle" />
               <span className="font-bold font-label text-primary text-xs">
@@ -299,7 +344,7 @@ export default function AddPartDialog({
               </label>
               <input
                 className="h-12 w-full rounded-xl bg-surface-container-highest px-4 text-on-surface disabled:opacity-50"
-                disabled={!!form.partId}
+                disabled={hasSelectedItem}
                 id="add-part-name"
                 onChange={(e) =>
                   setForm((p) => ({ ...p, partName: e.target.value }))
@@ -309,7 +354,7 @@ export default function AddPartDialog({
               />
             </div>
 
-            {!form.partId && (
+            {!hasSelectedItem && (
               <div>
                 <label
                   className="mb-1.5 block font-bold font-label text-on-surface-variant text-xs uppercase tracking-wide"
@@ -363,6 +408,7 @@ export default function AddPartDialog({
                 </label>
                 <input
                   className="h-12 w-full rounded-xl bg-surface-container-highest px-4 text-on-surface"
+                  disabled={Boolean(form.tradeInId)}
                   id="add-part-qty"
                   inputMode="numeric"
                   min="1"

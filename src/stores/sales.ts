@@ -12,6 +12,7 @@ export interface CartLine {
   partId?: string;
   quantity: number;
   stockQuantity: number | null;
+  tradeInId?: string;
   uid: string;
   unitPrice: number;
 }
@@ -37,6 +38,11 @@ interface SalesState {
     name: string;
     unitPrice: number;
     quantity?: number;
+  }) => void;
+  addTradeInItem: (item: {
+    tradeInId: string;
+    name: string;
+    unitPrice: number;
   }) => void;
   cart: CartLine[];
   cartTotal: number;
@@ -128,6 +134,27 @@ export const useSalesStore = create<SalesState>((set) => ({
     });
   },
 
+  addTradeInItem: (item) => {
+    set((state) => {
+      if (state.cart.some((line) => line.tradeInId === item.tradeInId)) {
+        return state;
+      }
+      const cart = [
+        ...state.cart,
+        {
+          category: "OTHER",
+          name: item.name,
+          quantity: 1,
+          stockQuantity: 1,
+          tradeInId: item.tradeInId,
+          uid: nextUid(),
+          unitPrice: item.unitPrice,
+        },
+      ];
+      return { cart, cartTotal: computeTotal(cart) };
+    });
+  },
+
   updateQuantity: (index, quantity) => {
     set((state) => {
       const cart = [...state.cart];
@@ -135,7 +162,9 @@ export const useSalesStore = create<SalesState>((set) => ({
       if (!line) {
         return state;
       }
-      const max = line.stockQuantity ?? Number.MAX_SAFE_INTEGER;
+      const max = line.tradeInId
+        ? 1
+        : (line.stockQuantity ?? Number.MAX_SAFE_INTEGER);
       cart[index] = { ...line, quantity: Math.max(1, Math.min(quantity, max)) };
       return { cart, cartTotal: computeTotal(cart) };
     });
@@ -159,6 +188,7 @@ export const useSalesStore = create<SalesState>((set) => ({
     const payload: CreateSaleInput = {
       items: cart.map((l) => ({
         ...(l.partId ? { partId: l.partId } : {}),
+        ...(l.tradeInId ? { tradeInId: l.tradeInId } : {}),
         category: l.category as CreateSaleInput["items"][number]["category"],
         name: l.name,
         quantity: l.quantity,

@@ -54,9 +54,17 @@ function mockPrisma(
       upsert: vi.fn(),
       ...((overrides as Record<string, unknown>).jobCounter || {}),
     },
+    jobPart: {
+      findMany: vi.fn().mockResolvedValue([]),
+      ...((overrides as Record<string, unknown>).jobPart || {}),
+    },
     jobRepair: {
       createMany: vi.fn(),
       ...((overrides as Record<string, unknown>).jobRepair || {}),
+    },
+    tradeIn: {
+      updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+      ...((overrides as Record<string, unknown>).tradeIn || {}),
     },
     customer: {
       findUnique: vi.fn(),
@@ -1764,6 +1772,88 @@ describe("transitionStatus", () => {
     );
 
     expect(result).not.toHaveProperty("error");
+  });
+
+  it("cancela uma reparação e devolve a retoma ligada a PURCHASED", async () => {
+    (prisma.job.findUnique as ReturnType<typeof vi.fn>).mockResolvedValue({
+      createdAt: new Date(Date.now() - 5 * 60 * 1000),
+      createdById: "user-1",
+      id: "job-1",
+      partsUsed: [],
+      repairs: [],
+      status: "INTAKE",
+    });
+    (prisma.jobPart.findMany as ReturnType<typeof vi.fn>).mockResolvedValue([
+      { tradeInId: "ti-1" },
+    ]);
+    (prisma.tradeIn.updateMany as ReturnType<typeof vi.fn>).mockResolvedValue({
+      count: 1,
+    });
+    (prisma.job.update as ReturnType<typeof vi.fn>).mockResolvedValue({
+      id: "job-1",
+      partsUsed: [],
+      repairs: [],
+      status: "CANCELLED",
+    });
+
+    const result = await transitionStatus(
+      prisma,
+      "job-1",
+      "CANCELLED",
+      "user-1",
+      mockNotifyCtx,
+      { requestingRole: Role.FRONT_DESK }
+    );
+
+    expect(result).not.toHaveProperty("error");
+    expect(prisma.tradeIn.updateMany).toHaveBeenCalledWith({
+      data: { status: "PURCHASED" },
+      where: { id: { in: ["ti-1"] }, status: "SOLD" },
+    });
+  });
+
+  it("bloqueia cancelamento de uma reparação já faturada", async () => {
+    (prisma.job.findUnique as ReturnType<typeof vi.fn>).mockResolvedValue({
+      id: "job-1",
+      invoiceDocId: "doc-1",
+      status: "IN_REPAIR",
+    });
+
+    const result = await transitionStatus(
+      prisma,
+      "job-1",
+      "CANCELLED",
+      "user-1",
+      mockNotifyCtx,
+      { requestingRole: Role.TECHNICIAN }
+    );
+
+    expect(result).toEqual({ error: "JOB_INVOICED" });
+    expect(prisma.tradeIn.updateMany).not.toHaveBeenCalled();
+    expect(prisma.job.update).not.toHaveBeenCalled();
+  });
+
+  it("bloqueia cancelamento quando a fatura aparece antes do lock da reparação", async () => {
+    (prisma.job.findUnique as ReturnType<typeof vi.fn>)
+      .mockResolvedValueOnce({ id: "job-1", status: "IN_REPAIR" })
+      .mockResolvedValueOnce({
+        id: "job-1",
+        invoiceDocId: "doc-1",
+        status: "IN_REPAIR",
+      });
+
+    const result = await transitionStatus(
+      prisma,
+      "job-1",
+      "CANCELLED",
+      "user-1",
+      mockNotifyCtx,
+      { requestingRole: Role.TECHNICIAN }
+    );
+
+    expect(result).toEqual({ error: "JOB_INVOICED" });
+    expect(prisma.tradeIn.updateMany).not.toHaveBeenCalled();
+    expect(prisma.job.update).not.toHaveBeenCalled();
   });
 
   it("returns REWORK_JOB_HAS_OPEN_CLAIM when cancelling a rework job whose claim is OPEN", async () => {

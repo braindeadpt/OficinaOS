@@ -10,12 +10,15 @@ import api, { getErrorMessage } from "@/lib/api";
 interface InvoicingStatus {
   account: string | null;
   enabled: boolean;
+  fiscalRegion: "ACORES" | "CONTINENTE" | "MADEIRA";
   hasApiKey: boolean;
   module: boolean;
+  normalRatePercent: number;
   taxName: string;
+  tradeInAutoPurgeYears: number | null;
 }
 
-const TAX_NAMES = ["IVA23", "IVA13", "IVA6", "IVA0"] as const;
+const TAX_NAMES = ["IVA23", "IVA22", "IVA16"] as const;
 
 export default function SettingsInvoicingSection({
   onDirtyChange,
@@ -31,6 +34,10 @@ export default function SettingsInvoicingSection({
   const [account, setAccount] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [taxName, setTaxName] = useState("IVA23");
+  const [fiscalRegion, setFiscalRegion] = useState<
+    "ACORES" | "CONTINENTE" | "MADEIRA"
+  >("CONTINENTE");
+  const [autoPurgeYears, setAutoPurgeYears] = useState("");
 
   const refresh = useCallback(async () => {
     try {
@@ -39,6 +46,12 @@ export default function SettingsInvoicingSection({
       setEnabled(res.data.enabled);
       setAccount(res.data.account ?? "");
       setTaxName(res.data.taxName || "IVA23");
+      setFiscalRegion(res.data.fiscalRegion || "CONTINENTE");
+      setAutoPurgeYears(
+        res.data.tradeInAutoPurgeYears
+          ? String(res.data.tradeInAutoPurgeYears)
+          : ""
+      );
       setApiKey("");
     } catch {
       setStatus(null);
@@ -55,7 +68,10 @@ export default function SettingsInvoicingSection({
       const res = await api.put("/settings/invoicing", {
         account,
         enabled,
+        fiscalRegion,
         taxName,
+        tradeInAutoPurgeYears:
+          autoPurgeYears.trim() === "" ? null : Number(autoPurgeYears),
         ...(apiKey ? { apiKey } : {}),
       });
       await refresh();
@@ -127,6 +143,28 @@ export default function SettingsInvoicingSection({
         </div>
       </Field>
 
+      <Field label={t("invoicing.fiscal_region")}>
+        <Select
+          onChange={(e) => {
+            const region = e.target.value as typeof fiscalRegion;
+            setFiscalRegion(region);
+            setTaxName(
+              { ACORES: "IVA16", CONTINENTE: "IVA23", MADEIRA: "IVA22" }[region]
+            );
+            onDirtyChange?.(true);
+          }}
+          value={fiscalRegion}
+        >
+          <option value="CONTINENTE">
+            {t("invoicing.fiscal_region_continente")}
+          </option>
+          <option value="MADEIRA">
+            {t("invoicing.fiscal_region_madeira")}
+          </option>
+          <option value="ACORES">{t("invoicing.fiscal_region_acores")}</option>
+        </Select>
+      </Field>
+
       <Field label={t("invoicing.tax_name")}>
         <Select
           onChange={(e) => {
@@ -141,6 +179,24 @@ export default function SettingsInvoicingSection({
             </option>
           ))}
         </Select>
+      </Field>
+
+      <Field label={t("invoicing.tradein_auto_purge")}>
+        <div>
+          <Input
+            inputMode="numeric"
+            onChange={(e) => {
+              setAutoPurgeYears(e.target.value);
+              onDirtyChange?.(true);
+            }}
+            placeholder="—"
+            type="number"
+            value={autoPurgeYears}
+          />
+          <p className="mt-1 text-on-surface-variant text-xs">
+            {t("invoicing.tradein_auto_purge_hint")}
+          </p>
+        </div>
       </Field>
 
       <div className="flex items-center justify-between">

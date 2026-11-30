@@ -240,6 +240,9 @@ model User {
   stockMovementsCreated StockMovement[]     @relation("StockMovementCreatedBy")
   salesCreated          Sale[]              @relation("SaleCreatedBy")
   tradeInsCreated       TradeIn[]           @relation("TradeInCreatedBy")
+  tradeInDocumentsCreated TradeInDocumentAttachment[] @relation("TradeInDocumentCreatedBy")
+  tradeInDocumentsDeleted TradeInDocumentAttachment[] @relation("TradeInDocumentDeletedBy")
+  tradeInDocumentAccesses TradeInDocumentAccessLog[]
   auditLogs             AuditLog[]
   mcpTokens             McpToken[]
   pontoRegistosTokens   PontoRegistosToken[]
@@ -448,6 +451,11 @@ model SaleItem {
   partId String?
   part   PartsCatalog? @relation(fields: [partId], references: [id], onDelete: SetNull)
 
+  // Ligação opcional a uma retoma — só esse tipo de linha entra no regime
+  // da margem (0% + M13); todos os restantes artigos seguem a taxa normal.
+  tradeInId String?
+  tradeIn   TradeIn? @relation(fields: [tradeInId], references: [id], onDelete: SetNull)
+
   // Snapshotted at checkout.
   name      String
   category  PartCategory
@@ -456,10 +464,15 @@ model SaleItem {
   lineTotal Decimal      @db.Decimal(10, 2)
   // Custo médio do catálogo congelado quando a linha foi vendida — vazio
   // quando não havia custo registado (nunca assume zero).
-  unitCostAtUse Decimal?   @db.Decimal(10, 2)
+  unitCostAtUse Decimal? @db.Decimal(10, 2)
+  // Código fiscal do artigo congelado no momento da venda.
+  itemCode           String?
+  taxRatePercent     Int?
+  taxExemptionReason String?
 
   @@index([saleId])
   @@index([partId])
+  @@index([tradeInId])
   @@map("sale_items")
 }
 
@@ -798,6 +811,8 @@ model JobPartsWaiting {
 model PartsCatalog {
   purchaseOrders      PurchaseOrder[]
   id                  String          @id @default(cuid())
+  // Código estável do artigo usado na fatura e no inventário anual AT.
+  code                String          @unique
   name                String
   category            PartCategory
   defaultPrice        Decimal         @db.Decimal(10, 2)
@@ -844,6 +859,10 @@ model JobPart {
   partId String?
   part   PartsCatalog? @relation(fields: [partId], references: [id], onDelete: SetNull)
 
+  // Ligação opcional a uma retoma vendida como linha da reparação.
+  tradeInId String?
+  tradeIn   TradeIn? @relation(fields: [tradeInId], references: [id], onDelete: SetNull)
+
   partName  String
   category  PartCategory
   unitPrice Decimal      @db.Decimal(10, 2)
@@ -855,7 +874,11 @@ model JobPart {
   isAccessory Boolean       @default(false)
   // Custo médio do catálogo congelado quando a peça entrou na reparação —
   // vazio quando não havia custo registado (nunca assume zero).
-  unitCostAtUse Decimal?   @db.Decimal(10, 2)
+  unitCostAtUse Decimal? @db.Decimal(10, 2)
+  // Código fiscal congelado no momento da cobrança.
+  itemCode           String?
+  taxRatePercent     Int?
+  taxExemptionReason String?
 
   createdById String
   createdBy   User     @relation(fields: [createdById], references: [id], onDelete: Restrict)
@@ -864,6 +887,7 @@ model JobPart {
   returnClaims ReturnClaim[]
 
   @@index([jobId])
+  @@index([tradeInId])
   @@map("job_parts")
 }
 
@@ -902,6 +926,8 @@ model StockMovement {
 
 model RepairCatalog {
   id           String         @id @default(cuid())
+  // Código estável do serviço usado na fatura e no inventário anual AT.
+  code         String         @unique
   name         String         @unique
   category     RepairCategory
   defaultPrice Decimal        @db.Decimal(10, 2)
@@ -932,6 +958,8 @@ model JobRepair {
   repairName String
   category   RepairCategory
   price      Decimal        @db.Decimal(10, 2)
+  // Código fiscal estável do serviço congelado no momento da cobrança.
+  itemCode   String?
 
   createdById String
   createdBy   User     @relation(fields: [createdById], references: [id], onDelete: Restrict)
@@ -1274,6 +1302,12 @@ model AiInstruction {
   @@map("ai_instructions")
 }
 
+enum FiscalRegion {
+  CONTINENTE
+  MADEIRA
+  ACORES
+}
+
 // ─────────────────────────────────────────────
 // SHOP SETTINGS (single row)
 // Fixed id for single-row upsert pattern.
@@ -1453,10 +1487,16 @@ model ShopSettings {
   inboxRetentionDays          Int       @default(365)
   // Faturação (Pro module "invoicing") — InvoiceXpress account + key stay
   // local and encrypted; the app calls their API directly.
-  invoicingEnabled            Boolean   @default(false)
+  invoicingEnabled            Boolean     @default(false)
   invoicingAccount            String?
-  invoicingApiKeyEncrypted    String?   @db.Text
-  invoicingTaxName            String    @default("IVA23")
+  invoicingApiKeyEncrypted    String?     @db.Text
+  invoicingTaxName            String      @default("IVA23")
+  // Região fiscal da loja — a taxa normal aplicada às linhas tributadas
+  // sai da tabela única em shared/fiscal.ts, nunca de parsing livre.
+  fiscalRegion                FiscalRegion @default(CONTINENTE)
+  // Retomas — purga automática de anexos ao fim de N anos; nulo/desligado
+  // por omissão porque a conservação legal é responsabilidade da loja.
+  tradeInAutoPurgeYears       Int?
   // Livro de ponto (Pro module "ponto") — geolocalização da loja e raio do
   // registo (defeito 100 m), comportamento dos externos e lembretes do
   // bot. pontoWaNumber/pontoSmsNumber são os números que o QR do livro de
@@ -1602,8 +1642,10 @@ model TradeIn {
   // Registo legal de bens em 2ª mão — identificação do vendedor.
   sellerIdType        String
   sellerIdNumber      String
+  sellerAddress       String?              @db.Text
   deviceBrand         String
   deviceModel         String
+  color               String?
   imei                String?
   storage             String?
   condition           TradeInCondition
@@ -1613,13 +1655,71 @@ model TradeIn {
   paymentMethod       TradeInPaymentMethod
   status              TradeInStatus        @default(OFFERED)
   signatureDataUrl    String?              @db.Text
+  // Confirmação operacional obrigatória quando a cópia do documento fica em
+  // papel: a loja verificou o documento e guarda a cópia fora da app.
+  idDocumentVerified  Boolean              @default(false)
   createdById         String?
   createdBy           User?                @relation("TradeInCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
   createdAt           DateTime             @default(now()) @db.Timestamptz
   updatedAt           DateTime             @updatedAt @db.Timestamptz
 
+  saleItems   SaleItem[]
+  jobParts    JobPart[]
+  attachments TradeInDocumentAttachment[]
+
   @@index([status, createdAt])
   @@map("trade_ins")
+}
+
+enum TradeInDocumentKind {
+  ID_DOCUMENT
+  ORIGINAL_INVOICE
+}
+
+enum TradeInDocumentAccessAction {
+  VIEW
+  VIEW_FAILED
+  DELETE
+}
+
+// Anexos da retoma — o conteúdo nunca entra na BD nem em integrações; fica
+// cifrado em disco e esta row só guarda metadados e o caminho local.
+model TradeInDocumentAttachment {
+  id            String              @id @default(cuid())
+  tradeInId     String
+  tradeIn       TradeIn             @relation(fields: [tradeInId], references: [id], onDelete: Cascade)
+  kind          TradeInDocumentKind
+  fileName      String
+  mimeType      String
+  sizeBytes     Int
+  encryptedPath String
+  createdById   String?
+  createdBy     User?               @relation("TradeInDocumentCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt     DateTime            @default(now()) @db.Timestamptz
+  deletedAt     DateTime?           @db.Timestamptz
+  deletedById   String?
+  deletedBy     User?               @relation("TradeInDocumentDeletedBy", fields: [deletedById], references: [id], onDelete: SetNull)
+
+  accessLogs TradeInDocumentAccessLog[]
+
+  @@index([tradeInId, createdAt])
+  @@map("trade_in_document_attachments")
+}
+
+// Cada leitura/apagamento de anexo fica registado — requisito RGPD/fiscal
+// para documentos de identificação conservados em formato digital.
+model TradeInDocumentAccessLog {
+  id           String                       @id @default(cuid())
+  attachmentId String
+  attachment   TradeInDocumentAttachment    @relation(fields: [attachmentId], references: [id], onDelete: Cascade)
+  action       TradeInDocumentAccessAction
+  userId       String?
+  user         User?                        @relation(fields: [userId], references: [id], onDelete: SetNull)
+  createdAt    DateTime                     @default(now()) @db.Timestamptz
+
+  @@index([attachmentId, createdAt])
+  @@index([userId, createdAt])
+  @@map("trade_in_document_access_logs")
 }
 
 // ─────────────────────────────────────────────

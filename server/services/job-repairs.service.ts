@@ -48,6 +48,13 @@ export async function add(
     }
   }
 
+  const catalogRepair = input.repairId
+    ? await prisma.repairCatalog.findUnique({
+        select: { code: true },
+        where: { id: input.repairId },
+      })
+    : null;
+
   const jobRepair = await prisma.$transaction(async (tx) => {
     // Recheck dentro da transação com lock da linha: uma emissão que
     // reclame a reparação depois da verificação externa é aqui recusada —
@@ -62,6 +69,7 @@ export async function add(
       return { error: "JOB_INVOICED" as const };
     }
     const created = await createRepairRepo(tx, {
+      itemCode: catalogRepair?.code ?? "SRV-REPARACAO",
       job: { connect: { id: jobId } },
       repair: input.repairId ? { connect: { id: input.repairId } } : undefined,
       repairName: input.repairName,

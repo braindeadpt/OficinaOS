@@ -2,6 +2,10 @@ const TRAILING_SLASH = /\/$/;
 
 import { OutboxStatus, type PrismaClient } from "@generated/client";
 import { AppError } from "@shared/errors/app-error.js";
+import {
+  expectedInvoicingTaxName,
+  normalVatRatePercent,
+} from "@shared/fiscal.js";
 import type {
   UpdateAiSettingsInput,
   UpdateInvoicingSettingsInput,
@@ -243,6 +247,8 @@ const shopCreate = (input: UpdateShopSettingsInput) => ({
   // `undefined` é omitido pelo Prisma e cai no default "repair_shop".
   shopMode: input.shopMode,
   countryCode: input.countryCode ?? "PT",
+  fiscalRegion: input.fiscalRegion ?? "CONTINENTE",
+  tradeInAutoPurgeYears: input.tradeInAutoPurgeYears ?? null,
   timezone: input.timezone || null,
   currency: input.currency ?? "EUR",
   id: "default",
@@ -275,6 +281,8 @@ const shopUpdate = (input: UpdateShopSettingsInput) => ({
   shopLocality: input.shopLocality,
   shopMode: input.shopMode,
   countryCode: input.countryCode,
+  fiscalRegion: input.fiscalRegion,
+  tradeInAutoPurgeYears: input.tradeInAutoPurgeYears,
   timezone: input.timezone === undefined ? undefined : input.timezone || null,
   currency: input.currency,
   phone: input.phone,
@@ -947,12 +955,16 @@ export async function upsertSmsSettings(
 
 export async function getInvoicingSettings(prisma: PrismaClient) {
   const row = await findShopSettingsUnique(prisma);
+  const fiscalRegion = row?.fiscalRegion ?? "CONTINENTE";
   return {
     account: row?.invoicingAccount ?? null,
     enabled: row?.invoicingEnabled ?? false,
+    fiscalRegion,
     hasApiKey: Boolean(row?.invoicingApiKeyEncrypted),
     module: isModuleEnabled(row, "invoicing"),
-    taxName: row?.invoicingTaxName ?? "IVA23",
+    normalRatePercent: normalVatRatePercent(fiscalRegion),
+    taxName: expectedInvoicingTaxName(fiscalRegion, row?.invoicingTaxName),
+    tradeInAutoPurgeYears: row?.tradeInAutoPurgeYears ?? null,
   };
 }
 
@@ -961,10 +973,12 @@ export async function upsertInvoicingSettings(
   input: UpdateInvoicingSettingsInput
 ) {
   const data: {
+    fiscalRegion?: "ACORES" | "CONTINENTE" | "MADEIRA";
     invoicingAccount?: string | null;
     invoicingApiKeyEncrypted?: string;
     invoicingEnabled?: boolean;
     invoicingTaxName?: string;
+    tradeInAutoPurgeYears?: number | null;
   } = {};
   if (input.enabled !== undefined) {
     data.invoicingEnabled = input.enabled;
@@ -975,6 +989,12 @@ export async function upsertInvoicingSettings(
   if (input.taxName !== undefined) {
     data.invoicingTaxName = input.taxName.trim() || "IVA23";
   }
+  if (input.fiscalRegion !== undefined) {
+    data.fiscalRegion = input.fiscalRegion;
+  }
+  if (input.tradeInAutoPurgeYears !== undefined) {
+    data.tradeInAutoPurgeYears = input.tradeInAutoPurgeYears;
+  }
   if (input.apiKey) {
     data.invoicingApiKeyEncrypted = encryptSecret(input.apiKey);
   }
@@ -984,8 +1004,10 @@ export async function upsertInvoicingSettings(
       id: "default",
       invoicingAccount: data.invoicingAccount ?? null,
       invoicingApiKeyEncrypted: data.invoicingApiKeyEncrypted ?? null,
+      fiscalRegion: data.fiscalRegion ?? "CONTINENTE",
       invoicingEnabled: data.invoicingEnabled ?? false,
       invoicingTaxName: data.invoicingTaxName ?? "IVA23",
+      tradeInAutoPurgeYears: data.tradeInAutoPurgeYears ?? null,
       shopName: "",
     },
     update: data,

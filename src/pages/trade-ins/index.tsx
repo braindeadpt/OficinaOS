@@ -2,15 +2,19 @@ import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { RecordWorkflow } from "@/components/modules/tasks/record-workflow";
+import TradeInDocumentsModal from "@/components/modules/trade-ins/trade-in-documents-modal";
 import TradeInModal from "@/components/modules/trade-ins/trade-in-modal";
 import ConfirmDiscardDialog from "@/components/ui/confirm-discard-dialog";
 import { Icon } from "@/components/ui/icon";
+import { Input } from "@/components/ui/input";
 import { useCan } from "@/hooks/use-can";
 import { useFormatCurrency } from "@/hooks/use-format-currency";
 import {
+  fetchTradeInMargins,
   fetchTradeIns,
   type TradeIn,
   type TradeInListResponse,
+  type TradeInMarginReport,
   type TradeInStatus,
   transitionTradeIn,
 } from "@/lib/api-trade-ins";
@@ -38,12 +42,17 @@ export default function TradeInsPage() {
   const canCreate = useCan({ tradeins: ["create"] });
   const canEdit = useCan({ tradeins: ["edit"] });
   const canCancel = useCan({ tradeins: ["cancel"] });
+  const canViewCost = useCan({ parts: ["viewCost"] });
   const [status, setStatus] = useState<TradeInStatus | "">("");
   const [page, setPage] = useState(1);
   const [data, setData] = useState<TradeInListResponse | null>(null);
   const [isLoading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [showModal, setShowModal] = useState(false);
+  const [documentsFor, setDocumentsFor] = useState<TradeIn | null>(null);
+  const [margins, setMargins] = useState<TradeInMarginReport | null>(null);
+  const [marginFrom, setMarginFrom] = useState("");
+  const [marginTo, setMarginTo] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [pending, setPending] = useState<{
     item: TradeIn;
@@ -65,6 +74,19 @@ export default function TradeInsPage() {
   useEffect(() => {
     load();
   }, [load]);
+
+  useEffect(() => {
+    if (!canViewCost) {
+      setMargins(null);
+      return;
+    }
+    fetchTradeInMargins({
+      from: marginFrom || undefined,
+      to: marginTo || undefined,
+    })
+      .then(setMargins)
+      .catch(() => setMargins(null));
+  }, [canViewCost, marginFrom, marginTo]);
 
   const doTransition = async () => {
     if (!pending) {
@@ -259,17 +281,6 @@ export default function TradeInsPage() {
                             <Icon name="shopping_cart_checkout" size="sm" />
                           </button>
                         )}
-                        {item.status === "PURCHASED" && canEdit && (
-                          <button
-                            className="rounded-lg p-2 text-primary transition-colors hover:bg-surface-container disabled:opacity-50"
-                            disabled={busyId === item.id}
-                            onClick={() => setPending({ item, target: "SOLD" })}
-                            title={t("tradeins.action_sell")}
-                            type="button"
-                          >
-                            <Icon name="sell" size="sm" />
-                          </button>
-                        )}
                         {(item.status === "OFFERED" ||
                           item.status === "PURCHASED") &&
                           canCancel && (
@@ -285,6 +296,30 @@ export default function TradeInsPage() {
                               <Icon name="cancel" size="sm" />
                             </button>
                           )}
+                        <button
+                          className="rounded-lg p-2 text-on-surface-variant transition-colors hover:bg-surface-container"
+                          onClick={() => setDocumentsFor(item)}
+                          title={t("tradeins.documents")}
+                          type="button"
+                        >
+                          <Icon name="attach_file" size="sm" />
+                        </button>
+                        <button
+                          className="rounded-lg p-2 text-on-surface-variant transition-colors hover:bg-surface-container"
+                          onClick={() => {
+                            const w = window.open(
+                              `/api/trade-ins/${item.id}/declaration.pdf`,
+                              "_blank"
+                            );
+                            if (!w) {
+                              toast.error(t("errors.generic"));
+                            }
+                          }}
+                          title={t("tradeins.action_declaration")}
+                          type="button"
+                        >
+                          <Icon name="picture_as_pdf" size="sm" />
+                        </button>
                         <button
                           className="rounded-lg p-2 text-on-surface-variant transition-colors hover:bg-surface-container"
                           onClick={() => {
@@ -355,6 +390,60 @@ export default function TradeInsPage() {
             title={t("tradeins.confirm_title")}
           />
         </div>
+      )}
+
+      {canViewCost && margins && (
+        <section className="mt-6 rounded-2xl bg-surface-container-low p-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h3 className="font-bold font-headline text-on-surface text-sm">
+              {t("tradeins.margin_report")} — IVA {margins.ratePercent}%
+            </h3>
+            <div className="flex gap-2">
+              <Input
+                aria-label={t("returns_filter_from")}
+                className="rounded-lg bg-surface-container-lowest px-2 py-1 text-on-surface text-xs"
+                onChange={(e) => setMarginFrom(e.target.value)}
+                type="date"
+                value={marginFrom}
+              />
+              <Input
+                aria-label={t("returns_filter_to")}
+                className="rounded-lg bg-surface-container-lowest px-2 py-1 text-on-surface text-xs"
+                onChange={(e) => setMarginTo(e.target.value)}
+                type="date"
+                value={marginTo}
+              />
+            </div>
+          </div>
+          <p className="mt-1 text-on-surface-variant text-sm">
+            {t("tradeins.margin_report_total")}:{" "}
+            {fmt(margins.totals.marginCents / 100)} · IVA{" "}
+            {fmt(margins.totals.vatOnMarginCents / 100)}
+          </p>
+          <ul className="mt-3 space-y-1 text-sm">
+            {margins.items.slice(0, 8).map((item) => (
+              <li
+                className="flex justify-between gap-3"
+                key={`${item.tradeInCode}-${item.date}`}
+              >
+                <span className="truncate text-on-surface">
+                  {item.tradeInCode} · {item.device}
+                </span>
+                <span className="whitespace-nowrap text-on-surface-variant">
+                  {fmt(item.marginCents / 100)} /{" "}
+                  {fmt(item.vatOnMarginCents / 100)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {documentsFor && (
+        <TradeInDocumentsModal
+          onClose={() => setDocumentsFor(null)}
+          tradeIn={documentsFor}
+        />
       )}
 
       {showModal && (

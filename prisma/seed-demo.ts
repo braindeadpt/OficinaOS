@@ -477,6 +477,7 @@ function buildSuppliersParts(push: Push, createdSeed: Date): string[] {
     partIds.push(pid);
     push("partsCatalog", {
       id: pid,
+      code: `P-DEMO-${String(i + 1).padStart(3, "0")}`,
       name: p.name,
       category: p.category,
       defaultPrice: p.price,
@@ -495,6 +496,7 @@ function buildRepairCatalog(push: Push, createdSeed: Date) {
   REPAIR_CATALOG.forEach((r, i) => {
     push("repairCatalog", {
       id: id("demo-repcat", i + 1),
+      code: `SRV-DEMO-${String(i + 1).padStart(3, "0")}`,
       name: r.name,
       category: r.category,
       defaultPrice: r.price,

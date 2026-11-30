@@ -115,6 +115,10 @@ export function isDemoBlocked(method: string, pathname: string): boolean {
   return isMutationMethod(method) && startsWithAny(pathname, BLOCKED_MUTATIONS);
 }
 
+// Documentos de retoma (BI/NIF/fatura original), margem e declaração legal
+// são dados pessoais/fiscais — nunca saem da demo partilhada.
+const TRADE_IN_SENSITIVE_ROUTE =
+  /^\/api\/trade-ins\/(?:margins|[^/]+\/(?:documents|declaration\.pdf))/;
 // Fiscal documents go to InvoiceXpress (a real external provider).
 const INVOICE_ROUTE = /^\/api\/(jobs|sales)\/[^/]+\/invoice$/;
 // Envio por email e PDF também chamam o provider real — bloqueados em
@@ -128,6 +132,9 @@ export function isDemoBlockedPath(method: string, pathname: string): boolean {
     return true;
   }
   if (INVOICE_DOCS_ROUTE.test(pathname)) {
+    return true;
+  }
+  if (TRADE_IN_SENSITIVE_ROUTE.test(pathname)) {
     return true;
   }
   return (

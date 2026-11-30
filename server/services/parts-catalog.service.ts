@@ -21,6 +21,12 @@ import {
   createStockMovement,
 } from "../repositories/stock-movement.repository.js";
 import {
+  assertPartCodeAvailable,
+  assertPartCodeEditable,
+  generatePartCode,
+  normalizeItemCode,
+} from "../utils/item-code.js";
+import {
   keysetOrderBy,
   requireKeysetCursor,
   withKeyset,
@@ -126,7 +132,14 @@ export async function create(
     }
   }
   const initialStock = input.stockQuantity ?? 0;
+  const code = input.code
+    ? normalizeItemCode(input.code)
+    : await generatePartCode(prisma);
+  if (input.code) {
+    await assertPartCodeAvailable(prisma, code);
+  }
   const data = {
+    code,
     category: input.category,
     defaultPrice: input.defaultPrice,
     listedOnline: input.listedOnline ?? false,
@@ -184,6 +197,15 @@ export async function update(
     }
   }
 
+  const normalizedInput =
+    input.code === undefined
+      ? input
+      : { ...input, code: normalizeItemCode(input.code) };
+  if (normalizedInput.code && normalizedInput.code !== part.code) {
+    await assertPartCodeEditable(prisma, id);
+    await assertPartCodeAvailable(prisma, normalizedInput.code, id);
+  }
+
   const stockDelta =
     input.stockQuantity === undefined
       ? 0
@@ -197,10 +219,10 @@ export async function update(
   if (stockDelta === 0) {
     const updated =
       input.costPrice === undefined
-        ? await updatePart(prisma, id, input)
+        ? await updatePart(prisma, id, normalizedInput)
         : await prisma.$transaction(async (tx) => {
             const lockedCost = await readLockedCost(tx, id);
-            const row = await updatePart(tx, id, input);
+            const row = await updatePart(tx, id, normalizedInput);
             if (costInputChanged(lockedCost, input.costPrice)) {
               await createAuditLog(tx, {
                 action: AuditAction.COST_UPDATED,
@@ -223,7 +245,7 @@ export async function update(
   // sync. The increment is applied atomically inside the transaction — a
   // concurrent POS sale between the read above and this write must not be
   // overwritten by an absolute value.
-  const { stockQuantity: _target, ...rest } = input;
+  const { stockQuantity: _target, ...rest } = normalizedInput;
   const updated = await prisma.$transaction(async (tx) => {
     const lockedCost =
       input.costPrice === undefined ? null : await readLockedCost(tx, id);

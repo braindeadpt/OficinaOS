@@ -174,6 +174,12 @@ api.interceptors.request.use(async (config) => {
   return config;
 });
 
+function errorInterpolation(details: unknown): Record<string, unknown> {
+  return details && typeof details === "object" && !Array.isArray(details)
+    ? (details as Record<string, unknown>)
+    : {};
+}
+
 api.interceptors.response.use(
   (response) => response,
   async (error) => {
@@ -214,7 +220,10 @@ api.interceptors.response.use(
     if (apiError?.code) {
       const message =
         apiError.message && typeof apiError.message === "string"
-          ? i18n.t(apiError.message, apiError.message)
+          ? i18n.t(apiError.message, {
+              ...errorInterpolation(apiError.details),
+              defaultValue: apiError.message,
+            })
           : i18n.t("errors.generic");
       const apiErr: ApiError = {
         code: apiError.code,

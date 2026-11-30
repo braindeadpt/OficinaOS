@@ -658,7 +658,14 @@
     "invoice_balance_due": "Il reste {{amount}} à encaisser — enregistrez le paiement avant de facturer",
     "cash_session_today": "Il y a déjà eu une caisse aujourd'hui. Changez le fuseau horaire avant d'ouvrir la caisse, ou demain.",
     "invoice_confirming": "Vérification de la facture sur InvoiceXpress — réessayez dans un instant",
-    "invoice_draft_pending": "Une facture en brouillon existe dans InvoiceXpress — un utilisateur avec la permission de facturation doit la terminer"
+    "invoice_draft_pending": "Une facture en brouillon existe dans InvoiceXpress — un utilisateur avec la permission de facturation doit la terminer",
+    "trade_in_id_document_required": "Vérifiez le document d'identification du vendeur ou joignez une copie numérique avant de finaliser l'achat.",
+    "trade_in_document_not_found": "Document d'échange introuvable.",
+    "trade_in_document_unreadable": "Pièce jointe illisible ou corrompue",
+    "encrypted_payload_invalid": "Charge utile chiffrée invalide ou corrompue",
+    "product_code_locked": "Le code article ne peut pas être modifié après les ventes facturées.",
+    "duplicate_product_code": "Ce code article est déjà utilisé.",
+    "invoicing_region_tax_missing": "Créez la taxe {{taxName}} dans InvoiceXpress avant d'émettre des documents."
   },
   "failed_to_create_part": "Échec de la création de la pièce",
   "failed_to_delete_part": "Échec de la suppression de la pièce",
@@ -1407,7 +1414,9 @@
     "invoice_open": "Ouvrir le document",
     "invoice_already": "Cette vente a déjà une facture",
     "invoice_failed": "Impossible d'émettre la facture : vérifiez les paramètres de facturation",
-    "invoice_settle_failed": "Document finalisé mais le règlement a échoué dans InvoiceXpress — confirmez-le dans le backoffice du fournisseur."
+    "invoice_settle_failed": "Document finalisé mais le règlement a échoué dans InvoiceXpress — confirmez-le dans le backoffice du fournisseur.",
+    "used_tradeins": "Appareils d’occasion en stock",
+    "tradein_price_prompt": "Prix de vente de {{device}}"
   },
   "payments": {
     "add_payment": "Ajouter un paiement",
@@ -1433,7 +1442,6 @@
     "issue_invoice": "Émettre une facture",
     "invoice_issued": "Facture {{number}} émise",
     "invoice_open": "Ouvrir le document",
-    "invoice_failed": "Impossible d'émettre la facture : vérifiez les paramètres de facturation",
     "invoice_balance_due_hint": "Il reste {{amount}} à encaisser — enregistrez le paiement avant de facturer"
   },
   "quotes": {
@@ -2257,7 +2265,22 @@
     "confirm_title": "Confirmer",
     "confirm_yes": "Confirmer",
     "transition_failed": "Échec de la mise à jour de l'échange",
-    "page_of": "Page {{page}} sur {{pages}}"
+    "page_of": "Page {{page}} sur {{pages}}",
+    "seller_address": "Adresse du vendeur",
+    "color": "Couleur",
+    "color_placeholder": "Noir",
+    "id_document_verified": "Pièce d'identité vérifiée – copie conservée par la boutique",
+    "action_declaration": "Déclaration d'achat PDF",
+    "documents": "Documents",
+    "document_id_copy": "Copie d'identité",
+    "document_invoice_copy": "Copie originale de la facture",
+    "upload_document": "Télécharger un document",
+    "delete_document": "Supprimer le document",
+    "document_deleted": "Document supprimé",
+    "document_uploaded": "Document téléchargé",
+    "document_upload_failed": "Impossible de télécharger le document",
+    "margin_report": "TVA sur marge",
+    "margin_report_total": "Total pour la période"
   },
   "validations": {
     "required": "Ce champ est obligatoire",
@@ -2326,7 +2349,8 @@
     "passwords_dont_match": "Les mots de passe ne correspondent pas.",
     "ponto_delivery_future": "La date de remise ne peut pas être dans le futur",
     "invalid_api_key_format": "Cela ne ressemble pas à une clé API InvoiceXpress (ne collez pas l'URL de la console)",
-    "invalid_timezone": "Doit être un fuseau horaire IANA valide (par exemple Europe/Lisbon)"
+    "invalid_timezone": "Doit être un fuseau horaire IANA valide (par exemple Europe/Lisbon)",
+    "invalid_trade_in_line": "Une ligne ne peut pas relier simultanément un article du catalogue et une reprise."
   },
   "view_all_critical": "Voir tous les en retard",
   "warranty_returns": "Retours garantie",
@@ -2723,7 +2747,14 @@
     "saved": "Paramètres de facturation enregistrés",
     "save_failed": "Impossible d'enregistrer les paramètres de facturation",
     "connection_ok": "Connexion à InvoiceXpress OK",
-    "connection_unverified": "Enregistré, mais la connexion n'a pas pu être vérifiée (InvoiceXpress injoignable) — elle sera testée à la première émission"
+    "connection_unverified": "Enregistré, mais la connexion n'a pas pu être vérifiée (InvoiceXpress injoignable) — elle sera testée à la première émission",
+    "fiscal_region": "Région fiscale",
+    "fiscal_region_continente": "Portugal continental",
+    "fiscal_region_madeira": "Madère",
+    "fiscal_region_acores": "Açores",
+    "normal_rate": "Tarif standard : {rate} %",
+    "tradein_auto_purge": "Supprimer automatiquement les documents d'échange après (années)",
+    "tradein_auto_purge_hint": "Désactivé lorsqu'il est vide. "
   },
   "channels_settings": "Canaux",
   "errors.sms_not_configured": "La passerelle SMS n'est pas configurée",
@@ -3340,5 +3371,7 @@
     "email_failed": "L'e-mail n'a pas pu être envoyé : réessayez ou vérifiez l'adresse du client.",
     "pdf_failed": "Le PDF n'a pas pu être téléchargé. Réessayez dans quelques secondes.",
     "draft_pending_warning": "Il existe une facture en attente dans InvoiceXpress. Lors de l'émission, elle sera finalisée si elle correspond à cette réparation ; sinon, elle sera remplacée."
-  }
+  },
+  "article_code": "Code article",
+  "article_code_hint": "Code stable utilisé sur les factures et dans l'inventaire annuel. "
 }

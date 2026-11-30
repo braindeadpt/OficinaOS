@@ -15,19 +15,15 @@ import type { RepairItem } from "@/components/modules/repairs/repair-table";
 import RepairTable from "@/components/modules/repairs/repair-table";
 import { Button } from "@/components/ui/button";
 import { useFormatCurrency } from "@/hooks/use-format-currency";
-import {
-  REPAIR_CATEGORY_ICONS,
-  REPAIR_CATEGORY_PREFIXES,
-} from "@/lib/category-display";
+import { REPAIR_CATEGORY_ICONS } from "@/lib/category-display";
 import { useRepairCatalogStore } from "@/stores/repair-catalog";
 
 function toRepairItem(r: RepairCatalog): RepairItem {
   const cat = r.category as RepairCategoryType;
   const display = REPAIR_CATEGORY_ICONS[cat];
-  const prefix = REPAIR_CATEGORY_PREFIXES[cat];
   return {
     id: r.id,
-    code: `REP-${prefix}-${r.id.slice(-3).toUpperCase()}`,
+    code: r.code,
     name: r.name,
     category: cat,
     basePrice:
@@ -184,6 +180,7 @@ export default function RepairsPage() {
 
   const handleAddRepair = async (data: RepairFormData) => {
     await createRepair({
+      code: data.code.trim() || undefined,
       name: data.name,
       category: data.category,
       defaultPrice: Number.parseFloat(data.basePrice.replace(",", ".")),
@@ -203,6 +200,7 @@ export default function RepairsPage() {
     }
     try {
       await updateRepair(editingRepair.id, {
+        code: data.code.trim() || undefined,
         name: data.name,
         category: data.category,
         defaultPrice: Number.parseFloat(data.basePrice.replace(",", ".")),

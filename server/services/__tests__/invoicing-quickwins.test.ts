@@ -98,6 +98,9 @@ describe("T5 — cliente sempre atualizado no InvoiceXpress", () => {
     const order: string[] = [];
     fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
       const u = String(url);
+      if (u.includes("/taxes.json")) {
+        return jsonRes(200, { taxes: [{ name: "IVA23", value: 23 }] });
+      }
       if (u.includes("find-by-code")) {
         order.push("find");
         // existe mas com o nome ANTIGO
@@ -138,6 +141,9 @@ describe("T5 — cliente sempre atualizado no InvoiceXpress", () => {
     const order: string[] = [];
     fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
       const u = String(url);
+      if (u.includes("/taxes.json")) {
+        return jsonRes(200, { taxes: [{ name: "IVA23", value: 23 }] });
+      }
       if (u.includes("find-by-code")) {
         order.push("find");
         return jsonRes(404, null);
@@ -163,6 +169,9 @@ describe("T5 — cliente sempre atualizado no InvoiceXpress", () => {
     let putBody: Record<string, unknown> | null = null;
     fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
       const u = String(url);
+      if (u.includes("/taxes.json")) {
+        return jsonRes(200, { taxes: [{ name: "IVA23", value: 23 }] });
+      }
       if (u.includes("find-by-code")) {
         return jsonRes(200, {
           client: {
@@ -195,6 +204,9 @@ describe("T5 — cliente sempre atualizado no InvoiceXpress", () => {
     let putBody: Record<string, unknown> | null = null;
     fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
       const u = String(url);
+      if (u.includes("/taxes.json")) {
+        return jsonRes(200, { taxes: [{ name: "IVA23", value: 23 }] });
+      }
       if (u.includes("find-by-code")) {
         return jsonRes(200, {
           client: {
@@ -229,6 +241,9 @@ describe("T5 — cliente sempre atualizado no InvoiceXpress", () => {
     let docBody: Record<string, unknown> | null = null;
     fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
       const u = String(url);
+      if (u.includes("/taxes.json")) {
+        return jsonRes(200, { taxes: [{ name: "IVA23", value: 23 }] });
+      }
       if (
         u.includes("find-by-code") &&
         u.includes("OFX-c1") &&
@@ -316,6 +331,9 @@ describe("T5 — cliente sempre atualizado no InvoiceXpress", () => {
     const codes: string[] = [];
     fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
       const u = String(url);
+      if (u.includes("/taxes.json")) {
+        return jsonRes(200, { taxes: [{ name: "IVA23", value: 23 }] });
+      }
       if (u.includes("find-by-code")) {
         const m = u.match(CLIENT_CODE_RE);
         codes.push(decodeURIComponent(m?.[1] ?? ""));
@@ -374,6 +392,9 @@ describe("T5 — cliente sempre atualizado no InvoiceXpress", () => {
     let putBody: Record<string, unknown> | null = null;
     fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
       const u = String(url);
+      if (u.includes("/taxes.json")) {
+        return jsonRes(200, { taxes: [{ name: "IVA23", value: 23 }] });
+      }
       if (u.includes("find-by-code")) {
         return jsonRes(200, {
           client: {
@@ -421,6 +442,9 @@ describe("T5 — cliente sempre atualizado no InvoiceXpress", () => {
   it("consumidor final (sem NIF) → não procura nem toca em clientes", async () => {
     fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
       const u = String(url);
+      if (u.includes("/taxes.json")) {
+        return jsonRes(200, { taxes: [{ name: "IVA23", value: 23 }] });
+      }
       if (u.includes("clients")) {
         throw new Error("não devia procurar cliente");
       }
@@ -455,6 +479,9 @@ describe("robustez — emissão idempotente mesmo depois de reiniciar", () => {
   it("o create envia proprietary_uid estável no TOP-LEVEL do body", async () => {
     fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
       const u = String(url);
+      if (u.includes("/taxes.json")) {
+        return jsonRes(200, { taxes: [{ name: "IVA23", value: 23 }] });
+      }
       if (u.includes("find-by-code")) {
         return jsonRes(404, null);
       }
@@ -500,6 +527,9 @@ describe("robustez — emissão idempotente mesmo depois de reiniciar", () => {
     let posts = 0;
     fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
       const u = String(url);
+      if (u.includes("/taxes.json")) {
+        return jsonRes(200, { taxes: [{ name: "IVA23", value: 23 }] });
+      }
       if (u.includes("find-by-code")) {
         return jsonRes(404, null);
       }
@@ -560,6 +590,9 @@ describe("robustez — emissão idempotente mesmo depois de reiniciar", () => {
   it("falha na consulta de detalhes não impede ligar o documento recuperado", async () => {
     fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
       const u = String(url);
+      if (u.includes("/taxes.json")) {
+        return jsonRes(200, { taxes: [{ name: "IVA23", value: 23 }] });
+      }
       if (u.includes("find-by-code")) {
         return jsonRes(404, null);
       }
@@ -610,6 +643,9 @@ describe("robustez — emissão idempotente mesmo depois de reiniciar", () => {
   it("409 de uid duplicado (reinício a meio) → adota o documento existente", async () => {
     fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
       const u = String(url);
+      if (u.includes("/taxes.json")) {
+        return jsonRes(200, { taxes: [{ name: "IVA23", value: 23 }] });
+      }
       if (u.includes("find-by-code")) {
         return jsonRes(404, null);
       }
@@ -658,6 +694,9 @@ describe("robustez — emissão idempotente mesmo depois de reiniciar", () => {
   it("job: a chave estável é job:<id>", async () => {
     fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
       const u = String(url);
+      if (u.includes("/taxes.json")) {
+        return jsonRes(200, { taxes: [{ name: "IVA23", value: 23 }] });
+      }
       if (u.includes("find-by-code")) {
         return jsonRes(404, null);
       }
@@ -691,6 +730,41 @@ describe("robustez — emissão idempotente mesmo depois de reiniciar", () => {
     );
     expect(bodyOf(postCall as unknown[]).proprietary_uid).toBe("job:j1");
   });
+
+  it("corrida de cancelamento no claim → erro terminal, nunca ALREADY_INVOICED", async () => {
+    const updateMany = vi.fn(async () => ({ count: 0 }));
+    const prisma = fakePrisma({
+      job: {
+        findUnique: vi
+          .fn()
+          .mockResolvedValueOnce({
+            id: "j-cancel",
+            jobCode: "RPR-C",
+            invoiceDocId: null,
+            status: "IN_REPAIR",
+          })
+          .mockResolvedValueOnce({ status: "CANCELLED" }),
+        update: vi.fn(async () => ({})),
+        updateMany,
+      },
+    });
+
+    await expect(
+      issueInvoiceForJob(prisma, "j-cancel", log)
+    ).rejects.toMatchObject({
+      code: "JOB_IN_TERMINAL_STATUS",
+    });
+    expect(updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          status: { not: "CANCELLED" },
+        }),
+      })
+    );
+    expect(
+      fetchSpy.mock.calls.some((c) => (c[1] as RequestInit)?.method === "POST")
+    ).toBe(false);
+  });
 });
 
 describe("revisão pós-PR — recuperação alargada", () => {
@@ -698,6 +772,9 @@ describe("revisão pós-PR — recuperação alargada", () => {
     let posts = 0;
     fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
       const u = String(url);
+      if (u.includes("/taxes.json")) {
+        return jsonRes(200, { taxes: [{ name: "IVA23", value: 23 }] });
+      }
       if (u.includes("find-by-code")) {
         return jsonRes(404, null);
       }
@@ -748,6 +825,9 @@ describe("revisão pós-PR — recuperação alargada", () => {
   it("422 documentado (uid em gravação) → adota o documento existente", async () => {
     fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
       const u = String(url);
+      if (u.includes("/taxes.json")) {
+        return jsonRes(200, { taxes: [{ name: "IVA23", value: 23 }] });
+      }
       if (u.includes("find-by-code")) {
         return jsonRes(404, null);
       }
@@ -796,6 +876,9 @@ describe("revisão pós-PR — recuperação alargada", () => {
     const calls: string[] = [];
     fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
       const u = String(url);
+      if (u.includes("/taxes.json")) {
+        return jsonRes(200, { taxes: [{ name: "IVA23", value: 23 }] });
+      }
       if (u.includes("find-by-code")) {
         return jsonRes(404, null);
       }
@@ -848,6 +931,9 @@ describe("revisão r2 — 422 de validação não dispara recuperação", () => 
   it("422 sem menção ao uid propaga o erro (não adota fatura estranha)", async () => {
     fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
       const u = String(url);
+      if (u.includes("/taxes.json")) {
+        return jsonRes(200, { taxes: [{ name: "IVA23", value: 23 }] });
+      }
       if (u.includes("find-by-code")) {
         return jsonRes(404, null);
       }
@@ -894,6 +980,9 @@ describe("revisão r2 — 422 de validação não dispara recuperação", () => 
   it("recuperação de rascunho usa o número/link da resposta do finalize", async () => {
     fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
       const u = String(url);
+      if (u.includes("/taxes.json")) {
+        return jsonRes(200, { taxes: [{ name: "IVA23", value: 23 }] });
+      }
       if (u.includes("find-by-code")) {
         return jsonRes(404, null);
       }
@@ -984,6 +1073,9 @@ describe("bloqueio de emissão em curso (revisão — race das linhas)", () => {
     const prisma = jobPrisma();
     fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
       const u = String(url);
+      if (u.includes("/taxes.json")) {
+        return jsonRes(200, { taxes: [{ name: "IVA23", value: 23 }] });
+      }
       if (u.includes("find-by-code")) {
         return jsonRes(404, null);
       }
@@ -1056,6 +1148,9 @@ describe("bloqueio de emissão em curso (revisão — race das linhas)", () => {
     const prisma = jobPrisma();
     fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
       const u = String(url);
+      if (u.includes("/taxes.json")) {
+        return jsonRes(200, { taxes: [{ name: "IVA23", value: 23 }] });
+      }
       if (u.includes("find-by-code")) {
         return jsonRes(404, null);
       }
@@ -1083,6 +1178,9 @@ describe("revisitação do código base (revisão — reversão do NIF)", () => 
     const calls: string[] = [];
     fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
       const u = String(url);
+      if (u.includes("/taxes.json")) {
+        return jsonRes(200, { taxes: [{ name: "IVA23", value: 23 }] });
+      }
       if (u.includes("find-by-code")) {
         calls.push(`find:${String(CLIENT_CODE_RE.exec(u)?.[1] ?? "?")}`);
         // o base existe e tem o NIF original — ao qual a app voltou
@@ -1137,6 +1235,9 @@ describe("revisitação do código base (revisão — reversão do NIF)", () => 
     const calls: string[] = [];
     fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
       const u = String(url);
+      if (u.includes("/taxes.json")) {
+        return jsonRes(200, { taxes: [{ name: "IVA23", value: 23 }] });
+      }
       if (u.includes("find-by-code")) {
         const code = String(CLIENT_CODE_RE.exec(u)?.[1] ?? "?");
         calls.push(`find:${code}`);
@@ -1230,6 +1331,9 @@ describe("emissão só com cobrança completa (revisão — FR certifica liquida
     const prisma = jobWithPayments([{ amount: 150 }, { amount: 50 }]);
     fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
       const u = String(url);
+      if (u.includes("/taxes.json")) {
+        return jsonRes(200, { taxes: [{ name: "IVA23", value: 23 }] });
+      }
       if (u.includes("find-by-code")) {
         return jsonRes(404, null);
       }
@@ -1298,6 +1402,9 @@ describe("arredondamentos do saldo (revisão — tolerâncias)", () => {
     ]);
     fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
       const u = String(url);
+      if (u.includes("/taxes.json")) {
+        return jsonRes(200, { taxes: [{ name: "IVA23", value: 23 }] });
+      }
       if (u.includes("find-by-code")) {
         return jsonRes(404, null);
       }
@@ -1336,6 +1443,9 @@ describe("arredondamentos do saldo (revisão — tolerâncias)", () => {
     });
     fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
       const u = String(url);
+      if (u.includes("/taxes.json")) {
+        return jsonRes(200, { taxes: [{ name: "IVA23", value: 23 }] });
+      }
       if (u.includes("find-by-code")) {
         return jsonRes(404, null);
       }
@@ -1374,6 +1484,9 @@ describe("arredondamentos do saldo (revisão — tolerâncias)", () => {
     });
     fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
       const u = String(url);
+      if (u.includes("/taxes.json")) {
+        return jsonRes(200, { taxes: [{ name: "IVA23", value: 23 }] });
+      }
       if (u.includes("find-by-code")) {
         return jsonRes(404, null);
       }

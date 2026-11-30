@@ -658,7 +658,14 @@
     "invoice_balance_due": "There is still {{amount}} to receive — record the payment before invoicing",
     "cash_session_today": "There has already been a cash session today. Change the timezone before opening the register, or tomorrow.",
     "invoice_confirming": "Checking the invoice with InvoiceXpress — try again shortly",
-    "invoice_draft_pending": "There is a draft invoice in InvoiceXpress — a user with invoicing permission must complete it"
+    "invoice_draft_pending": "There is a draft invoice in InvoiceXpress — a user with invoicing permission must complete it",
+    "trade_in_id_document_required": "Verify the seller ID document or attach a digital copy before completing the purchase.",
+    "trade_in_document_not_found": "Trade-in document not found.",
+    "trade_in_document_unreadable": "Attachment unreadable or corrupted",
+    "encrypted_payload_invalid": "Encrypted payload invalid or corrupted",
+    "product_code_locked": "The article code cannot be changed after invoiced sales.",
+    "duplicate_product_code": "This article code is already in use.",
+    "invoicing_region_tax_missing": "Create the tax {{taxName}} in InvoiceXpress before issuing documents."
   },
   "failed_to_create_part": "Failed to create part",
   "failed_to_delete_part": "Failed to delete part",
@@ -1407,7 +1414,9 @@
     "invoice_open": "Open document",
     "invoice_already": "This sale already has an invoice",
     "invoice_failed": "Could not issue the invoice — check invoicing settings",
-    "invoice_settle_failed": "Document finalized but settlement failed in InvoiceXpress — confirm it in the provider's backoffice."
+    "invoice_settle_failed": "Document finalized but settlement failed in InvoiceXpress — confirm it in the provider's backoffice.",
+    "used_tradeins": "Used devices in stock",
+    "tradein_price_prompt": "Sale price for {{device}}"
   },
   "payments": {
     "add_payment": "Add Payment",
@@ -1433,7 +1442,6 @@
     "issue_invoice": "Issue invoice",
     "invoice_issued": "Invoice {{number}} issued",
     "invoice_open": "Open document",
-    "invoice_failed": "Could not issue the invoice — check invoicing settings",
     "invoice_balance_due_hint": "{{amount}} still to receive — record the payment before invoicing"
   },
   "quotes": {
@@ -2257,7 +2265,22 @@
     "confirm_title": "Confirm",
     "confirm_yes": "Confirm",
     "transition_failed": "Failed to update the trade-in",
-    "page_of": "Page {{page}} of {{pages}}"
+    "page_of": "Page {{page}} of {{pages}}",
+    "seller_address": "Seller address",
+    "color": "Colour",
+    "color_placeholder": "Black",
+    "id_document_verified": "ID document verified — copy kept by the shop",
+    "action_declaration": "Purchase declaration PDF",
+    "documents": "Documents",
+    "document_id_copy": "ID copy",
+    "document_invoice_copy": "Original invoice copy",
+    "upload_document": "Upload document",
+    "delete_document": "Delete document",
+    "document_deleted": "Document deleted",
+    "document_uploaded": "Document uploaded",
+    "document_upload_failed": "Could not upload the document",
+    "margin_report": "Margin VAT",
+    "margin_report_total": "Total for the period"
   },
   "validations": {
     "required": "This field is required",
@@ -2326,7 +2349,8 @@
     "passwords_dont_match": "Passwords do not match.",
     "ponto_delivery_future": "The delivery date cannot be in the future",
     "invalid_api_key_format": "That doesn't look like an InvoiceXpress API key (don't paste the console URL)",
-    "invalid_timezone": "Must be a valid IANA timezone (e.g. Europe/Lisbon)"
+    "invalid_timezone": "Must be a valid IANA timezone (e.g. Europe/Lisbon)",
+    "invalid_trade_in_line": "A line cannot link both a catalog part and a trade-in."
   },
   "view_all_critical": "View All Overdue",
   "warranty_returns": "Warranty Returns",
@@ -2723,7 +2747,14 @@
     "saved": "Invoicing settings saved",
     "save_failed": "Could not save invoicing settings",
     "connection_ok": "InvoiceXpress connection OK",
-    "connection_unverified": "Saved, but the connection could not be verified (InvoiceXpress unreachable) — it will be tested on the first invoice"
+    "connection_unverified": "Saved, but the connection could not be verified (InvoiceXpress unreachable) — it will be tested on the first invoice",
+    "fiscal_region": "Fiscal region",
+    "fiscal_region_continente": "Mainland Portugal",
+    "fiscal_region_madeira": "Madeira",
+    "fiscal_region_acores": "Azores",
+    "normal_rate": "Standard rate: {rate}%",
+    "tradein_auto_purge": "Automatically delete trade-in documents after (years)",
+    "tradein_auto_purge_hint": "Disabled when empty. Retention and deletion are the shop’s responsibility."
   },
   "channels_settings": "Channels",
   "errors.sms_not_configured": "SMS gateway is not configured",
@@ -3340,5 +3371,7 @@
     "email_failed": "The email could not be sent — try again or check the customer's address.",
     "pdf_failed": "The PDF could not be downloaded — try again in a few seconds.",
     "draft_pending_warning": "There is a pending invoice in InvoiceXpress. When issuing, it will be completed if it matches this repair; otherwise, it will be replaced."
-  }
+  },
+  "article_code": "Article code",
+  "article_code_hint": "Stable code used on invoices and in the annual inventory. Leave empty to generate one."
 }
