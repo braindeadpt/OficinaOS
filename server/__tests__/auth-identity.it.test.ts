@@ -14,7 +14,10 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type Auth, createAuth } from "../lib/auth.js";
 import { changePassword } from "../services/auth.service.js";
 import { createFirstOwner } from "../services/setup.service.js";
-import { createUser } from "../services/user.service.js";
+import {
+  createUser,
+  updateUserProfileService,
+} from "../services/user.service.js";
 
 const COLLISION_ERROR_PATTERN = /usernames em conflito.*collisionuser/i;
 const DB_NAME = `auth_it_${process.pid}_${Math.random().toString(36).slice(2, 8)}`;
@@ -76,6 +79,22 @@ function authApi(): Auth {
     throw new Error("integration auth missing");
   }
   return auth;
+}
+
+async function ensureOwner(): Promise<{ id: string }> {
+  const existing = await db().user.findFirst({
+    select: { id: true },
+    where: { role: "OWNER" },
+  });
+  if (existing) {
+    return existing;
+  }
+  return await createFirstOwner(db(), {
+    login: "dono",
+    name: "Dono",
+    password: "Segura123",
+    shopName: "Loja",
+  });
 }
 
 function cookieHeader(response: Response): string {
@@ -235,9 +254,7 @@ describe.skipIf(!serverReachable)(
     });
 
     it("treats underscore as a literal character in duplicate checks", async () => {
-      const owner = await db().user.findFirstOrThrow({
-        where: { role: "OWNER" },
-      });
+      const owner = await ensureOwner();
       await createUser(
         db(),
         {
@@ -298,10 +315,76 @@ describe.skipIf(!serverReachable)(
       ).toBe(2);
     });
 
-    it("keeps mandatory password change and username rotation compatible with login", async () => {
-      const owner = await db().user.findFirstOrThrow({
-        where: { role: "OWNER" },
+    it("preserves display capitalization when a profile save resends the lowercase username", async () => {
+      const owner = await ensureOwner();
+      const created = await createUser(
+        db(),
+        {
+          email: "grafia@example.com",
+          password: "Segura123",
+          role: "TECHNICIAN",
+          username: "GrafiaOriginal",
+        },
+        owner.id,
+        "OWNER"
+      );
+
+      await updateUserProfileService(db(), created?.id as string, {
+        username: "grafiaoriginal",
       });
+      const preserved = await db().user.findUniqueOrThrow({
+        where: { id: created?.id as string },
+      });
+      expect(preserved.username).toBe("grafiaoriginal");
+      expect(preserved.displayUsername).toBe("GrafiaOriginal");
+    });
+
+    it("rolls back the user when credential creation fails", async () => {
+      const owner = await ensureOwner();
+      await db().$executeRawUnsafe(`
+        CREATE OR REPLACE FUNCTION reject_auth_identity_account_insert()
+        RETURNS trigger AS $trigger$
+        BEGIN
+          RAISE EXCEPTION 'forced credential failure';
+        END;
+        $trigger$ LANGUAGE plpgsql;
+      `);
+      await db().$executeRawUnsafe(`
+        CREATE TRIGGER reject_auth_identity_account_insert
+        BEFORE INSERT ON "accounts"
+        FOR EACH ROW EXECUTE FUNCTION reject_auth_identity_account_insert()
+      `);
+
+      try {
+        await expect(
+          createUser(
+            db(),
+            {
+              email: "rollback@example.com",
+              password: "Segura123",
+              role: "TECHNICIAN",
+              username: "rollbackuser",
+            },
+            owner.id,
+            "OWNER"
+          )
+        ).rejects.toThrow();
+      } finally {
+        await db().$executeRawUnsafe(`
+          DROP TRIGGER IF EXISTS reject_auth_identity_account_insert ON "accounts"
+        `);
+        await db().$executeRawUnsafe(`
+          DROP FUNCTION IF EXISTS reject_auth_identity_account_insert()
+        `);
+      }
+
+      expect(
+        await db().user.count({ where: { username: "rollbackuser" } })
+      ).toBe(0);
+    });
+
+    it("keeps mandatory password change and username rotation compatible with login", async () => {
+      const owner = await ensureOwner();
       const created = await createUser(
         db(),
         {
@@ -343,9 +426,7 @@ describe.skipIf(!serverReachable)(
     });
 
     it("keeps TOTP two-factor sign-in working", async () => {
-      const owner = await db().user.findFirstOrThrow({
-        where: { role: "OWNER" },
-      });
+      const owner = await ensureOwner();
       await createUser(
         db(),
         {

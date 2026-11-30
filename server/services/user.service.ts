@@ -334,32 +334,40 @@ export async function updateUserProfileService(
   const email = data.email?.toLowerCase();
   const username = data.username?.toLowerCase();
   let { name } = data;
+  let current: { name: string | null; username: string | null } | null = null;
 
   // A name that was only ever a copy of the login (the seeded owner is
   // name "Admin", username "admin") follows a username change, so the
   // greeting and job history never keep showing the old placeholder.
   if (username) {
-    const current = await userFindUniqueById(prisma, id, {
+    current = await userFindUniqueById(prisma, id, {
       name: true,
       username: true,
     });
     const placeholder =
       current?.name &&
-      current.username &&
+      current?.username &&
       current.name.trim().toLowerCase() === current.username.toLowerCase();
     const nameUntouched = name === undefined || name === current?.name;
     if (
       placeholder &&
       nameUntouched &&
-      username.toLowerCase() !== current.username?.toLowerCase()
+      username.toLowerCase() !== current?.username?.toLowerCase()
     ) {
       name = rawUsername;
     }
   }
 
+  // O formulário pode reenviar o username normalizado sem o utilizador o
+  // ter editado. Só atualizamos displayUsername quando a grafia recebida
+  // difere do identificador atual; caso contrário preservaríamos mal as
+  // maiúsculas originais.
+  const shouldUpdateDisplayUsername = Boolean(
+    username && rawUsername && rawUsername !== current?.username
+  );
   const updateData = {
     ...buildUpdateData({ name, email, username }),
-    ...(username ? { displayUsername: rawUsername } : {}),
+    ...(shouldUpdateDisplayUsername ? { displayUsername: rawUsername } : {}),
     ...pontoUpdateData(data),
   };
 
