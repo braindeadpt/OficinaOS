@@ -21,6 +21,8 @@ const log = {
   debug: vi.fn(),
 } as never;
 
+const ADOPTED_DOC_URL = /invoice_receipts\/555\.json/;
+
 const SETTINGS = {
   cloudEntitlements: ["invoicing"],
   cloudSyncedAt: new Date(),
@@ -310,7 +312,7 @@ describe("FX3 — desconto do documento adotado", () => {
           ],
         });
       }
-      if (/invoice_receipts\/555\.json/.test(u)) {
+      if (ADOPTED_DOC_URL.test(u)) {
         // releitura do documento adotado: desconto real de 10 %
         return jsonRes(200, {
           invoice_receipt: {

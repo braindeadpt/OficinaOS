@@ -590,6 +590,44 @@ function assertNoBalanceDue(
  * novo no InvoiceXpress), repete sem o email e emite na mesma — um 422
  * não é ambíguo, o documento não chegou a existir. O proprietary_uid
  * torna a repetição segura (nunca cria um segundo documento). */
+/** Relê o documento adotado e extrai o desconto que ele realmente tem.
+ * `null` = leitura impossível — proíbe gravar o desconto do pedido novo
+ * como se pertencesse ao documento. */
+async function readAdoptedDiscount(
+  account: string,
+  apiKey: string,
+  docPath: string,
+  docId: unknown,
+  log: FastifyBaseLogger
+): Promise<IssuedInvoice["adoptedDiscount"]> {
+  try {
+    const reread = await ixFetch(account, apiKey, `/${docPath}/${docId}.json`);
+    const gd = (
+      reread as {
+        global_discount?: { value?: unknown; value_type?: unknown };
+      }
+    ).global_discount;
+    if (
+      gd &&
+      (gd.value_type === "percentage" || gd.value_type === "absolute") &&
+      typeof gd.value === "number"
+    ) {
+      return { value: gd.value, valueType: gd.value_type };
+    }
+    if (!gd) {
+      // documento sem desconto — o valor correto é zero, não o do pedido
+      return { value: 0, valueType: "absolute" };
+    }
+    return null;
+  } catch (err) {
+    log.warn(
+      { docId, err },
+      "adopted invoice re-read failed — discount unknown"
+    );
+    return null;
+  }
+}
+
 async function createWithEmailRetry({
   createCall,
   hasEmail,
@@ -764,34 +802,13 @@ async function issueDocument(
     // deixava a contabilidade local diferente da fatura. Relê o documento
     // e usa o desconto que ele realmente tem; se a leitura falhar, null
     // proíbe gravar o desconto do pedido novo como se fosse do documento.
-    let adoptedDiscount: IssuedInvoice["adoptedDiscount"] = null;
-    try {
-      const reread = await ixFetch(
-        account,
-        apiKey,
-        `/${docPath}/${found.id}.json`
-      );
-      const gd = (
-        reread as {
-          global_discount?: { value?: unknown; value_type?: unknown };
-        }
-      ).global_discount;
-      if (
-        gd &&
-        (gd.value_type === "percentage" || gd.value_type === "absolute") &&
-        typeof gd.value === "number"
-      ) {
-        adoptedDiscount = { value: gd.value, valueType: gd.value_type };
-      } else if (!gd) {
-        // documento sem desconto — o valor correto é zero, não o do pedido
-        adoptedDiscount = { value: 0, valueType: "absolute" };
-      }
-    } catch (rereadErr) {
-      log.warn(
-        { docId: found.id, err: rereadErr },
-        "adopted invoice re-read failed — discount unknown"
-      );
-    }
+    const adoptedDiscount = await readAdoptedDiscount(
+      account,
+      apiKey,
+      docPath,
+      found.id,
+      log
+    );
     return {
       adoptedDiscount,
       docId: String(found.id),
