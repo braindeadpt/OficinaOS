@@ -172,10 +172,19 @@ export function parseIxErrors(body: unknown): IxFieldError[] {
 
 /** true quando TODOS os erros são do campo email — o único caso em que a
  * emissão pode prosseguir (repete-se sem o email) com aviso ao operador. */
+const EMAIL_FREE_TEXT_RE = /e-?mail/i;
+
 export function isOnlyEmailError(errors: IxFieldError[]): boolean {
   return (
     errors.length > 0 &&
-    errors.every((e) => (e.field ?? "").toLowerCase().includes("email"))
+    errors.every((e) => {
+      if ((e.field ?? "").toLowerCase().includes("email")) {
+        return true;
+      }
+      // Erros de texto livre (sem campo): a mensagem tem de ser claramente
+      // do email — o .every garante que não há outros erros misturados.
+      return e.field == null && EMAIL_FREE_TEXT_RE.test(e.message);
+    })
   );
 }
 
