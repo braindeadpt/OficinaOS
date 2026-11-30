@@ -216,7 +216,12 @@ async function sessionReportRange(
       clipped = true;
       break;
     }
+    // A extensão para trás só existe para transições de fuso: no mesmo
+    // fuso os dias civis já encostam certos, e estender varreria os
+    // pagamentos da véspera quando a loja simplesmente salta um fecho
+    // (a sessão anterior continua aberta e é dona desses pagamentos).
     if (
+      row.timezone !== session.timezone &&
       end <= range.start &&
       range.start.getTime() - end.getTime() < TILE_WINDOW_MS &&
       (!tileEnd || end > tileEnd)

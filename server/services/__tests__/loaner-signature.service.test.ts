@@ -31,7 +31,7 @@ const JOB = {
   loanerDevice: { label: "Loja #1", brand: "Nokia", model: "105", imei: null },
 };
 
-const DOC = buildLoanerAgreementDocument(JOB, "pt");
+const DOC = buildLoanerAgreementDocument(JOB, "pt", "Europe/Lisbon");
 
 function mockPrisma(session: Record<string, unknown> | null = null) {
   const tx = {
