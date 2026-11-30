@@ -53,6 +53,9 @@ export async function downloadInvoicePdf(
 ): Promise<void> {
   const res = await api.get(`/invoicing/documents/${docType}/${docId}/pdf`, {
     responseType: "blob",
+    // O servidor faz polling ao 202 assíncrono do provider até 30 s — o
+    // timeout global de 15 s abortava downloads perfeitamente válidos.
+    timeout: 45_000,
   });
   const url = URL.createObjectURL(res.data as Blob);
   const a = document.createElement("a");

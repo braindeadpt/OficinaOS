@@ -1404,7 +1404,8 @@
     "invoice_issued": "Invoice {{number}} issued",
     "invoice_open": "Open document",
     "invoice_already": "This sale already has an invoice",
-    "invoice_failed": "Could not issue the invoice — check invoicing settings"
+    "invoice_failed": "Could not issue the invoice — check invoicing settings",
+    "invoice_settle_failed": "Document finalized but settlement failed in InvoiceXpress — confirm it in the provider's backoffice."
   },
   "payments": {
     "add_payment": "Add Payment",

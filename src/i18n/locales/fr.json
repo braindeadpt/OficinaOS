@@ -1404,7 +1404,8 @@
     "invoice_issued": "Facture {{number}} émise",
     "invoice_open": "Ouvrir le document",
     "invoice_already": "Cette vente a déjà une facture",
-    "invoice_failed": "Impossible d'émettre la facture : vérifiez les paramètres de facturation"
+    "invoice_failed": "Impossible d'émettre la facture : vérifiez les paramètres de facturation",
+    "invoice_settle_failed": "Document finalisé mais le règlement a échoué dans InvoiceXpress — confirmez-le dans le backoffice du fournisseur."
   },
   "payments": {
     "add_payment": "Ajouter un paiement",

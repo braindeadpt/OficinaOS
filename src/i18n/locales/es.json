@@ -1404,7 +1404,8 @@
     "invoice_issued": "Factura {{number}} emitida",
     "invoice_open": "Abrir documento",
     "invoice_already": "Esta venta ya tiene factura.",
-    "invoice_failed": "No se pudo emitir la factura: verifique la configuración de facturación"
+    "invoice_failed": "No se pudo emitir la factura: verifique la configuración de facturación",
+    "invoice_settle_failed": "Documento finalizado pero la liquidación falló en InvoiceXpress; confírmelo en el backoffice del proveedor."
   },
   "payments": {
     "add_payment": "Agregar pago",
