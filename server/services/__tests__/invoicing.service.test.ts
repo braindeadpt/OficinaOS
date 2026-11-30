@@ -219,6 +219,67 @@ describe("issueInvoiceForSale", () => {
     });
   });
 
+  it("emite com a data civil da loja, não a do fuso do processo", async () => {
+    // 15 jul 2026, 23:30 UTC = 16 jul 00:30 em Lisboa. Com o processo em
+    // UTC (contentor/Windows sem fuso), a FR tem de sair datada de 16/07 —
+    // o dia civil da loja PT.
+    const original = process.env.TZ;
+    process.env.TZ = "UTC";
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-07-15T23:30:00.000Z"));
+    try {
+      const prisma = fakePrisma({
+        sale: {
+          findUnique: vi.fn(async () => ({
+            id: "s1",
+            saleCode: "VND-1",
+            invoiceDocId: null,
+            customer: null,
+            items: [
+              { name: "Capa", quantity: 1, unitPrice: 10, lineTotal: 10 },
+            ],
+            payments: [{ amount: 10 }],
+          })),
+          update: vi.fn(async () => ({})),
+        },
+        shopSettings: {
+          findUnique: vi.fn(async () => ({
+            ...SETTINGS,
+            // com o relógio do sistema em 2026, a sync "agora" do fixture
+            // pareceria meses velha e o entitlement expirava
+            cloudSyncedAt: new Date("2026-07-15T20:00:00.000Z"),
+            countryCode: "PT",
+            timezone: null,
+          })),
+        },
+      });
+      fetchSpy
+        .mockResolvedValueOnce(okDoc({ simplified_invoice: { id: 42 } }))
+        .mockResolvedValueOnce(
+          okDoc({
+            simplified_invoice: {
+              id: 42,
+              inverted_sequence_number: "FS 2026/3",
+              permalink: "https://ix/fs3",
+            },
+          })
+        );
+
+      await issueInvoiceForSale(prisma, "s1", log);
+      const [, init] = fetchSpy.mock.calls[0] as [string, { body: string }];
+      const payload = JSON.parse(init.body);
+      expect(payload.invoice.date).toBe("16/07/2026");
+      expect(payload.invoice.due_date).toBe("16/07/2026");
+    } finally {
+      vi.useRealTimers();
+      if (original === undefined) {
+        delete process.env.TZ;
+      } else {
+        process.env.TZ = original;
+      }
+    }
+  });
+
   it("issues an invoice-receipt when the customer has a NIF", async () => {
     const prisma = fakePrisma({
       sale: {
