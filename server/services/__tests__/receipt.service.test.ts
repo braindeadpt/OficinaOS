@@ -398,6 +398,42 @@ describe("renderLoanerAgreementHtml signature integrity", () => {
     expect(html).not.toMatch(DOC_REF_RE);
   });
 
+  it("reimpressão assinada usa o fuso congelado no snapshot, não o fuso atual", async () => {
+    // Assinado nos Açores a 15 jan 00:30 UTC (= 14 jan 23:30 nos Açores).
+    // A loja entretanto mudou para Lisboa — sem o congelamento, a reimpressão
+    // mostraria 15/01 ao lado de uma assinatura que foi sobre 14/01.
+    const original = process.env.TZ;
+    process.env.TZ = "UTC";
+    try {
+      const snapshot = buildLoanerAgreementDocument(
+        { ...AGREEMENT_JOB, createdAt: new Date("2026-01-15T00:30:00.000Z") },
+        "pt",
+        "Atlantic/Azores"
+      );
+      const html = await renderLoanerAgreementHtml(
+        mockPrisma({ ...FULL_SETTINGS, countryCode: "PT", timezone: null }),
+        {
+          ...AGREEMENT_JOB,
+          createdAt: new Date("2026-01-15T00:30:00.000Z"),
+          loanerAgreementSignatureDataUrl: "data:image/png;base64,BBBB",
+          loanerAgreementSnapshot: snapshot,
+          loanerAgreementDocumentHash: "aa11bb22cc33dd44",
+          loanerAgreementSignedAt: new Date("2026-01-15T00:45:00.000Z"),
+        }
+      );
+      // a assinatura continua válida e a data é a dos Açores que foi assinada
+      expect(html).toContain("data:image/png;base64,BBBB");
+      expect(html).toContain("14/01/2026");
+      expect(html).not.toContain("15/01/2026");
+    } finally {
+      if (original === undefined) {
+        delete process.env.TZ;
+      } else {
+        process.env.TZ = original;
+      }
+    }
+  });
+
   it("reprints a signed agreement in the frozen language, not the browser's", async () => {
     // Signed in PT; the print request comes in with EN (browser
     // Accept-Language). The document is frozen in pt — the reprint uses

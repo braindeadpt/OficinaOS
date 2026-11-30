@@ -35,6 +35,11 @@ export interface LoanerAgreementDocument {
   lentOn: string;
   locale: string;
   note: string | null;
+  /** Fuso em que a data foi apresentada ao assinar — congelado para a
+   *  reimpressão mostrar exatamente a data assinada. Ausente em snapshots
+   *  anteriores a este campo (política: esses imprimem no fuso atual, como
+   *  sempre fizeram). */
+  timeZone?: string;
   unit: LoanerAgreementUnit | null;
   v: number;
 }
@@ -126,7 +131,8 @@ const toIso = (v: Date | string) =>
  */
 export function buildLoanerAgreementDocument(
   source: LoanerAgreementSource,
-  locale: string
+  locale: string,
+  timeZone?: string
 ): LoanerAgreementDocument {
   const text = loanerAgreementText(locale);
   const unit = source.loanerDevice;
@@ -154,6 +160,7 @@ export function buildLoanerAgreementDocument(
     expectedReturn: source.estimatedDate ? toIso(source.estimatedDate) : null,
     clauses: [...text.clauses],
     acceptance: text.acceptance,
+    ...(timeZone ? { timeZone } : {}),
   };
 }
 
@@ -171,9 +178,15 @@ export function loanerAgreementMatches(
   if (!frozen || frozen.doc !== LOANER_AGREEMENT_DOC_KIND) {
     return false;
   }
+  // Rebuild no fuso congelado do snapshot: a data impressa é sempre a que o
+  // cliente viu ao assinar, por isso uma mudança de fuso da loja não
+  // invalida a assinatura nem altera a data ao lado dela. Snapshots sem
+  // fuso (anteriores ao campo) comparam sem ele — comportamento legado.
   return (
     canonicalize(frozen) ===
-    canonicalize(buildLoanerAgreementDocument(source, frozen.locale))
+    canonicalize(
+      buildLoanerAgreementDocument(source, frozen.locale, frozen.timeZone)
+    )
   );
 }
 

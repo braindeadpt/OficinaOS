@@ -1125,8 +1125,27 @@ export async function renderLoanerAgreementHtml(
     resolveDocumentLocale(options?.locale, settings?.countryCode);
   const baseStrings =
     LOANER_AGREEMENT_STRINGS[locale] ?? LOANER_AGREEMENT_STRINGS.pt;
-  const s = { ...baseStrings, timeZone: resolveShopTimezone(settings) };
+  let s = { ...baseStrings, timeZone: resolveShopTimezone(settings) };
   const text = loanerAgreementText(locale);
+  const signatureApplies =
+    typeof job.loanerAgreementSignatureDataUrl === "string" &&
+    job.loanerAgreementSignatureDataUrl.startsWith("data:image/") &&
+    signedLocale === locale &&
+    loanerAgreementMatches(job.loanerAgreementSnapshot, job);
+  // Reimpressão assinada: o fuso congelado no snapshot manda na impressão —
+  // a data ao lado da assinatura é sempre exatamente a que o cliente viu ao
+  // assinar, mesmo que a loja tenha mudado de fuso entretanto. Sem
+  // assinatura aplicável (ou snapshots antigos sem fuso) imprime no fuso
+  // atual, como antes.
+  if (signatureApplies) {
+    const frozenTz = (
+      job.loanerAgreementSnapshot as { timeZone?: string } | null
+    )?.timeZone;
+    if (frozenTz) {
+      s = { ...s, timeZone: frozenTz };
+    }
+  }
+
   const date = new Date(job.createdAt).toLocaleString(s.dateLocale, {
     timeZone: s.timeZone,
   });
@@ -1159,11 +1178,6 @@ export async function renderLoanerAgreementHtml(
   // too: the match rebuilds in the frozen locale, so printing in another
   // language would otherwise show a signature under clauses the customer
   // never saw.
-  const signatureApplies =
-    typeof job.loanerAgreementSignatureDataUrl === "string" &&
-    job.loanerAgreementSignatureDataUrl.startsWith("data:image/") &&
-    signedLocale === locale &&
-    loanerAgreementMatches(job.loanerAgreementSnapshot, job);
   const signatureBox = signatureApplies
     ? `<img src="${esc(job.loanerAgreementSignatureDataUrl as string)}" alt="signature" />`
     : `<div class="line">${s.signatureLabel}</div>`;
