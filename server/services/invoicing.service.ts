@@ -2,9 +2,11 @@ import type { PrismaClient } from "@generated/client";
 import { AppError, isAppError } from "@shared/errors/app-error.js";
 import type { FastifyBaseLogger } from "fastify";
 import { resolveShopTimezone } from "../../shared/timezones";
+import { getAppInstance } from "../jobs/app-registry.js";
 import { decryptSecret } from "../lib/crypto.js";
 import { assertNotDemoMode } from "../lib/demo.js";
 import { getOrCreateShopSettings } from "../repositories/settings.repository.js";
+import type { DbClient } from "../repositories/types.js";
 import { issuingKeys } from "../utils/issuing-claims.js";
 import { isModuleEnabled } from "../utils/modules.js";
 import { dayRange } from "../utils/time-range.js";
@@ -582,7 +584,8 @@ async function findIssuedDocument(
   apiKey: string,
   docPath: string,
   uid: string,
-  reference: string
+  reference: string,
+  strict = false
 ): Promise<IxDocument | null> {
   try {
     const res = await ixRaw(
@@ -591,6 +594,9 @@ async function findIssuedDocument(
       `/${docPath}.json?per_page=50&page=1`
     );
     if (res.status !== 200) {
+      if (strict) {
+        throw new Error(`provider list returned ${res.status}`);
+      }
       return null;
     }
     const docs = (res.body?.[docPath] ?? []) as Array<
@@ -601,7 +607,10 @@ async function findIssuedDocument(
       docs.find((d) => d.reference === reference) ??
       null
     );
-  } catch {
+  } catch (err) {
+    if (strict) {
+      throw err;
+    }
     return null;
   }
 }
@@ -1071,6 +1080,151 @@ async function recoverOrThrow(opts: {
     "invoice recovered from provider after ambiguous failure — adopting instead of re-issuing"
   );
   return found;
+}
+
+/**
+ * Resolução ativa da janela de ambiguidade (decisão do mentor): uma marca
+ * `invoiceIssuingAt` sem `invoiceDocId` é uma emissão encalhada por crash
+ * e NÃO expira por tempo. Na próxima tentativa de mutação financeira ou
+ * faturação, confirma-se no provider pelo `proprietary_uid`:
+ * - documento existe → adota-o (a reparação fica faturada);
+ * - não existe → a emissão morreu antes do create: limpa a marca;
+ * - provider incontactável → "unknown" e o bloqueio mantém-se.
+ */
+export type IssuanceLockResettle = "mutable" | "invoiced" | "unknown";
+
+export async function resettleJobIssuanceLock(
+  prisma: DbClient,
+  job: {
+    id: string;
+    invoiceDocId?: string | null;
+    invoiceIssuingAt?: Date | null;
+  }
+): Promise<IssuanceLockResettle> {
+  if (job.invoiceDocId) {
+    return "invoiced";
+  }
+  if (!job.invoiceIssuingAt) {
+    return "mutable";
+  }
+  // Emissão viva neste processo — não confirmar a meio no provider.
+  if (issuingKeys.has(`job:${job.id}`)) {
+    return "unknown";
+  }
+  const log = getAppInstance()?.log;
+  const full = await prisma.job.findUnique({
+    include: { customer: true },
+    where: { id: job.id },
+  });
+  if (!full) {
+    return "mutable";
+  }
+  if (full.invoiceDocId) {
+    return "invoiced";
+  }
+  if (!full.invoiceIssuingAt) {
+    return "mutable";
+  }
+  let account: string;
+  let apiKey: string;
+  try {
+    ({ account, apiKey } = await loadInvoicingConfig(prisma as PrismaClient));
+  } catch {
+    // Sem configuração não há como confirmar — manter o bloqueio.
+    return "unknown";
+  }
+  const docPath = full.customer?.taxId?.trim()
+    ? "invoice_receipts"
+    : "simplified_invoices";
+  let found: IxDocument | null;
+  try {
+    found = await findIssuedDocument(
+      account,
+      apiKey,
+      docPath,
+      `job:${job.id}`,
+      full.jobCode,
+      true
+    );
+  } catch (err) {
+    log?.warn(
+      { err, jobId: job.id },
+      "issuance lock resettle — provider unreachable, keeping lock"
+    );
+    return "unknown";
+  }
+  if (!found?.id) {
+    // A emissão morreu antes de criar o documento — limpar o encalhe.
+    await prisma.job.update({
+      data: { invoiceIssuingAt: null },
+      where: { id: job.id },
+    });
+    return "mutable";
+  }
+  // O documento existe — adotá-lo com o mesmo mecanismo da recuperação.
+  // O erro sintético de conflito só serve para o recoverOrThrow interno
+  // prosseguir; o documento já foi confirmado acima.
+  const adopted = await adoptFoundDocument({
+    account,
+    apiKey,
+    createEmailRefused: false,
+    docPath,
+    err: new AppError("INVOICING_PROVIDER_FAILED", {
+      ambiguous: true,
+    }),
+    hasTaxId: Boolean(full.customer?.taxId?.trim()),
+    input: {
+      proprietaryUid: `job:${job.id}`,
+      reference: full.jobCode,
+      trackDocumentDiscount: true,
+    },
+    log: log ?? (console as unknown as FastifyBaseLogger),
+    syncedEmailRefused: false,
+  });
+  const [repairs, parts] = await Promise.all([
+    prisma.jobRepair.findMany({ where: { jobId: job.id } }),
+    prisma.jobPart.findMany({ where: { jobId: job.id } }),
+  ]);
+  const linesTotalCents =
+    repairs.reduce(
+      (sum: number, r: { price: unknown }) =>
+        sum + Math.round(Number(r.price) * 100),
+      0
+    ) +
+    parts.reduce(
+      (sum: number, pt: { totalCost: unknown }) =>
+        sum + Math.round(Number(pt.totalCost) * 100),
+      0
+    );
+  const effectiveDiscount = adopted.adoptedDiscount ?? undefined;
+  const discountCents =
+    linesTotalCents - discountedTotalCents(linesTotalCents, effectiveDiscount);
+  await persistIssuedInvoice({
+    docId: adopted.docId,
+    log: log ?? (console as unknown as FastifyBaseLogger),
+    ref: full.jobCode,
+    writeDocIdOnly: () =>
+      prisma.job.update({
+        data: {
+          invoiceDiscountCents: discountCents,
+          invoiceDocId: adopted.docId,
+        },
+        where: { id: job.id },
+      }),
+    writeFull: () =>
+      prisma.job.update({
+        data: {
+          invoiceDiscountCents: discountCents,
+          invoiceDocId: adopted.docId,
+          invoiceDocType: adopted.docType,
+          invoiceNumber: adopted.number,
+          invoicePermalink: adopted.permalink,
+          invoicedAt: new Date(),
+        },
+        where: { id: job.id },
+      }),
+  });
+  return "invoiced";
 }
 
 function docPathFor(docType: "FS" | "FR"): string {

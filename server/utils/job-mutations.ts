@@ -17,9 +17,6 @@ export function assertJobMutable(job: {
  * divergente do documento — a correção fiscal é nota de crédito (FX4).
  * Notas, fotos, estado e mensagens não passam por aqui.
  */
-/** Uma emissão encalhada (crash a meio) expira passados 5 minutos. */
-const ISSUING_LOCK_TTL_MS = 5 * 60 * 1000;
-
 export function isJobInvoiceLocked(job: {
   id?: string;
   invoiceDocId?: string | null;
@@ -28,18 +25,15 @@ export function isJobInvoiceLocked(job: {
   if (job.invoiceDocId) {
     return true;
   }
-  // Emissão viva NESTE processo: bloqueia mesmo depois do TTL da marca —
-  // o TTL existe só para emissões mortas (crash/restart), não para uma
-  // emissão lenta ainda a correr.
+  // Emissão viva NESTE processo: sempre bloqueado.
   if (job.id && issuingKeys.has(`job:${job.id}`)) {
     return true;
   }
-  if (!job.invoiceIssuingAt) {
-    return false;
-  }
-  // Emissão em curso: as linhas já estão congeladas — uma mutação agora
-  // faturava valores antigos e ficava bloqueada sem aparecer no documento.
-  return Date.now() - job.invoiceIssuingAt.getTime() < ISSUING_LOCK_TTL_MS;
+  // Marca sem documento = emissão encalhada por crash. NÃO expira por
+  // tempo: a ambiguidade resolve-se no provider na próxima tentativa de
+  // mutação/faturação (resettleJobIssuanceLock) — adota o documento se
+  // ele existir, limpa a marca se não existir.
+  return Boolean(job.invoiceIssuingAt);
 }
 
 export function assertJobFinanciallyMutable(job: {

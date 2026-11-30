@@ -15,6 +15,7 @@ import {
 } from "../repositories/payment.repository.js";
 import { isJobInvoiceLocked } from "../utils/job-mutations.js";
 import { createAuditLog } from "./audit.service.js";
+import { resettleJobIssuanceLock } from "./invoicing.service.js";
 
 export interface JobBalance {
   balanceDue: number;
@@ -190,7 +191,13 @@ export async function remove(
     return { error: "JOB_IN_TERMINAL_STATUS" as const };
   }
   if (isJobInvoiceLocked(payment.job)) {
-    return { error: "JOB_INVOICED" as const };
+    const resettled = await resettleJobIssuanceLock(prisma, payment.job);
+    if (resettled !== "mutable") {
+      if (resettled === "unknown") {
+        throw new AppError("INVOICE_CONFIRMING");
+      }
+      return { error: "JOB_INVOICED" as const };
+    }
   }
 
   await prisma.$transaction(async (tx) => {
@@ -229,7 +236,13 @@ export async function setPaymentOnDelivery(
       return { error: "JOB_IN_TERMINAL_STATUS" as const };
     }
     if (isJobInvoiceLocked(job)) {
-      return { error: "JOB_INVOICED" as const };
+      const resettled = await resettleJobIssuanceLock(tx, job);
+      if (resettled !== "mutable") {
+        if (resettled === "unknown") {
+          throw new AppError("INVOICE_CONFIRMING");
+        }
+        return { error: "JOB_INVOICED" as const };
+      }
     }
     if (job.paymentOnDeliveryMethod) {
       return { error: "PAYMENT_ON_DELIVERY_ALREADY_MARKED" as const };

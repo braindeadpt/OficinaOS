@@ -383,6 +383,13 @@ export const ERRORS = {
     status: 409,
     message: "errors.job_invoiced",
   },
+  // Emissão encalhada (crash) a ser confirmada no InvoiceXpress e o
+  // provider não respondeu — a mutação fica bloqueada até ser possível
+  // confirmar se o documento fiscal existe.
+  INVOICE_CONFIRMING: {
+    status: 409,
+    message: "errors.invoice_confirming",
+  },
   // Conta ou chave recusadas pelo InvoiceXpress no teste de ligação ao
   // gravar as definições (401/403/404 do provider).
   INVOICING_CONNECTION_REJECTED: {

@@ -1,5 +1,6 @@
 import type { PrismaClient } from "@generated/client";
 import { AuditAction } from "@generated/client";
+import { AppError } from "@shared/errors/app-error.js";
 import type { AddJobPartInput } from "@shared/schemas/job.schema";
 import { getAppInstance } from "../jobs/app-registry.js";
 import {
@@ -14,6 +15,7 @@ import {
   assertJobMutable,
 } from "../utils/job-mutations.js";
 import { createAuditLog } from "./audit.service.js";
+import { resettleJobIssuanceLock } from "./invoicing.service.js";
 import { alertLowStock } from "./low-stock.service.js";
 import { markStoreDirtyIfListed } from "./storefront.service.js";
 
@@ -33,7 +35,13 @@ export async function add(
   }
   const invoiceError = assertJobFinanciallyMutable(job);
   if (invoiceError) {
-    return invoiceError;
+    const resettled = await resettleJobIssuanceLock(prisma, job);
+    if (resettled !== "mutable") {
+      if (resettled === "unknown") {
+        throw new AppError("INVOICE_CONFIRMING");
+      }
+      return invoiceError;
+    }
   }
 
   const totalCost = input.unitPrice * input.quantity;
@@ -54,7 +62,7 @@ export async function add(
         AND "invoiceDocId" IS NULL
         AND (
           "invoiceIssuingAt" IS NULL
-          OR "invoiceIssuingAt" < NOW() - INTERVAL '5 minutes'
+ 
         )
     `;
     if (stillOpen === 0) {
@@ -141,7 +149,13 @@ export async function remove(
   // de stock associada não pode acontecer depois do documento fiscal.
   const invoiceError = assertJobFinanciallyMutable(part.job);
   if (invoiceError) {
-    return invoiceError;
+    const resettled = await resettleJobIssuanceLock(prisma, part.job);
+    if (resettled !== "mutable") {
+      if (resettled === "unknown") {
+        throw new AppError("INVOICE_CONFIRMING");
+      }
+      return invoiceError;
+    }
   }
 
   const removed = await prisma.$transaction(async (tx) => {

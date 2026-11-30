@@ -1,5 +1,6 @@
 import type { PrismaClient } from "@generated/client";
 import { AuditAction, type RepairCategory } from "@generated/client";
+import { AppError } from "@shared/errors/app-error.js";
 import type { AddJobRepairInput } from "@shared/schemas/job.schema";
 import {
   createRepair as createRepairRepo,
@@ -13,6 +14,7 @@ import {
   assertJobMutable,
 } from "../utils/job-mutations.js";
 import { createAuditLog } from "./audit.service.js";
+import { resettleJobIssuanceLock } from "./invoicing.service.js";
 
 export async function add(
   prisma: PrismaClient,
@@ -30,7 +32,13 @@ export async function add(
   }
   const invoiceError = assertJobFinanciallyMutable(job);
   if (invoiceError) {
-    return invoiceError;
+    const resettled = await resettleJobIssuanceLock(prisma, job);
+    if (resettled !== "mutable") {
+      if (resettled === "unknown") {
+        throw new AppError("INVOICE_CONFIRMING");
+      }
+      return invoiceError;
+    }
   }
 
   if (input.repairId) {
@@ -80,7 +88,13 @@ export async function remove(
   }
   const invoiceError = assertJobFinanciallyMutable(repair.job);
   if (invoiceError) {
-    return invoiceError;
+    const resettled = await resettleJobIssuanceLock(prisma, repair.job);
+    if (resettled !== "mutable") {
+      if (resettled === "unknown") {
+        throw new AppError("INVOICE_CONFIRMING");
+      }
+      return invoiceError;
+    }
   }
 
   await prisma.$transaction(async (tx) => {

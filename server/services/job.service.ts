@@ -64,6 +64,7 @@ import { logger } from "../utils/logger.js";
 import { toPublicShop } from "../utils/public-shop.js";
 import { createAuditLog } from "./audit.service.js";
 import { resolveIntakeTerms } from "./intake-terms.service.js";
+import { resettleJobIssuanceLock } from "./invoicing.service.js";
 import {
   assertLoanerAssignable,
   checkoutLoanerDevice,
@@ -1049,7 +1050,13 @@ export async function update(
     isJobInvoiceLocked(job) &&
     (input.estimatedCost !== undefined || input.depositAmount !== undefined)
   ) {
-    return { error: "JOB_INVOICED" as const };
+    const resettled = await resettleJobIssuanceLock(prisma, job);
+    if (resettled !== "mutable") {
+      if (resettled === "unknown") {
+        throw new AppError("INVOICE_CONFIRMING");
+      }
+      return { error: "JOB_INVOICED" as const };
+    }
   }
 
   const technicianError = await checkTechnicianChange(

@@ -656,7 +656,8 @@
     "job_invoiced": "Facturado: para corregirlo necesitas una nota de crédito",
     "invoicing_connection_rejected": "Cuenta o clave rechazada por InvoiceXpress: marque ambos campos",
     "invoice_balance_due": "Aún faltan {{amount}} por cobrar — registre el pago antes de facturar",
-    "cash_session_today": "Ya hubo caja hoy. Cambie la zona horaria antes de abrir la caja, o mañana."
+    "cash_session_today": "Ya hubo caja hoy. Cambie la zona horaria antes de abrir la caja, o mañana.",
+    "invoice_confirming": "Confirmando la factura en InvoiceXpress — inténtelo en unos minutos"
   },
   "failed_to_create_part": "No se pudo crear la pieza",
   "failed_to_delete_part": "No se pudo eliminar la parte",
