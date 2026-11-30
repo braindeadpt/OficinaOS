@@ -9,6 +9,7 @@
 // funcionário nunca "cai" no pipeline de clientes.
 
 import type { TimeEntryTransport, TimeEntryType } from "@generated/client";
+import { resolveShopTimezone } from "../../../shared/timezones";
 import { loadEnv } from "../../config/env.js";
 import { accessUrls } from "../../lib/mdns.js";
 import {
@@ -363,7 +364,7 @@ function buildFlowEnv(
     settings,
     staff,
     transport,
-    tz: settings.timezone ?? process.env.TZ ?? "UTC",
+    tz: resolveShopTimezone(settings),
   };
 }
 
@@ -1645,7 +1646,7 @@ async function recordPontoResult(
 }
 
 function tzOf(settings: Settings): string {
-  return settings.timezone ?? process.env.TZ ?? "UTC";
+  return resolveShopTimezone(settings);
 }
 
 const TRAILING_SLASH_RE = /\/+$/;

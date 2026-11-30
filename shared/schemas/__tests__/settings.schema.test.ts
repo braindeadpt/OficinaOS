@@ -113,3 +113,29 @@ describe("updateShopSettingsSchema — ponto fields", () => {
     ).toBe(false);
   });
 });
+
+describe("updateShopSettingsSchema — timezone", () => {
+  it("aceita um fuso IANA válido", () => {
+    expect(
+      updateShopSettingsSchema.safeParse({ timezone: "Atlantic/Azores" })
+        .success
+    ).toBe(true);
+    expect(
+      updateShopSettingsSchema.safeParse({ timezone: "Europe/Madrid" }).success
+    ).toBe(true);
+  });
+
+  it("aceita null para voltar ao fuso derivado do país", () => {
+    expect(updateShopSettingsSchema.safeParse({ timezone: null }).success).toBe(
+      true
+    );
+  });
+
+  it("recusa strings que não são fusos IANA — o erro fica na causa", () => {
+    for (const bad of ["Lisboa", "GMT+1", "lisbon", "Europe/Lisboa", "  "]) {
+      expect(
+        updateShopSettingsSchema.safeParse({ timezone: bad }).success
+      ).toBe(false);
+    }
+  });
+});

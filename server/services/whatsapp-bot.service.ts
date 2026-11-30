@@ -1,5 +1,6 @@
 import type { PrismaClient } from "@generated/client";
 import type { FastifyBaseLogger } from "fastify";
+import { resolveShopTimezone } from "../../shared/timezones";
 import { documentLocaleForCountry } from "../lib/document-locale.js";
 import { getOrCreateShopSettings } from "../repositories/settings.repository.js";
 import { isModuleEnabled } from "../utils/modules.js";
@@ -306,7 +307,7 @@ async function pollWhatsAppInboundCycle(
     portalEnabled: modules.includes("portal"),
     pontoOnly: settings.shopMode === "ponto_only",
     prisma,
-    timezone: settings.timezone ?? process.env.TZ ?? "UTC",
+    timezone: resolveShopTimezone(settings),
     settings,
     shopLabel:
       [settings.shopName, settings.phone].filter(Boolean).join(" · ") ||
@@ -384,7 +385,7 @@ async function drainInboxOnly(
     shopLabel:
       [settings.shopName, settings.phone].filter(Boolean).join(" · ") ||
       "a loja",
-    timezone: settings.timezone ?? process.env.TZ ?? "UTC",
+    timezone: resolveShopTimezone(settings),
   };
   const ackIds: string[] = [];
   const processed: string[] = [];

@@ -2321,7 +2321,8 @@
     "setup_login_invalid": "Saisissez un email valide ou un identifiant de 3 à 30 lettres, chiffres ou _.",
     "passwords_dont_match": "Les mots de passe ne correspondent pas.",
     "ponto_delivery_future": "La date de remise ne peut pas être dans le futur",
-    "invalid_api_key_format": "Cela ne ressemble pas à une clé API InvoiceXpress (ne collez pas l'URL de la console)"
+    "invalid_api_key_format": "Cela ne ressemble pas à une clé API InvoiceXpress (ne collez pas l'URL de la console)",
+    "invalid_timezone": "Doit être un fuseau horaire IANA valide (par exemple Europe/Lisbon)"
   },
   "view_all_critical": "Voir tous les en retard",
   "warranty_returns": "Retours garantie",
@@ -3284,5 +3285,7 @@
   "duplicates.merged": "Clients fusionnés. La fusion est consignée dans le journal d'audit.",
   "duplicates.error": "Impossible de terminer l'opération",
   "duplicates.keep_this_merge": "Conserver cette fiche et fusionner «{{name}}»",
-  "invoiced_lock_notice": "Facturé ({{number}}) — pour le corriger, vous avez besoin d'une note de crédit"
+  "invoiced_lock_notice": "Facturé ({{number}}) — pour le corriger, vous avez besoin d'une note de crédit",
+  "timezone": "Fuseau horaire",
+  "timezone_auto": "Automatique (depuis le pays)"
 }
