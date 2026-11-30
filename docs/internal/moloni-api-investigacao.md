@@ -433,8 +433,11 @@ Mitigação possível, não garantia absoluta:
    `our_reference="ofx:<entidade>:<id>"` e pelo tipo/série pretendidos. Se
    encontrar o documento correspondente, associá-lo à emissão local e não emitir
    outro.
-2. Se não existir correspondência nem tentativa anterior ambígua, emitir com
-   esse `our_reference`.
+2. Gravar a tentativa no estado local da emissão/outbox da OficinaOS antes de
+   enviar o pedido. Se não existir
+   correspondência nem tentativa gravada sem resultado confirmado, emitir com
+   esse `our_reference`. Se o processo reiniciar com uma tentativa gravada sem
+   resultado confirmado, reconciliar antes de emitir.
 3. Se o pedido falhar com timeout/erro de rede, procurar pela referência.
    Se encontrar o documento correspondente, associá-lo à emissão local.
    Uma pesquisa sem resultados deixa o estado da emissão **indeterminado**.
@@ -564,13 +567,21 @@ Passos exatos para o dono, sem partilhar credenciais com ninguém:
       valores entre `<>` pelos valores reais da conta de testes:
 
       ```bash
-      curl -G 'https://api.moloni.pt/v1/grant/' \
-        --data-urlencode 'grant_type=authorization_code' \
-        --data-urlencode 'client_id=<developer-id>' \
-        --data-urlencode 'client_secret=<chave-secreta>' \
-        --data-urlencode 'redirect_uri=http://localhost:4000/api/invoicing/moloni/callback' \
-        --data-urlencode 'code=<code-copiado>'
+      printf 'Chave secreta: '; read -rs CLIENT_SECRET; printf '\n'
+      printf 'Código de autorização: '; read -r AUTH_CODE; printf '\n'
+      curl -G 'https://api.moloni.pt/v1/grant/' --config - <<EOF
+      data-urlencode = "grant_type=authorization_code"
+      data-urlencode = "client_id=<developer-id>"
+      data-urlencode = "client_secret=${CLIENT_SECRET}"
+      data-urlencode = "redirect_uri=http://localhost:4000/api/invoicing/moloni/callback"
+      data-urlencode = "code=${AUTH_CODE}"
+      EOF
+      unset CLIENT_SECRET AUTH_CODE
       ```
+
+      O `--config -` passa os segredos por stdin em vez de os pôr na linha de
+      comando; o `read -s` evita eco e histórico com o valor real. Substituir só
+      `<developer-id>` antes de executar.
 
    5. Guardar `access_token` e `refresh_token` apenas num ficheiro local fora do
       repositório. Não copiar comandos com valores reais para tickets, PRs ou
@@ -580,12 +591,16 @@ Passos exatos para o dono, sem partilhar credenciais com ninguém:
    final, porque expõe a password da conta à aplicação/terminal:
 
    ```bash
-   curl -G 'https://api.moloni.pt/v1/grant/' \
-     --data-urlencode 'grant_type=password' \
-     --data-urlencode 'client_id=<developer-id>' \
-     --data-urlencode 'client_secret=<chave-secreta>' \
-     --data-urlencode 'username=<email-da-conta-de-testes>' \
-     --data-urlencode 'password=<password-da-conta-de-testes>'
+   printf 'Chave secreta: '; read -rs CLIENT_SECRET; printf '\n'
+   printf 'Password da conta de testes: '; read -rs MOLONI_PASSWORD; printf '\n'
+   curl -G 'https://api.moloni.pt/v1/grant/' --config - <<EOF
+   data-urlencode = "grant_type=password"
+   data-urlencode = "client_id=<developer-id>"
+   data-urlencode = "client_secret=${CLIENT_SECRET}"
+   data-urlencode = "username=<email-da-conta-de-testes>"
+   data-urlencode = "password=${MOLONI_PASSWORD}"
+   EOF
+   unset CLIENT_SECRET MOLONI_PASSWORD
    ```
 
 10. Com o access token, chamar `companies/getAll`, escolher a empresa de testes
