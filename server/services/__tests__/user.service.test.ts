@@ -11,11 +11,13 @@ import {
 function mockPrisma() {
   const mock = {
     user: {
+      create: vi.fn(),
       findFirst: vi.fn(),
       findUnique: vi.fn(),
       update: vi.fn(),
       findMany: vi.fn(),
     },
+    account: { create: vi.fn() },
     auditLog: { create: vi.fn(), findMany: vi.fn() },
     session: { deleteMany: vi.fn() },
     $transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn(mock)),
@@ -52,35 +54,44 @@ describe("list user projection", () => {
 
 describe("createUser role guard", () => {
   let prisma: ReturnType<typeof mockPrisma>;
-  const authApi = { createUser: vi.fn() };
 
   beforeEach(() => {
     prisma = mockPrisma();
-    authApi.createUser.mockReset();
   });
 
   it("rejects OWNER creation by a non-owner caller", async () => {
     await expect(
-      createUser(prisma, authApi, {}, createData, "u-caller", "FRONT_DESK")
+      createUser(prisma, createData, "u-caller", "FRONT_DESK")
     ).rejects.toMatchObject({ code: "FORBIDDEN" });
-    expect(authApi.createUser).not.toHaveBeenCalled();
+    expect(prisma.user.create).not.toHaveBeenCalled();
   });
 
-  it("allows OWNER creation by an owner caller", async () => {
+  it("creates the login and staff data atomically", async () => {
     prisma.user.findFirst.mockResolvedValue(null);
-    authApi.createUser.mockResolvedValue({ user: { id: "u-new" } });
-    prisma.user.findUnique.mockResolvedValue({ id: "u-new", role: "OWNER" });
+    prisma.user.create.mockResolvedValue({ id: "u-new", role: "OWNER" });
+    prisma.account.create.mockResolvedValue({});
     prisma.auditLog.create.mockResolvedValue({});
 
-    const user = await createUser(
-      prisma,
-      authApi,
-      {},
-      createData,
-      "u-caller",
-      "OWNER"
-    );
+    const user = await createUser(prisma, createData, "u-caller", "OWNER");
+
     expect(user).toMatchObject({ id: "u-new" });
+    expect(prisma.user.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          mustChangePassword: true,
+          username: "newowner",
+        }),
+      })
+    );
+    expect(prisma.account.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          accountId: "u-new",
+          providerId: "credential",
+          userId: "u-new",
+        }),
+      })
+    );
   });
 });
 
