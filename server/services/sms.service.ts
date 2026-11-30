@@ -2,7 +2,6 @@ import { randomBytes } from "node:crypto";
 import type { PrismaClient } from "@generated/client";
 import { toSmsText } from "@shared/utils/gsm7.js";
 import type { FastifyBaseLogger } from "fastify";
-import { resolveShopTimezone } from "../../shared/timezones";
 import { decryptSecret, isEncrypted } from "../lib/crypto.js";
 import { assertNotDemoMode } from "../lib/demo.js";
 import { documentLocaleForCountry } from "../lib/document-locale.js";
@@ -230,7 +229,7 @@ export async function handleInboundSms(
     portalEnabled: modules.includes("portal"),
     pontoOnly: settings.shopMode === "ponto_only",
     prisma,
-    timezone: resolveShopTimezone(settings),
+    timezone: settings.timezone ?? process.env.TZ ?? "UTC",
     shopLabel:
       [settings.shopName, settings.phone].filter(Boolean).join(" · ") ||
       "a loja",

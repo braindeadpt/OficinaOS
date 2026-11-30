@@ -3,7 +3,6 @@ import { AppError } from "@shared/errors/app-error.js";
 import { preCheckSubmitSchema } from "@shared/schemas/intake-request.schema";
 import { quoteRespondSchema } from "@shared/schemas/quote.schema";
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
-import { resolveShopTimezone } from "../../shared/timezones";
 import { loadEnv } from "../config/env.js";
 import { accessUrls } from "../lib/mdns.js";
 import { getOrCreateShopSettings } from "../repositories/settings.repository.js";
@@ -281,7 +280,7 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
         return reply.status(410).send({ error: "link expirado ou já usado" });
       }
       const settings = await getOrCreateShopSettings(app.prisma);
-      const tz = resolveShopTimezone(settings);
+      const tz = settings.timezone ?? process.env.TZ ?? "UTC";
       const [year, month] = consumed.month.split("-").map(Number);
       const spec = { month, year };
       const { correctionsCount, effectiveEntries, entries } =

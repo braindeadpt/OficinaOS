@@ -1,5 +1,4 @@
 import type { Prisma, PrismaClient } from "@generated/client";
-import { resolveShopTimezone } from "../../shared/timezones";
 import { computeJobBalance } from "./payment.service.js";
 import { portalUrl } from "./portal.service.js";
 
@@ -234,7 +233,7 @@ export function vistaCliente(
       ? Math.floor((Date.now() - job.estimatedDate.getTime()) / MS_PER_DAY)
       : 0;
 
-  const tz = ctx.timezone ?? resolveShopTimezone();
+  const tz = ctx.timezone ?? "Europe/Lisbon";
   const quote = job.quotes[0];
   const pago = job.payments.reduce((acc, p) => acc + p.amount.toNumber(), 0);
   const estimado = job.estimatedCost?.toNumber() ?? null;
