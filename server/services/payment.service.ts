@@ -45,10 +45,15 @@ export function computeJobBalance(job: {
   );
   const deposit = job.depositAmount?.toNumber() ?? 0;
   const invoiceDiscount = (job.invoiceDiscountCents ?? 0) / 100;
-  const balanceDue = Math.max(
-    0,
-    partsSum + repairsSum - invoiceDiscount - deposit - paidTotal
-  );
+  // Arredondado ao cêntimo: um resíduo de vírgula flutuante (ex.: 0,004 €)
+  // não é saldo real — sem isto, a entrega gravava um «pagamento» de 0 €.
+  const balanceDue =
+    Math.round(
+      Math.max(
+        0,
+        partsSum + repairsSum - invoiceDiscount - deposit - paidTotal
+      ) * 100
+    ) / 100;
   return { balanceDue, paidTotal };
 }
 

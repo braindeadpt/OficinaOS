@@ -84,9 +84,11 @@ export function aggregateOutstandingJobs(
       COUNT(*) FILTER (WHERE o.outstanding > 0)::int AS count
     FROM (
       SELECT
-        COALESCE(r_total.repair_sum, 0) + COALESCE(p_total.parts_sum, 0)
-          - COALESCE(j."invoiceDiscountCents", 0) / 100.0
-          - COALESCE(j."depositAmount", 0) - COALESCE(pay.paid, 0) AS outstanding
+        GREATEST(0,
+          COALESCE(r_total.repair_sum, 0) + COALESCE(p_total.parts_sum, 0)
+            - COALESCE(j."invoiceDiscountCents", 0) / 100.0
+            - COALESCE(j."depositAmount", 0) - COALESCE(pay.paid, 0)
+        ) AS outstanding
       FROM "jobs" j
       LEFT JOIN (SELECT "jobId", SUM("price") AS repair_sum FROM "job_repairs" GROUP BY "jobId") r_total
         ON r_total."jobId" = j."id"

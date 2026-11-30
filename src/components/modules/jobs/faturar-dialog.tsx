@@ -1,12 +1,13 @@
 import { PAYMENT_METHODS } from "@shared/constants";
 import type { PartsCatalog } from "@shared/types";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import DeliverJobDialog from "@/components/modules/jobs/deliver-job-dialog";
 import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { useFormatCurrency } from "@/hooks/use-format-currency";
+import { useModalEffects } from "@/hooks/use-modal-effects";
 import {
   downloadInvoicePdf,
   type IssuedInvoice,
@@ -85,6 +86,7 @@ function extractErrorCode(err: unknown): string | undefined {
 
 interface IssuedPanelProps {
   emailBusy: boolean;
+  emailError: boolean;
   emailSent: boolean;
   issued: IssuedInvoice;
   job: FaturarJob;
@@ -93,11 +95,13 @@ interface IssuedPanelProps {
   onRequestDeliver: () => void;
   onSendEmail: () => void;
   pdfBusy: boolean;
+  pdfError: boolean;
   showDeliver: boolean;
 }
 
 function IssuedPanel({
   emailBusy,
+  emailError,
   emailSent,
   issued,
   job,
@@ -106,6 +110,7 @@ function IssuedPanel({
   onRequestDeliver,
   onSendEmail,
   pdfBusy,
+  pdfError,
   showDeliver,
 }: IssuedPanelProps) {
   const { t } = useTranslation();
@@ -149,6 +154,11 @@ function IssuedPanel({
           {t("faturar.pdf_download")}
         </button>
       </div>
+      {(emailError || pdfError) && (
+        <p className="mt-2 rounded-lg bg-error-container px-3 py-2 text-on-error-container text-xs">
+          {emailError ? t("faturar.email_failed") : t("faturar.pdf_failed")}
+        </p>
+      )}
       {job.status !== "DELIVERED" && !showDeliver && (
         <div className="mt-5 rounded-xl border border-outline-variant px-4 py-3">
           <p className="font-semibold text-on-surface text-sm">
@@ -385,8 +395,12 @@ export default function FaturarDialog({
   const [ixErrors, setIxErrors] = useState<IxFieldError[]>([]);
   const [issued, setIssued] = useState<IssuedInvoice | null>(null);
   const [emailBusy, setEmailBusy] = useState(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useModalEffects(open, onClose, dialogRef);
   const [emailSent, setEmailSent] = useState(false);
+  const [emailError, setEmailError] = useState(false);
   const [pdfBusy, setPdfBusy] = useState(false);
+  const [pdfError, setPdfError] = useState(false);
   const [showDeliver, setShowDeliver] = useState(false);
 
   const linesTotal = useMemo(
@@ -440,14 +454,29 @@ export default function FaturarDialog({
       return;
     }
     refreshPayments();
-    fetchCatalogParts({ isActive: true, limit: 100 }).catch(() => {
-      /* catálogo vazio não impede faturar */
-    });
     document.body.style.overflow = "hidden";
     return () => {
       document.body.style.overflow = "";
     };
-  }, [open, refreshPayments, fetchCatalogParts]);
+  }, [open, refreshPayments]);
+
+  // pesquisa no servidor com debounce — o catálogo pode ter mais do que a
+  // primeira página e o nome exato de um artigo tem de o encontrar.
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      fetchCatalogParts({
+        isActive: true,
+        limit: 100,
+        search: accSearch.trim() || undefined,
+      }).catch(() => {
+        /* catálogo vazio não impede faturar */
+      });
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [open, accSearch, fetchCatalogParts]);
 
   // sugestões: produtos cujo nome contém o modelo do aparelho; o resto do
   // catálogo filtra pela pesquisa livre.
@@ -561,6 +590,7 @@ export default function FaturarDialog({
       return;
     }
     setEmailBusy(true);
+    setEmailError(false);
     try {
       await sendInvoiceEmail(
         issued.docType,
@@ -571,6 +601,7 @@ export default function FaturarDialog({
       setEmailSent(true);
     } catch {
       setEmailSent(false);
+      setEmailError(true);
     } finally {
       setEmailBusy(false);
     }
@@ -581,8 +612,11 @@ export default function FaturarDialog({
       return;
     }
     setPdfBusy(true);
+    setPdfError(false);
     try {
       await downloadInvoicePdf(issued.docType, issued.docId);
+    } catch {
+      setPdfError(true);
     } finally {
       setPdfBusy(false);
     }
@@ -596,9 +630,18 @@ export default function FaturarDialog({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-      <div className="max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-surface-container-lowest p-6 shadow-xl">
+      <div
+        aria-labelledby="faturar-title"
+        aria-modal="true"
+        className="max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-surface-container-lowest p-6 shadow-xl"
+        ref={dialogRef}
+        role="dialog"
+      >
         <div className="flex items-center justify-between">
-          <h2 className="font-bold font-headline text-lg text-on-surface">
+          <h2
+            className="font-bold font-headline text-lg text-on-surface"
+            id="faturar-title"
+          >
             {t("faturar.title")}
           </h2>
           <button
@@ -748,6 +791,7 @@ export default function FaturarDialog({
         {issued && (
           <IssuedPanel
             emailBusy={emailBusy}
+            emailError={emailError}
             emailSent={emailSent}
             issued={issued}
             job={job}
@@ -756,6 +800,7 @@ export default function FaturarDialog({
             onRequestDeliver={() => setShowDeliver(true)}
             onSendEmail={handleSendEmail}
             pdfBusy={pdfBusy}
+            pdfError={pdfError}
             showDeliver={showDeliver}
           />
         )}

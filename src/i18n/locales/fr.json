@@ -3323,6 +3323,8 @@
     "email_refused_warning": "E-mail client refusé par InvoiceXpress — corrigez-le dans la fiche client.",
     "settle_failed_warning": "Le document a été finalisé mais le règlement dans InvoiceXpress a échoué – confirmez-le dans le backoffice InvoiceXpress.",
     "pdf_download": "Télécharger le PDF",
-    "mark_delivered_question": "Marquer la réparation comme livrée ?"
+    "mark_delivered_question": "Marquer la réparation comme livrée ?",
+    "email_failed": "L'e-mail n'a pas pu être envoyé : réessayez ou vérifiez l'adresse du client.",
+    "pdf_failed": "Le PDF n'a pas pu être téléchargé. Réessayez dans quelques secondes."
   }
 }
