@@ -224,6 +224,14 @@ describe("transição de fuso a meio do dia", () => {
     expect(prisma.cashSession.update).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: "cs-lisbon" } })
     );
+    // os totais do fecho cobrem o dia no fuso em que a sessão foi aberta,
+    // não no fuso novo — pagamentos entre as duas meias-noites contam certos
+    expect(spy).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      "Europe/Lisbon",
+      expect.anything()
+    );
     spy.mockRestore();
   });
 

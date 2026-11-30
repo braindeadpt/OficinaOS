@@ -203,7 +203,11 @@ export async function closeCashSession(
     throw new AppError("CASH_SESSION_ALREADY_CLOSED");
   }
 
-  const report = await computeCashReport(prisma, scope, scope.shopTz, now);
+  // Os totais são os do dia operacional da sessão — numa transição de
+  // fuso a sessão mantém os limites do fuso em que foi aberta, e o fecho
+  // tem de cobrir exatamente esse intervalo; calculá-los no fuso novo
+  // deixava pagamentos entre as duas meias-noites no dia errado.
+  const report = await computeCashReport(prisma, scope, session.timezone, now);
   const cashDivergence = toMoney(data.countedCash - report.summary.cashTotal);
 
   const db = prisma as unknown as Db;
@@ -281,7 +285,15 @@ export async function getSessionWithReport(
   now: Date = new Date()
 ): Promise<CashSessionDTO & { liveReport: CashReportDTO }> {
   const session = await getSessionForDay(prisma, scope, now);
-  const liveReport = await computeCashReport(prisma, scope, scope.shopTz, now);
+  // Mesmo fuso da sessão — o relatório ao vivo e o fecho têm de cobrir o
+  // mesmo intervalo (ver closeCashSession), senão o utilizador vê uns
+  // totais e grava outros.
+  const liveReport = await computeCashReport(
+    prisma,
+    scope,
+    session.timezone,
+    now
+  );
   // session.report is the frozen snapshot once CLOSED and empty-ish while
   // OPEN; the UI compares it against liveReport to show live vs frozen.
   return enrichWithCashSession(session, liveReport);
