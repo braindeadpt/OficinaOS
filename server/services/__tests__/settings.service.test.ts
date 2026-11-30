@@ -170,6 +170,32 @@ describe("upsertShopSettings", () => {
     expect(result).toHaveProperty("shopName", "New Shop");
   });
 
+  it("grava o fuso horário no update e no create — ler de volta devolve-o", async () => {
+    (prisma.shopSettings.upsert as ReturnType<typeof vi.fn>).mockResolvedValue(
+      {}
+    );
+
+    await upsertShopSettings(prisma, { timezone: "Atlantic/Azores" });
+
+    const args = (prisma.shopSettings.upsert as ReturnType<typeof vi.fn>).mock
+      .calls[0][0];
+    expect(args.update.timezone).toBe("Atlantic/Azores");
+    expect(args.create.timezone).toBe("Atlantic/Azores");
+  });
+
+  it("timezone null limpa o fuso explícito (volta ao derivado do país)", async () => {
+    (prisma.shopSettings.upsert as ReturnType<typeof vi.fn>).mockResolvedValue(
+      {}
+    );
+
+    await upsertShopSettings(prisma, { timezone: null });
+
+    const args = (prisma.shopSettings.upsert as ReturnType<typeof vi.fn>).mock
+      .calls[0][0];
+    expect(args.update.timezone).toBeNull();
+    expect(args.create.timezone).toBeNull();
+  });
+
   it("increments terms version and date when the legal text changes", async () => {
     (
       prisma.shopSettings.findUnique as ReturnType<typeof vi.fn>

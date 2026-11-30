@@ -72,6 +72,7 @@ export const TIMEZONE_OPTIONS: { value: string; label: string }[] = [
   { value: "Atlantic/Azores", label: "Atlantic/Azores — Açores" },
   { value: "Atlantic/Madeira", label: "Atlantic/Madeira — Madeira" },
   { value: "Europe/Madrid", label: "Europe/Madrid — Espanha" },
+  { value: "Atlantic/Canary", label: "Atlantic/Canary — Canárias" },
   { value: "Europe/Paris", label: "Europe/Paris — França" },
   { value: "Europe/London", label: "Europe/London — Reino Unido" },
   { value: "Europe/Dublin", label: "Europe/Dublin — Irlanda" },

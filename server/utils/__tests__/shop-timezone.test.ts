@@ -30,7 +30,11 @@ describe("resolveShopTimezone", () => {
     );
     expect(resolveShopTimezone(null)).toBe("UTC");
     expect(resolveShopTimezone(undefined)).toBe("UTC");
-    process.env.TZ = original;
+    if (original === undefined) {
+      delete process.env.TZ;
+    } else {
+      process.env.TZ = original;
+    }
   });
 
   it("marcação de ponto às 23:30 de Paris fica no dia certo", () => {

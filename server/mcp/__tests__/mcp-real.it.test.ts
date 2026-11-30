@@ -511,11 +511,19 @@ describe.skipIf(skip)(
       });
       const day16 = await call("cash_summary", { date: "2026-07-16" });
       expect(day16.isError).toBe(false);
-      expect(day16.text).toContain('"method": "CASH"');
-      expect(day16.text).toContain('"total": 10');
+      const day16Data = parseData(day16);
+      const cashRows = day16Data.paymentsByMethod as {
+        method: string;
+        total: number;
+      }[];
+      expect(cashRows).toEqual([{ method: "CASH", total: 10 }]);
       const day15 = await call("cash_summary", { date: "2026-07-15" });
       expect(day15.isError).toBe(false);
-      expect(day15.text).not.toContain('"total": 10');
+      expect(
+        (parseData(day15).paymentsByMethod as { total: number }[]).every(
+          (row) => row.total !== 10
+        )
+      ).toBe(true);
       await db().salePayment.deleteMany({
         where: { saleId: sale.id, amount: 10 },
       });

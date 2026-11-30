@@ -53,6 +53,66 @@ const FULL_SETTINGS = {
   shopName: "Oficina XPTO",
 };
 
+describe("datas impressas no fuso da loja", () => {
+  it("contentor com TZ vazio imprime a data de Lisboa numa loja PT", async () => {
+    // 15 jul 2026, 23:30 UTC = 16 jul, 00:30 em Lisboa (WEST). Sem fuso na
+    // máquina e sem fuso nas definições, o país PT manda: o recibo imprime
+    // 16/07, não 15/07 (que é o que o fuso do processo em UTC daria).
+    const original = process.env.TZ;
+    delete process.env.TZ;
+    try {
+      const job = {
+        ...BASE_JOB,
+        createdAt: new Date("2026-07-15T23:30:00.000Z"),
+      };
+      const html = await renderReceiptHtml(
+        mockPrisma({ ...FULL_SETTINGS, countryCode: "PT", timezone: null }),
+        job,
+        "",
+        {}
+      );
+      expect(html).toContain("16/07/2026");
+      expect(html).not.toContain("15/07/2026");
+    } finally {
+      if (original === undefined) {
+        delete process.env.TZ;
+      } else {
+        process.env.TZ = original;
+      }
+    }
+  });
+
+  it("loja PT nos Açores imprime no fuso dos Açores mesmo com país PT", async () => {
+    // 15 jul 2026, 23:30 UTC = 23:30 nos Açores (UTC+0 no verão) — dia 15;
+    // em Lisboa seria já dia 16. O fuso explícito das definições manda.
+    const original = process.env.TZ;
+    delete process.env.TZ;
+    try {
+      const job = {
+        ...BASE_JOB,
+        createdAt: new Date("2026-07-15T23:30:00.000Z"),
+      };
+      const html = await renderReceiptHtml(
+        mockPrisma({
+          ...FULL_SETTINGS,
+          countryCode: "PT",
+          timezone: "Atlantic/Azores",
+        }),
+        job,
+        "",
+        {}
+      );
+      expect(html).toContain("15/07/2026");
+    } finally {
+      if (original === undefined) {
+        delete process.env.TZ;
+      } else {
+        process.env.TZ = original;
+      }
+    }
+  });
+});
+
 describe("renderReceiptHtml paper presets", () => {
   it("defaults to 80mm thermal when no settings exist", async () => {
     const html = await renderReceiptHtml(mockPrisma(null), BASE_JOB, "", {});

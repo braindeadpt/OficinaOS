@@ -9,6 +9,7 @@ import {
 } from "@shared/loaner-agreement-document.js";
 import type { OrdersReportDTO } from "@shared/types/reports";
 import QRCode from "qrcode";
+import { resolveShopTimezone } from "../../shared/timezones";
 import { resolveDocumentLocale } from "../lib/document-locale.js";
 import { findShopSettingsUnique } from "../repositories/settings.repository.js";
 import type { DbClient } from "../repositories/types.js";
@@ -143,6 +144,7 @@ export interface ReceiptStrings {
   termsSigned: string;
   termsVersion: string;
   termsVersionUnknownDate: string;
+  timeZone?: string;
   total: string;
   warranty: string;
   warrantyDays: string;
@@ -315,8 +317,14 @@ const RECEIPT_STRINGS: Record<string, ReceiptStrings> = {
   },
 };
 
-export function receiptStrings(locale?: string): ReceiptStrings {
-  return RECEIPT_STRINGS[locale ?? ""] ?? RECEIPT_STRINGS.pt;
+export function receiptStrings(
+  locale?: string,
+  timeZone?: string
+): ReceiptStrings {
+  // O fuso entra no objeto de strings porque já é ele que atravessa todas
+  // as secções do documento — datas impressas saem sempre no fuso da loja,
+  // nunca no do processo.
+  return { ...(RECEIPT_STRINGS[locale ?? ""] ?? RECEIPT_STRINGS.pt), timeZone };
 }
 
 // ── Print preferences (ShopSettings) ────────────────────────────────────
@@ -483,7 +491,7 @@ function warrantySectionHtml(
             "{date}",
             new Date(
               deliveredAt.getTime() + days * 86_400_000
-            ).toLocaleDateString(s.dateLocale)
+            ).toLocaleDateString(s.dateLocale, { timeZone: s.timeZone })
           )})`
         : "";
       return `<tr><td>${esc(r.repairName)}</td><td style="text-align:right">${s.warrantyDays.replace("{days}", String(days))}${expiry}</td></tr>`;
@@ -546,7 +554,9 @@ export async function termsProvenanceLine(
     return "";
   }
   const versionDate = job.intakeTermsUpdatedAt
-    ? new Date(job.intakeTermsUpdatedAt).toLocaleDateString(s.dateLocale)
+    ? new Date(job.intakeTermsUpdatedAt).toLocaleDateString(s.dateLocale, {
+        timeZone: s.timeZone,
+      })
     : s.termsVersionUnknownDate;
   return ` · ${s.termsVersion.replace("{version}", String(job.intakeTermsVersion)).replace("{date}", versionDate)}`;
 }
@@ -566,12 +576,14 @@ function signatureSealHtml(
     }
     const legacy = s.legacySignedDoc.replace(
       "{date}",
-      new Date(job.signedAt).toLocaleDateString(s.dateLocale)
+      new Date(job.signedAt).toLocaleDateString(s.dateLocale, {
+        timeZone: s.timeZone,
+      })
     );
     return `<p style="text-align:left;font-size:9px;color:#777">${esc(legacy)}</p>`;
   }
   const when = job.signedAt
-    ? ` · ${new Date(job.signedAt).toLocaleString(s.dateLocale)}`
+    ? ` · ${new Date(job.signedAt).toLocaleString(s.dateLocale, { timeZone: s.timeZone })}`
     : "";
   const seal = `${s.signedDoc} #${job.intakeDocumentHash.slice(0, 12)}${when}${provenance}`;
   return `<p style="text-align:left;font-size:9px;color:#777">${esc(seal)}</p>`;
@@ -640,13 +652,15 @@ export async function renderReceiptHtml(
   ]);
   const currency = settings?.currency ?? "EUR";
   const locale = resolveDocumentLocale(options?.locale, settings?.countryCode);
-  const s = receiptStrings(locale);
+  const s = receiptStrings(locale, resolveShopTimezone(settings));
   const qrBuf = await generateTrackingQr(
     job.jobCode,
     settings?.trackingBaseUrl || baseUrl,
     phone4Of(job.customer.phone)
   );
-  const date = new Date(job.createdAt).toLocaleDateString(s.dateLocale);
+  const date = new Date(job.createdAt).toLocaleDateString(s.dateLocale, {
+    timeZone: s.timeZone,
+  });
   const hideCosts = options?.hideCosts ?? false;
   const prefs = prefsFrom(settings);
 
@@ -877,7 +891,7 @@ ${
                   "{date}",
                   new Date(
                     ctx.deliveredAt.getTime() + days * 86_400_000
-                  ).toLocaleDateString(s.dateLocale)
+                  ).toLocaleDateString(s.dateLocale, { timeZone: s.timeZone })
                 )}`
               : "";
             return `<tr><td>${esc(r.repairName)}</td><td>${s.warrantyDays.replace("{days}", String(days))}${expiry}</td></tr>`;
@@ -967,6 +981,7 @@ interface LoanerAgreementStrings {
   returnedOn: string;
   signatureLabel: string;
   signedDoc: string;
+  timeZone?: string;
 }
 
 const LOANER_AGREEMENT_STRINGS: Record<string, LoanerAgreementStrings> = {
@@ -1108,9 +1123,13 @@ export async function renderLoanerAgreementHtml(
   const locale =
     signedLocale ??
     resolveDocumentLocale(options?.locale, settings?.countryCode);
-  const s = LOANER_AGREEMENT_STRINGS[locale] ?? LOANER_AGREEMENT_STRINGS.pt;
+  const baseStrings =
+    LOANER_AGREEMENT_STRINGS[locale] ?? LOANER_AGREEMENT_STRINGS.pt;
+  const s = { ...baseStrings, timeZone: resolveShopTimezone(settings) };
   const text = loanerAgreementText(locale);
-  const date = new Date(job.createdAt).toLocaleString(s.dateLocale);
+  const date = new Date(job.createdAt).toLocaleString(s.dateLocale, {
+    timeZone: s.timeZone,
+  });
 
   // Fleet unit rows when linked; otherwise the free-text note is the only
   // identification the document can show.
@@ -1127,10 +1146,10 @@ export async function renderLoanerAgreementHtml(
     : "";
 
   const expectedReturn = job.estimatedDate
-    ? `<tr><td>${s.expectedReturn}</td><td style="text-align:right">${new Date(job.estimatedDate).toLocaleDateString(s.dateLocale)}</td></tr>`
+    ? `<tr><td>${s.expectedReturn}</td><td style="text-align:right">${new Date(job.estimatedDate).toLocaleDateString(s.dateLocale, { timeZone: s.timeZone })}</td></tr>`
     : "";
   const returnedRow = job.loanerReturnedAt
-    ? `<tr><td>${s.returnedOn}</td><td style="text-align:right">${new Date(job.loanerReturnedAt).toLocaleString(s.dateLocale)}</td></tr>`
+    ? `<tr><td>${s.returnedOn}</td><td style="text-align:right">${new Date(job.loanerReturnedAt).toLocaleString(s.dateLocale, { timeZone: s.timeZone })}</td></tr>`
     : "";
 
   // The stored signature only applies while the job still produces the
@@ -1165,7 +1184,7 @@ export async function renderLoanerAgreementHtml(
     signatureApplies && job.loanerAgreementDocumentHash
       ? `<p style="font-size:8pt;color:#777">${esc(s.signedDoc)} #${esc(job.loanerAgreementDocumentHash.slice(0, 12))}${
           job.loanerAgreementSignedAt
-            ? ` · ${new Date(job.loanerAgreementSignedAt).toLocaleString(s.dateLocale)}`
+            ? ` · ${new Date(job.loanerAgreementSignedAt).toLocaleString(s.dateLocale, { timeZone: s.timeZone })}`
             : ""
         }</p>`
       : `<p style="font-size:8pt;color:#777">${esc(s.docRef)} #${docRef}</p>`;
@@ -1258,10 +1277,12 @@ export async function renderSaleReceiptHtml(
   const settings = await findShopSettingsUnique(prisma);
   const currency = settings?.currency ?? "EUR";
   const locale = resolveDocumentLocale(options?.locale, settings?.countryCode);
-  const s = receiptStrings(locale);
+  const s = receiptStrings(locale, resolveShopTimezone(settings));
   const prefs = prefsFrom(settings);
 
-  const date = new Date(sale.createdAt).toLocaleString(s.dateLocale);
+  const date = new Date(sale.createdAt).toLocaleString(s.dateLocale, {
+    timeZone: s.timeZone,
+  });
   const footerHtml = settings?.receiptFooter
     ? `<div class="sep"></div><p style="text-align:left">${escMultiline(settings.receiptFooter)}</p>`
     : "";
@@ -1373,6 +1394,7 @@ interface TradeInReceiptStrings {
   seller: string;
   servedBy: string;
   signatureLabel: string;
+  timeZone?: string;
   title: string;
 }
 
@@ -1486,7 +1508,9 @@ export async function renderTradeInReceiptHtml(
   const locale = resolveDocumentLocale(options?.locale, settings?.countryCode);
   const s = TRADE_IN_STRINGS[locale] ?? TRADE_IN_STRINGS.pt;
   const shopHeader = shopHeaderHtml(settings);
-  const date = new Date(tradeIn.createdAt).toLocaleString(s.dateLocale);
+  const date = new Date(tradeIn.createdAt).toLocaleString(s.dateLocale, {
+    timeZone: s.timeZone,
+  });
   const signatureImg = tradeIn.signatureDataUrl
     ? `<div style="text-align:center"><img src="${esc(tradeIn.signatureDataUrl)}" style="max-width:200px;max-height:60px" alt="signature" /></div>`
     : `<p style="text-align:center">${s.signatureLabel}: ____________________</p>`;
@@ -1564,7 +1588,7 @@ export async function renderLabelHtml(
   const settings = await findShopSettingsUnique(prisma);
   const currency = settings?.currency ?? "EUR";
   const locale = resolveDocumentLocale(options?.locale, settings?.countryCode);
-  const s = receiptStrings(locale);
+  const s = receiptStrings(locale, resolveShopTimezone(settings));
   const prefs = prefsFrom(settings);
   const label = LABEL_PRESETS[prefs.labelSize];
   const shopName = esc(settings?.shopName || "OficinaOS");

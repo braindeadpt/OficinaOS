@@ -2,6 +2,7 @@ import { Socket } from "node:net";
 import type { ShopSettings } from "@generated/client";
 import { AppError } from "@shared/errors/app-error.js";
 import iconv from "iconv-lite";
+import { resolveShopTimezone } from "../../shared/timezones";
 import { assertNotDemoMode } from "../lib/demo.js";
 import { resolveDocumentLocale } from "../lib/document-locale.js";
 import {
@@ -147,7 +148,7 @@ function warrantyLines(
     if (deliveredAt) {
       const expiry = new Date(deliveredAt);
       expiry.setDate(expiry.getDate() + days);
-      line += ` ${s.warrantyUntil.replace("{date}", expiry.toLocaleDateString(s.dateLocale))}`;
+      line += ` ${s.warrantyUntil.replace("{date}", expiry.toLocaleDateString(s.dateLocale, { timeZone: s.timeZone }))}`;
     }
     t.wrap(line);
   }
@@ -245,7 +246,7 @@ function signatureSection(
     return;
   }
   const when = job.signedAt
-    ? ` ${new Date(job.signedAt).toLocaleString(s.dateLocale)}`
+    ? ` ${new Date(job.signedAt).toLocaleString(s.dateLocale, { timeZone: s.timeZone })}`
     : "";
   t.wrap(
     `${s.signedDoc} #${job.intakeDocumentHash.slice(0, 12)}${when}${termsProvenance}`
@@ -260,7 +261,8 @@ export async function buildJobReceiptEscPos(
   options?: { deliveredAt?: Date | null; hideCosts?: boolean; locale?: string }
 ): Promise<Buffer> {
   const s = receiptStrings(
-    resolveDocumentLocale(options?.locale, settings?.countryCode)
+    resolveDocumentLocale(options?.locale, settings?.countryCode),
+    resolveShopTimezone(settings)
   );
   const currency = settings?.currency ?? "EUR";
   const prefs = {
@@ -278,7 +280,11 @@ export async function buildJobReceiptEscPos(
 
   shopHeader(t, settings);
   t.sep();
-  t.center(new Date(job.createdAt).toLocaleDateString(s.dateLocale));
+  t.center(
+    new Date(job.createdAt).toLocaleDateString(s.dateLocale, {
+      timeZone: s.timeZone,
+    })
+  );
   t.sep();
   t.row(s.job, job.jobCode);
   t.row(s.customer, job.customer.name);
@@ -337,7 +343,8 @@ export function buildSaleReceiptEscPos(
   options?: { locale?: string }
 ): Buffer {
   const s = receiptStrings(
-    resolveDocumentLocale(options?.locale, settings?.countryCode)
+    resolveDocumentLocale(options?.locale, settings?.countryCode),
+    resolveShopTimezone(settings)
   );
   const currency = settings?.currency ?? "EUR";
   const t = new Ticket(
@@ -348,7 +355,11 @@ export function buildSaleReceiptEscPos(
 
   shopHeader(t, settings);
   t.sep();
-  t.center(new Date(sale.createdAt).toLocaleString(s.dateLocale));
+  t.center(
+    new Date(sale.createdAt).toLocaleString(s.dateLocale, {
+      timeZone: s.timeZone,
+    })
+  );
   t.sep();
   t.row(s.sale, sale.saleCode);
   t.row(s.customer, sale.customer?.name ?? "—");

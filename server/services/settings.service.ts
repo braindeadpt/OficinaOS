@@ -243,6 +243,7 @@ const shopCreate = (input: UpdateShopSettingsInput) => ({
   // `undefined` é omitido pelo Prisma e cai no default "repair_shop".
   shopMode: input.shopMode,
   countryCode: input.countryCode ?? "PT",
+  timezone: input.timezone || null,
   currency: input.currency ?? "EUR",
   id: "default",
   phone: nullable(input.phone),
@@ -274,6 +275,7 @@ const shopUpdate = (input: UpdateShopSettingsInput) => ({
   shopLocality: input.shopLocality,
   shopMode: input.shopMode,
   countryCode: input.countryCode,
+  timezone: input.timezone === undefined ? undefined : input.timezone || null,
   currency: input.currency,
   phone: input.phone,
   receiptFooter: input.receiptFooter,
