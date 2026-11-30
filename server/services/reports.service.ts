@@ -33,7 +33,12 @@ import {
 } from "../repositories/report.repository.js";
 import type { DbClient } from "../repositories/types.js";
 import type { DateRange } from "../utils/time-range.js";
-import { monthRange, todayRange, toMoney } from "../utils/time-range.js";
+import {
+  monthRange,
+  todayRange,
+  toMoney,
+  yearStart,
+} from "../utils/time-range.js";
 
 function scopeWhere(scope: Scope) {
   return scope.role === Role.TECHNICIAN ? { technicianId: scope.userId } : {};
@@ -62,9 +67,7 @@ export function resolveRange(
       return monthRange(shopTz, now);
     case "year": {
       const today = todayRange(shopTz, now);
-      const yearStart = new Date(today.start);
-      yearStart.setMonth(0, 1);
-      return { start: yearStart, end: today.end };
+      return { start: yearStart(shopTz, now), end: today.end };
     }
     default:
       return monthRange(shopTz, now);

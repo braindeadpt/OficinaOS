@@ -88,6 +88,13 @@ function toSessionDTO(row: CashSessionRow): CashSessionDTO {
  * ambiguous because DST shifts can produce the same UTC instant for
  * different local days. Sessions are always looked up within the
  * shop's current timezone so the key stays stable.
+ *
+ * Known limitation, accepted by design: in the Azores the repeated hour
+ * of the autumn clock change (00:00–01:00, one October Sunday) can
+ * attribute anything recorded in that hour to the wrong day, because
+ * the session anchor is a civil day rather than an instant. Covering it
+ * would require re-anchoring sessions in instants — disproportionate
+ * for one hour a year (documented in CHANGELOG-v1.0.25).
  */
 async function findForDay(
   prisma: Db,

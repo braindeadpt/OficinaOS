@@ -153,6 +153,10 @@ export const ERRORS = {
     status: 409,
     message: "errors.cash_session_already_closed",
   },
+  CASH_SESSION_TODAY: {
+    status: 409,
+    message: "errors.cash_session_today",
+  },
   CASH_SESSION_NOT_CLOSED: {
     status: 409,
     message: "errors.cash_session_not_closed",

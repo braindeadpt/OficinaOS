@@ -38,6 +38,19 @@ interface PublicShop {
   name: string | null;
 }
 
+/** Data do documento no fuso em que foi escrita — o cliente assina
+ * exatamente o que fica gravado, mesmo noutro fuso. */
+function formatSignDate(
+  iso: string,
+  locale: string,
+  timeZone?: string | null
+): string {
+  return new Date(iso).toLocaleString(
+    locale,
+    timeZone ? { timeZone } : undefined
+  );
+}
+
 /** Redacted view of the frozen document — what the customer is signing. */
 interface PublicDocument {
   accessories: string[];
@@ -55,6 +68,9 @@ interface PublicDocument {
   note?: string | null;
   problem: string;
   termsText: string;
+  /** Fuso em que as datas do documento foram escritas — a assinatura
+   *  mostra exatamente o que fica gravado, não o fuso do navegador. */
+  timeZone?: string | null;
   urgent: boolean;
 }
 
@@ -292,8 +308,10 @@ export default function SignPage() {
                           {t("sign_doc_delivery")}
                         </dt>
                         <dd className="font-medium text-on-surface">
-                          {new Date(document.estimatedDelivery).toLocaleString(
-                            i18n.language
+                          {formatSignDate(
+                            document.estimatedDelivery,
+                            i18n.language,
+                            document.timeZone
                           )}
                         </dd>
                       </div>

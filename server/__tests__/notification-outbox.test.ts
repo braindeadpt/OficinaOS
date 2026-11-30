@@ -12,13 +12,32 @@ const mocks = vi.hoisted(() => ({
   decryptWhatsAppConfig: vi.fn(),
   sendSms: vi.fn(),
   decryptSmsConfig: vi.fn(),
+  formatTemplateVars: vi.fn(
+    (
+      vars: Record<string, string | number>,
+      _locale?: string,
+      _timeZone?: string
+    ) =>
+      Object.fromEntries(
+        Object.entries(vars).map(([k, v]) => [k, String(v ?? "")])
+      )
+  ),
+  renderTemplate: vi.fn(
+    (
+      body: string,
+      vars: Record<string, string | number>,
+      _locale?: string,
+      _timeZone?: string
+    ) =>
+      body.replace(/\{\{(\w+)\}\}/g, (_: string, k: string) =>
+        String(vars[k] ?? "")
+      )
+  ),
 }));
 
 vi.mock("../services/notification-renderer.js", () => ({
-  renderTemplate: (body: string, vars: Record<string, string | number>) =>
-    body.replace(/\{\{(\w+)\}\}/g, (_: string, k: string) =>
-      String(vars[k] ?? "")
-    ),
+  formatTemplateVars: mocks.formatTemplateVars,
+  renderTemplate: mocks.renderTemplate,
 }));
 
 vi.mock("../services/notification-sender.js", () => ({
@@ -65,6 +84,39 @@ import {
 describe("queueNotification", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it("não rebenta com um fuso inválido gravado nas definições", async () => {
+    // «Lisboa» gravado antes da validação IANA: o queueNotification resolve
+    // o fuso pela cadeia (país → TZ → UTC) e a entrada é criada na mesma —
+    // o envio pelo modelo da Meta não pode rebentar por causa do fuso
+    mocks.findShopSettingsUnique.mockResolvedValue({
+      countryCode: "PT",
+      timezone: "Lisboa",
+      ...WA_PRO,
+    });
+    mocks.createOutboxEntry.mockResolvedValue({ id: "out-tz" });
+
+    await queueNotification(prisma, {
+      templateName: "job-ready",
+      channel: "WHATSAPP",
+      recipientPhone: "05551234567",
+      templateVars: { entrega: "2026-07-15T23:30:00.000Z", name: "Ahmed" },
+      templateBody: "Hello {{name}}.",
+    });
+
+    expect(mocks.createOutboxEntry).toHaveBeenCalled();
+    // discriminating: o fuso entregue ao formatador do corpo e ao dos
+    // parâmetros da Meta tem de ser o resolvido pela cadeia — se o
+    // queueNotification passasse «Lisboa» cru (ou nada), falhava
+    for (const call of mocks.renderTemplate.mock.calls) {
+      expect(call[3]).toBe("Europe/Lisbon");
+    }
+    expect(mocks.renderTemplate).toHaveBeenCalled();
+    for (const call of mocks.formatTemplateVars.mock.calls) {
+      expect(call[2]).toBe("Europe/Lisbon");
+    }
+    expect(mocks.formatTemplateVars).toHaveBeenCalled();
   });
 
   it("creates an outbox entry with QUEUED status", async () => {

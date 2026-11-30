@@ -6,6 +6,7 @@ import {
   renderLabelHtml,
   renderLoanerAgreementHtml,
   renderReceiptHtml,
+  renderTradeInReceiptHtml,
   termsProvenanceLine,
 } from "../receipt.service";
 
@@ -52,6 +53,101 @@ const FULL_SETTINGS = {
   receiptShowWarranty: true,
   shopName: "Oficina XPTO",
 };
+
+describe("datas impressas no fuso da loja", () => {
+  it("contentor com TZ vazio imprime a data de Lisboa numa loja PT", async () => {
+    // 15 jul 2026, 23:30 UTC = 16 jul, 00:30 em Lisboa (WEST). Sem fuso na
+    // máquina e sem fuso nas definições, o país PT manda: o recibo imprime
+    // 16/07, não 15/07 (que é o que o fuso do processo em UTC daria).
+    const original = process.env.TZ;
+    process.env.TZ = "UTC";
+    try {
+      const job = {
+        ...BASE_JOB,
+        createdAt: new Date("2026-07-15T23:30:00.000Z"),
+      };
+      const html = await renderReceiptHtml(
+        mockPrisma({ ...FULL_SETTINGS, countryCode: "PT", timezone: null }),
+        job,
+        "",
+        {}
+      );
+      expect(html).toContain("16/07/2026");
+      expect(html).not.toContain("15/07/2026");
+    } finally {
+      if (original === undefined) {
+        delete process.env.TZ;
+      } else {
+        process.env.TZ = original;
+      }
+    }
+  });
+
+  it("loja PT nos Açores imprime no fuso dos Açores mesmo com país PT", async () => {
+    // 15 jan 2026, 00:30 UTC = 23:30 de 14 jan nos Açores (UTC-1 no inverno).
+    // Tanto o processo em UTC como o país PT (Lisboa, UTC+0 no inverno) dariam
+    // 15/01 — só o fuso explícito dos Açores imprime 14/01.
+    const original = process.env.TZ;
+    process.env.TZ = "UTC";
+    try {
+      const job = {
+        ...BASE_JOB,
+        createdAt: new Date("2026-01-15T00:30:00.000Z"),
+      };
+      const html = await renderReceiptHtml(
+        mockPrisma({
+          ...FULL_SETTINGS,
+          countryCode: "PT",
+          timezone: "Atlantic/Azores",
+        }),
+        job,
+        "",
+        {}
+      );
+      expect(html).toContain("14/01/2026");
+      expect(html).not.toContain("15/01/2026");
+    } finally {
+      if (original === undefined) {
+        delete process.env.TZ;
+      } else {
+        process.env.TZ = original;
+      }
+    }
+  });
+
+  it("recibo de retoma imprime no fuso da loja, não no do processo", async () => {
+    // 15 jul 2026, 23:30 UTC = 16 jul, 00:30 em Lisboa. Antes da correção
+    // o recibo de retoma não recebia o fuso e imprimia 15/07 (UTC).
+    const original = process.env.TZ;
+    process.env.TZ = "UTC";
+    try {
+      const html = await renderTradeInReceiptHtml(
+        mockPrisma({ ...FULL_SETTINGS, countryCode: "PT", timezone: null }),
+        {
+          code: "RT-2026-0001",
+          condition: "USED",
+          createdAt: new Date("2026-07-15T23:30:00.000Z"),
+          customer: { name: "João Vendedor", phone: "962345678" },
+          deviceBrand: "Apple",
+          deviceModel: "iPhone 12",
+          paymentMethod: "CASH",
+          purchasePrice: 150,
+          sellerIdNumber: "12345678",
+          sellerIdType: "CC",
+        },
+        {}
+      );
+      expect(html).toContain("16/07/2026");
+      expect(html).not.toContain("15/07/2026");
+    } finally {
+      if (original === undefined) {
+        delete process.env.TZ;
+      } else {
+        process.env.TZ = original;
+      }
+    }
+  });
+});
 
 describe("renderReceiptHtml paper presets", () => {
   it("defaults to 80mm thermal when no settings exist", async () => {
@@ -300,6 +396,90 @@ describe("renderLoanerAgreementHtml signature integrity", () => {
     expect(html).toContain("data:image/png;base64,BBBB");
     expect(html).toContain("Documento assinado #aa11bb22cc33");
     expect(html).not.toMatch(DOC_REF_RE);
+  });
+
+  it("validade da garantia soma dias de calendário no fuso da loja, sem deslizar no DST", async () => {
+    // Entregue a 27 fev 2026 23:30 UTC (ainda 27 fev em Lisboa, inverno UTC+0)
+    // com 30 dias de garantia: validade civil = 29 mar 2026. Somar 30×24h ao
+    // instante atravessa a mudança de hora de 29 mar e imprimiria 30/03.
+    const original = process.env.TZ;
+    process.env.TZ = "UTC";
+    try {
+      const prisma = {
+        auditLog: {
+          findFirst: vi.fn().mockResolvedValue({
+            createdAt: new Date("2026-02-27T23:30:00.000Z"),
+          }),
+        },
+        shopSettings: {
+          findUnique: vi.fn().mockResolvedValue({
+            ...FULL_SETTINGS,
+            countryCode: "PT",
+            timezone: null,
+          }),
+        },
+      } as unknown as PrismaClient;
+      const html = await renderReceiptHtml(
+        prisma,
+        {
+          ...BASE_JOB,
+          createdAt: new Date("2026-02-27T23:30:00.000Z"),
+          repairs: [
+            {
+              price: 70,
+              repair: { warrantyDays: 30 },
+              repairName: "Screen replacement",
+            },
+          ],
+        },
+        "",
+        {}
+      );
+      expect(html).toContain("29/03/2026");
+      expect(html).not.toContain("30/03/2026");
+    } finally {
+      if (original === undefined) {
+        delete process.env.TZ;
+      } else {
+        process.env.TZ = original;
+      }
+    }
+  });
+
+  it("reimpressão assinada usa o fuso congelado no snapshot, não o fuso atual", async () => {
+    // Assinado nos Açores a 15 jan 00:30 UTC (= 14 jan 23:30 nos Açores).
+    // A loja entretanto mudou para Lisboa — sem o congelamento, a reimpressão
+    // mostraria 15/01 ao lado de uma assinatura que foi sobre 14/01.
+    const original = process.env.TZ;
+    process.env.TZ = "UTC";
+    try {
+      const snapshot = buildLoanerAgreementDocument(
+        { ...AGREEMENT_JOB, createdAt: new Date("2026-01-15T00:30:00.000Z") },
+        "pt",
+        "Atlantic/Azores"
+      );
+      const html = await renderLoanerAgreementHtml(
+        mockPrisma({ ...FULL_SETTINGS, countryCode: "PT", timezone: null }),
+        {
+          ...AGREEMENT_JOB,
+          createdAt: new Date("2026-01-15T00:30:00.000Z"),
+          loanerAgreementSignatureDataUrl: "data:image/png;base64,BBBB",
+          loanerAgreementSnapshot: snapshot,
+          loanerAgreementDocumentHash: "aa11bb22cc33dd44",
+          loanerAgreementSignedAt: new Date("2026-01-15T00:45:00.000Z"),
+        }
+      );
+      // a assinatura continua válida e a data é a dos Açores que foi assinada
+      expect(html).toContain("data:image/png;base64,BBBB");
+      expect(html).toContain("14/01/2026");
+      expect(html).not.toContain("15/01/2026");
+    } finally {
+      if (original === undefined) {
+        delete process.env.TZ;
+      } else {
+        process.env.TZ = original;
+      }
+    }
   });
 
   it("reprints a signed agreement in the frozen language, not the browser's", async () => {

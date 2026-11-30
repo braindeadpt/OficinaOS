@@ -1,4 +1,5 @@
 import { COUNTRIES, CURRENCIES } from "@shared/constants";
+import { TIMEZONE_OPTIONS } from "@shared/timezones";
 import type { ShopSettings } from "@shared/types";
 import type { FormEvent } from "react";
 import {
@@ -148,6 +149,7 @@ const SHOP_FORM_DEFAULT = {
   shopLocality: "",
   phone: "",
   countryCode: "PT",
+  timezone: "",
   currency: "EUR",
   receiptFooter: "",
   intakeTerms: "",
@@ -185,6 +187,7 @@ function formFromSettings(shopSettings: ShopSettings) {
     shopLocality: textOrEmpty(shopSettings.shopLocality),
     phone: textOrEmpty(shopSettings.phone),
     countryCode: shopSettings.countryCode ?? "PT",
+    timezone: shopSettings.timezone ?? "",
     currency: shopSettings.currency ?? "EUR",
     receiptFooter: textOrEmpty(shopSettings.receiptFooter),
     intakeTerms: textOrEmpty(shopSettings.intakeTerms),
@@ -218,6 +221,31 @@ interface SettingsShopTabProps {
   onSavingChange: (saving: boolean) => void;
   onToast: (message: string, type: "success" | "error") => void;
   ref?: React.Ref<SettingsShopTabHandle>;
+}
+
+/** true quando já houve caixa hoje (sessão aberta ou fechada no dia
+ * operacional atual) — nesse caso o fuso não pode mudar (regra do
+ * servidor: 409 CASH_SESSION_TODAY) e o campo fica desativado com a
+ * explicação, em vez de falhar só ao gravar. */
+function useCashSessionToday(): boolean {
+  const [sessionToday, setSessionToday] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    api
+      .get("/reports/cash/today-status")
+      .then((res) => {
+        if (alive) {
+          setSessionToday(
+            (res.data as { sessionToday?: boolean })?.sessionToday === true
+          );
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, []);
+  return sessionToday;
 }
 
 export default function SettingsShopTab({
@@ -296,6 +324,8 @@ export default function SettingsShopTab({
     try {
       const payload = {
         ...shopForm,
+        // "" no seletor = sem fuso explícito → null (deriva do país).
+        timezone: shopForm.timezone || null,
         monthlyRevenueGoal: parsedGoal,
         printerHost: shopForm.printerHost.trim() || null,
         printerPort: Number(shopForm.printerPort) || 9100,
@@ -333,6 +363,52 @@ export default function SettingsShopTab({
     } catch {
       onToast(t("print_test_failed"), "error");
     }
+  }
+
+  const cashToday = useCashSessionToday();
+
+  // O fuso decide o dia operacional do ponto — em modo ponto_only é a
+  // única definição regional que interessa, por isso renderiza-se fora do
+  // cartão regional (escondido nesse modo). Se o valor gravado não estiver
+  // na lista curada (ex.: gravado pela API), entra como opção extra para o
+  // seletor o conseguir mostrar.
+  const tzOptions =
+    shopForm.timezone &&
+    !TIMEZONE_OPTIONS.some((o) => o.value === shopForm.timezone)
+      ? [
+          ...TIMEZONE_OPTIONS,
+          { value: shopForm.timezone, label: shopForm.timezone },
+        ]
+      : TIMEZONE_OPTIONS;
+  let timezoneField = (
+    <Field label={t("timezone")}>
+      <Select
+        disabled={cashToday}
+        id="shop-timezone"
+        onChange={(e) => {
+          setShopForm((f) => ({ ...f, timezone: e.target.value }));
+          onDirtyChange(true);
+        }}
+        value={shopForm.timezone}
+      >
+        <option value="">{t("timezone_auto")}</option>
+        {tzOptions.map((tz) => (
+          <option key={tz.value} value={tz.value}>
+            {tz.label}
+          </option>
+        ))}
+      </Select>
+    </Field>
+  );
+  if (cashToday) {
+    timezoneField = (
+      <>
+        {timezoneField}
+        <p className="-mt-2 mb-4 text-on-surface-variant text-xs">
+          {t("timezone_cash_today")}
+        </p>
+      </>
+    );
   }
 
   return (
@@ -472,6 +548,7 @@ export default function SettingsShopTab({
               ))}
             </Select>
           </Field>
+          {!isPontoOnly && timezoneField}
           <Field label={t("currency")}>
             <Select
               id="shop-currency"
@@ -523,6 +600,15 @@ export default function SettingsShopTab({
           </Field>
         </div>
       </div>
+
+      {isPontoOnly && (
+        <div className="rounded-2xl bg-surface-container-low p-5">
+          <p className="mb-4 font-semibold text-on-surface text-sm">
+            {t("regional_settings_label")}
+          </p>
+          {timezoneField}
+        </div>
+      )}
 
       <div
         className="rounded-2xl bg-surface-container-low p-5"

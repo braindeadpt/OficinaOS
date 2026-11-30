@@ -207,6 +207,47 @@ describe("closeCashSession", () => {
   });
 });
 
+it("sessão aberta em Lisboa fecha e reporta em Lisboa", async () => {
+  // Cada sessão vive inteira no fuso em que foi aberta: a abertura grava
+  // o fuso na linha e o fecho/reporte calculam nesse fuso — nunca no
+  // fuso do processo nem noutro fuso que a loja venha a ter.
+  const lisbonScope = {
+    role: "OWNER",
+    shopTz: "Europe/Lisbon",
+    userId: "u1",
+  } as any;
+  const prisma = makePrisma(makeRow({ timezone: "Europe/Lisbon" }));
+  const spy = vi
+    .spyOn(await import("../cash-report.service.js"), "computeCashReport")
+    .mockResolvedValue({
+      byMethod: [],
+      byUser: [],
+      date: NOW.toISOString(),
+      largestPayment: null,
+      summary: {
+        cashTotal: 10,
+        paymentCount: 1,
+        totalCollected: 10,
+        transferTotal: 0,
+        userCount: 1,
+      },
+    } as never);
+  await closeCashSession(
+    prisma as unknown as PrismaClient,
+    lisbonScope,
+    { countedCash: 10 },
+    NOW
+  );
+  expect(spy).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.anything(),
+    "Europe/Lisbon",
+    expect.anything()
+  );
+  expect(prisma.cashSession.create).not.toHaveBeenCalled();
+  spy.mockRestore();
+});
+
 describe("reopenCashSession", () => {
   it("clears the count and signature, increments reopenCount", async () => {
     const prisma = makePrisma(

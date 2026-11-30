@@ -655,7 +655,8 @@
     "demo_quota_exceeded": "Armazenamento de uploads cheio na demo — repõe de hora a hora",
     "job_invoiced": "Faturado – para corrigir precisa de uma nota de crédito",
     "invoicing_connection_rejected": "Conta ou chave rejeitada pelo InvoiceXpress — verifique ambos os campos",
-    "invoice_balance_due": "Faltam {{amount}} por receber — registe o pagamento antes de faturar"
+    "invoice_balance_due": "Faltam {{amount}} por receber — registe o pagamento antes de faturar",
+    "cash_session_today": "Já houve caixa hoje. Mude o fuso antes de abrir a caixa, ou amanhã."
   },
   "failed_to_create_part": "Falha ao criar peça",
   "failed_to_delete_part": "Falha ao eliminar peça",
@@ -2321,7 +2322,8 @@
     "setup_login_invalid": "Introduza um email válido ou um nome de utilizador com 3 a 30 letras, números ou _.",
     "passwords_dont_match": "As palavras-passe não coincidem.",
     "ponto_delivery_future": "A data de entrega não pode ser no futuro",
-    "invalid_api_key_format": "Isto não se parece com uma chave API InvoiceXpress (não cole o URL da consola)"
+    "invalid_api_key_format": "Isto não se parece com uma chave API InvoiceXpress (não cole o URL da consola)",
+    "invalid_timezone": "Tem de ser um fuso horário IANA válido (por exemplo, Europe/Lisbon)"
   },
   "view_all_critical": "Ver todos os atrasos",
   "warranty_returns": "Devoluções de garantia",
@@ -3284,5 +3286,8 @@
   "duplicates.merged": "Clientes juntados. A junção ficou registada na auditoria.",
   "duplicates.error": "Não foi possível concluir a operação",
   "duplicates.keep_this_merge": "Manter esta ficha, juntar «{{name}}»",
-  "invoiced_lock_notice": "Faturado ({{number}}) — para o corrigir precisa de uma nota de crédito"
+  "invoiced_lock_notice": "Faturado ({{number}}) — para o corrigir precisa de uma nota de crédito",
+  "timezone": "Fuso horário",
+  "timezone_auto": "Automático (do país)",
+  "timezone_cash_today": "Já houve caixa hoje. Mude o fuso antes de abrir a caixa, ou amanhã."
 }

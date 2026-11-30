@@ -1,7 +1,8 @@
 import type { PrismaClient } from "@generated/client";
 import type { FastifyBaseLogger } from "fastify";
+import { resolveShopTimezone } from "../../shared/timezones";
 import { getOrCreateShopSettings } from "../repositories/settings.repository.js";
-import { dayRange } from "../utils/time-range.js";
+import { dayRange, zonedDateTimeToUtc } from "../utils/time-range.js";
 import { cloudFetch } from "./cloud.service.js";
 
 /**
@@ -95,7 +96,7 @@ export async function syncShopMetrics(
   // Same resolution as the dashboard scope: settings.timezone, env TZ, UTC.
   // Without it the "day" would be the server's, not the shop's.
   const settings = await getOrCreateShopSettings(prisma);
-  const tz = settings.timezone ?? process.env.TZ ?? "UTC";
+  const tz = resolveShopTimezone(settings);
 
   // "Yesterday" in the shop's calendar: derive it from today's zoned date
   // instead of subtracting a server-local day, so a server in another
@@ -103,7 +104,11 @@ export async function syncShopMetrics(
   const today = new Date();
   const { date: todayDate } = dayRange(tz, today);
   const [y, m, d] = todayDate.split("-").map(Number);
-  const yesterday = new Date(Date.UTC(y ?? 0, (m ?? 1) - 1, (d ?? 1) - 1, 12));
+  // Meio-dia no fuso da loja, não em UTC — em fusos a leste de UTC+12 o
+  // meio-dia UTC já cai no dia civil seguinte e «ontem» duplicava hoje.
+  const yc = new Date(Date.UTC(y ?? 0, (m ?? 1) - 1, (d ?? 1) - 1));
+  const ymd = `${yc.getUTCFullYear()}-${String(yc.getUTCMonth() + 1).padStart(2, "0")}-${String(yc.getUTCDate()).padStart(2, "0")}`;
+  const yesterday = zonedDateTimeToUtc(tz, ymd, "12:00") ?? new Date();
 
   const days = await Promise.all([
     computeDailyMetrics(prisma, tz, yesterday),

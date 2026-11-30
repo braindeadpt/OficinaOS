@@ -8,6 +8,7 @@ import {
 } from "@shared/loaner-agreement-document.js";
 import { SIGNATURE_DATA_URL_RE } from "@shared/schemas/signature.schema.js";
 import type { FastifyBaseLogger } from "fastify";
+import { resolveShopTimezone } from "../../shared/timezones";
 import { resolveDocumentLocale } from "../lib/document-locale.js";
 import { resolveRemoteSignUrl } from "../lib/remote-sign-url.js";
 import { createAuditLog } from "./audit.service.js";
@@ -54,12 +55,13 @@ export async function createLoanerSignatureSession(
     throw new AppError("JOB_NOT_FOUND");
   }
   const settings = await prisma.shopSettings.findUnique({
-    select: { countryCode: true },
+    select: { countryCode: true, timezone: true },
     where: { id: "default" },
   });
   const document = buildLoanerAgreementDocument(
     job,
-    resolveDocumentLocale(locale, settings?.countryCode)
+    resolveDocumentLocale(locale, settings?.countryCode),
+    resolveShopTimezone(settings)
   );
   const session = await createSignatureSession(prisma, document);
 
@@ -109,13 +111,14 @@ export async function getLoanerAgreementPreview(
     throw new AppError("JOB_NOT_FOUND");
   }
   const settings = await prisma.shopSettings.findUnique({
-    select: { countryCode: true },
+    select: { countryCode: true, timezone: true },
     where: { id: "default" },
   });
   return publicLoanerAgreementView(
     buildLoanerAgreementDocument(
       job,
-      resolveDocumentLocale(locale, settings?.countryCode)
+      resolveDocumentLocale(locale, settings?.countryCode),
+      resolveShopTimezone(settings)
     )
   );
 }
@@ -167,7 +170,7 @@ export async function attachLoanerSignature(
   }
 
   const settings = await prisma.shopSettings.findUnique({
-    select: { countryCode: true },
+    select: { countryCode: true, timezone: true },
     where: { id: "default" },
   });
   const documentLocale = resolveDocumentLocale(locale, settings?.countryCode);
@@ -183,7 +186,11 @@ export async function attachLoanerSignature(
 
     const fields: AttachedSignatureFields = signatureDataUrl
       ? (() => {
-          const document = buildLoanerAgreementDocument(job, documentLocale);
+          const document = buildLoanerAgreementDocument(
+            job,
+            documentLocale,
+            resolveShopTimezone(settings)
+          );
           return {
             dataUrl: signatureDataUrl,
             document,

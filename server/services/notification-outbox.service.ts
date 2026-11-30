@@ -1,5 +1,6 @@
 import { OutboxStatus } from "@generated/client";
 import { AppError } from "@shared/errors/app-error.js";
+import { resolveShopTimezone } from "../../shared/timezones";
 import { decryptSecret } from "../lib/crypto.js";
 import { findCustomerByPhone } from "../repositories/customer.repository.js";
 import {
@@ -20,7 +21,7 @@ import {
   INBOX_HANDLED_SYSTEM,
   recordOutboundMessage,
 } from "./inbox.service.js";
-import { renderTemplate } from "./notification-renderer.js";
+import { formatTemplateVars, renderTemplate } from "./notification-renderer.js";
 import { formatPhone } from "./notification-sender.js";
 import { decryptSmsConfig, type SendResult, sendSms } from "./sms.service.js";
 import {
@@ -146,7 +147,14 @@ export async function queueNotification(
     templateBody: string;
   }
 ): Promise<void> {
-  const renderedBody = renderTemplate(data.templateBody, data.templateVars);
+  const shopSettingsRow = await findShopSettingsUnique(prisma);
+  const shopTz = resolveShopTimezone(shopSettingsRow);
+  const renderedBody = renderTemplate(
+    data.templateBody,
+    data.templateVars,
+    "en",
+    shopTz
+  );
   await createOutboxEntry(prisma, {
     channel: data.channel,
     deliverBy: data.deliverBy ?? null,
@@ -165,9 +173,11 @@ export async function queueNotification(
     templateParams:
       data.channel === "WHATSAPP"
         ? {
+            // os valores posicionais seguem formatados como no corpo —
+            // a Meta mostra-os tal qual, sem expansão de datas
             params: orderedTemplateParams(
               data.templateBody,
-              data.templateVars,
+              formatTemplateVars(data.templateVars, "en", shopTz),
               data.metaKeep
             ),
             vars: data.templateVars,
@@ -362,9 +372,11 @@ async function resolveMetaParams(
   if (!orderBody) {
     return metaParams;
   }
+  // os params reordenados seguem a mesma formatação do corpo — sem ela,
+  // uma edição do modelo antes da entrega mostrava datas ISO cruas na Meta
   return orderedTemplateParams(
     orderBody,
-    storedParams.vars,
+    formatTemplateVars(storedParams.vars, "en", resolveShopTimezone(settings)),
     metaConditionalVars(settings ?? {})
   );
 }

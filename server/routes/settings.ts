@@ -13,6 +13,7 @@ import {
   isPublicIpv6,
 } from "@shared/utils/ip-address.js";
 import type { FastifyPluginAsync } from "fastify";
+import { resolveShopTimezone } from "../../shared/timezones";
 import { loadEnv } from "../config/env.js";
 import { decryptSecret } from "../lib/crypto.js";
 import { assertNotDemoMode, isDemoMode } from "../lib/demo.js";
@@ -76,6 +77,7 @@ import {
   resolveWhatsAppChannel,
   revokeWhatsAppCloudCredentials,
 } from "../services/whatsapp-channel.js";
+import { todayRange } from "../utils/time-range.js";
 
 // Campos de definições que mudam o corpo Meta dos templates WhatsApp
 // (blocos {{if}} expandidos por configuração) — um PUT que os toca tem de
@@ -589,7 +591,27 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
       ) {
         throw new AppError("DEMO_DISABLED");
       }
+      // O fuso efetivo deriva de timezone/countryCode — se algum mudou, a
+      // configuração do ponto na Cloud tem de o refletir já, senão a Cloud
+      // continua a validar picagens com os limites de dia do fuso anterior.
+      const affectsTimezone =
+        parsed.data.timezone !== undefined ||
+        parsed.data.countryCode !== undefined;
+      const previous =
+        affectsTimezone && (await getOrCreateShopSettings(app.prisma));
+      if (previous) {
+        await assertTimezoneChangeAllowed(app.prisma, previous, parsed.data);
+      }
       const updated = await upsertShopSettings(app.prisma, parsed.data);
+      if (
+        previous &&
+        (previous.timezone !== updated.timezone ||
+          previous.countryCode !== updated.countryCode)
+      ) {
+        pushPontoCloudConfig(app.prisma, app.log).catch((err) =>
+          req.log.warn({ err }, "ponto config resync failed")
+        );
+      }
       // The widget CSP caches embedAllowedOrigins for 60s — drop it so a
       // save takes effect on the next request instead of up to a minute late.
       app.resetEmbedOriginsCache();
@@ -1190,6 +1212,41 @@ function resolveEvolutionCallbackBase(requestHost: string): string | null {
  * segredo (ver public.ts) — e o host resolvido por
  * resolveEvolutionCallbackBase.
  */
+/** Mudar o fuso efetivo a meio de um dia com caixa deixava pagamentos
+ * contados em duplicado (um segundo fecho no fuso novo voltava a contar o
+ * que o primeiro já tinha fechado). Regra: o fuso só muda num dia sem
+ * nenhuma sessão de caixa — aberta ou fechada — no dia civil atual; cada
+ * sessão vive inteira no fuso em que foi aberta. Só bloqueia quando o
+ * fuso efetivo muda mesmo. */
+export async function assertTimezoneChangeAllowed(
+  prisma: DbClient,
+  previous: { countryCode?: string | null; timezone?: string | null },
+  patch: { countryCode?: string | null; timezone?: string | null }
+): Promise<void> {
+  const effectiveBefore = resolveShopTimezone(previous);
+  const effectiveAfter = resolveShopTimezone({ ...previous, ...patch });
+  if (effectiveBefore === effectiveAfter) {
+    return;
+  }
+  // Bloqueia qualquer sessão do dia operacional atual — aberta ou já
+  // fechada. Uma sessão de dias anteriores não bloqueia: o fecho só atua
+  // no dia de hoje, por isso nada do que lá está voltaria a ser contado.
+  const now = new Date();
+  const recentSessions = await prisma.cashSession.findMany({
+    select: { day: true, timezone: true },
+    where: {
+      day: { gte: new Date(now.getTime() - 3 * 86_400_000) },
+    },
+  });
+  const blocking = recentSessions.some((row) => {
+    const range = todayRange(row.timezone, row.day);
+    return now >= range.start && now < range.end;
+  });
+  if (blocking) {
+    throw new AppError("CASH_SESSION_TODAY");
+  }
+}
+
 export async function tryRegisterEvolutionWebhook(
   prisma: Parameters<typeof getSmsSettings>[0],
   requestHost: string

@@ -1,10 +1,12 @@
 import type { PrismaClient } from "@generated/client";
 import { AppError, isAppError } from "@shared/errors/app-error.js";
 import type { FastifyBaseLogger } from "fastify";
+import { resolveShopTimezone } from "../../shared/timezones";
 import { decryptSecret } from "../lib/crypto.js";
 import { assertNotDemoMode } from "../lib/demo.js";
 import { getOrCreateShopSettings } from "../repositories/settings.repository.js";
 import { isModuleEnabled } from "../utils/modules.js";
+import { dayRange } from "../utils/time-range.js";
 
 /**
  * Faturação (módulo Pro "invoicing") — emissão de documentos fiscais via
@@ -91,10 +93,12 @@ function taxRate(taxName: string): number {
   return m ? Number.parseInt(m[1], 10) / 100 : 0.23;
 }
 
-function toDateString(d: Date): string {
-  const dd = String(d.getDate()).padStart(2, "0");
-  const mm = String(d.getMonth() + 1).padStart(2, "0");
-  return `${dd}/${mm}/${d.getFullYear()}`;
+// A data fiscal de emissão é a do dia civil da loja, não a do fuso do
+// processo — um contentor em UTC emitia com a data errada perto da
+// meia-noite de Lisboa.
+function toDateString(d: Date, tz: string): string {
+  const [y, m, dd] = dayRange(tz, d).date.split("-");
+  return `${dd}/${m}/${y}`;
 }
 
 /**
@@ -508,7 +512,8 @@ async function issueDocument(
   const rate = taxRate(taxName);
   const hasTaxId = Boolean(input.customer?.taxId?.trim());
   const docPath = hasTaxId ? "invoice_receipts" : "simplified_invoices";
-  const date = toDateString(new Date());
+  const settings = await getOrCreateShopSettings(prisma);
+  const date = toDateString(new Date(), resolveShopTimezone(settings));
 
   const clientCode = input.customer
     ? await syncIxClient(prisma, account, apiKey, input.customer)
