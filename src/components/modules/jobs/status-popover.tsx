@@ -12,6 +12,8 @@ import { WorkflowStatesManager } from "@/components/modules/tasks/workflow-state
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Icon } from "@/components/ui/icon";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { useClickOutside } from "@/hooks/use-click-outside";
 import { useModalEffects } from "@/hooks/use-modal-effects";
@@ -424,13 +426,13 @@ export default function StatusPopover({
             <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5">
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label
+                  <Label
                     className="mb-1 block font-label text-on-surface-variant text-xs"
                     htmlFor="labor-hours"
                   >
                     {t("labor_hours_hours")}
-                  </label>
-                  <input
+                  </Label>
+                  <Input
                     className="w-full rounded-xl bg-surface-container-highest px-4 py-2.5 font-body text-on-surface text-sm"
                     id="labor-hours"
                     inputMode="numeric"
@@ -443,13 +445,13 @@ export default function StatusPopover({
                   />
                 </div>
                 <div>
-                  <label
+                  <Label
                     className="mb-1 block font-label text-on-surface-variant text-xs"
                     htmlFor="labor-minutes"
                   >
                     {t("labor_hours_minutes")}
-                  </label>
-                  <input
+                  </Label>
+                  <Input
                     className="w-full rounded-xl bg-surface-container-highest px-4 py-2.5 font-body text-on-surface text-sm"
                     id="labor-minutes"
                     inputMode="numeric"
