@@ -155,7 +155,7 @@ export default function AddPartModal({
     return { ...INITIAL_FORM };
   });
   const [errors, setErrors] = useState<
-    Partial<Record<"name" | "category" | "defaultPrice", string>>
+    Partial<Record<"name" | "category" | "costPrice" | "defaultPrice", string>>
   >({});
   const [showConfirmClose, setShowConfirmClose] = useState(false);
   const [supplierOptions, setSupplierOptions] = useState<SupplierOption[]>([]);
@@ -200,7 +200,7 @@ export default function AddPartModal({
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     const newErrors: Partial<
-      Record<"name" | "category" | "defaultPrice", string>
+      Record<"name" | "category" | "costPrice" | "defaultPrice", string>
     > = {};
     if (!form.name.trim()) {
       newErrors.name = t("add_part_modal.error_name_required");
@@ -211,6 +211,10 @@ export default function AddPartModal({
     const priceVal = parseAmount(form.defaultPrice);
     if (!form.defaultPrice || Number.isNaN(priceVal) || priceVal <= 0) {
       newErrors.defaultPrice = t("add_part_modal.error_price_invalid");
+    }
+    const rawCost = form.costPrice.trim();
+    if (rawCost !== "" && Number.isNaN(parseAmount(rawCost))) {
+      newErrors.costPrice = t("add_part_modal.error_price_invalid");
     }
     if (Object.keys(newErrors).length > 0) {
       setErrors(newErrors);
@@ -396,6 +400,10 @@ export default function AddPartModal({
                     {currencyLabel}
                   </span>
                   <Input
+                    aria-describedby={
+                      errors.costPrice ? "error-part-cost-price" : undefined
+                    }
+                    aria-invalid={!!errors.costPrice || undefined}
                     autoComplete="off"
                     className="ps-10 font-mono"
                     id="part-cost-price"
@@ -410,6 +418,15 @@ export default function AddPartModal({
                     value={form.costPrice}
                   />
                 </div>
+                {errors.costPrice && (
+                  <p
+                    className="mt-1.5 rounded-lg bg-error-container px-3 py-1.5 font-bold text-on-error-container text-xs"
+                    id="error-part-cost-price"
+                    role="alert"
+                  >
+                    {errors.costPrice}
+                  </p>
+                )}
               </div>
             )}
 
