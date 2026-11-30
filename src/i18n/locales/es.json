@@ -2321,7 +2321,8 @@
     "setup_login_invalid": "Introduzca un email válido o un usuario de 3 a 30 letras, números o _.",
     "passwords_dont_match": "Las contraseñas no coinciden.",
     "ponto_delivery_future": "La fecha de entrega no puede ser futura",
-    "invalid_api_key_format": "Eso no parece una clave API de InvoiceXpress (no pegue la URL de la consola)"
+    "invalid_api_key_format": "Eso no parece una clave API de InvoiceXpress (no pegue la URL de la consola)",
+    "invalid_timezone": "Debe ser una zona horaria IANA válida (por ejemplo, Europe/Lisbon)"
   },
   "view_all_critical": "Ver todos los atrasados",
   "warranty_returns": "Devoluciones en garantía",
