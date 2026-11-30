@@ -276,6 +276,7 @@ export function validateSupplierInvoiceHeader(
   if (
     shopTaxId &&
     normalize(shopTaxId) &&
+    normalize(qr.buyerTaxId) &&
     normalize(qr.buyerTaxId) !== normalize(shopTaxId)
   ) {
     warnings.push("buyer_tax_id_mismatch");

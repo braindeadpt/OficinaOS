@@ -152,6 +152,13 @@ describe("validateSupplierInvoiceHeader", () => {
     );
   });
 
+  it("não avisa quando o NIF do adquirente ainda não foi preenchido manualmente", () => {
+    expect(
+      validateSupplierInvoiceHeader({ ...base, buyerTaxId: "" }, "512345678")
+        .warnings
+    ).toEqual([]);
+  });
+
   it("recusa documentos anulados", () => {
     expect(
       validateSupplierInvoiceHeader({ ...base, status: "A" }, "512345678")
