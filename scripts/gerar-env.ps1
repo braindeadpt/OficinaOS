@@ -45,7 +45,8 @@ COOKIE_SECRET=$(New-Secret)
 SETUP_TOKEN=$setupToken
 
 UPLOAD_DIR=./uploads
-TZ=Europe/Lisbon
+# Sem TZ fixo: o fuso efetivo vem das definições da loja (ou deriva do país);
+# o TZ do processo é apenas o último recurso antes de UTC.
 "@
 
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)

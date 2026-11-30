@@ -1,5 +1,6 @@
 import type { PrismaClient } from "@generated/client";
 import type { FastifyBaseLogger } from "fastify";
+import { resolveShopTimezone } from "../../shared/timezones";
 import { decryptSecret } from "../lib/crypto.js";
 import { documentLocaleForCountry } from "../lib/document-locale.js";
 import { getOrCreateShopSettings } from "../repositories/settings.repository.js";
@@ -399,7 +400,7 @@ function buildCtx(
       "a loja",
     // Mesma precedência do resto da app — sem ela a vistaCliente caía
     // no fallback fixo de Lisboa e as datas saiam no dia errado.
-    timezone: settings.timezone ?? process.env.TZ ?? "UTC",
+    timezone: resolveShopTimezone(settings),
   };
 }
 
@@ -562,7 +563,7 @@ function tryPontoForEvolution(
       shopLabel:
         [settings.shopName, settings.phone].filter(Boolean).join(" · ") ||
         "a loja",
-      timezone: settings.timezone ?? process.env.TZ ?? "UTC",
+      timezone: resolveShopTimezone(settings),
     } satisfies BotReplyCtx);
   // O envio devolve o key.id — `sendWithId` expõe-o às perguntas de
   // seguimento do lembrete de saída (citação do trabalhador).

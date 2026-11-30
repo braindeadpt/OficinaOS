@@ -32,6 +32,7 @@
 
 import { Role } from "@generated/client";
 import type { FastifyBaseLogger } from "fastify";
+import { resolveShopTimezone } from "../../../shared/timezones";
 import { findManyUsers } from "../../repositories/notification.repository.js";
 import { findShopSettingsUnique } from "../../repositories/settings.repository.js";
 import type { DbClient } from "../../repositories/types.js";
@@ -806,7 +807,7 @@ export async function processPontoReminders(
   if (!(settings && isModuleEnabled(settings, "ponto"))) {
     return;
   }
-  const tz = settings.timezone ?? process.env.TZ ?? "UTC";
+  const tz = resolveShopTimezone(settings);
   const range = dayRange(tz, now);
   const { start, end } = range;
 
