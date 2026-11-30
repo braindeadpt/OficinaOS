@@ -50,6 +50,18 @@ function urlOf(call: unknown[]): string {
   return String((call as [string])[0]);
 }
 
+const DOC_POST_URL = /invoice_receipts\.json|simplified_invoices\.json/;
+
+/** O create do documento — por método+URL, não por posição (o pré-voo de
+ * rascunhos faz GETs antes e desalinha índices crus). */
+function createDocCall(calls: unknown[][]) {
+  return calls.find(
+    (c) =>
+      DOC_POST_URL.test(String((c as [string])[0])) &&
+      (c as [string, { method?: string }])[1]?.method === "POST"
+  );
+}
+
 function fakePrisma(overrides: Record<string, unknown> = {}) {
   const jobOverride = overrides.job as Record<string, unknown> | undefined;
   return {
@@ -141,7 +153,7 @@ beforeEach(() => {
 
 describe("FX3 — desconto no documento", () => {
   it("percentagem → global_discount no create e saldo medido com desconto", async () => {
-    const order = mockHappyChain();
+    mockHappyChain();
     const prisma = fakePrisma({
       job: jobComNif([{ amount: 116.1, method: "CARD" }]),
       jobRepair: {
@@ -152,15 +164,15 @@ describe("FX3 — desconto no documento", () => {
       discount: { valueType: "percentage", value: 10 },
     });
     expect(issued.docType).toBe("FR");
-    const createCall = fetchSpy.mock.calls[order.indexOf("create-doc")];
-    const payload = bodyOf(createCall);
+    const createCall = createDocCall(fetchSpy.mock.calls as unknown[][]);
+    const payload = bodyOf(createCall as unknown[]);
     expect(
       (payload.invoice as Record<string, unknown>).global_discount
     ).toEqual({ value: 10, value_type: "percentage" });
   });
 
   it("valor absoluto → desconto em euros no documento", async () => {
-    const order = mockHappyChain();
+    mockHappyChain();
     const prisma = fakePrisma({
       job: jobComNif([{ amount: 119, method: "CASH" }]),
       jobRepair: {
@@ -170,7 +182,7 @@ describe("FX3 — desconto no documento", () => {
     await issueInvoiceForJob(prisma, "j1", log, {
       discount: { valueType: "absolute", value: 10 },
     });
-    const payload = bodyOf(fetchSpy.mock.calls[order.indexOf("create-doc")]);
+    const payload = bodyOf(createDocCall(fetchSpy.mock.calls as unknown[][]) as unknown[]);
     expect(
       (payload.invoice as Record<string, unknown>).global_discount
     ).toEqual({ value: 10, value_type: "absolute" });
@@ -261,8 +273,10 @@ describe("FX3 — desconto persistido na reparação", () => {
     expect(creates).toBe(2);
     // a repetição vai sem o email do cliente
     const retryPayload = bodyOf(
-      fetchSpy.mock.calls.filter((c) =>
-        String((c as [string])[0]).includes("invoice_receipts")
+      fetchSpy.mock.calls.filter(
+        (c) =>
+          String((c as [string])[0]).includes("invoice_receipts") &&
+          (c as [string, { method?: string }])[1]?.method === "POST"
       )[1]
     );
     expect(
@@ -402,7 +416,7 @@ describe("FX3 — desconto do documento adotado", () => {
 
 describe("FX3 — método de pagamento nas observações", () => {
   it("dois pagamentos (cartão + dinheiro) → observações com os dois métodos", async () => {
-    const order = mockHappyChain();
+    mockHappyChain();
     const prisma = fakePrisma({
       job: jobComNif([
         { amount: 100, method: "CARD" },
@@ -413,7 +427,7 @@ describe("FX3 — método de pagamento nas observações", () => {
       },
     });
     await issueInvoiceForJob(prisma, "j1", log);
-    const payload = bodyOf(fetchSpy.mock.calls[order.indexOf("create-doc")]);
+    const payload = bodyOf(createDocCall(fetchSpy.mock.calls as unknown[][]) as unknown[]);
     const observations = (payload.invoice as Record<string, unknown>)
       .observations as string;
     expect(observations).toContain("cartão");

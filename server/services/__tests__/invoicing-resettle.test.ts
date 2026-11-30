@@ -60,7 +60,11 @@ function fakePrisma(jobRow: object | null = LOCKED_JOB) {
 }
 
 /** Lista do provider: com ou sem o documento do uid job:j1. */
-function mockList(opts: { withDoc?: boolean; down?: boolean }) {
+function mockList(opts: {
+  withDoc?: boolean;
+  down?: boolean;
+  draft?: boolean;
+}) {
   fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
     const u = String(url);
     if (opts.down) {
@@ -78,6 +82,7 @@ function mockList(opts: { withDoc?: boolean; down?: boolean }) {
                 inverted_sequence_number: "FR 2026/9",
                 permalink: "https://ix/lnk",
                 proprietary_uid: "job:j1",
+                state: opts.draft ? "draft" : "final",
               },
             ]
           : [],
@@ -191,5 +196,39 @@ describe("resettleJobIssuanceLock — janela de ambiguidade sem expiração", ()
       (c) => (c[0] as { data: { invoiceDocId?: unknown } }).data.invoiceDocId
     );
     expect(full).toBeTruthy();
+  });
+
+  it("rascunho de emissão interrompida → INVOICE_DRAFT_PENDING, nunca finaliza nem adota", async () => {
+    // Técnico sem permissão de faturação: o rascunho deixado pelo crash
+    // mantém o bloqueio com mensagem própria — finalizar/apagar é só
+    // no ecrã Faturar de quem tem permissão.
+    mockList({ withDoc: true, draft: true });
+    const prisma = fakePrisma();
+    await expect(
+      resettleJobIssuanceLock(prisma as never, {
+        id: "j1",
+        invoiceDocId: null,
+        invoiceIssuingAt: new Date(),
+      })
+    ).rejects.toMatchObject({ code: "INVOICE_DRAFT_PENDING" });
+    // nenhum finalize foi tentado nem nada persistido
+    const finalizeCalls = fetchSpy.mock.calls.filter((c) =>
+      String(c[0]).includes("change-state")
+    );
+    expect(finalizeCalls).toHaveLength(0);
+    expect(
+      (prisma.job.update as ReturnType<typeof vi.fn>).mock.calls
+    ).toHaveLength(0);
+  });
+
+  it("documento finalizado → adotado por qualquer utilizador", async () => {
+    mockList({ withDoc: true, draft: false });
+    const prisma = fakePrisma();
+    const result = await resettleJobIssuanceLock(prisma as never, {
+      id: "j1",
+      invoiceDocId: null,
+      invoiceIssuingAt: new Date(),
+    });
+    expect(result).toBe("invoiced");
   });
 });

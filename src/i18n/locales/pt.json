@@ -657,7 +657,8 @@
     "invoicing_connection_rejected": "Conta ou chave rejeitada pelo InvoiceXpress — verifique ambos os campos",
     "invoice_balance_due": "Faltam {{amount}} por receber — registe o pagamento antes de faturar",
     "cash_session_today": "Já houve caixa hoje. Mude o fuso antes de abrir a caixa, ou amanhã.",
-    "invoice_confirming": "A confirmar a fatura no InvoiceXpress — tente daqui a pouco"
+    "invoice_confirming": "A confirmar a fatura no InvoiceXpress — tente daqui a pouco",
+    "invoice_draft_pending": "Há uma fatura em rascunho no InvoiceXpress — um utilizador com permissão de faturação tem de a concluir"
   },
   "failed_to_create_part": "Falha ao criar peça",
   "failed_to_delete_part": "Falha ao eliminar peça",

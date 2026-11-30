@@ -75,6 +75,7 @@ interface IxDocument {
   id?: number;
   inverted_sequence_number?: string | null;
   permalink?: string | null;
+  state?: string;
 }
 
 async function loadInvoicingConfig(prisma: PrismaClient): Promise<{
@@ -1172,6 +1173,12 @@ export async function resettleJobIssuanceLock(
     );
     return "unknown";
   }
+  // Rascunho (crash entre o create e o finalize): quem não tem permissão
+  // de faturação NUNCA o finaliza nem apaga — o bloqueio mantém-se até um
+  // utilizador autorizado o resolver no ecrã Faturar.
+  if (found?.id && found.state === "draft") {
+    throw new AppError("INVOICE_DRAFT_PENDING");
+  }
   if (!found?.id) {
     // A emissão morreu antes de criar o documento — limpar o encalhe.
     // Condicional à marca lida: se entretanto começou uma NOVA emissão,
@@ -1487,6 +1494,85 @@ export async function issueInvoiceForSale(
   }
 }
 
+/** Pré-voo do caminho autorizado: rascunho pendente de emissão
+ * interrompida com linhas diferentes é apagado no provider; com linhas
+ * iguais segue e a recuperação finaliza-o e adota-o. */
+async function discardStaleDraftIfLinesChanged(
+  log: FastifyBaseLogger,
+  input: {
+    claimKey: string;
+    jobCode: string;
+    linesTotalCents: number;
+    prisma: PrismaClient;
+  }
+): Promise<void> {
+  const { claimKey, jobCode, linesTotalCents, prisma } = input;
+  // Rascunho pendente de uma emissão interrompida: se as linhas mudaram
+  // entretanto (não deviam — o bloqueio impede-o, mas o rascunho pode ser
+  // de outra origem), o documento certificava valores errados. Compara o
+  // total: diferente → apaga o rascunho no provider e emite de novo;
+  // igual → segue, e a recuperação finaliza-o e adota-o.
+  try {
+    const preflightConfig = await loadInvoicingConfig(prisma);
+    for (const path of ["invoice_receipts", "simplified_invoices"]) {
+      const pending = await findIssuedDocument(
+        preflightConfig.account,
+        preflightConfig.apiKey,
+        path,
+        claimKey,
+        jobCode
+      );
+      if (pending?.id && pending.state === "draft") {
+        const draftDoc = (await ixFetch(
+          preflightConfig.account,
+          preflightConfig.apiKey,
+          `/${path}/${pending.id}.json`
+        )) as Record<string, unknown>;
+        const draftEntity = ((draftEntity2) => draftEntity2)(
+          Object.values(draftDoc)[0]
+        ) as
+          | {
+              items?: Array<{ unit_price?: unknown; quantity?: unknown }>;
+            }
+          | undefined;
+        const draftCents = Math.round(
+          (draftEntity?.items ?? []).reduce(
+            (sum, item) =>
+              sum + Number(item.unit_price ?? 0) * Number(item.quantity ?? 0),
+            0
+          ) * 100
+        );
+        if (Math.abs(draftCents - linesTotalCents) > 1) {
+          await ixFetch(
+            preflightConfig.account,
+            preflightConfig.apiKey,
+            `/${path}/${pending.id}.json`,
+            { method: "DELETE" }
+          ).catch((deleteErr) => {
+            log.warn(
+              { docId: pending.id, err: deleteErr },
+              "stale draft delete failed — proceeding; create will 409 and recovery adopts"
+            );
+          });
+          log.warn(
+            { docId: pending.id, draftCents, linesTotalCents },
+            "stale invoice draft discarded — lines changed since the interrupted issuance"
+          );
+        }
+        break;
+      }
+    }
+  } catch (preflightErr) {
+    if (isAppError(preflightErr) || preflightErr instanceof AppError) {
+      throw preflightErr;
+    }
+    log.warn(
+      { err: preflightErr },
+      "draft preflight failed — proceeding; recovery still prevents duplicates"
+    );
+  }
+}
+
 export async function issueInvoiceForJob(
   prisma: PrismaClient,
   jobId: string,
@@ -1615,6 +1701,13 @@ export async function issueInvoiceForJob(
         (sum, pt) => sum + Math.round(Number(pt.totalCost) * 100),
         0
       );
+    await discardStaleDraftIfLinesChanged(log, {
+      claimKey,
+      jobCode: job.jobCode,
+      linesTotalCents,
+      prisma,
+    });
+
     const issued = await issueDocument(prisma, log, {
       customer: lockedJob?.customer ?? null,
       lines,

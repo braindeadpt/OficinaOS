@@ -657,7 +657,8 @@
     "invoicing_connection_rejected": "Account or key rejected by InvoiceXpress — check both fields",
     "invoice_balance_due": "There is still {{amount}} to receive — record the payment before invoicing",
     "cash_session_today": "There has already been a cash session today. Change the timezone before opening the register, or tomorrow.",
-    "invoice_confirming": "Checking the invoice with InvoiceXpress — try again shortly"
+    "invoice_confirming": "Checking the invoice with InvoiceXpress — try again shortly",
+    "invoice_draft_pending": "There is a draft invoice in InvoiceXpress — a user with invoicing permission must complete it"
   },
   "failed_to_create_part": "Failed to create part",
   "failed_to_delete_part": "Failed to delete part",
