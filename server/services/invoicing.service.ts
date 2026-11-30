@@ -1,4 +1,4 @@
-import type { PrismaClient } from "@generated/client";
+import { AuditAction, type PrismaClient } from "@generated/client";
 import { AppError, isAppError } from "@shared/errors/app-error.js";
 import type { FastifyBaseLogger } from "fastify";
 import { resolveShopTimezone } from "../../shared/timezones";
@@ -10,6 +10,7 @@ import type { DbClient } from "../repositories/types.js";
 import { issuingKeys } from "../utils/issuing-claims.js";
 import { isModuleEnabled } from "../utils/modules.js";
 import { dayRange } from "../utils/time-range.js";
+import { createAuditLog } from "./audit.service.js";
 
 /**
  * Faturação (módulo Pro "invoicing") — emissão de documentos fiscais via
@@ -51,6 +52,7 @@ export interface IssuedInvoice {
 interface InvoiceLine {
   name: string;
   quantity: number;
+  taxName?: string;
   unitPriceGrossCents: number;
 }
 
@@ -1343,6 +1345,8 @@ export interface IssueInvoiceOptions {
   /** Desconto global sobre o total — percentagem (0-100) ou valor absoluto
    * em euros, aplicado no documento via `global_discount` da API v2. */
   discount?: { valueType: "percentage" | "absolute"; value: number };
+  /** Utilizador que emite — para a auditoria da resolução de rascunhos. */
+  userId?: string;
 }
 
 /** O método de pagamento vai nas observações — a API v2 não tem campo
@@ -1494,24 +1498,31 @@ export async function issueInvoiceForSale(
   }
 }
 
+function taxRateName(config: { taxName?: string | null }): string {
+  return config.taxName ?? "IVA23";
+}
+
 /** Pré-voo do caminho autorizado: rascunho pendente de emissão
- * interrompida com linhas diferentes é apagado no provider; com linhas
- * iguais segue e a recuperação finaliza-o e adota-o. */
+ * interrompida. Só conta como igual se tiver as MESMAS linhas (nome,
+ * quantidade, preço unitário e taxa) e o mesmo total — igual segue e a
+ * recuperação finaliza-o e adota-o; diferente é apagado no provider e
+ * emite-se documento novo. Se o apagamento falhar, NADA é emitido —
+ * nunca podem ficar dois documentos. Cada conclusão/apagamento fica na
+ * auditoria. */
 async function discardStaleDraftIfLinesChanged(
   log: FastifyBaseLogger,
   input: {
     claimKey: string;
     jobCode: string;
+    jobId: string;
+    lines: InvoiceLine[];
     linesTotalCents: number;
     prisma: PrismaClient;
+    userId?: string;
   }
 ): Promise<void> {
-  const { claimKey, jobCode, linesTotalCents, prisma } = input;
-  // Rascunho pendente de uma emissão interrompida: se as linhas mudaram
-  // entretanto (não deviam — o bloqueio impede-o, mas o rascunho pode ser
-  // de outra origem), o documento certificava valores errados. Compara o
-  // total: diferente → apaga o rascunho no provider e emite de novo;
-  // igual → segue, e a recuperação finaliza-o e adota-o.
+  const { claimKey, jobCode, jobId, lines, linesTotalCents, prisma, userId } =
+    input;
   try {
     const preflightConfig = await loadInvoicingConfig(prisma);
     for (const path of ["invoice_receipts", "simplified_invoices"]) {
@@ -1522,48 +1533,98 @@ async function discardStaleDraftIfLinesChanged(
         claimKey,
         jobCode
       );
-      if (pending?.id && pending.state === "draft") {
-        const draftDoc = (await ixFetch(
-          preflightConfig.account,
-          preflightConfig.apiKey,
-          `/${path}/${pending.id}.json`
-        )) as Record<string, unknown>;
-        const draftEntity = ((draftEntity2) => draftEntity2)(
-          Object.values(draftDoc)[0]
-        ) as
-          | {
-              items?: Array<{ unit_price?: unknown; quantity?: unknown }>;
-            }
-          | undefined;
-        const draftCents = Math.round(
-          (draftEntity?.items ?? []).reduce(
-            (sum, item) =>
-              sum + Number(item.unit_price ?? 0) * Number(item.quantity ?? 0),
-            0
-          ) * 100
-        );
-        if (Math.abs(draftCents - linesTotalCents) > 1) {
-          await ixFetch(
-            preflightConfig.account,
-            preflightConfig.apiKey,
-            `/${path}/${pending.id}.json`,
-            { method: "DELETE" }
-          ).catch((deleteErr) => {
-            log.warn(
-              { docId: pending.id, err: deleteErr },
-              "stale draft delete failed — proceeding; create will 409 and recovery adopts"
-            );
-          });
-          log.warn(
-            { docId: pending.id, draftCents, linesTotalCents },
-            "stale invoice draft discarded — lines changed since the interrupted issuance"
-          );
-        }
-        break;
+      if (!(pending?.id && pending.state === "draft")) {
+        continue;
       }
+      const draftDoc = (await ixFetch(
+        preflightConfig.account,
+        preflightConfig.apiKey,
+        `/${path}/${pending.id}.json`
+      )) as Record<string, unknown>;
+      const draftEntity = draftDoc as
+        | {
+            items?: Array<{
+              name?: unknown;
+              quantity?: unknown;
+              tax?: { name?: unknown } | null;
+              unit_price?: unknown;
+            }>;
+          }
+        | undefined;
+      const draftItems = draftEntity?.items ?? [];
+      const shopTaxName = taxRateName(preflightConfig);
+      const sameLines =
+        draftItems.length === lines.length &&
+        draftItems.every((di) =>
+          lines.some(
+            (li) =>
+              li.name === di.name &&
+              Number(di.quantity ?? 0) === li.quantity &&
+              Math.round(Number(di.unit_price ?? 0) * 100) ===
+                li.unitPriceGrossCents &&
+              String(
+                (di.tax as { name?: unknown } | null | undefined)?.name ?? ""
+              ) === shopTaxName
+          )
+        );
+      const draftCents = Math.round(
+        draftItems.reduce(
+          (sum, item) =>
+            sum + Number(item.unit_price ?? 0) * Number(item.quantity ?? 0),
+          0
+        ) * 100
+      );
+      const sameTotal = Math.abs(draftCents - linesTotalCents) <= 1;
+      if (sameLines && sameTotal) {
+        if (userId) {
+          await createAuditLog(prisma, {
+            action: AuditAction.INVOICE_DRAFT_RESOLVED,
+            jobId,
+            metadata: {
+              draftId: String(pending.id),
+              resolution: "finalized",
+            },
+            userId,
+          }).catch(() => {
+            // auditoria best-effort — não bloqueia a emissão
+          });
+        }
+        log.info(
+          { docId: pending.id },
+          "pending invoice draft matches the job — finalizing and adopting"
+        );
+        return;
+      }
+      // Linhas ou total diferentes — o rascunho TEM de ser apagado antes
+      // de emitir. Se o DELETE falhar, nada é emitido: dois documentos
+      // nunca podem coexistir.
+      await ixFetch(
+        preflightConfig.account,
+        preflightConfig.apiKey,
+        `/${path}/${pending.id}.json`,
+        { method: "DELETE" }
+      );
+      log.warn(
+        { docId: pending.id, draftCents, linesTotalCents },
+        "stale invoice draft discarded — lines changed since the interrupted issuance"
+      );
+      if (userId) {
+        await createAuditLog(prisma, {
+          action: AuditAction.INVOICE_DRAFT_RESOLVED,
+          jobId,
+          metadata: {
+            draftId: String(pending.id),
+            resolution: "discarded",
+          },
+          userId,
+        }).catch(() => {
+          // auditoria best-effort
+        });
+      }
+      return;
     }
   } catch (preflightErr) {
-    if (isAppError(preflightErr) || preflightErr instanceof AppError) {
+    if (preflightErr instanceof AppError) {
       throw preflightErr;
     }
     log.warn(
@@ -1704,8 +1765,11 @@ export async function issueInvoiceForJob(
     await discardStaleDraftIfLinesChanged(log, {
       claimKey,
       jobCode: job.jobCode,
+      jobId,
+      lines,
       linesTotalCents,
       prisma,
+      userId: options.userId,
     });
 
     const issued = await issueDocument(prisma, log, {

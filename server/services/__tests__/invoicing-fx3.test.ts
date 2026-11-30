@@ -645,3 +645,164 @@ describe("T13 — erros do InvoiceXpress legíveis", () => {
     }
   });
 });
+
+describe("rascunho pendente — caminho autorizado (pré-voo)", () => {
+  function mockDraftChain(opts: {
+    draftItems: Array<{ name: string; quantity: number; unit_price: number }>;
+    deleteFails?: boolean;
+  }) {
+    let draftDeleted = false;
+    fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
+      const u = String(url);
+      if (u.includes("find-by-code")) {
+        return jsonRes(200, {
+          client: {
+            id: 77,
+            name: "Ana",
+            email: "a@x.pt",
+            fiscal_id: "123456789",
+          },
+        });
+      }
+      if (u.includes("/clients/") && init?.method === "PUT") {
+        return jsonRes(200, { client: { id: 77 } });
+      }
+      if (
+        u.includes("invoice_receipts.json") &&
+        init?.method !== "POST" &&
+        init?.method !== "DELETE" &&
+        !/\/\d+\.json/.test(u)
+      ) {
+        // lista do pré-voo/recuperação: rascunho com o uid da reparação
+        return jsonRes(200, {
+          invoice_receipts: draftDeleted
+            ? []
+            : [{ id: 555, proprietary_uid: "job:j1", state: "draft" }],
+        });
+      }
+      if (/invoice_receipts\/555\.json/.test(u) && init?.method === "DELETE") {
+        if (opts.deleteFails) {
+          return jsonRes(500, null);
+        }
+        draftDeleted = true;
+        return jsonRes(200, {});
+      }
+      if (
+        /invoice_receipts\/555\.json/.test(u) &&
+        init?.method !== "PUT" &&
+        init?.method !== "DELETE"
+      ) {
+        // leitura do rascunho para comparação de linhas
+        return jsonRes(200, {
+          invoice_receipt: {
+            id: 555,
+            items: opts.draftItems.map((i) => ({
+              ...i,
+              tax: { name: "IVA23" },
+            })),
+            state: "draft",
+          },
+        });
+      }
+      if (u.includes("invoice_receipts.json") && init?.method === "POST") {
+        if (!draftDeleted) {
+          // o uid já está consumido pelo rascunho — como no provider real
+          return jsonRes(409, {
+            errors: "proprietary_uid has already been taken",
+          });
+        }
+        return jsonRes(200, {
+          invoice_receipt: { id: 999, inverted_sequence_number: "FR 2026/9" },
+        });
+      }
+      if (u.includes("change-state")) {
+        // o número vem do documento finalizado: 555 = rascunho adotado,
+        // 999 = documento novo
+        const isDraft = u.includes("/555/");
+        return jsonRes(200, {
+          invoice_receipt: {
+            id: isDraft ? 555 : 999,
+            inverted_sequence_number: isDraft ? "FR 2026/8" : "FR 2026/9",
+            permalink: null,
+          },
+        });
+      }
+      return jsonRes(500, null);
+    });
+  }
+
+  it("linhas e total iguais → finalizado e adotado, sem DELETE", async () => {
+    mockDraftChain({
+      draftItems: [{ name: "Ecrã", quantity: 1, unit_price: 129 }],
+    });
+    const prisma = fakePrisma({
+      job: jobComNif(),
+      jobRepair: {
+        findMany: vi.fn(async () => [{ repairName: "Ecrã", price: 129 }]),
+      },
+    });
+    const issued = await issueInvoiceForJob(prisma, "j1", log, {});
+    const deletes = fetchSpy.mock.calls.filter(
+      (c) => (c as [string, { method?: string }])[1]?.method === "DELETE"
+    );
+    expect(deletes).toHaveLength(0);
+    expect(issued.number).toBe("FR 2026/8");
+  });
+
+  it("mesmo total mas linhas diferentes → rascunho apagado e documento novo", async () => {
+    mockDraftChain({
+      draftItems: [{ name: "Capa", quantity: 1, unit_price: 129 }],
+    });
+    const prisma = fakePrisma({
+      job: jobComNif(),
+      jobRepair: {
+        findMany: vi.fn(async () => [{ repairName: "Ecrã", price: 129 }]),
+      },
+    });
+    const issued = await issueInvoiceForJob(prisma, "j1", log, {});
+    const deletes = fetchSpy.mock.calls.filter(
+      (c) => (c as [string, { method?: string }])[1]?.method === "DELETE"
+    );
+    expect(deletes.length).toBeGreaterThan(0);
+    expect(issued.number).toBe("FR 2026/9");
+  });
+
+  it("total diferente → rascunho apagado e documento novo", async () => {
+    mockDraftChain({
+      draftItems: [{ name: "Ecrã", quantity: 1, unit_price: 99 }],
+    });
+    const prisma = fakePrisma({
+      job: jobComNif(),
+      jobRepair: {
+        findMany: vi.fn(async () => [{ repairName: "Ecrã", price: 129 }]),
+      },
+    });
+    const issued = await issueInvoiceForJob(prisma, "j1", log, {});
+    const deletes = fetchSpy.mock.calls.filter(
+      (c) => (c as [string, { method?: string }])[1]?.method === "DELETE"
+    );
+    expect(deletes.length).toBeGreaterThan(0);
+    expect(issued.number).toBe("FR 2026/9");
+  });
+
+  it("falha no DELETE → nada emitido e erro claro", async () => {
+    mockDraftChain({
+      deleteFails: true,
+      draftItems: [{ name: "Capa", quantity: 1, unit_price: 50 }],
+    });
+    const prisma = fakePrisma({
+      job: jobComNif(),
+      jobRepair: {
+        findMany: vi.fn(async () => [{ repairName: "Ecrã", price: 129 }]),
+      },
+    });
+    await expect(issueInvoiceForJob(prisma, "j1", log, {})).rejects.toThrow();
+    // nenhum create de documento novo aconteceu — dois documentos nunca
+    const creates = fetchSpy.mock.calls.filter(
+      (c) =>
+        String((c as [string])[0]).includes("invoice_receipts.json") &&
+        (c as [string, { method?: string }])[1]?.method === "POST"
+    );
+    expect(creates).toHaveLength(0);
+  });
+});

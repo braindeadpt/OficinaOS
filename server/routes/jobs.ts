@@ -604,12 +604,10 @@ export const jobRoutes: FastifyPluginAsync = async (app) => {
       if (!parsed.success) {
         throw new AppError("VALIDATION_ERROR");
       }
-      const issued = await issueInvoiceForJob(
-        app.prisma,
-        id,
-        app.log,
-        parsed.data
-      );
+      const issued = await issueInvoiceForJob(app.prisma, id, app.log, {
+        ...parsed.data,
+        userId: (req as { user?: { id?: string } }).user?.id,
+      });
       return reply.status(201).send(issued);
     }
   );
