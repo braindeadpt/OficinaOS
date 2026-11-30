@@ -33,6 +33,7 @@ function LaborCostCard({ userId }: { userId?: string }) {
   const [editingCost, setEditingCost] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const updateUserProfile = useUsersStore((s) => s.updateUserProfile);
 
   useEffect(() => {
     if (!(canViewCost && userId)) {
@@ -67,7 +68,7 @@ function LaborCostCard({ userId }: { userId?: string }) {
     setSaving(true);
     setError("");
     try {
-      await api.patch(`/users/${userId}`, { laborCostPerHour: parsed });
+      await updateUserProfile(userId, { laborCostPerHour: parsed });
       setLaborCost(parsed);
       setEditingCost(false);
     } catch {
