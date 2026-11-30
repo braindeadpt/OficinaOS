@@ -200,11 +200,32 @@ async function sessionReportRange(
       status: CashSessionStatus.CLOSED,
     },
   });
+  // Tiling com a sessão fechada mais recente: se fechou dentro do
+  // intervalo, corta a sobreposição; se fechou pouco antes do início
+  // (mudança de fuso a meio do dia), estende o início para trás para
+  // nenhum pagamento ficar fora dos dois fechos. A janela de 26h cobre
+  // qualquer transição de fuso sem varrer fins de semana (48h+) em que
+  // a loja esteve mesmo fechada.
+  const TILE_WINDOW_MS = 26 * 3_600_000;
+  let tileEnd: Date | null = null;
+  let clipped = false;
   for (const row of recentClosed) {
     const end = todayRange(row.timezone, row.day).end;
     if (end > range.start && end < range.end) {
       range.start = end;
+      clipped = true;
+      break;
     }
+    if (
+      end <= range.start &&
+      range.start.getTime() - end.getTime() < TILE_WINDOW_MS &&
+      (!tileEnd || end > tileEnd)
+    ) {
+      tileEnd = end;
+    }
+  }
+  if (!clipped && tileEnd) {
+    range.start = tileEnd;
   }
   return range;
 }

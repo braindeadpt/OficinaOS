@@ -170,7 +170,7 @@ export async function attachLoanerSignature(
   }
 
   const settings = await prisma.shopSettings.findUnique({
-    select: { countryCode: true },
+    select: { countryCode: true, timezone: true },
     where: { id: "default" },
   });
   const documentLocale = resolveDocumentLocale(locale, settings?.countryCode);
@@ -186,7 +186,11 @@ export async function attachLoanerSignature(
 
     const fields: AttachedSignatureFields = signatureDataUrl
       ? (() => {
-          const document = buildLoanerAgreementDocument(job, documentLocale);
+          const document = buildLoanerAgreementDocument(
+            job,
+            documentLocale,
+            resolveShopTimezone(settings)
+          );
           return {
             dataUrl: signatureDataUrl,
             document,
