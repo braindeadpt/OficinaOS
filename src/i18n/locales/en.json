@@ -3298,5 +3298,6 @@
   "margin_coverage": "Cost known in {{known}} of {{total}} parts",
   "parts_stock_value": "Stock value",
   "part_cost_price": "Cost price",
-  "user_labor_cost_per_hour": "Labor cost per hour"
+  "user_labor_cost_per_hour": "Labor cost per hour",
+  "labor_no_hourly_cost": "No hourly cost recorded"
 }

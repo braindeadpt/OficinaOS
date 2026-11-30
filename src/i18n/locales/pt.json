@@ -3298,5 +3298,6 @@
   "margin_coverage": "Custo conhecido em {{known}} de {{total}} peças",
   "parts_stock_value": "Valor do stock",
   "part_cost_price": "Preço de custo",
-  "user_labor_cost_per_hour": "Custo de mão-de-obra por hora"
+  "user_labor_cost_per_hour": "Custo de mão-de-obra por hora",
+  "labor_no_hourly_cost": "Sem custo/hora registado"
 }

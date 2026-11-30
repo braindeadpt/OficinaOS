@@ -27,6 +27,8 @@ export default function CostSummary({
   let contributionLabel = t("margin_incomplete");
   if (margin?.labor.hours === null) {
     contributionLabel = t("labor_no_time");
+  } else if (margin?.labor.status === "missing_hourly_cost") {
+    contributionLabel = t("labor_no_hourly_cost");
   } else if (
     margin?.labor.contribution !== null &&
     margin?.labor.contribution !== undefined

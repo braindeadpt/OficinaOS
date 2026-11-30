@@ -101,16 +101,14 @@ async function resolveAssignAccess(req: FastifyRequest): Promise<AssignAccess> {
   return { canAssign: assign.success, canSelfAssign: selfAssign.success };
 }
 
-function stripJobPartCosts<T extends { partsUsed?: unknown }>(
-  job: T,
-  allowed: boolean
-): T {
-  if (allowed || !Array.isArray(job.partsUsed)) {
+function stripJobPartCosts<T>(job: T, allowed: boolean): T {
+  const partsUsed = (job as { partsUsed?: unknown }).partsUsed;
+  if (allowed || !Array.isArray(partsUsed)) {
     return job;
   }
   return {
     ...job,
-    partsUsed: job.partsUsed.map((part) => {
+    partsUsed: partsUsed.map((part) => {
       const { unitCostAtUse: _unitCostAtUse, ...rest } = part as Record<
         string,
         unknown
