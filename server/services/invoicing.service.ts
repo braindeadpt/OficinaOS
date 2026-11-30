@@ -5,6 +5,7 @@ import { resolveShopTimezone } from "../../shared/timezones";
 import { decryptSecret } from "../lib/crypto.js";
 import { assertNotDemoMode } from "../lib/demo.js";
 import { getOrCreateShopSettings } from "../repositories/settings.repository.js";
+import { issuingKeys } from "../utils/issuing-claims.js";
 import { isModuleEnabled } from "../utils/modules.js";
 import { dayRange } from "../utils/time-range.js";
 
@@ -660,11 +661,13 @@ async function readAdoptedDiscount(
     }
     return null;
   } catch (err) {
+    // Gravar zero seria contabilidade errada — o documento PODE ter
+    // desconto. Falha como ambíguo: o retry volta a adotar e a reler.
     log.warn(
       { docId, err },
       "adopted invoice re-read failed — discount unknown"
     );
-    return null;
+    throw new AppError("INVOICING_PROVIDER_FAILED", { ambiguous: true });
   }
 }
 
@@ -926,7 +929,6 @@ async function issueDocument(
 // The check-then-write below is not atomic, so this process-level
 // claim serializes it (single-instance deployment, like the outbox
 // worker's isProcessing flag).
-const issuingKeys = new Set<string>();
 // Timeout/rede é ambíguo: o documento fiscal pode existir no provider sem o
 // sabermos. Nesses casos o claim fica retido este tempo e o operador deve
 // verificar o InvoiceXpress antes de retry — nunca emitir um 2º doc.

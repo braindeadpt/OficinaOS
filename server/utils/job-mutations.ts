@@ -1,4 +1,5 @@
 import { INACTIVE_STATUSES } from "@shared/constants/job-statuses";
+import { issuingKeys } from "./issuing-claims.js";
 
 export function assertJobMutable(job: {
   status: string;
@@ -20,10 +21,17 @@ export function assertJobMutable(job: {
 const ISSUING_LOCK_TTL_MS = 5 * 60 * 1000;
 
 export function isJobInvoiceLocked(job: {
+  id?: string;
   invoiceDocId?: string | null;
   invoiceIssuingAt?: Date | null;
 }): boolean {
   if (job.invoiceDocId) {
+    return true;
+  }
+  // Emissão viva NESTE processo: bloqueia mesmo depois do TTL da marca —
+  // o TTL existe só para emissões mortas (crash/restart), não para uma
+  // emissão lenta ainda a correr.
+  if (job.id && issuingKeys.has(`job:${job.id}`)) {
     return true;
   }
   if (!job.invoiceIssuingAt) {
