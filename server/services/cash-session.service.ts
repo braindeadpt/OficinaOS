@@ -207,7 +207,7 @@ async function sessionReportRange(
   // qualquer transição de fuso sem varrer fins de semana (48h+) em que
   // a loja esteve mesmo fechada.
   const TILE_WINDOW_MS = 26 * 3_600_000;
-  let tileEnd: Date | null = null;
+  let nearest: { end: Date; tz: string } | null = null;
   let clipped = false;
   for (const row of recentClosed) {
     const end = todayRange(row.timezone, row.day).end;
@@ -216,21 +216,24 @@ async function sessionReportRange(
       clipped = true;
       break;
     }
-    // A extensão para trás só existe para transições de fuso: no mesmo
-    // fuso os dias civis já encostam certos, e estender varreria os
-    // pagamentos da véspera quando a loja simplesmente salta um fecho
-    // (a sessão anterior continua aberta e é dona desses pagamentos).
     if (
-      row.timezone !== session.timezone &&
       end <= range.start &&
       range.start.getTime() - end.getTime() < TILE_WINDOW_MS &&
-      (!tileEnd || end > tileEnd)
+      (!nearest || end > nearest.end)
     ) {
-      tileEnd = end;
+      nearest = { end, tz: row.timezone };
     }
   }
-  if (!clipped && tileEnd) {
-    range.start = tileEnd;
+  // A extensão para trás aplica-se apenas quando o fecho MAIS RECENTE antes
+  // do início é de um fuso diferente (transição de fuso a meio do dia).
+  // No mesmo fuso os dias civis já encostam certos: se o fecho mais
+  // recente é contíguo não há nada a fazer, e se há um intervalo é porque
+  // a loja saltou um fecho — a sessão anterior continua aberta e é dona
+  // desses pagamentos. Ignorar os fechos do mesmo fuso aqui (em vez de
+  // os considerar como referência) fazia o segundo dia com o fuso novo
+  // recuar até ao fecho no fuso antigo e contar a véspera em duplicado.
+  if (!clipped && nearest && nearest.tz !== session.timezone) {
+    range.start = nearest.end;
   }
   return range;
 }
