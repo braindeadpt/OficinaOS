@@ -134,6 +134,14 @@ export default function JobPartsSection({
                   <Can perm={{ parts: ["viewCost"] }}>
                     {" "}
                     · {fmt(Number(part.unitPrice))} × {part.quantity}
+                    {part.unitCostAtUse !== null &&
+                      part.unitCostAtUse !== undefined && (
+                        <>
+                          {" "}
+                          · {t("part_cost_price")}{" "}
+                          {fmt(Number(part.unitCostAtUse))}
+                        </>
+                      )}
                   </Can>
                 </p>
               </div>

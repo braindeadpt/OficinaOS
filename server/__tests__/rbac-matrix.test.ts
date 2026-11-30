@@ -51,6 +51,10 @@ vi.mock("../services/job.service.js", () => ({
   computeFinalCost: vi.fn(),
 }));
 
+vi.mock("../services/margin.service.js", () => ({
+  jobMargin: vi.fn().mockResolvedValue({ amount: 0 }),
+}));
+
 vi.mock("../services/job-notes.service.js", () => ({
   list: vi.fn().mockResolvedValue([]),
   add: vi.fn().mockResolvedValue({ id: "note-1" }),
@@ -84,11 +88,15 @@ vi.mock("../services/customers.service.js", () => ({
 }));
 
 vi.mock("../services/parts-catalog.service.js", () => ({
-  list: vi.fn().mockResolvedValue({ items: [], nextCursor: null }),
+  list: vi.fn().mockResolvedValue({ parts: [], nextCursor: null }),
   create: vi.fn().mockResolvedValue({ id: "part-1" }),
   getById: vi.fn().mockResolvedValue({ id: "part-1" }),
   update: vi.fn().mockResolvedValue({ id: "part-1" }),
   toggleActive: vi.fn().mockResolvedValue({ id: "part-1" }),
+  stockValuation: vi.fn().mockResolvedValue({
+    coverage: { known: 0, total: 0 },
+    value: 0,
+  }),
 }));
 
 vi.mock("../services/repair-catalog.service.js", () => ({

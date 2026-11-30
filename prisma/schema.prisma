@@ -224,6 +224,9 @@ model User {
   // Isenção de horário de trabalho (art. 219.º CT): mesmo isento,
   // o trabalhador tem registo — a exportação ACT assinala o regime.
   pontoScheduleExempt Boolean           @default(false)
+  // Custo interno da mão de obra por hora — só visível/editável por quem
+  // tem parts:viewCost; nunca é o preço cobrado ao cliente.
+  laborCostPerHour    Decimal?          @db.Decimal(10, 2)
   createdAt           DateTime          @default(now()) @db.Timestamptz
   updatedAt           DateTime          @updatedAt @db.Timestamptz
 
@@ -424,6 +427,9 @@ model Sale {
   invoiceNumber    String?
   invoicePermalink String?
   invoicedAt       DateTime? @db.Timestamptz
+  // Taxa de IVA (percentagem) com que o documento foi emitido — congelada
+  // para a margem até ao regime por linha do FX2.
+  invoiceTaxRate   Decimal?  @db.Decimal(5, 2)
 
   items    SaleItem[]
   payments SalePayment[]
@@ -448,6 +454,9 @@ model SaleItem {
   unitPrice Decimal      @db.Decimal(10, 2)
   quantity  Int
   lineTotal Decimal      @db.Decimal(10, 2)
+  // Custo médio do catálogo congelado quando a linha foi vendida — vazio
+  // quando não havia custo registado (nunca assume zero).
+  unitCostAtUse Decimal?   @db.Decimal(10, 2)
 
   @@index([saleId])
   @@index([partId])
@@ -575,6 +584,9 @@ model Job {
   // desconto, senão a reparação ficava eternamente «por pagar» do valor
   // descontado. 0 = sem desconto.
   invoiceDiscountCents Int @default(0)
+  // Taxa de IVA (percentagem) com que o documento foi emitido — congelada
+  // para a margem até ao regime por linha do FX2.
+  invoiceTaxRate   Decimal?  @db.Decimal(5, 2)
 
   actualLaborHours Decimal? @db.Decimal(10, 2)
   holdReason       String?  @db.Text
@@ -789,6 +801,9 @@ model PartsCatalog {
   name                String
   category            PartCategory
   defaultPrice        Decimal         @db.Decimal(10, 2)
+  // Custo médio ponderado sem IVA — vazio até haver uma compra com custo
+  // ou edição manual autorizada. Nunca usar zero como custo desconhecido.
+  costPrice           Decimal?        @db.Decimal(10, 2)
   supplier            String?
   // Link to a registered Supplier record — the free-text `supplier` field
   // stays for display/imports; the FK enables the supplier detail view.
@@ -838,6 +853,9 @@ model JobPart {
   // Acessório de venda adicionada no fecho da reparação (capa, película…) —
   // distinguível das peças da reparação nos relatórios.
   isAccessory Boolean       @default(false)
+  // Custo médio do catálogo congelado quando a peça entrou na reparação —
+  // vazio quando não havia custo registado (nunca assume zero).
+  unitCostAtUse Decimal?   @db.Decimal(10, 2)
 
   createdById String
   createdBy   User     @relation(fields: [createdById], references: [id], onDelete: Restrict)

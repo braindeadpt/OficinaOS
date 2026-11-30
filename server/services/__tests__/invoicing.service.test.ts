@@ -140,7 +140,23 @@ describe("issueInvoiceForSale", () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it("issues a simplified invoice for a walk-in sale", async () => {
+  it.each([
+    { createdItems: undefined, finalizedItems: undefined, expected: null },
+    {
+      createdItems: [{ tax: { value: 6 } }],
+      finalizedItems: undefined,
+      expected: 6,
+    },
+    {
+      createdItems: [{ tax: { value: 6 } }],
+      finalizedItems: [{ tax: { value: 0 } }],
+      expected: 0,
+    },
+  ])("issues a simplified invoice with confirmed tax rate $expected", async ({
+    createdItems,
+    finalizedItems,
+    expected,
+  }) => {
     const update = vi.fn(async () => ({}));
     const prisma = fakePrisma({
       sale: {
@@ -159,12 +175,15 @@ describe("issueInvoiceForSale", () => {
       },
     });
     fetchSpy
-      .mockResolvedValueOnce(okDoc({ simplified_invoice: { id: 42 } }))
+      .mockResolvedValueOnce(
+        okDoc({ simplified_invoice: { id: 42, items: createdItems } })
+      )
       .mockResolvedValueOnce(
         okDoc({
           simplified_invoice: {
             id: 42,
             inverted_sequence_number: "FS 2026/3",
+            items: finalizedItems,
             permalink: "https://ix/fs3",
           },
         })
@@ -176,6 +195,7 @@ describe("issueInvoiceForSale", () => {
       docType: "FS",
       number: "FS 2026/3",
       permalink: "https://ix/fs3",
+      taxRate: expected,
     });
 
     const [url, init] = fetchSpy.mock.calls[0] as [string, { body: string }];
@@ -214,6 +234,7 @@ describe("issueInvoiceForSale", () => {
         invoiceDocType: "FS",
         invoiceNumber: "FS 2026/3",
         invoicePermalink: "https://ix/fs3",
+        invoiceTaxRate: expected,
       }),
       where: { id: "s1" },
     });

@@ -480,7 +480,23 @@ describe("robustez — emissão idempotente mesmo depois de reiniciar", () => {
     ).toBeUndefined();
   });
 
-  it("timeout no create → procura por proprietary_uid e ADOTA em vez de duplicar", async () => {
+  it.each([
+    { details: { before_taxes: 100, taxes: 6 }, expected: 6 },
+    { details: { before_taxes: 100, taxes: 0 }, expected: 0 },
+    { details: { before_taxes: 100, taxes: null }, expected: null },
+    {
+      details: {
+        before_taxes: 100,
+        taxes: null,
+        items: [{ tax: { name: "IVA6" } }],
+      },
+      expected: 6,
+    },
+    { details: { before_taxes: null, taxes: 6 }, expected: null },
+  ])("timeout no create → adota documento com taxa $expected", async ({
+    details,
+    expected,
+  }) => {
     let posts = 0;
     fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
       const u = String(url);
@@ -490,6 +506,14 @@ describe("robustez — emissão idempotente mesmo depois de reiniciar", () => {
       if (init?.method === "POST") {
         posts += 1;
         return Promise.reject(new Error("network timeout")); // falha ambígua
+      }
+      if (u.includes("/invoice_receipts/4242.json")) {
+        return jsonRes(200, {
+          invoice_receipt: {
+            id: 4242,
+            ...details,
+          },
+        });
       }
       if (
         u.includes("invoice_receipts.json") &&
@@ -528,6 +552,56 @@ describe("robustez — emissão idempotente mesmo depois de reiniciar", () => {
     expect(posts).toBe(1); // NUNCA repete o POST
     expect(issued.docId).toBe("4242");
     expect(issued.number).toBe("FR 2026/7");
+    expect(issued.taxRate).toBe(expected);
+  });
+
+  it("falha na consulta de detalhes não impede ligar o documento recuperado", async () => {
+    fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
+      const u = String(url);
+      if (u.includes("find-by-code")) {
+        return jsonRes(404, null);
+      }
+      if (init?.method === "POST") {
+        return jsonRes(409, { errors: "uid already used" });
+      }
+      if (u.includes("/invoice_receipts/556.json")) {
+        return Promise.reject(new Error("detail timeout"));
+      }
+      if (
+        u.includes("invoice_receipts.json") &&
+        (init?.method ?? "GET") === "GET"
+      ) {
+        return jsonRes(200, {
+          invoice_receipts: [
+            {
+              id: 556,
+              reference: "VND-DETAIL",
+              inverted_sequence_number: "FR 2026/13",
+            },
+          ],
+        });
+      }
+      return jsonRes(200, {});
+    });
+    const prisma = fakePrisma({
+      sale: {
+        findUnique: vi.fn(async () => ({
+          id: "s-detail",
+          saleCode: "VND-DETAIL",
+          invoiceDocId: null,
+          customer: { ...CUSTOMER },
+          items: [
+            { name: "Capa", quantity: 1, unitPrice: 12.3, lineTotal: 12.3 },
+          ],
+          payments: [{ amount: 12.3 }],
+        })),
+        update: vi.fn(async () => ({})),
+      },
+    });
+    const issued = await issueInvoiceForSale(prisma, "s-detail", log);
+    expect(issued.docId).toBe("556");
+    expect(issued.number).toBe("FR 2026/13");
+    expect(issued.taxRate).toBeNull();
   });
 
   it("409 de uid duplicado (reinício a meio) → adota o documento existente", async () => {

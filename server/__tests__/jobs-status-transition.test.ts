@@ -234,7 +234,12 @@ describe("PATCH /api/jobs/:id/status", () => {
     );
   });
 
-  it("returns 400 when DONE sent without actualLaborHours", async () => {
+  it("accepts DONE without actualLaborHours (time is optional)", async () => {
+    mocks.transitionStatus.mockResolvedValue({
+      id: "job-1",
+      status: "DONE",
+      finalCost: 0,
+    });
     const app = buildApp("user-1");
     const res = await app.inject({
       method: "PATCH",
@@ -251,10 +256,7 @@ describe("PATCH /api/jobs/:id/status", () => {
         },
       },
     });
-    expect(res.statusCode).toBe(400);
-    const body = JSON.parse(res.body);
-    expect(body.code).toBe("VALIDATION_ERROR");
-    expect(body.details.errors.actualLaborHours).toBeDefined();
+    expect(res.statusCode).toBe(200);
   });
 
   it("returns 400 when DONE sent without qcChecklist", async () => {

@@ -12,6 +12,9 @@ import type {
 import ResetPasswordModal from "@/components/modules/settings/reset-password-modal";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
+import { Input } from "@/components/ui/input";
+import { useCan } from "@/hooks/use-can";
+import { useFormatCurrency } from "@/hooks/use-format-currency";
 import { useProfileMultiUser } from "@/hooks/use-profile-multi-user";
 import api from "@/lib/api";
 import { getInitials } from "@/lib/utils";
@@ -19,6 +22,149 @@ import { useAuthStore } from "@/stores/auth";
 import { useUsersStore } from "@/stores/users";
 
 type ProfileTab = "personal" | "security" | "activity";
+
+function LaborCostCard({ userId }: { userId?: string }) {
+  const { t } = useTranslation();
+  const fmt = useFormatCurrency();
+  const canViewCost = useCan({ parts: ["viewCost"] });
+  const canEditUsers = useCan({ user: ["update"] });
+  const [laborCost, setLaborCost] = useState<number | null>(null);
+  const [costLoadStatus, setCostLoadStatus] = useState<
+    "loading" | "success" | "error"
+  >("loading");
+  const [draft, setDraft] = useState("");
+  const [editingCost, setEditingCost] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const loadRequest = useRef(0);
+  const updateUserProfile = useUsersStore((s) => s.updateUserProfile);
+
+  const loadCost = useCallback(() => {
+    if (!(canViewCost && userId)) {
+      return;
+    }
+    const requestId = ++loadRequest.current;
+    setCostLoadStatus("loading");
+    api
+      .get(`/users/${userId}`)
+      .then((res) => {
+        if (requestId !== loadRequest.current) {
+          return;
+        }
+        const value = res.data.laborCostPerHour;
+        const parsed = value === null ? null : Number(value);
+        if (parsed !== null && !Number.isFinite(parsed)) {
+          setCostLoadStatus("error");
+          return;
+        }
+        setLaborCost(parsed);
+        setCostLoadStatus("success");
+      })
+      .catch(() => {
+        if (requestId === loadRequest.current) {
+          setCostLoadStatus("error");
+        }
+      });
+  }, [canViewCost, userId]);
+
+  useEffect(() => {
+    loadCost();
+    return () => {
+      loadRequest.current += 1;
+    };
+  }, [loadCost]);
+
+  if (!canViewCost) {
+    return null;
+  }
+
+  const saveCost = async () => {
+    if (!userId) {
+      return;
+    }
+    const trimmed = draft.trim();
+    const parsed = trimmed === "" ? null : Number.parseFloat(trimmed);
+    if (parsed !== null && (Number.isNaN(parsed) || parsed < 0)) {
+      setError(t("profile_update_failed"));
+      return;
+    }
+    setSaving(true);
+    setError("");
+    try {
+      await updateUserProfile(userId, { laborCostPerHour: parsed });
+      setLaborCost(parsed);
+      setEditingCost(false);
+    } catch {
+      setError(t("profile_update_failed"));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="rounded-lg bg-surface-container-lowest p-6 shadow-sm">
+      <div className="flex items-center justify-between gap-3">
+        <div>
+          <p className="font-label text-on-surface-variant text-xs uppercase tracking-widest">
+            {t("user_labor_cost_per_hour")}
+          </p>
+          {!editingCost && (
+            <p className="mt-2 font-bold font-headline text-on-surface text-xl">
+              {laborCost === null ? "—" : `${fmt(laborCost)}/h`}
+            </p>
+          )}
+        </div>
+        {canEditUsers && !editingCost && (
+          <Button
+            disabled={!userId || costLoadStatus !== "success"}
+            onClick={() => {
+              setDraft(laborCost === null ? "" : String(laborCost));
+              setEditingCost(true);
+            }}
+            size="sm"
+            type="button"
+            variant="ghost"
+          >
+            {t("edit")}
+          </Button>
+        )}
+      </div>
+      {editingCost && (
+        <div className="mt-3 flex items-center gap-2">
+          <Input
+            aria-label={t("user_labor_cost_per_hour")}
+            inputMode="decimal"
+            min="0"
+            onChange={(e) => setDraft(e.target.value)}
+            step="0.01"
+            type="number"
+            value={draft}
+          />
+          <Button loading={saving} onClick={saveCost} size="sm" type="button">
+            {t("save")}
+          </Button>
+          <Button
+            onClick={() => setEditingCost(false)}
+            size="sm"
+            type="button"
+            variant="ghost"
+          >
+            {t("cancel")}
+          </Button>
+        </div>
+      )}
+      {costLoadStatus === "error" && !editingCost && (
+        <div className="mt-3 flex items-center gap-2">
+          <p className="text-error text-xs">{t("labor_cost_load_failed")}</p>
+          <Button onClick={loadCost} size="sm" type="button" variant="ghost">
+            {t("retry")}
+          </Button>
+        </div>
+      )}
+      {error && <p className="mt-2 text-error text-xs">{error}</p>}
+    </div>
+  );
+}
 
 const DEFAULT_TAB: ProfileTab = "personal";
 
@@ -508,6 +654,10 @@ export default function ProfilePage() {
               setShowResetModal={setShowResetModal}
             />
           </div>
+
+          {activeTab === "personal" && (
+            <LaborCostCard key={userId} userId={userId} />
+          )}
 
           {isDirty && (
             <div

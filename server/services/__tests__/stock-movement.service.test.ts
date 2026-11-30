@@ -63,11 +63,10 @@ describe("recordPurchase", () => {
     );
 
     expect(result?.stockQuantity).toBe(15);
-    expect(prisma.partsCatalog.update).toHaveBeenCalledWith({
-      where: { id: "part-1" },
-      data: { stockQuantity: { increment: 10 } },
-      select: { stockQuantity: true },
-    });
+    const [segments] = prisma.partsCatalog.$queryRaw.mock.calls[0];
+    const sql = segments.join("?");
+    expect(sql).toContain('"costPrice" = CASE');
+    expect(sql).toContain('"stockQuantity" + ?');
     expect(prisma.stockMovement.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
         balanceAfter: 15,

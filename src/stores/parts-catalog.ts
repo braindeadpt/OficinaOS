@@ -36,6 +36,10 @@ interface PartsCatalogState {
   }) => Promise<void>;
   nextCursor: string | null;
   parts: PartsCatalog[];
+  stockValuation?: {
+    coverage: { known: number; total: number };
+    value: number;
+  } | null;
   togglePartActive: (id: string, isActive: boolean) => Promise<void>;
   totalCount: number;
   updatePart: (
@@ -50,6 +54,7 @@ export const usePartsCatalogStore = create<PartsCatalogState>((set) => ({
   parts: [],
   totalCount: 0,
   nextCursor: null,
+  stockValuation: null,
   isLoading: false,
   isLoadingMore: false,
   error: null,
@@ -69,6 +74,7 @@ export const usePartsCatalogStore = create<PartsCatalogState>((set) => ({
         parts: res.data.parts,
         nextCursor: res.data.nextCursor ?? null,
         totalCount: res.data.totalCount ?? 0,
+        stockValuation: res.data.stockValuation ?? null,
         isLoading: false,
       });
     } catch (err: unknown) {

@@ -1,4 +1,5 @@
 import { PAYMENT_METHODS, type PaymentMethodType } from "@shared/constants";
+import type { MarginDetails } from "@shared/types/margin";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -10,7 +11,7 @@ import { CardSkeleton } from "@/components/ui/skeleton";
 import { useDebounce } from "@/hooks/use-debounce";
 import { useFormatCurrency } from "@/hooks/use-format-currency";
 import { useModalEffects } from "@/hooks/use-modal-effects";
-import type { ApiError } from "@/lib/api";
+import api, { type ApiError } from "@/lib/api";
 import { fetchInvoicingStatus, issueSaleInvoice } from "@/lib/api-invoicing";
 import { printSaleReceipt, usesThermalPrinter } from "@/lib/print";
 import { usePartsCatalogStore } from "@/stores/parts-catalog";
@@ -40,6 +41,84 @@ function applyCashChange<T extends { amount: number; method: string }>(
     p.amount = Math.round(applied * 100) / 100;
   }
   return paymentsToSend;
+}
+
+interface CompletedSaleSummary {
+  margin?: MarginDetails;
+  saleCode: string;
+  total: number | string;
+}
+
+function SaleCompletedDialog({
+  fmt,
+  onClose,
+  sale,
+  t,
+}: {
+  fmt: (value: number) => string;
+  onClose: () => void;
+  sale: CompletedSaleSummary;
+  t: (key: string, opts?: Record<string, unknown>) => string;
+}) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useModalEffects(true, onClose, dialogRef);
+  return (
+    <div
+      aria-modal="true"
+      className="fixed inset-0 z-50 flex items-center justify-center px-4"
+      role="dialog"
+    >
+      <button
+        aria-label={t("close_modal")}
+        className="absolute inset-0 bg-overlay"
+        onClick={onClose}
+        type="button"
+      />
+      <div
+        className="modal-surface relative z-10 w-full max-w-sm rounded-xl bg-surface-container-lowest p-6 shadow-2xl"
+        ref={dialogRef}
+      >
+        <h2 className="font-bold font-headline text-lg text-on-surface">
+          {t("pos.sale_completed", { code: sale.saleCode })}
+        </h2>
+        <div className="mt-4 space-y-3">
+          <div className="flex items-baseline justify-between">
+            <span className="font-label text-on-surface-variant text-xs uppercase">
+              {t("pos.total")}
+            </span>
+            <span className="font-bold text-on-surface">
+              {fmt(Number(sale.total))}
+            </span>
+          </div>
+          {sale.margin && (
+            <>
+              <div className="flex items-baseline justify-between">
+                <span className="font-label text-on-surface-variant text-xs uppercase">
+                  {t("jobs_detail_margin")}
+                </span>
+                <span className="font-bold text-on-surface">
+                  {sale.margin.amount === null
+                    ? t("margin_incomplete")
+                    : fmt(sale.margin.amount)}
+                </span>
+              </div>
+              <p className="text-right text-on-surface-variant text-xs">
+                {t("margin_coverage", {
+                  known: sale.margin.coverage.known,
+                  total: sale.margin.coverage.total,
+                })}
+              </p>
+            </>
+          )}
+        </div>
+        <div className="mt-5 flex justify-end">
+          <Button onClick={onClose} type="button">
+            {t("close")}
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 function issueInvoiceToast(
@@ -95,6 +174,8 @@ export default function PosPage() {
   const [search, setSearch] = useState("");
   const debounced = useDebounce(search, 300);
   const [showCustomForm, setShowCustomForm] = useState(false);
+  const [completedSale, setCompletedSale] =
+    useState<CompletedSaleSummary | null>(null);
   const [customName, setCustomName] = useState("");
   const [customPrice, setCustomPrice] = useState("");
   const [customQty, setCustomQty] = useState("1");
@@ -113,6 +194,7 @@ export default function PosPage() {
   const [invoicingReady, setInvoicingReady] = useState(false);
   const customFormRef = useRef<HTMLDivElement>(null);
   const checkoutRef = useRef<HTMLDivElement>(null);
+  const latestCheckout = useRef(0);
   const cartRef = useRef<HTMLDivElement>(null);
   useModalEffects(
     showCustomForm,
@@ -180,7 +262,15 @@ export default function PosPage() {
     setPayMethod("CASH");
   }, [payAmount, payMethod, payReference]);
 
+  const openCheckout = useCallback(() => {
+    latestCheckout.current += 1;
+    setPayments([]);
+    setPayAmount(cartTotal > 0 ? String(cartTotal) : "");
+    setShowCheckout(true);
+  }, [cartTotal]);
+
   const handleCheckout = useCallback(async () => {
+    const checkoutId = ++latestCheckout.current;
     // window.open after `await` is popup-blocked — reserve the tab now.
     // With a configured ESC/POS printer the server prints directly, no tab.
     const thermal = usesThermalPrinter();
@@ -203,6 +293,18 @@ export default function PosPage() {
       } else if (receiptTab) {
         receiptTab.location.href = `/api/sales/${sale.id}/receipt`;
       }
+      api
+        .get(`/sales/${sale.id}`)
+        .then((detail) => {
+          if (checkoutId === latestCheckout.current) {
+            setCompletedSale(detail.data as CompletedSaleSummary);
+          }
+        })
+        .catch(() => {
+          if (checkoutId === latestCheckout.current) {
+            setCompletedSale(null);
+          }
+        });
     } catch (err: unknown) {
       receiptTab?.close();
       const apiErr = err as ApiError & { message?: string };
@@ -400,11 +502,7 @@ export default function PosPage() {
             <button
               className="mt-4 w-full rounded-xl bg-primary py-3 font-bold font-headline text-on-primary text-sm disabled:opacity-50"
               disabled={cart.length === 0}
-              onClick={() => {
-                setPayments([]);
-                setPayAmount(cartTotal > 0 ? String(cartTotal) : "");
-                setShowCheckout(true);
-              }}
+              onClick={openCheckout}
               type="button"
             >
               {t("pos.checkout")}
@@ -665,6 +763,15 @@ export default function PosPage() {
             </div>
           </div>
         </div>
+      )}
+
+      {completedSale && (
+        <SaleCompletedDialog
+          fmt={fmt}
+          onClose={() => setCompletedSale(null)}
+          sale={completedSale}
+          t={t}
+        />
       )}
     </div>
   );

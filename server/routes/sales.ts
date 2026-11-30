@@ -17,6 +17,7 @@ import {
   sendEscPos,
 } from "../services/escpos.service.js";
 import { issueInvoiceForSale } from "../services/invoicing.service.js";
+import { saleMargin } from "../services/margin.service.js";
 import { renderSaleReceiptHtml } from "../services/receipt.service.js";
 import {
   create as createSale,
@@ -107,7 +108,20 @@ export const saleRoutes: FastifyPluginAsync = async (app) => {
       if (!sale) {
         throw new AppError("SALE_NOT_FOUND");
       }
-      return reply.send(sale);
+      const costPerm = await app.auth.api.userHasPermission({
+        body: {
+          role: getRole(req),
+          permissions: { parts: ["viewCost"] },
+        },
+      });
+      if (!costPerm.success) {
+        return reply.send({
+          ...sale,
+          items: sale.items.map(({ unitCostAtUse: _cost, ...item }) => item),
+        });
+      }
+      const margin = await saleMargin(app.prisma, sale);
+      return reply.send({ ...sale, margin });
     }
   );
 

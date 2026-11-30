@@ -21,6 +21,7 @@ function mockPrisma() {
     },
     stockMovement: { create: vi.fn() },
     supplier: { findUnique: vi.fn() },
+    $queryRaw: vi.fn(async () => [{ costPrice: null }]),
     $transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn(mock)),
   };
   return mock as unknown as PrismaClient;

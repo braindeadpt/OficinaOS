@@ -47,6 +47,8 @@ export interface IssuedInvoice {
   /** FS liquidada no InvoiceXpress (a FR nasce sempre liquidada). false =
    * a liquidação falhou e convém confirmar no backoffice do provider. */
   settled: boolean;
+  /** Percentagem de IVA usada nas linhas do documento (23 = 23%). */
+  taxRate: number | null;
 }
 
 interface InvoiceLine {
@@ -74,10 +76,15 @@ interface SettingsLike {
 }
 
 interface IxDocument {
+  before_taxes?: number | string | null;
   id?: number;
   inverted_sequence_number?: string | null;
+  items?: Array<{
+    tax?: { name?: string | null; value?: number | null } | null;
+  }>;
   permalink?: string | null;
   state?: string;
+  taxes?: number | string | null;
 }
 
 async function loadInvoicingConfig(prisma: PrismaClient): Promise<{
@@ -815,6 +822,26 @@ async function adoptFoundDocument({
   const adoptedDiscount = input.trackDocumentDiscount
     ? await readAdoptedDiscount(account, apiKey, docPath, found.id, log)
     : undefined;
+  // FX1: a taxa de IVA do documento adotado também fica congelada — a
+  // releitura usa a mesma fonte do finalize com fallback para o rascunho.
+  let recoveredDetails: IxDocument | null = null;
+  try {
+    recoveredDetails = await ixFetch(
+      account,
+      apiKey,
+      `/${docPath}/${found.id}.json`
+    );
+  } catch (detailErr) {
+    log.info(
+      { docId: found.id, err: detailErr },
+      "recovered invoice detail lookup failed — linking without freezing the tax rate"
+    );
+  }
+  const taxSource = {
+    ...found,
+    ...(finalizedMeta ?? {}),
+    ...(recoveredDetails ?? {}),
+  };
   return {
     adoptedDiscount,
     docId: String(found.id),
@@ -822,13 +849,44 @@ async function adoptFoundDocument({
     emailRefused: syncedEmailRefused || createEmailRefused,
     number:
       finalizedMeta?.inverted_sequence_number ??
+      recoveredDetails?.inverted_sequence_number ??
       found.inverted_sequence_number ??
       null,
-    permalink: finalizedMeta?.permalink ?? found.permalink ?? null,
+    permalink:
+      finalizedMeta?.permalink ??
+      recoveredDetails?.permalink ??
+      found.permalink ??
+      null,
     // Documento adotado — o estado de liquidação é desconhecido; se já
     // foi recuperado finalizado, assume-se liquidável manualmente.
     settled: docPath !== "simplified_invoices",
+    taxRate: recoveredTaxRatePercent(taxSource),
   };
+}
+
+function recoveredTaxRatePercent(doc: IxDocument): number | null {
+  const beforeTaxes = Number(doc.before_taxes?.toString().trim() || Number.NaN);
+  const taxes = Number(doc.taxes?.toString().trim() || Number.NaN);
+  if (
+    Number.isFinite(beforeTaxes) &&
+    beforeTaxes > 0 &&
+    Number.isFinite(taxes) &&
+    taxes >= 0
+  ) {
+    return (taxes / beforeTaxes) * 100;
+  }
+  const taxName = doc.items?.find((item) => item.tax?.name)?.tax?.name;
+  return taxName ? taxRate(taxName) * 100 : null;
+}
+
+function itemTaxRatePercent(doc: IxDocument): number | null {
+  for (const item of doc.items ?? []) {
+    const value = item.tax?.value;
+    if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+      return value;
+    }
+  }
+  return null;
 }
 
 async function issueDocument(
@@ -990,6 +1048,7 @@ async function issueDocument(
     number: finalized.inverted_sequence_number ?? null,
     permalink: finalized.permalink ?? created.permalink ?? null,
     settled,
+    taxRate: itemTaxRatePercent(finalized) ?? itemTaxRatePercent(created),
   };
 }
 
@@ -1470,6 +1529,7 @@ export async function issueInvoiceForSale(
             invoiceDocType: issued.docType,
             invoiceNumber: issued.number,
             invoicePermalink: issued.permalink,
+            invoiceTaxRate: issued.taxRate,
             invoicedAt: new Date(),
           },
           where: { id: sale.id },
@@ -1814,6 +1874,7 @@ export async function issueInvoiceForJob(
             invoiceDocType: issued.docType,
             invoiceNumber: issued.number,
             invoicePermalink: issued.permalink,
+            invoiceTaxRate: issued.taxRate,
             invoicedAt: new Date(),
           },
           where: { id: job.id },
