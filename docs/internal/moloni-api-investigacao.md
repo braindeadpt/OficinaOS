@@ -570,7 +570,7 @@ Passos exatos para o dono, sem partilhar credenciais com ninguém:
       valores são pedidos interativamente e não é preciso editar nada):
 
       ```bash
-      SCRIPT=$(mktemp "$HOME/.moloni-oauth-test.XXXXXX.py")
+      SCRIPT=$(mktemp "$HOME/.moloni-oauth-test.XXXXXX")
       cat > "$SCRIPT" <<'PY'
       import getpass
       import os
@@ -615,7 +615,7 @@ Passos exatos para o dono, sem partilhar credenciais com ninguém:
    final, porque expõe a password da conta à aplicação/terminal:
 
    ```bash
-   SCRIPT=$(mktemp "$HOME/.moloni-oauth-test.XXXXXX.py")
+   SCRIPT=$(mktemp "$HOME/.moloni-oauth-test.XXXXXX")
    cat > "$SCRIPT" <<'PY'
    import getpass
    import os
