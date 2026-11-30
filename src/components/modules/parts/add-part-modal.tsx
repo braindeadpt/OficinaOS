@@ -107,6 +107,22 @@ function isDirty(
   );
 }
 
+function changedCostPrice(
+  isEditing: boolean,
+  rawCost: string,
+  editingPart: PartsCatalog | null | undefined
+): number | null | undefined {
+  if (!isEditing) {
+    return;
+  }
+  const submittedCost = rawCost.trim() === "" ? null : parseAmount(rawCost);
+  const originalCost =
+    editingPart?.costPrice === null || editingPart?.costPrice === undefined
+      ? null
+      : Number(editingPart.costPrice);
+  return submittedCost === originalCost ? undefined : submittedCost;
+}
+
 export default function AddPartModal({
   editingPart,
   onClose,
@@ -200,11 +216,7 @@ export default function AddPartModal({
       setErrors(newErrors);
       return;
     }
-    let costPrice: number | null | undefined;
-    if (isEditing) {
-      costPrice =
-        form.costPrice.trim() === "" ? null : parseAmount(form.costPrice);
-    }
+    const costPrice = changedCostPrice(isEditing, form.costPrice, editingPart);
     onSubmit({
       costPrice,
       name: form.name,
