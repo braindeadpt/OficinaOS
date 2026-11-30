@@ -46,7 +46,8 @@ function SwitchRow({
 }
 
 function buildPontoPayload(
-  editing: EditState
+  editing: EditState,
+  canEditLaborCost: boolean
 ):
   | { error: "phone" | "schedule" | "labor_cost" }
   | { payload: PontoUserPayload } {
@@ -66,7 +67,10 @@ function buildPontoPayload(
   return {
     payload: {
       externalWork: editing.externalWork,
-      laborCostPerHour: laborCost === "" ? null : Number.parseFloat(laborCost),
+      ...(canEditLaborCost && {
+        laborCostPerHour:
+          laborCost === "" ? null : Number.parseFloat(laborCost),
+      }),
       phoneE164: phone || null,
       pontoEnabled: editing.pontoEnabled,
       pontoScheduleEnd: end || null,
@@ -122,7 +126,7 @@ export default function TeamTab() {
     if (!editing) {
       return;
     }
-    const result = buildPontoPayload(editing);
+    const result = buildPontoPayload(editing, canViewCost);
     if ("error" in result) {
       let errorKey = "ponto.err_save";
       if (result.error === "phone") {
