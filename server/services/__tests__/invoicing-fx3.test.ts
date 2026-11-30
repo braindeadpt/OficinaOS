@@ -182,7 +182,9 @@ describe("FX3 — desconto no documento", () => {
     await issueInvoiceForJob(prisma, "j1", log, {
       discount: { valueType: "absolute", value: 10 },
     });
-    const payload = bodyOf(createDocCall(fetchSpy.mock.calls as unknown[][]) as unknown[]);
+    const payload = bodyOf(
+      createDocCall(fetchSpy.mock.calls as unknown[][]) as unknown[]
+    );
     expect(
       (payload.invoice as Record<string, unknown>).global_discount
     ).toEqual({ value: 10, value_type: "absolute" });
@@ -427,7 +429,9 @@ describe("FX3 — método de pagamento nas observações", () => {
       },
     });
     await issueInvoiceForJob(prisma, "j1", log);
-    const payload = bodyOf(createDocCall(fetchSpy.mock.calls as unknown[][]) as unknown[]);
+    const payload = bodyOf(
+      createDocCall(fetchSpy.mock.calls as unknown[][]) as unknown[]
+    );
     const observations = (payload.invoice as Record<string, unknown>)
       .observations as string;
     expect(observations).toContain("cartão");
