@@ -303,6 +303,77 @@ describe("transição de fuso a meio do dia", () => {
     spy.mockRestore();
   });
 
+  it("segundo fecho no fuso novo não recua até ao fecho no fuso antigo", async () => {
+    // Regressão da review: a loja mudou de UTC para Lisboa. A sessão de
+    // 30 set em Lisboa já fechou contiguamente (cobre até 1 out 00:00
+    // Lisboa = 30 set 23:00 UTC). No dia seguinte, o fecho antigo em UTC
+    // ainda está dentro da janela de 26h — mas a referência é o fecho
+    // mais recente, que é contíguo e no mesmo fuso: não há recuo nenhum
+    // e os pagamentos da véspera não contam em duplicado.
+    const lisbonScope = {
+      role: "OWNER",
+      shopTz: "Europe/Lisbon",
+      userId: "u1",
+    } as any;
+    const day2 = makeRow({
+      day: new Date("2026-09-30T23:00:00.000Z"),
+      id: "cs-lisbon-oct1",
+      timezone: "Europe/Lisbon",
+    });
+    const day1Closed = makeRow({
+      closedAt: new Date("2026-09-30T23:30:00.000Z"),
+      day: new Date("2026-09-29T23:00:00.000Z"),
+      id: "cs-lisbon30",
+      status: CashSessionStatus.CLOSED,
+      timezone: "Europe/Lisbon",
+    });
+    const oldUtcClosed = makeRow({
+      closedAt: new Date("2026-09-29T23:30:00.000Z"),
+      day: new Date("2026-09-29T00:00:00.000Z"),
+      id: "cs-utc29",
+      status: CashSessionStatus.CLOSED,
+      timezone: "UTC",
+    });
+    const prisma = makePrisma(day2);
+    (prisma.cashSession.findMany as ReturnType<typeof vi.fn>).mockResolvedValue(
+      [day1Closed, oldUtcClosed]
+    );
+    const spy = vi
+      .spyOn(await import("../cash-report.service.js"), "computeCashReport")
+      .mockResolvedValue({
+        byMethod: [],
+        byUser: [],
+        date: NOW.toISOString(),
+        largestPayment: null,
+        summary: {
+          cashTotal: 10,
+          paymentCount: 1,
+          totalCollected: 10,
+          transferTotal: 0,
+          userCount: 1,
+        },
+      } as never);
+    await closeCashSession(
+      prisma as unknown as PrismaClient,
+      lisbonScope,
+      { countedCash: 10 },
+      new Date("2026-10-01T00:30:00.000Z")
+    );
+    // início exatamente na meia-noite civil de Lisboa — sem recuar para
+    // o fecho UTC nem contar a véspera outra vez
+    expect(spy).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      "Europe/Lisbon",
+      expect.anything(),
+      {
+        start: new Date("2026-09-30T23:00:00.000Z"),
+        end: new Date("2026-10-01T23:00:00.000Z"),
+      }
+    );
+    spy.mockRestore();
+  });
+
   it("não adota uma sessão de outro dia civil", async () => {
     // Sessão de 28 set em Lisboa — ontem. Hoje (29) não tem sessão e abre-se.
     const yesterday = lisbonRow({
