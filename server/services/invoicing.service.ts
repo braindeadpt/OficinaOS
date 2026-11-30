@@ -1920,14 +1920,25 @@ async function discardStaleDraftIfLinesChanged(
       // As linhas da margem foram escritas no rascunho com o imposto de
       // 0 % da conta («Isento», «IVA0» ou outro) — a comparação usa o mesmo
       // nome resolvido, senão todo o rascunho correto era descartado.
+      // Se a consulta falhar, o AppError aborta o preflight ANTES da
+      // comparação e de qualquer remoção — caso contrário um rascunho
+      // válido escrito com o «Isento» da conta divergia do fallback
+      // «IVA0» e era apagado sem razão. Sem imposto de 0 % a emissão
+      // falha sempre mais à frente, por isso falha já aqui com o mesmo erro.
       let zeroRatedTaxName: string | null = null;
       if (lines.some((line) => line.marginScheme)) {
-        zeroRatedTaxName = await fetchAccountTaxes(
-          preflightConfig.account,
-          preflightConfig.apiKey
-        )
-          .then((taxes) => pickZeroRatedTaxName(taxes))
-          .catch(() => null);
+        zeroRatedTaxName = pickZeroRatedTaxName(
+          await fetchAccountTaxes(
+            preflightConfig.account,
+            preflightConfig.apiKey
+          )
+        );
+        if (!zeroRatedTaxName) {
+          throw new AppError("INVOICING_REGION_TAX_MISSING", {
+            context: "zero",
+            taxName: "0 % (Isento)",
+          });
+        }
       }
       const { draftNetTotal, jobNetTotal, sameLines, sameTotal } =
         compareDraftLines({
