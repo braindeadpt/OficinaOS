@@ -697,10 +697,7 @@ async function issueDocument(
     docType: hasTaxId ? "FR" : "FS",
     number: finalized.inverted_sequence_number ?? null,
     permalink: finalized.permalink ?? created.permalink ?? null,
-    taxRate:
-      itemTaxRatePercent(finalized) ??
-      itemTaxRatePercent(created) ??
-      rate * 100,
+    taxRate: itemTaxRatePercent(finalized) ?? itemTaxRatePercent(created),
   };
 }
 
