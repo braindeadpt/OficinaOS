@@ -578,6 +578,51 @@ function assertNoBalanceDue(
   }
 }
 
+/** T13: se o provider recusar só o email do cliente no create (cliente
+ * novo no InvoiceXpress), repete sem o email e emite na mesma — um 422
+ * não é ambíguo, o documento não chegou a existir. O proprietary_uid
+ * torna a repetição segura (nunca cria um segundo documento). */
+async function createWithEmailRetry({
+  createCall,
+  hasEmail,
+  log,
+  reference,
+}: {
+  createCall: (includeEmail?: boolean) => Promise<IxDocument>;
+  hasEmail: boolean;
+  log: FastifyBaseLogger;
+  reference: string;
+}): Promise<{ created: IxDocument; emailRefused: boolean }> {
+  try {
+    return { created: await createCall(), emailRefused: false };
+  } catch (firstErr) {
+    const firstDetails = (
+      firstErr as {
+        details?: {
+          ambiguous?: boolean;
+          ixErrors?: IxFieldError[];
+          providerStatus?: number;
+        };
+      }
+    )?.details;
+    const emailOnly =
+      hasEmail &&
+      firstDetails?.providerStatus === 422 &&
+      !firstDetails.ambiguous &&
+      Array.isArray(firstDetails.ixErrors) &&
+      firstDetails.ixErrors.length > 0 &&
+      isOnlyEmailError(firstDetails.ixErrors);
+    if (!emailOnly) {
+      throw firstErr;
+    }
+    log.warn(
+      { reference },
+      "InvoiceXpress recusou o email no create — repetição sem email"
+    );
+    return { created: await createCall(false), emailRefused: true };
+  }
+}
+
 async function issueDocument(
   prisma: PrismaClient,
   log: FastifyBaseLogger,
@@ -605,14 +650,17 @@ async function issueDocument(
     : { code: "CF", emailRefused: false };
   const clientCode = synced.code;
 
-  const createCall = () =>
+  const createCall = (includeEmail = true) =>
     ixFetch(account, apiKey, `/${docPath}.json`, {
       body: {
         invoice: {
           client: input.customer
             ? {
                 code: clientCode,
-                email: input.customer.email || undefined,
+                email:
+                  includeEmail && input.customer.email
+                    ? input.customer.email
+                    : undefined,
                 fiscal_id: input.customer.taxId?.trim() || undefined,
                 name: input.customer.name,
               }
@@ -655,8 +703,16 @@ async function issueDocument(
   // desistir (ou de um retry futuro), procura-o pelo proprietary_uid e
   // adota-o — nunca se emite um segundo documento fiscal às cegas.
   let created: IxDocument;
+  let createEmailRefused = false;
   try {
-    created = await createCall();
+    const outcome = await createWithEmailRetry({
+      createCall,
+      hasEmail: Boolean(input.customer?.email),
+      log,
+      reference: input.reference,
+    });
+    created = outcome.created;
+    createEmailRefused = outcome.emailRefused;
   } catch (err) {
     const found = await recoverOrThrow({
       account,
@@ -698,7 +754,7 @@ async function issueDocument(
     return {
       docId: String(found.id),
       docType: hasTaxId ? "FR" : "FS",
-      emailRefused: synced.emailRefused,
+      emailRefused: synced.emailRefused || createEmailRefused,
       number:
         finalizedMeta?.inverted_sequence_number ??
         found.inverted_sequence_number ??
@@ -758,7 +814,7 @@ async function issueDocument(
   return {
     docId: String(docId),
     docType: hasTaxId ? "FR" : "FS",
-    emailRefused: synced.emailRefused,
+    emailRefused: synced.emailRefused || createEmailRefused,
     number: finalized.inverted_sequence_number ?? null,
     permalink: finalized.permalink ?? created.permalink ?? null,
     settled,
@@ -910,10 +966,12 @@ export async function fetchDocumentPdf(
 ): Promise<Buffer> {
   const { account, apiKey } = await loadInvoicingConfig(prisma);
   const path = `/api/pdf/${docId}.json`;
+  assertNotDemoMode();
   const deadline = Date.now() + 30_000;
   for (;;) {
     const res = await fetch(
-      `https://${account}.app.invoicexpress.com${path}?api_key=${encodeURIComponent(apiKey)}`
+      `https://${account}.app.invoicexpress.com${path}?api_key=${encodeURIComponent(apiKey)}`,
+      { signal: AbortSignal.timeout(15_000) }
     );
     if (res.status === 200) {
       const body = (await res.json().catch(() => null)) as {
@@ -923,7 +981,9 @@ export async function fetchDocumentPdf(
       if (!pdfUrl) {
         throw new AppError("INVOICING_PROVIDER_FAILED", { ambiguous: true });
       }
-      const pdf = await fetch(pdfUrl);
+      const pdf = await fetch(pdfUrl, {
+        signal: AbortSignal.timeout(15_000),
+      });
       if (!pdf.ok) {
         throw new AppError("INVOICING_PROVIDER_FAILED", {
           providerStatus: pdf.status,

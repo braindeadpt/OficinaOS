@@ -209,6 +209,65 @@ describe("FX3 — desconto persistido na reparação", () => {
       .map((c) => (c as unknown as [{ data: Record<string, unknown> }])[0])
       .find((c) => c.data.invoiceNumber !== undefined);
     expect(fullWrite?.data.invoiceDiscountCents).toBe(1290);
+    // saldo real depois da emissão, com a fórmula do computeJobBalance:
+    // 129 − 12,90 (desconto) − 116,10 (pago) = 0 — sem saldo fantasma.
+    const discount = Number(fullWrite?.data.invoiceDiscountCents ?? 0) / 100;
+    const saldo =
+      Math.round(Math.max(0, 129 - discount - 0 - 116.1) * 100) / 100;
+    expect(saldo).toBe(0);
+  });
+
+  it("email recusado no create de cliente novo → repetição sem email e emissão na mesma", async () => {
+    // cliente novo/sem PUT: o 422 do email aparece no CREATE do documento —
+    // a emissão repete sem email e não pode parar (T13).
+    let creates = 0;
+    fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
+      const u = String(url);
+      if (u.includes("find-by-code")) {
+        return jsonRes(200, {
+          client: {
+            id: 77,
+            name: "Ana",
+            email: "ana@example.com",
+            fiscal_id: "123456789",
+          },
+        });
+      }
+      if (u.includes("change-state")) {
+        return jsonRes(200, {
+          invoice_receipt: { inverted_sequence_number: "FR 2026/9" },
+        });
+      }
+      if (u.includes(".json") && init?.method === "POST") {
+        creates += 1;
+        if (creates === 1) {
+          return jsonRes(422, { errors: { email: ["is invalid"] } });
+        }
+        return jsonRes(200, {
+          invoice_receipt: { id: 999, inverted_sequence_number: "FR 2026/9" },
+        });
+      }
+      return jsonRes(500, null);
+    });
+    const prisma = fakePrisma({
+      job: jobComNif(),
+      jobRepair: {
+        findMany: vi.fn(async () => [{ repairName: "Ecrã", price: 129 }]),
+      },
+    });
+    const issued = await issueInvoiceForJob(prisma, "j1", log, {});
+    expect(creates).toBe(2);
+    // a repetição vai sem o email do cliente
+    const retryPayload = bodyOf(
+      fetchSpy.mock.calls.filter((c) =>
+        String((c as [string])[0]).includes("invoice_receipts")
+      )[1]
+    );
+    expect(
+      (retryPayload.invoice as { client: { email?: string } }).client.email
+    ).toBeUndefined();
+    expect(issued.emailRefused).toBe(true);
+    expect(issued.number).toBe("FR 2026/9");
   });
 });
 
