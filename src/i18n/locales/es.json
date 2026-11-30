@@ -3289,5 +3289,14 @@
   "invoiced_lock_notice": "Facturado ({{number}}) — para corregirlo necesitas una nota de crédito",
   "timezone": "Zona horaria",
   "timezone_auto": "Automático (del país)",
-  "timezone_cash_today": "Ya hubo caja hoy. Cambie la zona horaria antes de abrir la caja, o mañana."
+  "timezone_cash_today": "Ya hubo caja hoy. Cambie la zona horaria antes de abrir la caja, o mañana.",
+  "labor_hours_hours": "Horas",
+  "labor_hours_minutes": "Minutos",
+  "labor_no_time": "No hay tiempo registrado",
+  "labor_contribution": "Contribución",
+  "margin_incomplete": "Incompleto",
+  "margin_coverage": "Costo conocido en {{known}} de {{total}} partes",
+  "parts_stock_value": "Valor de las acciones",
+  "part_cost_price": "precio de costo",
+  "user_labor_cost_per_hour": "Costo de mano de obra por hora"
 }

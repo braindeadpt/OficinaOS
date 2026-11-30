@@ -45,6 +45,10 @@ vi.mock("../services/job.service.js", () => ({
   computeMargin: vi.fn().mockReturnValue(2000),
 }));
 
+vi.mock("../services/margin.service.js", () => ({
+  jobMargin: vi.fn().mockResolvedValue({ amount: 2000 }),
+}));
+
 vi.mock("../services/job-notes.service.js", () => ({
   add: mocks.addNote,
   list: mocks.listNotes,
@@ -153,7 +157,7 @@ describe("GET /api/jobs/:id — margin field", () => {
     vi.clearAllMocks();
   });
 
-  it("includes margin for users with reports.viewMargin", async () => {
+  it("includes margin for users with parts.viewCost", async () => {
     mocks.getById.mockResolvedValue({
       id: "job-1",
       status: "IN_REPAIR",
@@ -164,7 +168,7 @@ describe("GET /api/jobs/:id — margin field", () => {
     const app = buildApp("user-1", "OWNER");
     mocks.userHasPermission.mockImplementation(
       ({ body: { permissions } }: any) => {
-        if (permissions.reports?.includes("viewMargin")) {
+        if (permissions.parts?.includes("viewCost")) {
           return { success: true };
         }
         if (permissions.jobs?.includes("view")) {
@@ -181,10 +185,10 @@ describe("GET /api/jobs/:id — margin field", () => {
 
     expect(res.statusCode).toBe(200);
     const body = JSON.parse(res.body);
-    expect(body.margin).toBe(2000);
+    expect(body.margin).toEqual({ amount: 2000 });
   });
 
-  it("excludes margin for users without reports.viewMargin", async () => {
+  it("excludes margin for users without parts.viewCost", async () => {
     mocks.getById.mockResolvedValue({
       id: "job-1",
       status: "IN_REPAIR",
@@ -195,7 +199,7 @@ describe("GET /api/jobs/:id — margin field", () => {
     const app = buildApp("user-1", "TECHNICIAN");
     mocks.userHasPermission.mockImplementation(
       ({ body: { permissions } }: any) => {
-        if (permissions.reports?.includes("viewMargin")) {
+        if (permissions.parts?.includes("viewCost")) {
           return { success: false };
         }
         if (permissions.jobs?.includes("view")) {

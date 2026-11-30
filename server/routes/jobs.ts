@@ -21,7 +21,6 @@ import { requirePermission } from "../middlewares/rbac.js";
 import { issueInvoiceForJob } from "../services/invoicing.service.js";
 import {
   type AssignAccess,
-  computeMargin,
   create as createJob,
   getById as getJobById,
   getJobHistory,
@@ -62,6 +61,7 @@ import {
   createLoanerSignatureSession,
   getLoanerAgreementPreview,
 } from "../services/loaner-signature.service.js";
+import { jobMargin } from "../services/margin.service.js";
 import { notify } from "../services/notification-dispatch.js";
 import {
   clearPaymentOnDelivery,
@@ -316,11 +316,11 @@ export const jobRoutes: FastifyPluginAsync = async (app) => {
       const marginResult = await req.server.auth.api.userHasPermission({
         body: {
           role: getRole(req),
-          permissions: { reports: ["viewMargin"] },
+          permissions: { parts: ["viewCost"] },
         },
       });
       if (marginResult.success) {
-        const margin = computeMargin(job);
+        const margin = await jobMargin(app.prisma, job);
         return reply.send({ ...job, loanerSignatureValid, margin });
       }
       return reply.send({ ...job, loanerSignatureValid });

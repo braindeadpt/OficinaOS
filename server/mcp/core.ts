@@ -293,16 +293,14 @@ async function getJob(
       // rejeitava a consulta inteira: o get_job falhava sempre. Os nomes
       // devolvidos ao cliente MCP mantêm-se (rename no mapeamento abaixo).
       repairs: { select: { repairName: true, price: true } },
-      // Sem custo de peças no MCP: o schema não guarda custo real na linha
-      // — o totalCost é unitPrice × quantity na escrita (preço de venda,
-      // não custo). Devolvê-lo como «unitCost» atrás do viewCost era uma
-      // mentira bem formatada: um assistente calcularia margens erradas
-      // com confiança. Preferível não devolver nada.
+      // unitCostAtUse é o custo real congelado no uso; sai apenas para
+      // tokens com parts:viewCost (ver mapeamento abaixo).
       partsUsed: {
         select: {
           partName: true,
           quantity: true,
           totalCost: true,
+          unitCostAtUse: true,
           unitPrice: true,
         },
       },
@@ -346,12 +344,14 @@ async function getJob(
       partsUsed as {
         partName: string;
         quantity: number;
+        unitCostAtUse: unknown;
         unitPrice: unknown;
         totalCost: unknown;
       }[]
-    ).map(({ partName, totalCost: _tc, ...part }) => ({
+    ).map(({ partName, totalCost: _tc, unitCostAtUse, ...part }) => ({
       ...part,
       name: partName,
+      ...(can(ctx.auth.userRole, "parts", "viewCost") ? { unitCostAtUse } : {}),
     })),
     customer: maskCustomer(
       j.customer as unknown as Record<string, unknown>,

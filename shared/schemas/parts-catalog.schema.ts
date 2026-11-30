@@ -47,6 +47,8 @@ export const updatePartSchema = z.object({
     ])
     .optional(),
   defaultPrice: z.number().min(0).max(99_999_999.99).optional(),
+  /** null limpa o custo; undefined deixa-o intocado. */
+  costPrice: z.number().min(0).max(99_999_999.99).nullable().optional(),
   supplier: z.string().max(120).optional(),
   /** null clears the link; undefined leaves it untouched. */
   supplierId: z.string().nullable().optional(),

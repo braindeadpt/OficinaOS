@@ -26,6 +26,7 @@ export const USER_SELECT: UserSelect = {
   pontoScheduleStart: true,
   pontoScheduleEnd: true,
   pontoTeleworkDays: true,
+  laborCostPerHour: true,
   createdAt: true,
 };
 
@@ -55,6 +56,7 @@ export const USER_SELECT_NO_IMAGE: UserSelect = {
   pontoScheduleStart: true,
   pontoScheduleEnd: true,
   pontoTeleworkDays: true,
+  laborCostPerHour: true,
   createdAt: true,
 };
 
@@ -71,6 +73,7 @@ export const USER_SELECT_NO_PONTO: UserSelect = {
   isActive: true,
   mustChangePassword: true,
   image: true,
+  laborCostPerHour: true,
   createdAt: true,
 };
 

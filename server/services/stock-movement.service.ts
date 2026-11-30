@@ -44,14 +44,37 @@ export async function recordPurchase(
 
   return prisma
     .$transaction(async (tx) => {
-      const updated = await tx.partsCatalog.update({
-        where: { id: partId },
-        data: { stockQuantity: { increment: input.quantity } },
-        select: { stockQuantity: true },
-      });
+      // Uma única UPDATE fecha a corrida entre compras concorrentes: o
+      // stockQuantity lido pelo SQL é o stock ANTES desta entrada e a linha
+      // fica bloqueada até ao fim da transação. Sem custo na entrada, o
+      // costPrice anterior mantém-se; sem custo anterior ou com stock <= 0,
+      // o custo passa a ser o da entrada.
+      const updated = await tx.$queryRaw<
+        Array<{
+          costPrice: number | string | null;
+          stockQuantity: number | string;
+        }>
+      >`
+        UPDATE "parts_catalog"
+        SET
+          "stockQuantity" = "stockQuantity" + ${input.quantity},
+          "costPrice" = CASE
+            WHEN ${input.unitCost ?? null}::numeric IS NULL THEN "costPrice"
+            WHEN "costPrice" IS NULL OR "stockQuantity" <= 0 THEN ${input.unitCost ?? null}::numeric
+            ELSE ROUND(
+              (("stockQuantity"::numeric * "costPrice") + (${input.quantity}::numeric * ${input.unitCost ?? null}::numeric))
+              / ("stockQuantity" + ${input.quantity}),
+              2
+            )
+          END
+        WHERE "id" = ${partId}
+        RETURNING "stockQuantity", "costPrice"
+      `;
+      const balanceAfter = stockBalanceReader(updated);
+      const costPrice = costPriceReader(updated);
 
       const movement = await createStockMovement(tx, {
-        balanceAfter: updated.stockQuantity,
+        balanceAfter,
         createdById: userId,
         note: input.note ?? null,
         partId,
@@ -62,7 +85,7 @@ export async function recordPurchase(
         unitCost: input.unitCost ?? null,
       });
 
-      return { movement, stockQuantity: updated.stockQuantity };
+      return { costPrice, movement, stockQuantity: balanceAfter };
     })
     .then(async (result) => {
       await markStoreDirtyIfListed(prisma, partId);
@@ -177,6 +200,16 @@ function stockBalanceReader(
 ): number {
   const first = rows[0]?.stockQuantity;
   return typeof first === "string" ? Number.parseInt(first, 10) : (first ?? 0);
+}
+
+function costPriceReader(
+  rows: Array<{ costPrice?: number | string | null }>
+): number | null {
+  const first = rows[0]?.costPrice;
+  if (first === null || first === undefined) {
+    return null;
+  }
+  return typeof first === "string" ? Number.parseFloat(first) : first;
 }
 
 export function getMovement(prisma: PrismaClient, id: string) {

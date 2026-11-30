@@ -10,6 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { useCan } from "@/hooks/use-can";
 import { useCurrencySymbol } from "@/hooks/use-format-currency";
 import { useModalEffects } from "@/hooks/use-modal-effects";
 import api from "@/lib/api";
@@ -21,6 +22,7 @@ interface SupplierOption {
 
 interface AddPartFormData {
   category: PartCategoryType | "";
+  costPrice: string;
   defaultPrice: string;
   isActive: boolean;
   listedOnline: boolean;
@@ -35,8 +37,9 @@ interface AddPartFormData {
 
 export type AddPartSubmitData = Omit<
   AddPartFormData,
-  "defaultPrice" | "reorderLevel" | "stockQuantity" | "supplierId"
+  "costPrice" | "defaultPrice" | "reorderLevel" | "stockQuantity" | "supplierId"
 > & {
+  costPrice?: number | null;
   defaultPrice: number;
   reorderLevel: number;
   stockQuantity?: number;
@@ -61,6 +64,7 @@ function parseAmount(raw: string): number {
 const INITIAL_FORM: AddPartFormData = {
   name: "",
   category: "",
+  costPrice: "",
   defaultPrice: "",
   supplier: "",
   supplierId: "",
@@ -79,6 +83,10 @@ function isDirty(
       form.name !== editingPart.name ||
       form.category !== editingPart.category ||
       parseAmount(form.defaultPrice) !== Number(editingPart.defaultPrice) ||
+      form.costPrice !==
+        (editingPart.costPrice === null || editingPart.costPrice === undefined
+          ? ""
+          : String(editingPart.costPrice)) ||
       form.supplier !== (editingPart.supplier ?? "") ||
       form.supplierId !== (editingPart.supplierId ?? "") ||
       form.isActive !== editingPart.isActive ||
@@ -115,6 +123,10 @@ export default function AddPartModal({
       return {
         name: editingPart.name,
         category: editingPart.category as PartCategoryType,
+        costPrice:
+          editingPart.costPrice === null || editingPart.costPrice === undefined
+            ? ""
+            : String(editingPart.costPrice),
         defaultPrice: String(editingPart.defaultPrice),
         supplier: editingPart.supplier ?? "",
         supplierId: editingPart.supplierId ?? "",
@@ -131,6 +143,7 @@ export default function AddPartModal({
   >({});
   const [showConfirmClose, setShowConfirmClose] = useState(false);
   const [supplierOptions, setSupplierOptions] = useState<SupplierOption[]>([]);
+  const canViewCost = useCan({ parts: ["viewCost"] });
 
   // Active suppliers for the link select — failure is non-fatal, the
   // free-text supplier field still works.
@@ -187,7 +200,13 @@ export default function AddPartModal({
       setErrors(newErrors);
       return;
     }
+    let costPrice: number | null | undefined;
+    if (isEditing) {
+      costPrice =
+        form.costPrice.trim() === "" ? null : parseAmount(form.costPrice);
+    }
     onSubmit({
+      costPrice,
       name: form.name,
       category: form.category as PartCategoryType,
       defaultPrice: priceVal,
@@ -354,6 +373,33 @@ export default function AddPartModal({
                 )}
               </div>
             </div>
+
+            {isEditing && canViewCost && (
+              <div>
+                <Label className="mb-2 block" htmlFor="part-cost-price">
+                  {t("part_cost_price")}
+                </Label>
+                <div className="relative">
+                  <span className="absolute start-4 top-1/2 -translate-y-1/2 font-mono text-on-surface-variant text-sm">
+                    {currencyLabel}
+                  </span>
+                  <Input
+                    autoComplete="off"
+                    className="ps-10 font-mono"
+                    id="part-cost-price"
+                    inputMode="decimal"
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (val === "" || PRICE_REGEX.test(val)) {
+                        update("costPrice", val);
+                      }
+                    }}
+                    placeholder="—"
+                    value={form.costPrice}
+                  />
+                </div>
+              </div>
+            )}
 
             <div>
               <Label className="mb-2 block" htmlFor="part-supplier">

@@ -29,6 +29,8 @@ export interface IssuedInvoice {
   docType: "FS" | "FR";
   number: string | null;
   permalink: string | null;
+  /** Percentagem de IVA usada nas linhas do documento (23 = 23%). */
+  taxRate: number;
 }
 
 interface InvoiceLine {
@@ -606,6 +608,7 @@ async function issueDocument(
         found.inverted_sequence_number ??
         null,
       permalink: finalizedMeta?.permalink ?? found.permalink ?? null,
+      taxRate: rate * 100,
     };
   }
 
@@ -641,6 +644,7 @@ async function issueDocument(
     docType: hasTaxId ? "FR" : "FS",
     number: finalized.inverted_sequence_number ?? null,
     permalink: finalized.permalink ?? created.permalink ?? null,
+    taxRate: rate * 100,
   };
 }
 
@@ -818,6 +822,7 @@ export async function issueInvoiceForSale(
             invoiceDocType: issued.docType,
             invoiceNumber: issued.number,
             invoicePermalink: issued.permalink,
+            invoiceTaxRate: issued.taxRate,
             invoicedAt: new Date(),
           },
           where: { id: sale.id },
@@ -987,6 +992,7 @@ export async function issueInvoiceForJob(
             invoiceDocType: issued.docType,
             invoiceNumber: issued.number,
             invoicePermalink: issued.permalink,
+            invoiceTaxRate: issued.taxRate,
             invoicedAt: new Date(),
           },
           where: { id: job.id },

@@ -1,4 +1,5 @@
 import type { Prisma, PrismaClient } from "@generated/client";
+import { AuditAction } from "@generated/client";
 import { AppError } from "@shared/errors/app-error.js";
 import type {
   CreatePartInput,
@@ -24,6 +25,7 @@ import {
   requireKeysetCursor,
   withKeyset,
 } from "../utils/keyset.js";
+import { createAuditLog } from "./audit.service.js";
 import { markPricesDirty } from "./market-prices.service.js";
 import { markStoreDirty } from "./storefront.service.js";
 
@@ -164,8 +166,27 @@ export async function update(
     }
   };
 
+  const costChanged =
+    input.costPrice !== undefined &&
+    (input.costPrice === null
+      ? part.costPrice !== null
+      : Number(part.costPrice ?? Number.NaN) !== input.costPrice);
+
   if (stockDelta === 0) {
-    const updated = await updatePart(prisma, id, input);
+    const updated = costChanged
+      ? await prisma.$transaction(async (tx) => {
+          const row = await updatePart(tx, id, input);
+          await createAuditLog(tx, {
+            action: AuditAction.COST_UPDATED,
+            fromValue: part.costPrice?.toString() ?? "sem custo",
+            jobId: null,
+            metadata: { partId: id, partName: part.name },
+            toValue: input.costPrice?.toString() ?? "sem custo",
+            userId,
+          });
+          return row;
+        })
+      : await updatePart(prisma, id, input);
     await markDirty(part.listedOnline, updated.listedOnline);
     await markPricesDirty(prisma).catch(() => null);
     return updated;
@@ -189,6 +210,16 @@ export async function update(
       quantity: stockDelta,
       type: "ADJUSTMENT",
     });
+    if (costChanged) {
+      await createAuditLog(tx, {
+        action: AuditAction.COST_UPDATED,
+        fromValue: part.costPrice?.toString() ?? "sem custo",
+        jobId: null,
+        metadata: { partId: id, partName: part.name },
+        toValue: input.costPrice?.toString() ?? "sem custo",
+        userId,
+      });
+    }
     return part2;
   });
   // Stock de um artigo listado afeta o "em stock" da montra pública.
@@ -240,4 +271,30 @@ export async function remove(prisma: PrismaClient, id: string) {
     await markPricesDirty(tx).catch(() => null);
     return deleted;
   });
+}
+
+/** Valor do stock ao custo médio conhecido, com cobertura de custo. */
+export async function stockValuation(prisma: PrismaClient) {
+  const rows = await prisma.$queryRaw<
+    Array<{
+      known: number | string;
+      total: number | string;
+      value: number | string;
+    }>
+  >`
+    SELECT
+      COALESCE(SUM("stockQuantity" * "costPrice"), 0)::text AS value,
+      COUNT(*) FILTER (WHERE "stockQuantity" > 0)::int AS total,
+      COUNT(*) FILTER (WHERE "stockQuantity" > 0 AND "costPrice" IS NOT NULL)::int AS known
+    FROM "parts_catalog"
+    WHERE "isActive" = true
+  `;
+  const row = rows[0];
+  return {
+    coverage: {
+      known: Number(row?.known ?? 0),
+      total: Number(row?.total ?? 0),
+    },
+    value: Number(row?.value ?? 0),
+  };
 }
