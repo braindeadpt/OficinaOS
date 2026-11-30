@@ -29,6 +29,9 @@ function LaborCostCard({ userId }: { userId?: string }) {
   const canViewCost = useCan({ parts: ["viewCost"] });
   const canEditUsers = useCan({ user: ["update"] });
   const [laborCost, setLaborCost] = useState<number | null>(null);
+  const [costLoadStatus, setCostLoadStatus] = useState<
+    "loading" | "success" | "error"
+  >("loading");
   const [draft, setDraft] = useState("");
   const [editingCost, setEditingCost] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -39,16 +42,31 @@ function LaborCostCard({ userId }: { userId?: string }) {
     if (!(canViewCost && userId)) {
       return;
     }
+    let active = true;
+    setCostLoadStatus("loading");
     api
       .get(`/users/${userId}`)
       .then((res) => {
+        if (!active) {
+          return;
+        }
         const value = res.data.laborCostPerHour;
-        const parsed =
-          value === null || value === undefined ? null : Number(value);
+        const parsed = value === null ? null : Number(value);
+        if (parsed !== null && !Number.isFinite(parsed)) {
+          setCostLoadStatus("error");
+          return;
+        }
         setLaborCost(parsed);
-        setDraft(parsed === null ? "" : String(parsed));
+        setCostLoadStatus("success");
       })
-      .catch(() => setLaborCost(null));
+      .catch(() => {
+        if (active) {
+          setCostLoadStatus("error");
+        }
+      });
+    return () => {
+      active = false;
+    };
   }, [canViewCost, userId]);
 
   if (!canViewCost) {
@@ -93,6 +111,7 @@ function LaborCostCard({ userId }: { userId?: string }) {
         </div>
         {canEditUsers && !editingCost && (
           <Button
+            disabled={!userId || costLoadStatus !== "success"}
             onClick={() => {
               setDraft(laborCost === null ? "" : String(laborCost));
               setEditingCost(true);

@@ -60,7 +60,9 @@ interface IxDocument {
   before_taxes?: number | string | null;
   id?: number;
   inverted_sequence_number?: string | null;
-  items?: Array<{ tax?: { name?: string | null } | null }>;
+  items?: Array<{
+    tax?: { name?: string | null; value?: number | null } | null;
+  }>;
   permalink?: string | null;
   taxes?: number | string | null;
 }
@@ -504,8 +506,8 @@ function assertNoBalanceDue(
 }
 
 function recoveredTaxRatePercent(doc: IxDocument): number | null {
-  const beforeTaxes = Number(doc.before_taxes);
-  const taxes = Number(doc.taxes);
+  const beforeTaxes = Number(doc.before_taxes?.toString().trim() || Number.NaN);
+  const taxes = Number(doc.taxes?.toString().trim() || Number.NaN);
   if (
     Number.isFinite(beforeTaxes) &&
     beforeTaxes > 0 &&
@@ -516,6 +518,16 @@ function recoveredTaxRatePercent(doc: IxDocument): number | null {
   }
   const taxName = doc.items?.find((item) => item.tax?.name)?.tax?.name;
   return taxName ? taxRate(taxName) * 100 : null;
+}
+
+function itemTaxRatePercent(doc: IxDocument): number | null {
+  for (const item of doc.items ?? []) {
+    const value = item.tax?.value;
+    if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+      return value;
+    }
+  }
+  return null;
 }
 
 async function issueDocument(
@@ -685,7 +697,7 @@ async function issueDocument(
     docType: hasTaxId ? "FR" : "FS",
     number: finalized.inverted_sequence_number ?? null,
     permalink: finalized.permalink ?? created.permalink ?? null,
-    taxRate: rate * 100,
+    taxRate: itemTaxRatePercent(finalized) ?? itemTaxRatePercent(created),
   };
 }
 

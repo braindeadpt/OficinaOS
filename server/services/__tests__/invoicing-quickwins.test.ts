@@ -480,7 +480,23 @@ describe("robustez — emissão idempotente mesmo depois de reiniciar", () => {
     ).toBeUndefined();
   });
 
-  it("timeout no create → procura por proprietary_uid e ADOTA em vez de duplicar", async () => {
+  it.each([
+    { details: { before_taxes: 100, taxes: 6 }, expected: 6 },
+    { details: { before_taxes: 100, taxes: 0 }, expected: 0 },
+    { details: { before_taxes: 100, taxes: null }, expected: null },
+    {
+      details: {
+        before_taxes: 100,
+        taxes: null,
+        items: [{ tax: { name: "IVA6" } }],
+      },
+      expected: 6,
+    },
+    { details: { before_taxes: null, taxes: 6 }, expected: null },
+  ])("timeout no create → adota documento com taxa $expected", async ({
+    details,
+    expected,
+  }) => {
     let posts = 0;
     fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
       const u = String(url);
@@ -495,8 +511,7 @@ describe("robustez — emissão idempotente mesmo depois de reiniciar", () => {
         return jsonRes(200, {
           invoice_receipt: {
             id: 4242,
-            before_taxes: 100,
-            taxes: 6,
+            ...details,
           },
         });
       }
@@ -537,7 +552,7 @@ describe("robustez — emissão idempotente mesmo depois de reiniciar", () => {
     expect(posts).toBe(1); // NUNCA repete o POST
     expect(issued.docId).toBe("4242");
     expect(issued.number).toBe("FR 2026/7");
-    expect(issued.taxRate).toBe(6);
+    expect(issued.taxRate).toBe(expected);
   });
 
   it("falha na consulta de detalhes não impede ligar o documento recuperado", async () => {

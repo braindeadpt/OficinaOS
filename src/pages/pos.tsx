@@ -189,6 +189,7 @@ export default function PosPage() {
   const [invoicingReady, setInvoicingReady] = useState(false);
   const customFormRef = useRef<HTMLDivElement>(null);
   const checkoutRef = useRef<HTMLDivElement>(null);
+  const latestCheckout = useRef(0);
   const cartRef = useRef<HTMLDivElement>(null);
   useModalEffects(
     showCustomForm,
@@ -257,6 +258,7 @@ export default function PosPage() {
   }, [payAmount, payMethod, payReference]);
 
   const handleCheckout = useCallback(async () => {
+    const checkoutId = ++latestCheckout.current;
     // window.open after `await` is popup-blocked — reserve the tab now.
     // With a configured ESC/POS printer the server prints directly, no tab.
     const thermal = usesThermalPrinter();
@@ -281,8 +283,16 @@ export default function PosPage() {
       }
       api
         .get(`/sales/${sale.id}`)
-        .then((detail) => setCompletedSale(detail.data as CompletedSaleSummary))
-        .catch(() => setCompletedSale(null));
+        .then((detail) => {
+          if (checkoutId === latestCheckout.current) {
+            setCompletedSale(detail.data as CompletedSaleSummary);
+          }
+        })
+        .catch(() => {
+          if (checkoutId === latestCheckout.current) {
+            setCompletedSale(null);
+          }
+        });
     } catch (err: unknown) {
       receiptTab?.close();
       const apiErr = err as ApiError & { message?: string };
