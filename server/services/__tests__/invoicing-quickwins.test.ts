@@ -540,6 +540,55 @@ describe("robustez — emissão idempotente mesmo depois de reiniciar", () => {
     expect(issued.taxRate).toBe(6);
   });
 
+  it("falha na consulta de detalhes não impede ligar o documento recuperado", async () => {
+    fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
+      const u = String(url);
+      if (u.includes("find-by-code")) {
+        return jsonRes(404, null);
+      }
+      if (init?.method === "POST") {
+        return jsonRes(409, { errors: "uid already used" });
+      }
+      if (u.includes("/invoice_receipts/556.json")) {
+        return Promise.reject(new Error("detail timeout"));
+      }
+      if (
+        u.includes("invoice_receipts.json") &&
+        (init?.method ?? "GET") === "GET"
+      ) {
+        return jsonRes(200, {
+          invoice_receipts: [
+            {
+              id: 556,
+              reference: "VND-DETAIL",
+              inverted_sequence_number: "FR 2026/13",
+            },
+          ],
+        });
+      }
+      return jsonRes(200, {});
+    });
+    const prisma = fakePrisma({
+      sale: {
+        findUnique: vi.fn(async () => ({
+          id: "s-detail",
+          saleCode: "VND-DETAIL",
+          invoiceDocId: null,
+          customer: { ...CUSTOMER },
+          items: [
+            { name: "Capa", quantity: 1, unitPrice: 12.3, lineTotal: 12.3 },
+          ],
+          payments: [{ amount: 12.3 }],
+        })),
+        update: vi.fn(async () => ({})),
+      },
+    });
+    const issued = await issueInvoiceForSale(prisma, "s-detail", log);
+    expect(issued.docId).toBe("556");
+    expect(issued.number).toBe("FR 2026/13");
+    expect(issued.taxRate).toBeNull();
+  });
+
   it("409 de uid duplicado (reinício a meio) → adota o documento existente", async () => {
     fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
       const u = String(url);

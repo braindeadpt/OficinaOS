@@ -30,7 +30,7 @@ export interface IssuedInvoice {
   number: string | null;
   permalink: string | null;
   /** Percentagem de IVA usada nas linhas do documento (23 = 23%). */
-  taxRate: number;
+  taxRate: number | null;
 }
 
 interface InvoiceLine {
@@ -503,10 +503,7 @@ function assertNoBalanceDue(
   }
 }
 
-function recoveredTaxRatePercent(
-  doc: IxDocument,
-  fallbackPercent: number
-): number {
+function recoveredTaxRatePercent(doc: IxDocument): number | null {
   const beforeTaxes = Number(doc.before_taxes);
   const taxes = Number(doc.taxes);
   if (
@@ -518,7 +515,7 @@ function recoveredTaxRatePercent(
     return (taxes / beforeTaxes) * 100;
   }
   const taxName = doc.items?.find((item) => item.tax?.name)?.tax?.name;
-  return taxName ? taxRate(taxName) * 100 : fallbackPercent;
+  return taxName ? taxRate(taxName) * 100 : null;
 }
 
 async function issueDocument(
@@ -621,25 +618,38 @@ async function issueDocument(
         "recovered invoice finalize attempt failed — likely already finalized"
       );
     }
-    const recoveredDetails = await ixFetch(
-      account,
-      apiKey,
-      `/${docPath}/${found.id}.json`
-    );
+    let recoveredDetails: IxDocument | null = null;
+    try {
+      recoveredDetails = await ixFetch(
+        account,
+        apiKey,
+        `/${docPath}/${found.id}.json`
+      );
+    } catch (detailErr) {
+      log.info(
+        { docId: found.id, err: detailErr },
+        "recovered invoice detail lookup failed — linking without freezing the tax rate"
+      );
+    }
+    const taxSource = {
+      ...found,
+      ...(finalizedMeta ?? {}),
+      ...(recoveredDetails ?? {}),
+    };
     return {
       docId: String(found.id),
       docType: hasTaxId ? "FR" : "FS",
       number:
         finalizedMeta?.inverted_sequence_number ??
-        recoveredDetails.inverted_sequence_number ??
+        recoveredDetails?.inverted_sequence_number ??
         found.inverted_sequence_number ??
         null,
       permalink:
         finalizedMeta?.permalink ??
-        recoveredDetails.permalink ??
+        recoveredDetails?.permalink ??
         found.permalink ??
         null,
-      taxRate: recoveredTaxRatePercent(recoveredDetails, rate * 100),
+      taxRate: recoveredTaxRatePercent(taxSource),
     };
   }
 
