@@ -12,17 +12,21 @@ const mocks = vi.hoisted(() => ({
   decryptWhatsAppConfig: vi.fn(),
   sendSms: vi.fn(),
   decryptSmsConfig: vi.fn(),
+  formatTemplateVars: vi.fn((vars: Record<string, string | number>) =>
+    Object.fromEntries(
+      Object.entries(vars).map(([k, v]) => [k, String(v ?? "")])
+    )
+  ),
+  renderTemplate: vi.fn((body: string, vars: Record<string, string | number>) =>
+    body.replace(/\{\{(\w+)\}\}/g, (_: string, k: string) =>
+      String(vars[k] ?? "")
+    )
+  ),
 }));
 
 vi.mock("../services/notification-renderer.js", () => ({
-  formatTemplateVars: (vars: Record<string, string | number>) =>
-    Object.fromEntries(
-      Object.entries(vars).map(([k, v]) => [k, String(v ?? "")])
-    ),
-  renderTemplate: (body: string, vars: Record<string, string | number>) =>
-    body.replace(/\{\{(\w+)\}\}/g, (_: string, k: string) =>
-      String(vars[k] ?? "")
-    ),
+  formatTemplateVars: mocks.formatTemplateVars,
+  renderTemplate: mocks.renderTemplate,
 }));
 
 vi.mock("../services/notification-sender.js", () => ({
@@ -86,11 +90,22 @@ describe("queueNotification", () => {
       templateName: "job-ready",
       channel: "WHATSAPP",
       recipientPhone: "05551234567",
-      templateVars: { name: "Ahmed" },
+      templateVars: { entrega: "2026-07-15T23:30:00.000Z", name: "Ahmed" },
       templateBody: "Hello {{name}}.",
     });
 
     expect(mocks.createOutboxEntry).toHaveBeenCalled();
+    // discriminating: o fuso entregue ao formatador do corpo e ao dos
+    // parâmetros da Meta tem de ser o resolvido pela cadeia — se o
+    // queueNotification passasse «Lisboa» cru (ou nada), falhava
+    for (const call of mocks.renderTemplate.mock.calls) {
+      expect(call[3]).toBe("Europe/Lisbon");
+    }
+    expect(mocks.renderTemplate).toHaveBeenCalled();
+    for (const call of mocks.formatTemplateVars.mock.calls) {
+      expect(call[2]).toBe("Europe/Lisbon");
+    }
+    expect(mocks.formatTemplateVars).toHaveBeenCalled();
   });
 
   it("creates an outbox entry with QUEUED status", async () => {
