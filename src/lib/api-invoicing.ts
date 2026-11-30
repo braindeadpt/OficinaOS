@@ -3,8 +3,15 @@ import api from "@/lib/api";
 export interface IssuedInvoice {
   docId: string;
   docType: "FS" | "FR";
+  emailRefused: boolean;
   number: string | null;
   permalink: string | null;
+  settled: boolean;
+}
+
+export interface InvoiceDiscount {
+  value: number;
+  valueType: "percentage" | "absolute";
 }
 
 export async function fetchInvoicingStatus(): Promise<{
@@ -20,7 +27,40 @@ export async function issueSaleInvoice(saleId: string): Promise<IssuedInvoice> {
   return res.data as IssuedInvoice;
 }
 
-export async function issueJobInvoice(jobId: string): Promise<IssuedInvoice> {
-  const res = await api.post(`/jobs/${jobId}/invoice`);
+export async function issueJobInvoice(
+  jobId: string,
+  discount?: InvoiceDiscount
+): Promise<IssuedInvoice> {
+  const res = await api.post(`/jobs/${jobId}/invoice`, { discount });
   return res.data as IssuedInvoice;
+}
+
+export async function sendInvoiceEmail(
+  docType: "FS" | "FR",
+  docId: string,
+  email: string,
+  name: string
+): Promise<void> {
+  await api.post(`/invoicing/documents/${docType}/${docId}/email`, {
+    email,
+    name,
+  });
+}
+
+export async function downloadInvoicePdf(
+  docType: "FS" | "FR",
+  docId: string
+): Promise<void> {
+  const res = await api.get(`/invoicing/documents/${docType}/${docId}/pdf`, {
+    responseType: "blob",
+    // O servidor faz polling ao 202 assíncrono do provider até 30 s — o
+    // timeout global de 15 s abortava downloads perfeitamente válidos.
+    timeout: 45_000,
+  });
+  const url = URL.createObjectURL(res.data as Blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "documento.pdf";
+  a.click();
+  URL.revokeObjectURL(url);
 }

@@ -417,18 +417,32 @@ describe("issueInvoiceForJob", () => {
         ]),
       },
     });
-    fetchSpy
-      .mockResolvedValueOnce(okDoc({ simplified_invoice: { id: 55 } }))
-      .mockResolvedValueOnce(
-        okDoc({
-          simplified_invoice: { id: 55, inverted_sequence_number: "FS 2026/9" },
-        })
-      );
+    fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
+      const u = String(url);
+      if (init?.method === "POST" && u.includes(".json")) {
+        return Promise.resolve(okDoc({ simplified_invoice: { id: 55 } }));
+      }
+      if (u.includes("change-state")) {
+        return Promise.resolve(
+          okDoc({
+            simplified_invoice: {
+              id: 55,
+              inverted_sequence_number: "FS 2026/9",
+            },
+          })
+        );
+      }
+      // sincronização de cliente e listas do pré-voo
+      return Promise.resolve(okDoc({}));
+    });
 
     const issued = await issueInvoiceForJob(prisma, "j1", log);
     expect(issued.docId).toBe("55");
 
-    const [, init] = fetchSpy.mock.calls[0] as [string, { body: string }];
+    const createCall = fetchSpy.mock.calls.find(
+      (c) => (c[1] as { method?: string })?.method === "POST"
+    );
+    const init = (createCall as [string, { body: string }])[1];
     const payload = JSON.parse(init.body);
     expect(payload.invoice.reference).toBe("JOB-77");
     expect(payload.invoice.items).toHaveLength(2);

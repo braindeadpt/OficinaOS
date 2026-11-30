@@ -93,7 +93,7 @@ function mockPrisma(
       ...((overrides as Record<string, unknown>).payment || {}),
     },
     $transaction: vi.fn((callback: (client: typeof mock) => Promise<unknown>) =>
-      callback(mock)
+      callback({ ...mock, $executeRaw: vi.fn(async () => 1) })
     ),
     $queryRaw: vi.fn().mockResolvedValue([{ id: "job-1" }]),
     ...overrides,

@@ -268,6 +268,7 @@ async function getJob(
       qcChecklist: true,
       estimatedCost: true,
       depositAmount: true,
+      invoiceDiscountCents: true,
       // Cruzamento com o InvoiceXpress: número/tipo/data do documento — o
       // permalink NUNCA sai (é um link público com o documento completo).
       invoiceDocType: true,
@@ -362,9 +363,16 @@ async function getJob(
     // registados; o sinal desconta apenas no saldo em falta.
     total: totalCents / 100,
     paidTotal: paidCents / 100,
-    // Mesma fórmula do computeJobBalance: o sinal desconta no saldo, não no pago.
+    // Mesma fórmula do computeJobBalance: o sinal desconta no saldo, não no
+    // pago; o desconto faturado baixa o total certificado pelo documento.
     balanceDue:
-      Math.max(0, totalCents - cents(rest.depositAmount) - paidCents) / 100,
+      Math.max(
+        0,
+        totalCents -
+          Number(rest.invoiceDiscountCents ?? 0) -
+          cents(rest.depositAmount) -
+          paidCents
+      ) / 100,
   };
   return { data: out, records: 1 };
 }

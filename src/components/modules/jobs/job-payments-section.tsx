@@ -4,9 +4,10 @@ import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Can } from "@/components/modules/can";
 import AddPaymentDialog from "@/components/modules/jobs/add-payment-dialog";
+import FaturarDialog from "@/components/modules/jobs/faturar-dialog";
 import { Icon } from "@/components/ui/icon";
 import { useFormatCurrency } from "@/hooks/use-format-currency";
-import { fetchInvoicingStatus, issueJobInvoice } from "@/lib/api-invoicing";
+import { fetchInvoicingStatus } from "@/lib/api-invoicing";
 import { useJobsStore } from "@/stores/jobs";
 
 const POD_METHODS = PAYMENT_METHODS;
@@ -17,8 +18,27 @@ const POD_HIDDEN_STATUSES = new Set([
   "RETURNED",
 ]);
 
+interface FaturarJobPayload {
+  balanceDue: number;
+  customerEmail: string | null;
+  customerName: string;
+  depositAmount: number;
+  deviceModel: string;
+  id: string;
+  jobCode: string;
+  lines: {
+    kind: "repair" | "part";
+    name: string;
+    quantity: number;
+    total: number;
+    isAccessory?: boolean;
+  }[];
+  status: string;
+}
+
 interface JobPaymentsSectionProps {
   balanceDue: number;
+  faturarJob?: FaturarJobPayload;
   invoiced: boolean;
   invoiceNumber: string | null;
   invoicePermalink: string | null;
@@ -33,6 +53,7 @@ interface JobPaymentsSectionProps {
 
 export default function JobPaymentsSection({
   balanceDue,
+  faturarJob,
   invoiceNumber,
   invoicePermalink,
   invoiced,
@@ -52,8 +73,7 @@ export default function JobPaymentsSection({
   const [podError, setPodError] = useState<string | undefined>();
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [invoicingReady, setInvoicingReady] = useState(false);
-  const [invoiceBusy, setInvoiceBusy] = useState(false);
-  const [invoiceError, setInvoiceError] = useState<string | null>(null);
+  const [showFaturar, setShowFaturar] = useState(false);
 
   useEffect(() => {
     fetchInvoicingStatus()
@@ -130,22 +150,9 @@ export default function JobPaymentsSection({
     }
   }, [jobId, onChanged, t]);
 
-  const handleIssueInvoice = useCallback(async () => {
-    setInvoiceBusy(true);
-    setInvoiceError(null);
-    try {
-      await issueJobInvoice(jobId);
-      onChanged();
-    } catch (err) {
-      setInvoiceError(
-        (err as { code?: string })?.code === "INVOICING_OUTCOME_UNKNOWN"
-          ? t("errors.invoice_outcome_unknown")
-          : t("payments.invoice_failed")
-      );
-    } finally {
-      setInvoiceBusy(false);
-    }
-  }, [jobId, onChanged, t]);
+  const handleIssueInvoice = useCallback(() => {
+    setShowFaturar(true);
+  }, []);
 
   // T6 — faturada: acrescentar pagamentos é permitido até ao saldo em
   // falta; retirar/alterar os registados e marcar PD fica bloqueado (a
@@ -291,30 +298,16 @@ export default function JobPaymentsSection({
 
       <Can perm={{ payments: ["create"] }}>
         {canInvoice && (
-          <>
-            <button
-              className="mt-3 inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-primary/30 bg-primary-container/40 px-3 font-bold text-primary text-xs transition-colors hover:bg-primary-container/60 disabled:opacity-50"
-              disabled={invoiceBusy || balanceDueCents > 0}
-              onClick={handleIssueInvoice}
-              type="button"
-            >
-              <Icon className="text-[16px]" name="receipt_long" />
-              {t("payments.issue_invoice")}
-            </button>
-            {balanceDueCents > 0 && (
-              <p className="mt-2 font-label text-on-surface-variant text-xs">
-                {t("payments.invoice_balance_due_hint", {
-                  amount: fmt(balanceDueCents / 100),
-                })}
-              </p>
-            )}
-          </>
+          <button
+            className="mt-3 inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-primary/30 bg-primary-container/40 px-3 font-bold text-primary text-xs transition-colors hover:bg-primary-container/60 disabled:opacity-50"
+            onClick={handleIssueInvoice}
+            type="button"
+          >
+            <Icon className="text-[16px]" name="receipt_long" />
+            {t("payments.issue_invoice")}
+          </button>
         )}
       </Can>
-
-      {invoiceError && (
-        <p className="mt-2 font-label text-error text-xs">{invoiceError}</p>
-      )}
 
       {podError && (
         <p className="mt-2 font-label text-error text-xs">{podError}</p>
@@ -385,6 +378,15 @@ export default function JobPaymentsSection({
         <p className="mt-2 font-body text-on-surface-variant text-sm">
           {t("payments.empty")}
         </p>
+      )}
+
+      {faturarJob && (
+        <FaturarDialog
+          job={faturarJob}
+          onChanged={onChanged}
+          onClose={() => setShowFaturar(false)}
+          open={showFaturar}
+        />
       )}
 
       <AddPaymentDialog

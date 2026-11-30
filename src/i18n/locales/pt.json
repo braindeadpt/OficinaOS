@@ -656,7 +656,9 @@
     "job_invoiced": "Faturado – para corrigir precisa de uma nota de crédito",
     "invoicing_connection_rejected": "Conta ou chave rejeitada pelo InvoiceXpress — verifique ambos os campos",
     "invoice_balance_due": "Faltam {{amount}} por receber — registe o pagamento antes de faturar",
-    "cash_session_today": "Já houve caixa hoje. Mude o fuso antes de abrir a caixa, ou amanhã."
+    "cash_session_today": "Já houve caixa hoje. Mude o fuso antes de abrir a caixa, ou amanhã.",
+    "invoice_confirming": "A confirmar a fatura no InvoiceXpress — tente daqui a pouco",
+    "invoice_draft_pending": "Há uma fatura em rascunho no InvoiceXpress — um utilizador com permissão de faturação tem de a concluir"
   },
   "failed_to_create_part": "Falha ao criar peça",
   "failed_to_delete_part": "Falha ao eliminar peça",
@@ -1404,7 +1406,8 @@
     "invoice_issued": "Fatura {{number}} emitida",
     "invoice_open": "Abrir documento",
     "invoice_already": "Esta venda já tem fatura",
-    "invoice_failed": "Não foi possível emitir a fatura — verifique as definições de faturação"
+    "invoice_failed": "Não foi possível emitir a fatura — verifique as definições de faturação",
+    "invoice_settle_failed": "Documento finalizado mas a liquidação no InvoiceXpress falhou — confirme no backoffice do InvoiceXpress."
   },
   "payments": {
     "add_payment": "Registar pagamento",
@@ -3300,5 +3303,42 @@
   "part_cost_price": "Preço de custo",
   "user_labor_cost_per_hour": "Custo de mão-de-obra por hora",
   "labor_cost_load_failed": "Não foi possível carregar o custo da mão-de-obra.",
-  "labor_no_hourly_cost": "Sem custo/hora registado"
+  "labor_no_hourly_cost": "Sem custo/hora registado",
+  "common": {
+    "yes": "Sim",
+    "no": "Não",
+    "close": "Fechar"
+  },
+  "faturar": {
+    "title": "Faturar",
+    "lines_title": "Linhas",
+    "subtotal": "Subtotal",
+    "accessories_title": "Adicionar acessório",
+    "accessory_search": "Procurar no catálogo (capa, película, carregador…)",
+    "accessory_add": "Adicionar",
+    "accessory_badge": "acessório",
+    "accessory_failed": "Não foi possível acrescentar o acessório — verifique o stock.",
+    "accessory_suggestions_hint": "Sugestões para este modelo de aparelho",
+    "discount_title": "Desconto",
+    "discount_none": "Sem desconto",
+    "discount_percentage": "Percentagem %",
+    "discount_absolute": "Valor €",
+    "payment_title": "Pagamento",
+    "payment_method": "Método de pagamento",
+    "payment_register": "Registar",
+    "issue_button": "Emitir documento — {{total}}",
+    "issue_requires_zero": "O documento só pode ser emitido com o saldo totalmente pago.",
+    "issuing": "A emitir…",
+    "issue_failed": "Não foi possível emitir o documento.",
+    "issued_title": "{{type}} {{number}} emitido",
+    "email_send": "Enviar por email ao cliente",
+    "email_sent": "Email enviado",
+    "email_refused_warning": "Email do cliente recusado pelo InvoiceXpress — corrija-o na ficha.",
+    "settle_failed_warning": "O documento foi finalizado mas a liquidação no InvoiceXpress falhou — confirme no backoffice do InvoiceXpress.",
+    "pdf_download": "Descarregar PDF",
+    "mark_delivered_question": "Marcar a reparação como entregue?",
+    "email_failed": "Não foi possível enviar o email — tente de novo ou verifique o endereço do cliente.",
+    "pdf_failed": "Não foi possível descarregar o PDF — tente de novo dentro de segundos.",
+    "draft_pending_warning": "Existe uma fatura pendente no InvoiceXpress. Ao emitir, será concluída se coincidir com esta reparação; caso contrário, será substituída."
+  }
 }

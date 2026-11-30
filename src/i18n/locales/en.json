@@ -656,7 +656,9 @@
     "job_invoiced": "Invoiced — to correct it you need a credit note",
     "invoicing_connection_rejected": "Account or key rejected by InvoiceXpress — check both fields",
     "invoice_balance_due": "There is still {{amount}} to receive — record the payment before invoicing",
-    "cash_session_today": "There has already been a cash session today. Change the timezone before opening the register, or tomorrow."
+    "cash_session_today": "There has already been a cash session today. Change the timezone before opening the register, or tomorrow.",
+    "invoice_confirming": "Checking the invoice with InvoiceXpress — try again shortly",
+    "invoice_draft_pending": "There is a draft invoice in InvoiceXpress — a user with invoicing permission must complete it"
   },
   "failed_to_create_part": "Failed to create part",
   "failed_to_delete_part": "Failed to delete part",
@@ -1404,7 +1406,8 @@
     "invoice_issued": "Invoice {{number}} issued",
     "invoice_open": "Open document",
     "invoice_already": "This sale already has an invoice",
-    "invoice_failed": "Could not issue the invoice — check invoicing settings"
+    "invoice_failed": "Could not issue the invoice — check invoicing settings",
+    "invoice_settle_failed": "Document finalized but settlement failed in InvoiceXpress — confirm it in the provider's backoffice."
   },
   "payments": {
     "add_payment": "Add Payment",
@@ -3300,5 +3303,42 @@
   "part_cost_price": "Cost price",
   "user_labor_cost_per_hour": "Labor cost per hour",
   "labor_cost_load_failed": "Could not load the labor cost.",
-  "labor_no_hourly_cost": "No hourly cost recorded"
+  "labor_no_hourly_cost": "No hourly cost recorded",
+  "common": {
+    "yes": "Yes",
+    "no": "No",
+    "close": "Close"
+  },
+  "faturar": {
+    "title": "Invoice",
+    "lines_title": "Lines",
+    "subtotal": "Subtotal",
+    "accessories_title": "Add accessory",
+    "accessory_search": "Search the catalog (case, protector, charger…)",
+    "accessory_add": "Add",
+    "accessory_badge": "accessory",
+    "accessory_failed": "Could not add the accessory — check the stock.",
+    "accessory_suggestions_hint": "Suggestions for this device model",
+    "discount_title": "Discount",
+    "discount_none": "No discount",
+    "discount_percentage": "Percentage %",
+    "discount_absolute": "Amount €",
+    "payment_title": "Payment",
+    "payment_method": "Payment method",
+    "payment_register": "Register",
+    "issue_button": "Issue document — {{total}}",
+    "issue_requires_zero": "The document can only be issued once the balance is fully paid.",
+    "issuing": "Issuing…",
+    "issue_failed": "The document could not be issued.",
+    "issued_title": "{{type}} {{number}} issued",
+    "email_send": "Email the customer",
+    "email_sent": "Email sent",
+    "email_refused_warning": "Customer email refused by InvoiceXpress — fix it in the customer record.",
+    "settle_failed_warning": "The document was finalized but settlement in InvoiceXpress failed — confirm it in the InvoiceXpress backoffice.",
+    "pdf_download": "Download PDF",
+    "mark_delivered_question": "Mark the repair as delivered?",
+    "email_failed": "The email could not be sent — try again or check the customer's address.",
+    "pdf_failed": "The PDF could not be downloaded — try again in a few seconds.",
+    "draft_pending_warning": "There is a pending invoice in InvoiceXpress. When issuing, it will be completed if it matches this repair; otherwise, it will be replaced."
+  }
 }

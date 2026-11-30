@@ -656,7 +656,9 @@
     "job_invoiced": "Facturé — pour le corriger, vous avez besoin d'un avoir",
     "invoicing_connection_rejected": "Compte ou clé rejeté par InvoiceXpress — vérifiez les deux champs",
     "invoice_balance_due": "Il reste {{amount}} à encaisser — enregistrez le paiement avant de facturer",
-    "cash_session_today": "Il y a déjà eu une caisse aujourd'hui. Changez le fuseau horaire avant d'ouvrir la caisse, ou demain."
+    "cash_session_today": "Il y a déjà eu une caisse aujourd'hui. Changez le fuseau horaire avant d'ouvrir la caisse, ou demain.",
+    "invoice_confirming": "Vérification de la facture sur InvoiceXpress — réessayez dans un instant",
+    "invoice_draft_pending": "Une facture en brouillon existe dans InvoiceXpress — un utilisateur avec la permission de facturation doit la terminer"
   },
   "failed_to_create_part": "Échec de la création de la pièce",
   "failed_to_delete_part": "Échec de la suppression de la pièce",
@@ -1404,7 +1406,8 @@
     "invoice_issued": "Facture {{number}} émise",
     "invoice_open": "Ouvrir le document",
     "invoice_already": "Cette vente a déjà une facture",
-    "invoice_failed": "Impossible d'émettre la facture : vérifiez les paramètres de facturation"
+    "invoice_failed": "Impossible d'émettre la facture : vérifiez les paramètres de facturation",
+    "invoice_settle_failed": "Document finalisé mais le règlement a échoué dans InvoiceXpress — confirmez-le dans le backoffice du fournisseur."
   },
   "payments": {
     "add_payment": "Ajouter un paiement",
@@ -3300,5 +3303,42 @@
   "part_cost_price": "Prix ​​de revient",
   "user_labor_cost_per_hour": "Coût de la main d'œuvre par heure",
   "labor_cost_load_failed": "Impossible de charger le coût de la main d'œuvre.",
-  "labor_no_hourly_cost": "Sans coût horaire enregistré"
+  "labor_no_hourly_cost": "Sans coût horaire enregistré",
+  "common": {
+    "yes": "Oui",
+    "no": "Non",
+    "close": "Fermer"
+  },
+  "faturar": {
+    "title": "Facture",
+    "lines_title": "Lignes",
+    "subtotal": "Total",
+    "accessories_title": "Ajouter un accessoire",
+    "accessory_search": "Rechercher dans le catalogue (étui, protecteur, chargeur…)",
+    "accessory_add": "Ajouter",
+    "accessory_badge": "accessoire",
+    "accessory_failed": "Impossible d'ajouter l'accessoire — vérifiez le stock.",
+    "accessory_suggestions_hint": "Suggestions pour ce modèle d'appareil",
+    "discount_title": "Rabais",
+    "discount_none": "Pas de réduction",
+    "discount_percentage": "Pourcentage %",
+    "discount_absolute": "Montant €",
+    "payment_title": "Paiement",
+    "payment_method": "Mode de paiement",
+    "payment_register": "Registre",
+    "issue_button": "Document de publication – {{total}}",
+    "issue_requires_zero": "Le document ne peut être délivré qu’une fois le solde entièrement payé.",
+    "issuing": "Délivrance…",
+    "issue_failed": "Le document n'a pas pu être délivré.",
+    "issued_title": "{{type}} {{number}} émis",
+    "email_send": "Envoyer un e-mail au client",
+    "email_sent": "E-mail envoyé",
+    "email_refused_warning": "E-mail client refusé par InvoiceXpress — corrigez-le dans la fiche client.",
+    "settle_failed_warning": "Le document a été finalisé mais le règlement dans InvoiceXpress a échoué – confirmez-le dans le backoffice InvoiceXpress.",
+    "pdf_download": "Télécharger le PDF",
+    "mark_delivered_question": "Marquer la réparation comme livrée ?",
+    "email_failed": "L'e-mail n'a pas pu être envoyé : réessayez ou vérifiez l'adresse du client.",
+    "pdf_failed": "Le PDF n'a pas pu être téléchargé. Réessayez dans quelques secondes.",
+    "draft_pending_warning": "Il existe une facture en attente dans InvoiceXpress. Lors de l'émission, elle sera finalisée si elle correspond à cette réparation ; sinon, elle sera remplacée."
+  }
 }

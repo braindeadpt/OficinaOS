@@ -24,6 +24,7 @@ function mockPrisma() {
       create: vi.fn().mockResolvedValue({}),
     },
     $queryRaw: vi.fn().mockResolvedValue([{ stock_quantity: 9 }]),
+    $executeRaw: vi.fn().mockResolvedValue(1),
     $transaction: vi.fn(async (callback) => callback(mock)),
   };
   return mock as unknown as PrismaClient;
@@ -54,6 +55,69 @@ describe("add", () => {
     );
 
     expect(result).toBeNull();
+  });
+
+  it("accessory from the catalog: stock decrements and isAccessory is persisted", async () => {
+    (prisma.job.findUnique as ReturnType<typeof vi.fn>).mockResolvedValue({
+      id: "job-1",
+      status: "IN_PROGRESS",
+    });
+    (prisma.jobPart.create as ReturnType<typeof vi.fn>).mockImplementation(
+      async ({ data }) => ({ id: "jp-1", ...data })
+    );
+
+    const result = await add(
+      prisma,
+      "job-1",
+      {
+        category: "OTHER",
+        partId: "part-9",
+        partName: "Capa iPhone 14",
+        quantity: 1,
+        supplier: undefined,
+        unitPrice: 12.9,
+        isAccessory: true,
+      },
+      "user-1"
+    );
+
+    // baixa de stock atómica no catálogo
+    expect(prisma.$queryRaw).toHaveBeenCalled();
+    // movimento de consumo registado
+    expect(prisma.stockMovement.create).toHaveBeenCalled();
+    // linha criada com a flag de acessório
+    const createCall = (prisma.jobPart.create as ReturnType<typeof vi.fn>).mock
+      .calls[0][0] as { data: Record<string, unknown> };
+    expect(createCall.data.isAccessory).toBe(true);
+    expect((result as { id?: string }).id).toBe("jp-1");
+  });
+
+  it("regular part (no flag) persists isAccessory false", async () => {
+    (prisma.job.findUnique as ReturnType<typeof vi.fn>).mockResolvedValue({
+      id: "job-1",
+      status: "IN_PROGRESS",
+    });
+    (prisma.jobPart.create as ReturnType<typeof vi.fn>).mockImplementation(
+      async ({ data }) => ({ id: "jp-2", ...data })
+    );
+
+    await add(
+      prisma,
+      "job-1",
+      {
+        category: "SCREEN",
+        partId: undefined,
+        partName: "Ecrã",
+        quantity: 1,
+        supplier: undefined,
+        unitPrice: 99,
+      },
+      "user-1"
+    );
+
+    const createCall = (prisma.jobPart.create as ReturnType<typeof vi.fn>).mock
+      .calls[0][0] as { data: Record<string, unknown> };
+    expect(createCall.data.isAccessory).toBe(false);
   });
 
   it("returns error when job is in terminal status", async () => {

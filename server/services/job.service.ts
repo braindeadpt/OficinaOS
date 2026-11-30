@@ -64,6 +64,7 @@ import { logger } from "../utils/logger.js";
 import { toPublicShop } from "../utils/public-shop.js";
 import { createAuditLog } from "./audit.service.js";
 import { resolveIntakeTerms } from "./intake-terms.service.js";
+import { resettleJobIssuanceLock } from "./invoicing.service.js";
 import {
   assertLoanerAssignable,
   checkoutLoanerDevice,
@@ -1028,6 +1029,33 @@ async function checkTechnicianChange(
   return await validateTechnician(prisma, nextTechnicianId);
 }
 
+/** Campos financeiros escrevem-se só com a reparação ainda mutável sob
+ * o lock da linha — uma emissão reclamada depois da verificação externa
+ * é aqui recusada. Edições não financeiras seguem livres. */
+async function assertFinanciallyMutableInTx(
+  tx: {
+    $executeRaw: (
+      strings: TemplateStringsArray,
+      ...values: unknown[]
+    ) => Promise<number>;
+  },
+  input: Record<string, unknown>,
+  id: string
+): Promise<void> {
+  if (!("estimatedCost" in input || "depositAmount" in input)) {
+    return;
+  }
+  const stillOpen = await tx.$executeRaw`
+    UPDATE "jobs" SET "updatedAt" = "updatedAt"
+    WHERE "id" = ${id}
+      AND "invoiceDocId" IS NULL
+      AND "invoiceIssuingAt" IS NULL
+  `;
+  if (stillOpen === 0) {
+    throw new AppError("JOB_INVOICED");
+  }
+}
+
 export async function update(
   prisma: PrismaClient,
   id: string,
@@ -1049,7 +1077,13 @@ export async function update(
     isJobInvoiceLocked(job) &&
     (input.estimatedCost !== undefined || input.depositAmount !== undefined)
   ) {
-    return { error: "JOB_INVOICED" as const };
+    const resettled = await resettleJobIssuanceLock(prisma, job);
+    if (resettled !== "mutable") {
+      if (resettled === "unknown") {
+        throw new AppError("INVOICE_CONFIRMING");
+      }
+      return { error: "JOB_INVOICED" as const };
+    }
   }
 
   const technicianError = await checkTechnicianChange(
@@ -1088,6 +1122,10 @@ export async function update(
   }
 
   const updated = await prisma.$transaction(async (tx) => {
+    // Campos financeiros escrevem-se só com a reparação ainda mutável sob
+    // o lock da linha — uma emissão reclamada depois da verificação
+    // externa é aqui recusada. Edições não financeiras seguem livres.
+    await assertFinanciallyMutableInTx(tx, input, id);
     if (technicianId !== undefined) {
       await lockTechnicianSnapshot(tx, id, job.technicianId ?? null);
     }
@@ -1212,6 +1250,7 @@ async function assertHandover(
     where: { id },
     select: {
       depositAmount: true,
+      invoiceDiscountCents: true,
       payments: { select: { amount: true } },
       partsUsed: { select: { totalCost: true } },
       repairs: { select: { price: true } },

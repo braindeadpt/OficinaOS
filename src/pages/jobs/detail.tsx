@@ -175,6 +175,43 @@ function LoanerSpec({ job }: { job: Job }) {
   );
 }
 
+/** Payload do ecrã «Faturar» — construído fora do render para não
+ * inflacionar a complexidade do componente. */
+function buildFaturarJob(job: Job, balanceDue: number, deposit: number) {
+  return {
+    balanceDue,
+    customerEmail: job.customer?.email ?? null,
+    customerName: job.customer?.name ?? "",
+    depositAmount: deposit,
+    deviceModel: job.device?.model ?? "",
+    hasLoanerDevice: Boolean(job.hasLoanerDevice),
+    id: job.id,
+    invoiceIssuingAt:
+      (job as { invoiceIssuingAt?: string | null }).invoiceIssuingAt ?? null,
+    jobCode: job.jobCode,
+    lines: [
+      ...(job.repairs ?? []).map((r) => ({
+        kind: "repair" as const,
+        name: r.repairName,
+        quantity: 1,
+        total: toNum(r.price),
+      })),
+      ...(job.partsUsed ?? []).map((pt) => ({
+        kind: "part" as const,
+        name: pt.partName,
+        quantity: pt.quantity,
+        total: toNum(pt.totalCost),
+        isAccessory: Boolean((pt as { isAccessory?: boolean }).isAccessory),
+      })),
+    ],
+    loanerNote: job.loanerNote ?? null,
+    loanerReturnedAt:
+      (job as { loanerReturnedAt?: string | null }).loanerReturnedAt ?? null,
+    paymentOnDeliveryMethod: job.paymentOnDeliveryMethod ?? null,
+    status: job.status,
+  };
+}
+
 function invoiceProps(job: Job) {
   return {
     invoiceNumber: job.invoiceNumber ?? null,
@@ -359,11 +396,20 @@ export default function JobDetailPage() {
   const deposit = toNum(job.depositAmount);
   const paidTotal = toNum(job.paidTotal);
   const estimate = optionalAmount(job.estimatedCost);
-  const balanceDue = Math.max(
-    0,
-    partsTotal + repairsTotal - deposit - paidTotal
-  );
-  const finalCost = partsTotal + repairsTotal - deposit;
+  const invoiceDiscount =
+    toNum(
+      (job as { invoiceDiscountCents?: number | null }).invoiceDiscountCents
+    ) / 100;
+  // Arredondado a cêntimos como o servidor — uma soma de floats com
+  // desconto podia dar 0,0000001 e ativar controles errados.
+  const balanceDue =
+    Math.round(
+      Math.max(
+        0,
+        partsTotal + repairsTotal - invoiceDiscount - deposit - paidTotal
+      ) * 100
+    ) / 100;
+  const finalCost = partsTotal + repairsTotal - invoiceDiscount - deposit;
   const jobMargin = (job as Record<string, unknown>).margin as
     | JobMarginDetails
     | undefined;
@@ -630,6 +676,7 @@ export default function JobDetailPage() {
       <div className="mt-8 rounded-2xl bg-surface-container p-6">
         <JobPaymentsSection
           balanceDue={balanceDue}
+          faturarJob={buildFaturarJob(job, balanceDue, deposit)}
           {...invoiceProps(job)}
           jobId={job.id}
           onChanged={() => fetchJob()}

@@ -181,7 +181,8 @@ describe("POST /api/sales/:id/invoice", () => {
     expect(mocks.issueInvoiceForSale).toHaveBeenCalledWith(
       expect.anything(),
       "s1",
-      expect.anything()
+      expect.anything(),
+      expect.objectContaining({})
     );
   });
 

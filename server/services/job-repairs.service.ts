@@ -1,5 +1,6 @@
 import type { PrismaClient } from "@generated/client";
 import { AuditAction, type RepairCategory } from "@generated/client";
+import { AppError } from "@shared/errors/app-error.js";
 import type { AddJobRepairInput } from "@shared/schemas/job.schema";
 import {
   createRepair as createRepairRepo,
@@ -13,6 +14,7 @@ import {
   assertJobMutable,
 } from "../utils/job-mutations.js";
 import { createAuditLog } from "./audit.service.js";
+import { resettleJobIssuanceLock } from "./invoicing.service.js";
 
 export async function add(
   prisma: PrismaClient,
@@ -30,7 +32,13 @@ export async function add(
   }
   const invoiceError = assertJobFinanciallyMutable(job);
   if (invoiceError) {
-    return invoiceError;
+    const resettled = await resettleJobIssuanceLock(prisma, job);
+    if (resettled !== "mutable") {
+      if (resettled === "unknown") {
+        throw new AppError("INVOICE_CONFIRMING");
+      }
+      return invoiceError;
+    }
   }
 
   if (input.repairId) {
@@ -41,6 +49,18 @@ export async function add(
   }
 
   const jobRepair = await prisma.$transaction(async (tx) => {
+    // Recheck dentro da transação com lock da linha: uma emissão que
+    // reclame a reparação depois da verificação externa é aqui recusada —
+    // nenhuma escrita financeira acontece depois de a fatura ler as linhas.
+    const stillOpen = await tx.$executeRaw`
+      UPDATE "jobs" SET "updatedAt" = "updatedAt"
+      WHERE "id" = ${jobId}
+        AND "invoiceDocId" IS NULL
+        AND "invoiceIssuingAt" IS NULL
+    `;
+    if (stillOpen === 0) {
+      return { error: "JOB_INVOICED" as const };
+    }
     const created = await createRepairRepo(tx, {
       job: { connect: { id: jobId } },
       repair: input.repairId ? { connect: { id: input.repairId } } : undefined,
@@ -80,10 +100,28 @@ export async function remove(
   }
   const invoiceError = assertJobFinanciallyMutable(repair.job);
   if (invoiceError) {
-    return invoiceError;
+    const resettled = await resettleJobIssuanceLock(prisma, repair.job);
+    if (resettled !== "mutable") {
+      if (resettled === "unknown") {
+        throw new AppError("INVOICE_CONFIRMING");
+      }
+      return invoiceError;
+    }
   }
 
-  await prisma.$transaction(async (tx) => {
+  const removed = await prisma.$transaction(async (tx) => {
+    // Recheck dentro da transação com lock da linha: uma emissão que
+    // reclame a reparação depois da verificação externa é aqui recusada —
+    // nenhuma escrita financeira acontece depois de a fatura ler as linhas.
+    const stillOpen = await tx.$executeRaw`
+      UPDATE "jobs" SET "updatedAt" = "updatedAt"
+      WHERE "id" = ${jobId}
+        AND "invoiceDocId" IS NULL
+        AND "invoiceIssuingAt" IS NULL
+    `;
+    if (stillOpen === 0) {
+      return { error: "JOB_INVOICED" as const };
+    }
     await deleteRepairById(tx, repairId);
     await createAuditLog(tx, {
       jobId,
@@ -91,7 +129,8 @@ export async function remove(
       action: AuditAction.REPAIR_REMOVED,
       fromValue: `${repair.repairName} — ${repair.price}`,
     });
+    return true;
   });
 
-  return true;
+  return removed;
 }

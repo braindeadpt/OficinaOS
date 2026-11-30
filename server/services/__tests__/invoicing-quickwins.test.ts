@@ -126,7 +126,7 @@ describe("T5 — cliente sempre atualizado no InvoiceXpress", () => {
       }
       if (u.includes("change-state")) {
         order.push("finalize");
-        return jsonRes(200, {});
+        return jsonRes(200, { invoice_receipt: { state: "final" } });
       }
       return jsonRes(500, null);
     });
@@ -511,6 +511,7 @@ describe("robustez — emissão idempotente mesmo depois de reiniciar", () => {
         return jsonRes(200, {
           invoice_receipt: {
             id: 4242,
+            state: "final",
             ...details,
           },
         });
@@ -525,6 +526,7 @@ describe("robustez — emissão idempotente mesmo depois de reiniciar", () => {
             {
               id: 4242,
               proprietary_uid: "sale:s-timeout",
+              state: "final",
               inverted_sequence_number: "FR 2026/7",
               permalink: "https://x/7",
             },
@@ -575,6 +577,7 @@ describe("robustez — emissão idempotente mesmo depois de reiniciar", () => {
           invoice_receipts: [
             {
               id: 556,
+              state: "final",
               reference: "VND-DETAIL",
               inverted_sequence_number: "FR 2026/13",
             },
@@ -624,6 +627,7 @@ describe("robustez — emissão idempotente mesmo depois de reiniciar", () => {
             // sem proprietary_uid na listagem — casa pela referência única
             {
               id: 555,
+              state: "final",
               reference: "VND-1",
               inverted_sequence_number: "FR 2026/8",
             },
@@ -702,7 +706,7 @@ describe("revisão pós-PR — recuperação alargada", () => {
         return jsonRes(500, { errors: "internal error" });
       }
       if (u.includes("change-state")) {
-        return jsonRes(200, {}); // finalize do rascunho adotado
+        return jsonRes(200, { invoice_receipt: { state: "final" } }); // finalize do rascunho adotado
       }
       if (
         u.includes("invoice_receipts.json") &&
@@ -713,6 +717,7 @@ describe("revisão pós-PR — recuperação alargada", () => {
             {
               id: 777,
               proprietary_uid: "sale:s-5xx",
+              state: "final",
               inverted_sequence_number: "FR 2026/9",
             },
           ],
@@ -759,6 +764,7 @@ describe("revisão pós-PR — recuperação alargada", () => {
           invoice_receipts: [
             {
               id: 888,
+              state: "final",
               reference: "VND-422",
               inverted_sequence_number: "FR 2026/10",
             },
@@ -798,7 +804,7 @@ describe("revisão pós-PR — recuperação alargada", () => {
       }
       if (u.includes("change-state")) {
         calls.push("finalize");
-        return jsonRes(200, {});
+        return jsonRes(200, { invoice_receipt: { state: "final" } });
       }
       if (
         u.includes("invoice_receipts.json") &&
@@ -810,6 +816,7 @@ describe("revisão pós-PR — recuperação alargada", () => {
             {
               id: 999,
               proprietary_uid: "sale:s-draft",
+              state: "final",
               inverted_sequence_number: null,
             },
           ],
@@ -911,6 +918,7 @@ describe("revisão r2 — 422 de validação não dispara recuperação", () => 
             {
               id: 999,
               proprietary_uid: "sale:s-draftmeta",
+              state: "final",
               inverted_sequence_number: null,
             },
           ],

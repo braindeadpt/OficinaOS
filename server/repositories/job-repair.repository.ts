@@ -31,7 +31,12 @@ export function findRepairWithJob(
     where: { id: repairId, jobId },
     include: {
       job: {
-        select: { invoiceDocId: true, invoiceIssuingAt: true, status: true },
+        select: {
+          id: true,
+          invoiceDocId: true,
+          invoiceIssuingAt: true,
+          status: true,
+        },
       },
     },
   });

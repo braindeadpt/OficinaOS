@@ -1,5 +1,6 @@
 import type { PrismaClient } from "@generated/client";
 import { AuditAction } from "@generated/client";
+import { AppError } from "@shared/errors/app-error.js";
 import type { AddJobPartInput } from "@shared/schemas/job.schema";
 import { getAppInstance } from "../jobs/app-registry.js";
 import {
@@ -14,6 +15,7 @@ import {
   assertJobMutable,
 } from "../utils/job-mutations.js";
 import { createAuditLog } from "./audit.service.js";
+import { resettleJobIssuanceLock } from "./invoicing.service.js";
 import { alertLowStock } from "./low-stock.service.js";
 import { markStoreDirtyIfListed } from "./storefront.service.js";
 
@@ -33,7 +35,13 @@ export async function add(
   }
   const invoiceError = assertJobFinanciallyMutable(job);
   if (invoiceError) {
-    return invoiceError;
+    const resettled = await resettleJobIssuanceLock(prisma, job);
+    if (resettled !== "mutable") {
+      if (resettled === "unknown") {
+        throw new AppError("INVOICE_CONFIRMING");
+      }
+      return invoiceError;
+    }
   }
 
   const totalCost = input.unitPrice * input.quantity;
@@ -42,6 +50,19 @@ export async function add(
   // guards against overselling when two jobs consume the last unit, and
   // RETURNING exposes the exact balance for the movement ledger.
   const result = await prisma.$transaction(async (tx) => {
+    // A verificação fora da transação não fecha a corrida com a emissão:
+    // este UPDATE condicional toma o lock da linha e devolve 0 se a
+    // reparação já estiver reclamada/faturada — sem baixa de stock órfã.
+    const stillOpen = await tx.$executeRaw`
+      UPDATE "jobs" SET "updatedAt" = "updatedAt"
+      WHERE "id" = ${jobId}
+        AND "invoiceDocId" IS NULL
+        AND "invoiceIssuingAt" IS NULL
+    `;
+    if (stillOpen === 0) {
+      return { error: "JOB_INVOICED" as const };
+    }
+
     let decremented: Array<{
       costPrice?: number | string | null;
       stockQuantity: number | string;
@@ -74,6 +95,7 @@ export async function add(
     const unitCostAtUse = input.partId ? costPriceReader(decremented) : null;
     const created = await createPartRepo(tx, {
       category: input.category,
+      isAccessory: input.isAccessory === true,
       job: { connect: { id: jobId } },
       part: input.partId ? { connect: { id: input.partId } } : undefined,
       partName: input.partName,
@@ -131,10 +153,28 @@ export async function remove(
   // de stock associada não pode acontecer depois do documento fiscal.
   const invoiceError = assertJobFinanciallyMutable(part.job);
   if (invoiceError) {
-    return invoiceError;
+    const resettled = await resettleJobIssuanceLock(prisma, part.job);
+    if (resettled !== "mutable") {
+      if (resettled === "unknown") {
+        throw new AppError("INVOICE_CONFIRMING");
+      }
+      return invoiceError;
+    }
   }
 
-  await prisma.$transaction(async (tx) => {
+  const removed = await prisma.$transaction(async (tx) => {
+    // A verificação fora da transação não fecha a corrida com a emissão:
+    // este UPDATE condicional toma o lock da linha e devolve 0 se a
+    // reparação já estiver reclamada/faturada — sem baixa de stock órfã.
+    const stillOpen = await tx.$executeRaw`
+      UPDATE "jobs" SET "updatedAt" = "updatedAt"
+      WHERE "id" = ${jobId}
+        AND "invoiceIssuingAt" IS NULL
+        AND "invoiceDocId" IS NULL
+    `;
+    if (stillOpen === 0) {
+      return { error: "JOB_INVOICED" as const };
+    }
     await deletePartById(tx, partId);
     // Restore stock for catalog parts consumed by this line.
     if (part.partId) {
@@ -158,6 +198,10 @@ export async function remove(
       userId,
     });
   });
+
+  if (typeof removed === "object" && removed !== null && "error" in removed) {
+    return removed;
+  }
 
   if (part.partId) {
     await markStoreDirtyIfListed(prisma, part.partId);

@@ -144,6 +144,7 @@ enum AuditAction {
   JOB_UPDATED
   PAYMENT_ADDED
   PAYMENT_DELETED
+  INVOICE_DRAFT_RESOLVED
   WARRANTY_RETURN_CREATED
   NOTIFICATION_SENT
   USER_SIGN_IN
@@ -578,6 +579,11 @@ model Job {
   // Emissão em curso — bloqueia mutações financeiras enquanto as linhas
   // estão congeladas. Limpa no fim; um encalhe expira passados 5 min.
   invoiceIssuingAt DateTime? @db.Timestamptz
+  // Desconto global aplicado no documento fiscal emitido (cêntimos) — o
+  // saldo e o custo final da reparação medem-se contra o total COM este
+  // desconto, senão a reparação ficava eternamente «por pagar» do valor
+  // descontado. 0 = sem desconto.
+  invoiceDiscountCents Int @default(0)
   // Taxa de IVA (percentagem) com que o documento foi emitido — congelada
   // para a margem até ao regime por linha do FX2.
   invoiceTaxRate   Decimal?  @db.Decimal(5, 2)
@@ -844,6 +850,9 @@ model JobPart {
   quantity  Int          @default(1)
   supplier  String?
   totalCost Decimal      @db.Decimal(10, 2)
+  // Acessório de venda adicionada no fecho da reparação (capa, película…) —
+  // distinguível das peças da reparação nos relatórios.
+  isAccessory Boolean       @default(false)
   // Custo médio do catálogo congelado quando a peça entrou na reparação —
   // vazio quando não havia custo registado (nunca assume zero).
   unitCostAtUse Decimal?   @db.Decimal(10, 2)

@@ -1,4 +1,5 @@
 import { AppError } from "@shared/errors/app-error.js";
+import { issueInvoiceSchema } from "@shared/schemas/job.schema";
 import {
   createSaleSchema,
   listSalesQuerySchema,
@@ -180,7 +181,16 @@ export const saleRoutes: FastifyPluginAsync = async (app) => {
     },
     async (req, reply) => {
       const { id } = req.params as { id: string };
-      const issued = await issueInvoiceForSale(app.prisma, id, app.log);
+      const parsed = issueInvoiceSchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        throw new AppError("VALIDATION_ERROR");
+      }
+      const issued = await issueInvoiceForSale(
+        app.prisma,
+        id,
+        app.log,
+        parsed.data
+      );
       return reply.status(201).send(issued);
     }
   );

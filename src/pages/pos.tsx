@@ -138,6 +138,11 @@ function issueInvoiceToast(
             }
           : undefined
       );
+      // A FS finalizada é válida mesmo sem liquidação — mas fica «por
+      // pagar» no InvoiceXpress e o operador tem de a liquidar lá.
+      if (inv.settled === false) {
+        toast.warning(t("pos.invoice_settle_failed"));
+      }
     })
     .catch((e: unknown) => {
       const code = (e as ApiError & { code?: string }).code;
