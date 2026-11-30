@@ -6,6 +6,7 @@ import {
   reconcileSupplierInvoice,
   roundMoney,
 } from "@shared/supplier-invoice-totals";
+import { generatePartCode } from "../utils/item-code.js";
 import { isModuleEnabled } from "../utils/modules.js";
 import { markStoreDirtyIfListed } from "./storefront.service.js";
 
@@ -200,6 +201,7 @@ async function resolveLinePart(
   }
   const created = await tx.partsCatalog.create({
     data: {
+      code: generatePartCode(tx),
       category: line.category ?? "OTHER",
       defaultPrice: line.defaultPrice ?? 0,
       name: line.newPartName,

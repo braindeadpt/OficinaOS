@@ -14,6 +14,7 @@ import {
   supplierReferenceSuggestion,
 } from "../services/supplier-invoice.service.js";
 
+const GENERATED_PART_CODE_RE = /^P-\d{9}$/;
 const DB_NAME = `cp0_it_${process.pid}_${Math.random().toString(36).slice(2, 8)}`;
 const baseUrl = process.env.DATABASE_URL as string;
 const match = (baseUrl ?? "").match(
@@ -109,6 +110,7 @@ async function user(tag: string) {
 async function part(tag: string, stockQuantity = 0) {
   return await db().partsCatalog.create({
     data: {
+      code: `P-TEST-${tag}-${Math.random().toString(36).slice(2, 8)}`.toUpperCase(),
       category: "SCREEN",
       defaultPrice: 100,
       name: `Part-${tag}`,
@@ -275,6 +277,32 @@ describe.skipIf(!serverReachable)(
       expect(reloaded.stockQuantity).toBe(2);
       expect(movement.quantity).toBe(-1);
       expect(Number(movement.unitCost)).toBe(8);
+    });
+
+    it("cria peça nova de catálogo com código fiscal gerado", async () => {
+      const u = await user("newpart");
+      const invoice = await confirmSupplierInvoice(
+        db(),
+        input({
+          lines: [
+            {
+              ...stockLine("", 10, 2),
+              category: "SCREEN",
+              defaultPrice: 39.99,
+              newPartName: "Peça criada CP0",
+              partId: undefined,
+            },
+          ],
+        }),
+        u.id
+      );
+      const line = invoice.lines[0];
+      const created = await db().partsCatalog.findUniqueOrThrow({
+        where: { id: line.partId ?? "" },
+      });
+      expect(created.name).toBe("Peça criada CP0");
+      expect(created.code).toMatch(GENERATED_PART_CODE_RE);
+      expect(created.stockQuantity).toBe(2);
     });
 
     it("memoriza fornecedor+referência→peça para sugerir a peça na importação seguinte", async () => {

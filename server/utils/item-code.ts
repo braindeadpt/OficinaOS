@@ -1,4 +1,4 @@
-import type { PrismaClient } from "@generated/client";
+import type { Prisma, PrismaClient } from "@generated/client";
 import { AppError } from "@shared/errors/app-error.js";
 
 const CODE_RE = /^[A-Z0-9][A-Z0-9-]{1,59}$/;
@@ -11,7 +11,9 @@ export function normalizeItemCode(code: string): string {
   return normalized;
 }
 
-export function generatePartCode(_prisma: PrismaClient): string {
+export function generatePartCode(
+  _prisma: PrismaClient | Prisma.TransactionClient
+): string {
   return `P-${String(Math.floor(Math.random() * 1_000_000_000)).padStart(9, "0")}`;
 }
 
