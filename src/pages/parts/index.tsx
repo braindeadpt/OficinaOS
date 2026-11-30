@@ -1032,7 +1032,11 @@ export default function PartsCatalogPage() {
         const mul = sortDir === "asc" ? 1 : -1;
         const av = a[sortBy];
         const bv = b[sortBy];
-        if (typeof av === "string" && typeof bv === "string") {
+        if (
+          sortBy !== "costPrice" &&
+          typeof av === "string" &&
+          typeof bv === "string"
+        ) {
           return mul * av.localeCompare(bv);
         }
         return mul * (Number(av) - Number(bv));
