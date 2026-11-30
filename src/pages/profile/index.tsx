@@ -132,6 +132,7 @@ function LaborCostCard({ userId }: { userId?: string }) {
       {editingCost && (
         <div className="mt-3 flex items-center gap-2">
           <Input
+            aria-label={t("user_labor_cost_per_hour")}
             inputMode="decimal"
             min="0"
             onChange={(e) => setDraft(e.target.value)}
