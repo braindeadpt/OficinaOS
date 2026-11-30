@@ -65,6 +65,9 @@ function mockList(opts: { withDoc?: boolean; down?: boolean }) {
     if (opts.down) {
       return Promise.reject(new Error("network down"));
     }
+    if (u.includes("simplified_invoices.json")) {
+      return jsonRes(200, { simplified_invoices: [] });
+    }
     if (u.includes("invoice_receipts.json")) {
       return jsonRes(200, {
         invoice_receipts: opts.withDoc

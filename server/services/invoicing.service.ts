@@ -588,25 +588,35 @@ async function findIssuedDocument(
   strict = false
 ): Promise<IxDocument | null> {
   try {
-    const res = await ixRaw(
-      account,
-      apiKey,
-      `/${docPath}.json?per_page=50&page=1`
-    );
-    if (res.status !== 200) {
-      if (strict) {
-        throw new Error(`provider list returned ${res.status}`);
+    // O uid é único por loja mas a lista não tem filtro — páginas até
+    // encontrar ou esgotar (cap generoso para não varrer o histórico todo).
+    for (let page = 1; page <= 10; page += 1) {
+      const res = await ixRaw(
+        account,
+        apiKey,
+        `/${docPath}.json?per_page=50&page=${page}`
+      );
+      if (res.status !== 200) {
+        if (strict) {
+          throw new Error(`provider list returned ${res.status}`);
+        }
+        return null;
       }
-      return null;
+      const docs = (res.body?.[docPath] ?? []) as Array<
+        IxDocument & { proprietary_uid?: string; reference?: string }
+      >;
+      const found =
+        docs.find((d) => d.proprietary_uid === uid) ??
+        docs.find((d) => d.reference === reference) ??
+        null;
+      if (found) {
+        return found;
+      }
+      if (docs.length < 50) {
+        return null;
+      }
     }
-    const docs = (res.body?.[docPath] ?? []) as Array<
-      IxDocument & { proprietary_uid?: string; reference?: string }
-    >;
-    return (
-      docs.find((d) => d.proprietary_uid === uid) ??
-      docs.find((d) => d.reference === reference) ??
-      null
-    );
+    return null;
   } catch (err) {
     if (strict) {
       throw err;
@@ -1104,12 +1114,14 @@ export async function resettleJobIssuanceLock(
   if (job.invoiceDocId) {
     return "invoiced";
   }
-  if (!job.invoiceIssuingAt) {
-    return "mutable";
-  }
-  // Emissão viva neste processo — não confirmar a meio no provider.
+  // Emissão viva ou em hold ambíguo NESTE processo — primeiro que tudo:
+  // a falha ambígua limpa a marca na BD mas o hold de 10 min continua a
+  // proibir mutações (o documento pode já existir no provider).
   if (issuingKeys.has(`job:${job.id}`)) {
     return "unknown";
+  }
+  if (!job.invoiceIssuingAt) {
+    return "mutable";
   }
   const log = getAppInstance()?.log;
   const full = await prisma.job.findUnique({
@@ -1133,19 +1145,26 @@ export async function resettleJobIssuanceLock(
     // Sem configuração não há como confirmar — manter o bloqueio.
     return "unknown";
   }
-  const docPath = full.customer?.taxId?.trim()
-    ? "invoice_receipts"
-    : "simplified_invoices";
-  let found: IxDocument | null;
+  // Procurar nos DOIS tipos — o NIF pode ter sido acrescentado depois de
+  // uma emissão interrompida de FS, e procurar só FR escondia-a.
+  const docPaths = ["invoice_receipts", "simplified_invoices"];
+  let found: IxDocument | null = null;
+  let docPath = docPaths[0];
   try {
-    found = await findIssuedDocument(
-      account,
-      apiKey,
-      docPath,
-      `job:${job.id}`,
-      full.jobCode,
-      true
-    );
+    for (const path of docPaths) {
+      found = await findIssuedDocument(
+        account,
+        apiKey,
+        path,
+        `job:${job.id}`,
+        full.jobCode,
+        true
+      );
+      if (found?.id) {
+        docPath = path;
+        break;
+      }
+    }
   } catch (err) {
     log?.warn(
       { err, jobId: job.id },
