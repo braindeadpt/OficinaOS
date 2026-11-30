@@ -446,7 +446,17 @@ export const usersRoutes: FastifyPluginAsync = async (app) => {
       }
 
       const result = await getActivity(app.prisma, id, queryParsed.data);
-      return reply.send(result);
+      if (await canViewLaborCost(request)) {
+        return reply.send(result);
+      }
+      return reply.send({
+        ...result,
+        items: result.items.map((item) =>
+          item.action === "COST_UPDATED"
+            ? { ...item, fromValue: null, toValue: null }
+            : item
+        ),
+      });
     }
   );
 
