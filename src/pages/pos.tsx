@@ -7,12 +7,14 @@ import { Can } from "@/components/modules/can";
 import RestockHint from "@/components/pos/restock-hint";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
+import { Input } from "@/components/ui/input";
 import { CardSkeleton } from "@/components/ui/skeleton";
 import { useDebounce } from "@/hooks/use-debounce";
 import { useFormatCurrency } from "@/hooks/use-format-currency";
 import { useModalEffects } from "@/hooks/use-modal-effects";
 import api, { type ApiError } from "@/lib/api";
 import { fetchInvoicingStatus, issueSaleInvoice } from "@/lib/api-invoicing";
+import { fetchAllPurchasedTradeIns, type TradeIn } from "@/lib/api-trade-ins";
 import { printSaleReceipt, usesThermalPrinter } from "@/lib/print";
 import { usePartsCatalogStore } from "@/stores/parts-catalog";
 import { useSalesStore } from "@/stores/sales";
@@ -162,6 +164,7 @@ export default function PosPage() {
     cartTotal,
     addCatalogPart,
     addCustomItem,
+    addTradeInItem,
     updateQuantity,
     removeLine,
     clearCart,
@@ -176,6 +179,10 @@ export default function PosPage() {
   const [showCustomForm, setShowCustomForm] = useState(false);
   const [completedSale, setCompletedSale] =
     useState<CompletedSaleSummary | null>(null);
+  const [tradeIns, setTradeIns] = useState<TradeIn[]>([]);
+  const [tradeInPrices, setTradeInPrices] = useState<Record<string, string>>(
+    {}
+  );
   const [customName, setCustomName] = useState("");
   const [customPrice, setCustomPrice] = useState("");
   const [customQty, setCustomQty] = useState("1");
@@ -203,11 +210,18 @@ export default function PosPage() {
   );
   useModalEffects(showCheckout, () => setShowCheckout(false), checkoutRef);
 
+  const loadTradeIns = useCallback(() => {
+    fetchAllPurchasedTradeIns()
+      .then(setTradeIns)
+      .catch(() => setTradeIns([]));
+  }, []);
+
   useEffect(() => {
+    loadTradeIns();
     fetchInvoicingStatus()
       .then((s) => setInvoicingReady(s.enabled && s.module))
       .catch(() => setInvoicingReady(false));
-  }, []);
+  }, [loadTradeIns]);
 
   useEffect(() => {
     fetchParts({ isActive: true, search: debounced || undefined, limit: 20 });
@@ -288,6 +302,7 @@ export default function PosPage() {
       });
       setShowCheckout(false);
       setPayments([]);
+      loadTradeIns();
       if (thermal) {
         printSaleReceipt(sale.id);
       } else if (receiptTab) {
@@ -315,7 +330,7 @@ export default function PosPage() {
         toast.error(apiErr?.message ?? t("pos.checkout_failed"));
       }
     }
-  }, [checkout, payments, changeDue, invoicingReady, t]);
+  }, [checkout, payments, changeDue, invoicingReady, loadTradeIns, t]);
 
   return (
     <div className="mx-auto max-w-6xl px-4 py-6 pb-28 sm:px-6 lg:pb-6">
@@ -400,6 +415,71 @@ export default function PosPage() {
             </div>
           )}
 
+          {tradeIns.length > 0 && (
+            <div className="mt-4 rounded-xl bg-surface-container-low p-3">
+              <p className="mb-2 font-bold font-headline text-on-surface text-sm">
+                {t("pos.used_tradeins")}
+              </p>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {tradeIns.map((ti) => {
+                  const inCart = cart.some((line) => line.tradeInId === ti.id);
+                  const price = Number(
+                    (tradeInPrices[ti.id] ?? "").replace(",", ".")
+                  );
+                  const validPrice =
+                    (tradeInPrices[ti.id] ?? "").trim() !== "" &&
+                    Number.isFinite(price) &&
+                    price > 0;
+                  return (
+                    <div
+                      className="rounded-lg bg-surface-container p-2"
+                      key={ti.id}
+                    >
+                      <span className="block font-semibold text-on-surface text-sm">
+                        {ti.deviceBrand} {ti.deviceModel}
+                      </span>
+                      <span className="text-on-surface-variant text-xs">
+                        {ti.code}
+                      </span>
+                      <div className="mt-2 flex gap-2">
+                        <Input
+                          aria-label={t("pos.tradein_price_prompt", {
+                            device: `${ti.deviceBrand} ${ti.deviceModel}`,
+                          })}
+                          className="min-h-10 w-0 flex-1 rounded-lg bg-surface-container-lowest px-2 text-on-surface text-sm"
+                          disabled={inCart}
+                          inputMode="decimal"
+                          onChange={(e) =>
+                            setTradeInPrices((prev) => ({
+                              ...prev,
+                              [ti.id]: e.target.value,
+                            }))
+                          }
+                          placeholder="0,00"
+                          value={tradeInPrices[ti.id] ?? ""}
+                        />
+                        <button
+                          className="min-h-10 rounded-lg bg-primary px-3 font-bold text-on-primary text-xs disabled:opacity-40"
+                          disabled={inCart || !validPrice}
+                          onClick={() =>
+                            addTradeInItem({
+                              name: `${ti.deviceBrand} ${ti.deviceModel} (${ti.code})`,
+                              tradeInId: ti.id,
+                              unitPrice: price,
+                            })
+                          }
+                          type="button"
+                        >
+                          {t("pos.add_to_cart")}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           <button
             className="mt-4 inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-surface-container-high px-4 font-bold font-headline text-on-surface text-sm hover:bg-surface-container-highest"
             onClick={() => setShowCustomForm(true)}
@@ -468,8 +548,9 @@ export default function PosPage() {
                     }
                     className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg bg-surface-container-highest text-on-surface disabled:cursor-not-allowed disabled:opacity-30"
                     disabled={
-                      line.stockQuantity !== null &&
-                      line.quantity >= line.stockQuantity
+                      Boolean(line.tradeInId) ||
+                      (line.stockQuantity !== null &&
+                        line.quantity >= line.stockQuantity)
                     }
                     onClick={() => updateQuantity(idx, line.quantity + 1)}
                     type="button"

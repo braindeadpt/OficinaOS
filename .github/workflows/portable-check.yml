@@ -48,9 +48,9 @@ jobs:
           $global:LASTEXITCODE = 0
           $dead = @(
             '@capacitor', '@electric-sql', '@prisma/query-plan-executor',
-            '@testing-library', '@types', '@babel', '@rolldown', '@vitest',
+            '@testing-library', '@types', '@rolldown', '@vitest',
             '@vitejs', '@biomejs', '@fontsource-variable',
-            'typescript', 'jsdom', 'lucide-react', 'jspdf', 'jspdf-autotable',
+            'typescript', 'jsdom', 'lucide-react', 'jspdf-autotable',
             'html2canvas', 'react', 'react-dom', 'react-router', 'react-i18next',
             'react-markdown', 'remark-gfm', 'rehype-highlight', 'highlight.js',
             'zustand', 'sonner', 'chart.js', 'vitest', 'vite', 'tailwindcss',
@@ -74,6 +74,15 @@ jobs:
           bun build server/index.ts --target bun --outdir "$env:RUNNER_TEMP\server-check"
           Write-Host "MARKER-A-END EXIT=$LASTEXITCODE"
           if ($LASTEXITCODE -ne 0) { throw "bun build falhou" }
+
+      - name: Probe A2 — gerar declaração de compra no bundle podado
+        timeout-minutes: 3
+        working-directory: ${{ runner.temp }}\oficinaos-portable\app
+        run: |
+          Write-Host "MARKER-A2-START"
+          bun scripts/check-trade-in-declaration.ts
+          Write-Host "MARKER-A2-END EXIT=$LASTEXITCODE"
+          if ($LASTEXITCODE -ne 0) { throw "geração da declaração de compra falhou no bundle podado" }
 
       - name: Probe B — bun version inside bundle dir
         timeout-minutes: 2
@@ -213,9 +222,9 @@ jobs:
           Write-Host "K3 robocopy ok"
           $dead = @(
             '@capacitor', '@electric-sql', '@prisma/query-plan-executor',
-            '@testing-library', '@types', '@babel', '@rolldown', '@vitest',
+            '@testing-library', '@types', '@rolldown', '@vitest',
             '@vitejs', '@biomejs', '@fontsource-variable',
-            'typescript', 'jsdom', 'lucide-react', 'jspdf', 'jspdf-autotable',
+            'typescript', 'jsdom', 'lucide-react', 'jspdf-autotable',
             'html2canvas', 'react', 'react-dom', 'react-router', 'react-i18next',
             'react-markdown', 'remark-gfm', 'rehype-highlight', 'highlight.js',
             'zustand', 'sonner', 'chart.js', 'vitest', 'vite', 'tailwindcss',

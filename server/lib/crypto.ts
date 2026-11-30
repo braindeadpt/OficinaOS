@@ -4,6 +4,7 @@ import {
   createHash,
   randomBytes,
 } from "node:crypto";
+import { AppError } from "@shared/errors/app-error.js";
 import { loadEnv } from "../config/env.js";
 
 const ALGO = "aes-256-gcm";
@@ -49,6 +50,34 @@ export function decryptSecret(payload: string): string {
     return dec.toString("utf8");
   } catch {
     return "";
+  }
+}
+
+export function encryptBuffer(plaintext: Buffer): Buffer {
+  const iv = randomBytes(IV_LEN);
+  const cipher = createCipheriv(ALGO, getKey(), iv);
+  const enc = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return Buffer.concat([Buffer.from(VERSION), iv, tag, enc]);
+}
+
+export function decryptBuffer(payload: Buffer): Buffer {
+  if (payload.length < 2 + IV_LEN + TAG_LEN) {
+    throw new AppError("ENCRYPTED_PAYLOAD_INVALID");
+  }
+  const version = payload.subarray(0, 2).toString("utf8");
+  if (version !== VERSION) {
+    throw new AppError("ENCRYPTED_PAYLOAD_INVALID");
+  }
+  const iv = payload.subarray(2, 2 + IV_LEN);
+  const tag = payload.subarray(2 + IV_LEN, 2 + IV_LEN + TAG_LEN);
+  const enc = payload.subarray(2 + IV_LEN + TAG_LEN);
+  try {
+    const decipher = createDecipheriv(ALGO, getKey(), iv);
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(enc), decipher.final()]);
+  } catch {
+    throw new AppError("ENCRYPTED_PAYLOAD_INVALID");
   }
 }
 

@@ -1,0 +1,228 @@
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import path from "node:path";
+import type { PrismaClient } from "@generated/client";
+import { AppError, isAppError } from "@shared/errors/app-error.js";
+import { loadEnv } from "../config/env.js";
+import { decryptBuffer, encryptBuffer } from "../lib/crypto.js";
+
+const KINDS = new Set(["ID_DOCUMENT", "ORIGINAL_INVOICE"]);
+export const MAX_DOCUMENT_BYTES = 8 * 1024 * 1024;
+const ALLOWED_MIME_TYPES = new Set([
+  "application/pdf",
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+]);
+
+function hasBytes(buffer: Buffer, offset: number, bytes: number[]): boolean {
+  return bytes.every((byte, index) => buffer[offset + index] === byte);
+}
+
+export function documentBufferMatchesMime(
+  buffer: Buffer,
+  mimeType: string
+): boolean {
+  switch (mimeType.toLowerCase()) {
+    case "application/pdf":
+      return hasBytes(buffer, 0, [0x25, 0x50, 0x44, 0x46, 0x2d]);
+    case "image/jpeg":
+      return hasBytes(buffer, 0, [0xff, 0xd8, 0xff]);
+    case "image/png":
+      return hasBytes(
+        buffer,
+        0,
+        [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+      );
+    case "image/webp":
+      return (
+        buffer.length >= 12 &&
+        hasBytes(buffer, 0, [0x52, 0x49, 0x46, 0x46]) &&
+        hasBytes(buffer, 8, [0x57, 0x45, 0x42, 0x50])
+      );
+    default:
+      return false;
+  }
+}
+
+function documentsDir(): string {
+  return path.join(path.resolve(loadEnv().UPLOAD_DIR), "trade-in-documents");
+}
+
+function publicMeta<T extends { encryptedPath?: string }>(row: T) {
+  const { encryptedPath: _encryptedPath, ...rest } = row;
+  return rest;
+}
+
+export async function saveTradeInDocument(
+  prisma: PrismaClient,
+  tradeInId: string,
+  input: {
+    buffer: Buffer;
+    fileName: string;
+    kind: string;
+    mimeType: string;
+  },
+  userId: string
+) {
+  if (!KINDS.has(input.kind)) {
+    throw new AppError("VALIDATION_ERROR");
+  }
+  const mimeType = input.mimeType.toLowerCase();
+  if (!ALLOWED_MIME_TYPES.has(mimeType)) {
+    throw new AppError("INVALID_FILE_TYPE");
+  }
+  if (input.buffer.length === 0) {
+    throw new AppError("NO_FILE_UPLOADED");
+  }
+  if (input.buffer.length > MAX_DOCUMENT_BYTES) {
+    throw new AppError("FILE_TOO_LARGE");
+  }
+  if (!documentBufferMatchesMime(input.buffer, mimeType)) {
+    throw new AppError("INVALID_FILE_TYPE");
+  }
+  const tradeIn = await prisma.tradeIn.findUnique({
+    select: { id: true },
+    where: { id: tradeInId },
+  });
+  if (!tradeIn) {
+    throw new AppError("TRADE_IN_NOT_FOUND");
+  }
+
+  const id = randomUUID();
+  const encryptedPath = path.join(documentsDir(), `${id}.bin`);
+  await mkdir(documentsDir(), { recursive: true });
+  await writeFile(encryptedPath, encryptBuffer(input.buffer), { mode: 0o600 });
+  try {
+    const row = await prisma.tradeInDocumentAttachment.create({
+      data: {
+        createdById: userId,
+        encryptedPath,
+        fileName: input.fileName.slice(0, 180) || "documento",
+        id,
+        kind: input.kind as never,
+        mimeType: mimeType.slice(0, 120) || "application/octet-stream",
+        sizeBytes: input.buffer.length,
+        tradeInId,
+      },
+    });
+    return publicMeta(row);
+  } catch (err) {
+    await rm(encryptedPath, { force: true });
+    throw err;
+  }
+}
+
+export async function listTradeInDocuments(
+  prisma: PrismaClient,
+  tradeInId: string
+) {
+  const rows = await prisma.tradeInDocumentAttachment.findMany({
+    orderBy: { createdAt: "asc" },
+    where: { deletedAt: null, tradeInId },
+  });
+  return rows.map(publicMeta);
+}
+
+export async function readTradeInDocument(
+  prisma: PrismaClient,
+  attachmentId: string,
+  userId: string,
+  tradeInId?: string
+) {
+  const row = await prisma.tradeInDocumentAttachment.findUnique({
+    where: { id: attachmentId },
+  });
+  if (!row || row.deletedAt || (tradeInId && row.tradeInId !== tradeInId)) {
+    throw new AppError("TRADE_IN_DOCUMENT_NOT_FOUND");
+  }
+  const encrypted = await readFile(row.encryptedPath).catch(() => null);
+  if (!encrypted) {
+    throw new AppError("TRADE_IN_DOCUMENT_NOT_FOUND");
+  }
+  let buffer: Buffer;
+  try {
+    buffer = decryptBuffer(encrypted);
+  } catch (error) {
+    if (isAppError(error) && error.code === "ENCRYPTED_PAYLOAD_INVALID") {
+      await prisma.tradeInDocumentAccessLog.create({
+        data: { action: "VIEW_FAILED", attachmentId, userId },
+      });
+      throw new AppError("TRADE_IN_DOCUMENT_UNREADABLE");
+    }
+    throw error;
+  }
+  await prisma.tradeInDocumentAccessLog.create({
+    data: { action: "VIEW", attachmentId, userId },
+  });
+  const safeInline = documentBufferMatchesMime(buffer, row.mimeType);
+  return {
+    buffer,
+    fileName: row.fileName,
+    mimeType: safeInline ? row.mimeType : "application/octet-stream",
+    safeInline,
+  };
+}
+
+export async function deleteTradeInDocument(
+  prisma: PrismaClient,
+  attachmentId: string,
+  userId: string,
+  tradeInId?: string
+) {
+  const row = await prisma.tradeInDocumentAttachment.findUnique({
+    where: { id: attachmentId },
+  });
+  if (!row || row.deletedAt || (tradeInId && row.tradeInId !== tradeInId)) {
+    throw new AppError("TRADE_IN_DOCUMENT_NOT_FOUND");
+  }
+  await rm(row.encryptedPath, { force: true });
+  await prisma.$transaction(async (tx) => {
+    await tx.tradeInDocumentAttachment.update({
+      data: { deletedAt: new Date(), deletedById: userId },
+      where: { id: attachmentId },
+    });
+    await tx.tradeInDocumentAccessLog.create({
+      data: { action: "DELETE", attachmentId, userId },
+    });
+  });
+  return { deleted: true };
+}
+
+/**
+ * Purga opcional — só corre quando tradeInAutoPurgeYears está definido.
+ * Devolve o número de ficheiros removidos; sem opção é sempre 0.
+ */
+export async function purgeExpiredTradeInDocuments(
+  prisma: PrismaClient,
+  now = new Date()
+): Promise<number> {
+  const settings = await prisma.shopSettings.findUnique({
+    select: { tradeInAutoPurgeYears: true },
+    where: { id: "default" },
+  });
+  const years = settings?.tradeInAutoPurgeYears;
+  if (!years) {
+    return 0;
+  }
+  const cutoff = new Date(now);
+  cutoff.setFullYear(cutoff.getFullYear() - years);
+  const rows = await prisma.tradeInDocumentAttachment.findMany({
+    where: { createdAt: { lt: cutoff }, deletedAt: null },
+  });
+  let removed = 0;
+  for (const row of rows) {
+    try {
+      await rm(row.encryptedPath, { force: true });
+      await prisma.tradeInDocumentAttachment.update({
+        data: { deletedAt: now },
+        where: { id: row.id },
+      });
+      removed += 1;
+    } catch {
+      // Um ficheiro que não saiu do disco continua ativo e volta a ser
+      // tentado na próxima purga — nunca fica só escondido da aplicação.
+    }
+  }
+  return removed;
+}

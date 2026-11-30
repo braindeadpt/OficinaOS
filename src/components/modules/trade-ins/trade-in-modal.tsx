@@ -5,6 +5,7 @@ import FunctionalChecklist from "@/components/modules/jobs/intake-modal/function
 import type { IntakeChecklist } from "@/components/modules/jobs/intake-modal/types";
 import QuickAddCustomer from "@/components/modules/jobs/quick-add-customer";
 import SignaturePad from "@/components/reports/signature-pad";
+import { Checkbox } from "@/components/ui/checkbox";
 import ConfirmDiscardDialog from "@/components/ui/confirm-discard-dialog";
 import { Field } from "@/components/ui/field";
 import { Icon } from "@/components/ui/icon";
@@ -43,8 +44,11 @@ export default function TradeInModal({ onClose, onCreated }: Props) {
   const [showCreateCustomer, setShowCreateCustomer] = useState(false);
   const [sellerIdType, setSellerIdType] = useState<string>("CC");
   const [sellerIdNumber, setSellerIdNumber] = useState("");
+  const [sellerAddress, setSellerAddress] = useState("");
+  const [idDocumentVerified, setIdDocumentVerified] = useState(false);
   const [deviceBrand, setDeviceBrand] = useState("");
   const [deviceModel, setDeviceModel] = useState("");
+  const [color, setColor] = useState("");
   const [imei, setImei] = useState("");
   const [storage, setStorage] = useState("");
   const [condition, setCondition] = useState<string>("GOOD");
@@ -66,8 +70,11 @@ export default function TradeInModal({ onClose, onCreated }: Props) {
     customerId !== "" ||
     sellerIdType !== "CC" ||
     sellerIdNumber.trim() !== "" ||
+    sellerAddress.trim() !== "" ||
+    idDocumentVerified ||
     deviceBrand.trim() !== "" ||
     deviceModel.trim() !== "" ||
+    color.trim() !== "" ||
     imei.trim() !== "" ||
     storage.trim() !== "" ||
     condition !== "GOOD" ||
@@ -91,8 +98,10 @@ export default function TradeInModal({ onClose, onCreated }: Props) {
   const valid =
     customerId &&
     sellerIdNumber.trim().length >= 4 &&
+    sellerAddress.trim().length >= 3 &&
     deviceBrand.trim() &&
     deviceModel.trim() &&
+    color.trim() &&
     Number.isFinite(price) &&
     price >= 0;
 
@@ -105,6 +114,7 @@ export default function TradeInModal({ onClose, onCreated }: Props) {
     try {
       const tradeIn = await createTradeIn({
         condition,
+        color: color.trim(),
         customerId,
         deviceBrand: deviceBrand.trim(),
         deviceModel: deviceModel.trim(),
@@ -118,8 +128,10 @@ export default function TradeInModal({ onClose, onCreated }: Props) {
         notes: notes.trim() || undefined,
         paymentMethod,
         purchasePrice: price,
+        sellerAddress: sellerAddress.trim(),
         sellerIdNumber: sellerIdNumber.trim(),
         sellerIdType,
+        idDocumentVerified,
         signatureDataUrl: signature ?? undefined,
         storage: storage.trim() || undefined,
       });
@@ -249,6 +261,24 @@ export default function TradeInModal({ onClose, onCreated }: Props) {
             </Field>
           </div>
 
+          <Field label={t("tradeins.seller_address")}>
+            <Input
+              id="ti-address"
+              onChange={(e) => setSellerAddress(e.target.value)}
+              type="text"
+              value={sellerAddress}
+            />
+          </Field>
+
+          <div className="flex items-center gap-1 rounded-xl bg-surface-container-low p-1 text-on-surface text-sm">
+            <Checkbox
+              checked={idDocumentVerified}
+              id="ti-id-verified"
+              onChange={(e) => setIdDocumentVerified(e.target.checked)}
+            />
+            <span>{t("tradeins.id_document_verified")}</span>
+          </div>
+
           <div className="grid grid-cols-2 gap-3">
             <Field label={t("tradeins.brand")}>
               <Input
@@ -266,6 +296,15 @@ export default function TradeInModal({ onClose, onCreated }: Props) {
                 placeholder="iPhone 12"
                 type="text"
                 value={deviceModel}
+              />
+            </Field>
+            <Field label={t("tradeins.color")}>
+              <Input
+                id="ti-color"
+                onChange={(e) => setColor(e.target.value)}
+                placeholder={t("tradeins.color_placeholder")}
+                type="text"
+                value={color}
               />
             </Field>
             <Field label={t("tradeins.imei")}>

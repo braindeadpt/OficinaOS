@@ -1,5 +1,6 @@
 import { Prisma, type PrismaClient } from "@generated/client";
 import { AppError } from "@shared/errors/app-error.js";
+import { marginVatCents, normalVatRatePercent } from "@shared/fiscal.js";
 import type {
   CreateTradeInInput,
   UpdateTradeInInput,
@@ -9,7 +10,7 @@ import {
   create,
   findMany,
   findUnique,
-  update,
+  updateIfOffered,
 } from "../repositories/trade-in.repository.js";
 import { generateTradeInCode } from "../utils/trade-in-code.js";
 
@@ -61,6 +62,7 @@ export async function createTradeIn(
     condition: input.condition,
     createdById,
     customerId: input.customerId,
+    color: input.color,
     deviceBrand: input.deviceBrand,
     deviceModel: input.deviceModel,
     functionalChecklist: input.functionalChecklist
@@ -70,11 +72,153 @@ export async function createTradeIn(
     notes: input.notes,
     paymentMethod: input.paymentMethod,
     purchasePrice: input.purchasePrice,
+    sellerAddress: input.sellerAddress,
     sellerIdNumber: input.sellerIdNumber,
     sellerIdType: input.sellerIdType,
     signatureDataUrl: input.signatureDataUrl,
+    idDocumentVerified: input.idDocumentVerified ?? false,
     storage: input.storage,
   });
+}
+
+export async function getTradeInMarginReport(
+  prisma: PrismaClient,
+  params: { from?: string; to?: string }
+) {
+  const from = params.from
+    ? new Date(`${params.from}T00:00:00.000Z`)
+    : undefined;
+  const to = params.to ? new Date(`${params.to}T23:59:59.999Z`) : undefined;
+  const saleWhere = {
+    tradeInId: { not: null },
+    sale:
+      from || to
+        ? {
+            createdAt: {
+              ...(from ? { gte: from } : {}),
+              ...(to ? { lte: to } : {}),
+            },
+          }
+        : {},
+  };
+  const jobWhere = {
+    tradeInId: { not: null },
+    ...(from || to
+      ? {
+          createdAt: {
+            ...(from ? { gte: from } : {}),
+            ...(to ? { lte: to } : {}),
+          },
+        }
+      : {}),
+    job: {
+      status: { not: "CANCELLED" as never },
+    },
+  };
+  const [settings, saleLines, jobLines] = await Promise.all([
+    prisma.shopSettings.findUnique({
+      select: { fiscalRegion: true },
+      where: { id: "default" },
+    }),
+    prisma.saleItem.findMany({
+      include: {
+        sale: { select: { createdAt: true } },
+        tradeIn: {
+          select: {
+            code: true,
+            deviceBrand: true,
+            deviceModel: true,
+            id: true,
+            purchasePrice: true,
+          },
+        },
+      },
+      where: saleWhere,
+    }),
+    prisma.jobPart.findMany({
+      include: {
+        job: { select: { createdAt: true } },
+        tradeIn: {
+          select: {
+            code: true,
+            deviceBrand: true,
+            deviceModel: true,
+            id: true,
+            purchasePrice: true,
+          },
+        },
+      },
+      where: jobWhere,
+    }),
+  ]);
+  const ratePercent = normalVatRatePercent(settings?.fiscalRegion);
+  const items = [
+    ...saleLines.map((line) => ({
+      date: line.sale.createdAt,
+      device:
+        `${line.tradeIn?.deviceBrand ?? ""} ${line.tradeIn?.deviceModel ?? ""}`.trim(),
+      marginCents: Math.max(
+        0,
+        Math.round(Number(line.lineTotal) * 100) -
+          frozenPurchaseCostCents(
+            line.unitCostAtUse,
+            line.tradeIn?.purchasePrice
+          )
+      ),
+      purchasePriceCents: frozenPurchaseCostCents(
+        line.unitCostAtUse,
+        line.tradeIn?.purchasePrice
+      ),
+      salePriceCents: Math.round(Number(line.lineTotal) * 100),
+      source: "SALE" as const,
+      tradeInCode: line.tradeIn?.code ?? "",
+      tradeInId: line.tradeIn?.id ?? "",
+    })),
+    ...jobLines.map((line) => ({
+      date: line.createdAt,
+      device:
+        `${line.tradeIn?.deviceBrand ?? ""} ${line.tradeIn?.deviceModel ?? ""}`.trim(),
+      marginCents: Math.max(
+        0,
+        Math.round(Number(line.unitPrice) * 100) -
+          frozenPurchaseCostCents(
+            line.unitCostAtUse,
+            line.tradeIn?.purchasePrice
+          )
+      ),
+      purchasePriceCents: frozenPurchaseCostCents(
+        line.unitCostAtUse,
+        line.tradeIn?.purchasePrice
+      ),
+      salePriceCents: Math.round(Number(line.unitPrice) * 100),
+      source: "JOB" as const,
+      tradeInCode: line.tradeIn?.code ?? "",
+      tradeInId: line.tradeIn?.id ?? "",
+    })),
+  ]
+    .filter((item) => item.tradeInId)
+    .map((item) => ({
+      ...item,
+      vatOnMarginCents: marginVatCents(item.marginCents, ratePercent),
+    }));
+  return {
+    items,
+    ratePercent,
+    totals: {
+      marginCents: items.reduce((sum, item) => sum + item.marginCents, 0),
+      vatOnMarginCents: items.reduce(
+        (sum, item) => sum + item.vatOnMarginCents,
+        0
+      ),
+    },
+  };
+}
+
+function frozenPurchaseCostCents(
+  unitCostAtUse: unknown,
+  purchasePrice: unknown
+): number {
+  return Math.round(Number(unitCostAtUse ?? purchasePrice ?? 0) * 100);
 }
 
 /** Edits are only allowed while the offer hasn't been decided yet. */
@@ -87,10 +231,18 @@ export async function updateTradeIn(
   if (tradeIn.status !== "OFFERED") {
     throw new AppError("TRADE_IN_INVALID_STATE");
   }
-  return await update(prisma, id, {
+  const updatedCount = await updateIfOffered(prisma, id, {
     ...input,
     functionalChecklist: checklistForDb(input.functionalChecklist),
-  });
+  } as Prisma.TradeInUpdateManyMutationInput);
+  if (updatedCount === 0) {
+    throw new AppError("TRADE_IN_INVALID_STATE");
+  }
+  const updated = await findUnique(prisma, id);
+  if (!updated) {
+    throw new AppError("TRADE_IN_NOT_FOUND");
+  }
+  return updated;
 }
 
 function checklistForDb(value: UpdateTradeInInput["functionalChecklist"]) {
@@ -105,7 +257,7 @@ function checklistForDb(value: UpdateTradeInInput["functionalChecklist"]) {
 
 const TRANSITIONS: Record<string, string[]> = {
   OFFERED: ["PURCHASED", "CANCELLED"],
-  PURCHASED: ["SOLD"],
+  PURCHASED: [],
 };
 
 export async function transitionTradeIn(
@@ -122,11 +274,32 @@ export async function transitionTradeIn(
   if (target === "PURCHASED" && !tradeIn.signatureDataUrl) {
     throw new AppError("TRADE_IN_SIGNATURE_REQUIRED");
   }
+  if (target === "PURCHASED" && !tradeIn.idDocumentVerified) {
+    const digitalId = await prisma.tradeInDocumentAttachment.findFirst({
+      select: { id: true },
+      where: {
+        deletedAt: null,
+        kind: "ID_DOCUMENT",
+        tradeInId: id,
+      },
+    });
+    if (!digitalId) {
+      throw new AppError("TRADE_IN_ID_DOCUMENT_REQUIRED");
+    }
+  }
   // Conditional claim: two concurrent transitions must not both pass the
   // status check — the loser gets count 0 instead of a second transition.
   const claimed = await prisma.tradeIn.updateMany({
     data: { status: target as never },
-    where: { id, status: tradeIn.status },
+    where:
+      target === "PURCHASED"
+        ? {
+            id,
+            status: tradeIn.status,
+            idDocumentVerified: tradeIn.idDocumentVerified,
+            signatureDataUrl: tradeIn.signatureDataUrl,
+          }
+        : { id, status: tradeIn.status },
   });
   if (claimed.count === 0) {
     throw new AppError("TRADE_IN_INVALID_STATE");

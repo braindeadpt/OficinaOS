@@ -36,6 +36,7 @@ import { pushPontoCloudConfig } from "./services/ponto/config-sync.js";
 import { startRemarketingScheduler } from "./services/remarketing.service.js";
 import { stampWhatsAppLocalDeprecationStartedAtOnce } from "./services/settings.service.js";
 import { applyTaskRules } from "./services/tasks.service.js";
+import { purgeExpiredTradeInDocuments } from "./services/trade-in-documents.service.js";
 import { purgeExpiredWhatsAppLocalToken } from "./services/whatsapp-local-sunset.service.js";
 import { initValidationI18n } from "./utils/resolve-validation-messages.js";
 
@@ -211,6 +212,9 @@ const runCleanup = () =>
     }),
     cleanupOldAuditLogs(app.prisma).catch((err) => {
       app.log.error(err, "Audit log cleanup error");
+    }),
+    purgeExpiredTradeInDocuments(app.prisma).catch((err) => {
+      app.log.error(err, "Trade-in document purge error");
     }),
   ]);
 const cleanupHandle = setInterval(runCleanup, CLEANUP_INTERVAL_MS);

@@ -78,7 +78,7 @@ export const statement = {
     "viewShop",
   ] as const,
 
-  tradeins: ["view", "create", "edit", "cancel"] as const,
+  tradeins: ["view", "create", "edit", "cancel", "viewDocuments"] as const,
 
   // Shop loaner fleet — "return" records a unit physically coming back.
   loaners: ["view", "manage", "return"] as const,
@@ -151,7 +151,7 @@ export const ownerRole = ac.newRole({
     "viewSelf",
     "viewShop",
   ],
-  tradeins: ["view", "create", "edit", "cancel"],
+  tradeins: ["view", "create", "edit", "cancel", "viewDocuments"],
   loaners: ["view", "manage", "return"],
 });
 

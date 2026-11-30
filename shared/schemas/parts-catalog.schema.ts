@@ -1,10 +1,18 @@
 import { PartCategory } from "@shared/constants";
 import { z } from "zod";
 
+const itemCodeSchema = z
+  .string()
+  .trim()
+  .min(2)
+  .max(60)
+  .regex(/^[A-Z0-9][A-Z0-9-]*$/i);
+
 /** Query-string boolean — z.coerce.boolean() maps "false" -> true. */
 const stringBoolean = z.enum(["true", "false"]).transform((v) => v === "true");
 
 export const createPartSchema = z.object({
+  code: itemCodeSchema.optional(),
   name: z.string().min(1, { error: "validations.part_name_required" }).max(120),
   category: z.enum([
     PartCategory.SCREEN,
@@ -31,6 +39,7 @@ export const createPartSchema = z.object({
 });
 
 export const updatePartSchema = z.object({
+  code: itemCodeSchema.optional(),
   name: z.string().min(1).max(120).optional(),
   category: z
     .enum([

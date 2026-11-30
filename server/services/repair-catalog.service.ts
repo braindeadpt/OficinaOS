@@ -16,6 +16,12 @@ import {
   update as updateRepair,
 } from "../repositories/repair.repository.js";
 import {
+  assertServiceCodeAvailable,
+  assertServiceCodeEditable,
+  generateServiceCode,
+  normalizeItemCode,
+} from "../utils/item-code.js";
+import {
   keysetOrderBy,
   requireKeysetCursor,
   withKeyset,
@@ -69,7 +75,14 @@ export async function getById(prisma: PrismaClient, id: string) {
 }
 
 export async function create(prisma: PrismaClient, input: CreateRepairInput) {
+  const code = input.code
+    ? normalizeItemCode(input.code)
+    : await generateServiceCode(prisma);
+  if (input.code) {
+    await assertServiceCodeAvailable(prisma, code);
+  }
   const repair = await createRepair(prisma, {
+    code,
     category: input.category,
     defaultPrice: input.defaultPrice,
     name: input.name,
@@ -88,7 +101,16 @@ export async function update(
     return null;
   }
 
-  const updated = await updateRepair(prisma, id, input);
+  const normalizedInput =
+    input.code === undefined
+      ? input
+      : { ...input, code: normalizeItemCode(input.code) };
+  if (normalizedInput.code && normalizedInput.code !== existing.code) {
+    await assertServiceCodeEditable(prisma, id);
+    await assertServiceCodeAvailable(prisma, normalizedInput.code, id);
+  }
+
+  const updated = await updateRepair(prisma, id, normalizedInput);
   await markPricesDirty(prisma).catch(() => null);
   return updated;
 }

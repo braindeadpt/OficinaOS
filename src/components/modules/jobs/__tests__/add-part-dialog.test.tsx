@@ -56,6 +56,11 @@ vi.mock("@/stores/parts-catalog", () => ({
   }),
 }));
 
+vi.mock("@/lib/api-trade-ins", () => ({
+  fetchAllPurchasedTradeIns: vi.fn().mockResolvedValue([]),
+  fetchTradeIns: vi.fn().mockResolvedValue({ items: [] }),
+}));
+
 vi.mock("sonner", () => ({
   toast: Object.assign(vi.fn(), {
     success: vi.fn(),

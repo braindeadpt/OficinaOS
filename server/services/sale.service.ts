@@ -23,6 +23,88 @@ export interface CreateSaleResult {
   saleCode: string;
 }
 
+interface PreparedSaleItem {
+  balanceAfter: number;
+  category: string;
+  itemCode: string | null;
+  lineCents: number;
+  lineTotal: number;
+  marginScheme: boolean;
+  name: string;
+  partId: string | null;
+  quantity: number;
+  tradeInId: string | null;
+  unitCostAtUse: number | null;
+  unitPrice: number;
+}
+
+function resolveSaleItemCode(
+  catalogCode: string | undefined,
+  tradeInCode: string | undefined,
+  partId: string | undefined
+): string | null {
+  if (catalogCode) {
+    return catalogCode;
+  }
+  if (tradeInCode) {
+    return tradeInCode;
+  }
+  return partId ? null : "ACC-GENERICO";
+}
+
+async function decrementSaleStock(
+  tx: Parameters<Parameters<PrismaClient["$transaction"]>[0]>[0],
+  items: PreparedSaleItem[]
+): Promise<void> {
+  for (const item of items) {
+    if (!item.partId) {
+      continue;
+    }
+    const updated = await decrementStock(tx, item.partId, item.quantity);
+    if (!updated) {
+      throw new AppError("INSUFFICIENT_STOCK");
+    }
+    item.balanceAfter = updated.balanceAfter;
+    if (!item.tradeInId) {
+      item.unitCostAtUse = updated.costPrice;
+    }
+  }
+}
+
+async function writeSaleStockMovements(
+  tx: Parameters<Parameters<PrismaClient["$transaction"]>[0]>[0],
+  items: PreparedSaleItem[],
+  userId: string
+): Promise<void> {
+  for (const item of items) {
+    if (!item.partId) {
+      continue;
+    }
+    await createStockMovement(tx, {
+      balanceAfter: item.balanceAfter,
+      createdById: userId,
+      partId: item.partId,
+      quantity: -item.quantity,
+      type: "CONSUMPTION",
+    });
+  }
+}
+
+async function claimTradeInsForSale(
+  tx: Parameters<Parameters<PrismaClient["$transaction"]>[0]>[0],
+  tradeInIds: string[]
+): Promise<void> {
+  for (const tradeInId of tradeInIds) {
+    const claimed = await tx.tradeIn.updateMany({
+      data: { status: "SOLD" },
+      where: { id: tradeInId, status: "PURCHASED" },
+    });
+    if (claimed.count === 0) {
+      throw new AppError("TRADE_IN_INVALID_STATE");
+    }
+  }
+}
+
 /**
  * Counter sale (POS): items may be catalog parts (stock-decremented,
  * snapshotted) or ad-hoc accessories. Payments must sum to the total.
@@ -47,6 +129,31 @@ export async function create(
     : [];
   const catalogById = new Map(catalogParts.map((p) => [p.id, p]));
 
+  const tradeInIds = [
+    ...new Set(
+      input.items.map((i) => i.tradeInId).filter((id): id is string => !!id)
+    ),
+  ];
+  if (tradeInIds.length !== input.items.filter((i) => i.tradeInId).length) {
+    throw new AppError("VALIDATION_ERROR");
+  }
+  const tradeIns = tradeInIds.length
+    ? await prisma.tradeIn.findMany({ where: { id: { in: tradeInIds } } })
+    : [];
+  const tradeInById = new Map(tradeIns.map((ti) => [ti.id, ti]));
+  for (const item of input.items) {
+    if (!item.tradeInId) {
+      continue;
+    }
+    const tradeIn = tradeInById.get(item.tradeInId);
+    if (!tradeIn || tradeIn.status !== "PURCHASED") {
+      throw new AppError("TRADE_IN_INVALID_STATE");
+    }
+    if (item.quantity !== 1) {
+      throw new AppError("VALIDATION_ERROR");
+    }
+  }
+
   const toCents = (n: number) => Math.round(n * 100);
   const items = input.items.map((item) => {
     const part = item.partId ? catalogById.get(item.partId) : undefined;
@@ -67,15 +174,24 @@ export async function create(
     // end, so 3×0.10 + 1×0.20 lands on exactly 0.5 instead of drifting in
     // floats.
     const lineCents = toCents(item.unitPrice) * item.quantity;
+    const tradeIn = item.tradeInId
+      ? tradeInById.get(item.tradeInId)
+      : undefined;
     return {
       balanceAfter: 0,
       category: item.category,
+      itemCode: resolveSaleItemCode(part?.code, tradeIn?.code, item.partId),
       lineCents,
       lineTotal: lineCents / 100,
+      marginScheme: Boolean(tradeIn),
       name: item.name,
       partId: item.partId ?? null,
       quantity: item.quantity,
-      unitCostAtUse: null as number | null,
+      tradeInId: item.tradeInId ?? null,
+      unitCostAtUse:
+        tradeIn?.purchasePrice === null || tradeIn?.purchasePrice === undefined
+          ? null
+          : Number(tradeIn.purchasePrice),
       unitPrice: item.unitPrice,
     };
   });
@@ -89,45 +205,32 @@ export async function create(
       // Atomic decrement: abort the whole sale if any catalog line is short.
       // RETURNING gives the exact post-decrement balance for the movement
       // ledger — a pre-read snapshot would drift under concurrent sales.
-      for (const item of items) {
-        if (!item.partId) {
-          continue;
-        }
-        const updated = await decrementStock(tx, item.partId, item.quantity);
-        if (!updated) {
-          throw new AppError("INSUFFICIENT_STOCK");
-        }
-        item.balanceAfter = updated.balanceAfter;
-        item.unitCostAtUse = updated.costPrice;
-      }
+      await decrementSaleStock(tx, items);
 
       const saleCode = await generateSaleCode(tx);
-
       // Ledger entry per catalog line: POS consumption feeds the same
       // ledger as repair consumption, powering restock analytics.
-      for (const item of items) {
-        if (!item.partId) {
-          continue;
-        }
-        await createStockMovement(tx, {
-          balanceAfter: item.balanceAfter,
-          createdById: userId,
-          partId: item.partId,
-          quantity: -item.quantity,
-          type: "CONSUMPTION",
-        });
-      }
+      await writeSaleStockMovements(tx, items, userId);
+      // Vender uma retoma é atómico com a venda: se a emissão/escrita local
+      // falhar e a transação revertar, o equipamento volta a PURCHASED.
+      await claimTradeInsForSale(tx, tradeInIds);
 
       const created = await createSale(tx, {
         saleCode,
         items: {
           create: items.map((item) => ({
             category: item.category,
+            itemCode: item.itemCode,
             lineTotal: item.lineTotal,
             name: item.name,
             part: item.partId ? { connect: { id: item.partId } } : undefined,
             quantity: item.quantity,
             unitCostAtUse: item.unitCostAtUse,
+            taxExemptionReason: item.marginScheme ? "M13" : null,
+            taxRatePercent: item.marginScheme ? 0 : null,
+            tradeIn: item.tradeInId
+              ? { connect: { id: item.tradeInId } }
+              : undefined,
             unitPrice: item.unitPrice,
           })),
         },

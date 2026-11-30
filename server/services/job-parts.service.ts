@@ -19,6 +19,153 @@ import { resettleJobIssuanceLock } from "./invoicing.service.js";
 import { alertLowStock } from "./low-stock.service.js";
 import { markStoreDirtyIfListed } from "./storefront.service.js";
 
+function jobMutationError(job: {
+  invoiceDocId?: string | null;
+  invoiceIssuingAt?: Date | null;
+  status: string;
+}) {
+  return assertJobMutable(job) ?? assertJobFinanciallyMutable(job);
+}
+
+async function lockJobForPartMutation(
+  tx: Parameters<Parameters<PrismaClient["$transaction"]>[0]>[0],
+  jobId: string
+) {
+  await tx.$queryRaw`SELECT "id" FROM "jobs" WHERE "id" = ${jobId} FOR UPDATE`;
+  return await tx.job.findUnique({
+    select: { invoiceDocId: true, invoiceIssuingAt: true, status: true },
+    where: { id: jobId },
+  });
+}
+
+function resolveJobPartCode(
+  catalogCode: string | undefined,
+  tradeInCode: string | undefined,
+  partId: string | undefined
+): string | null {
+  if (catalogCode) {
+    return catalogCode;
+  }
+  if (tradeInCode) {
+    return tradeInCode;
+  }
+  return partId ? null : "PRT-GENERICO";
+}
+
+async function decrementCatalogPart(
+  tx: Parameters<Parameters<PrismaClient["$transaction"]>[0]>[0],
+  input: AddJobPartInput,
+  userId: string
+): Promise<{ error: "INSUFFICIENT_STOCK" } | { costPrice: number | null }> {
+  if (!input.partId) {
+    return { costPrice: null };
+  }
+  const decremented = await tx.$queryRaw<
+    Array<{
+      costPrice?: number | string | null;
+      stockQuantity: number | string;
+    }>
+  >`
+    UPDATE "parts_catalog"
+    SET "stockQuantity" = "stockQuantity" - ${input.quantity}
+    WHERE "id" = ${input.partId} AND "stockQuantity" >= ${input.quantity}
+    RETURNING "stockQuantity", "costPrice"
+  `;
+  if (decremented.length === 0) {
+    return { error: "INSUFFICIENT_STOCK" as const };
+  }
+
+  await createStockMovement(tx, {
+    balanceAfter: decrementedReader(decremented),
+    createdById: userId,
+    partId: input.partId,
+    quantity: -input.quantity,
+    type: "CONSUMPTION",
+  });
+  return { costPrice: costPriceReader(decremented) };
+}
+
+async function claimTradeInForJobPart(
+  tx: Parameters<Parameters<PrismaClient["$transaction"]>[0]>[0],
+  tradeInId: string | undefined
+): Promise<void> {
+  if (!tradeInId) {
+    return;
+  }
+  const claimed = await tx.tradeIn.updateMany({
+    data: { status: "SOLD" },
+    where: { id: tradeInId, status: "PURCHASED" },
+  });
+  if (claimed.count === 0) {
+    throw new AppError("TRADE_IN_INVALID_STATE");
+  }
+}
+
+async function createJobPartAfterLock(
+  tx: Parameters<Parameters<PrismaClient["$transaction"]>[0]>[0],
+  jobId: string,
+  input: AddJobPartInput,
+  userId: string,
+  totalCost: number,
+  tradeInCode: string | undefined,
+  tradeInCost: number | null
+) {
+  const stockResult = await decrementCatalogPart(tx, input, userId);
+  if ("error" in stockResult) {
+    return stockResult;
+  }
+  await claimTradeInForJobPart(tx, input.tradeInId);
+  const catalogPart = input.partId
+    ? await tx.partsCatalog.findUnique({
+        select: { code: true },
+        where: { id: input.partId },
+      })
+    : null;
+
+  let unitCostAtUse: number | null = null;
+  if (input.tradeInId) {
+    unitCostAtUse = tradeInCost;
+  } else if (input.partId) {
+    unitCostAtUse = stockResult.costPrice;
+  }
+  const created = await createPartRepo(tx, {
+    category: input.category,
+    isAccessory: input.isAccessory === true,
+    itemCode: resolveJobPartCode(catalogPart?.code, tradeInCode, input.partId),
+    job: { connect: { id: jobId } },
+    part: input.partId ? { connect: { id: input.partId } } : undefined,
+    partName: input.partName,
+    quantity: input.quantity,
+    supplier: input.supplier ?? null,
+    taxExemptionReason: input.tradeInId ? "M13" : null,
+    taxRatePercent: input.tradeInId ? 0 : null,
+    totalCost,
+    unitCostAtUse,
+    tradeIn: input.tradeInId ? { connect: { id: input.tradeInId } } : undefined,
+    unitPrice: input.unitPrice,
+    createdBy: { connect: { id: userId } },
+  });
+
+  // Alert OWNERs when this consumption pushed a catalog part to its
+  // reorder level. Runs inside the same tx and swallows its own errors.
+  if (input.partId) {
+    const app = getAppInstance();
+    if (app) {
+      await alertLowStock(app, input.partId, tx);
+    }
+  }
+
+  await createAuditLog(tx, {
+    action: AuditAction.PART_ADDED,
+    jobId,
+    metadata: { partId: input.partId, totalCost },
+    toValue: `${input.partName} x${input.quantity}`,
+    userId,
+  });
+
+  return created;
+}
+
 export async function add(
   prisma: PrismaClient,
   jobId: string,
@@ -46,89 +193,44 @@ export async function add(
 
   const totalCost = input.unitPrice * input.quantity;
 
+  const tradeIn = input.tradeInId
+    ? await prisma.tradeIn.findUnique({ where: { id: input.tradeInId } })
+    : null;
+  if (
+    input.tradeInId &&
+    (!tradeIn || tradeIn.status !== "PURCHASED" || input.quantity !== 1)
+  ) {
+    throw new AppError("TRADE_IN_INVALID_STATE");
+  }
+
   // Catalog parts decrement stock atomically: the conditional raw update
   // guards against overselling when two jobs consume the last unit, and
   // RETURNING exposes the exact balance for the movement ledger.
   const result = await prisma.$transaction(async (tx) => {
-    // A verificação fora da transação não fecha a corrida com a emissão:
-    // este UPDATE condicional toma o lock da linha e devolve 0 se a
-    // reparação já estiver reclamada/faturada — sem baixa de stock órfã.
-    const stillOpen = await tx.$executeRaw`
-      UPDATE "jobs" SET "updatedAt" = "updatedAt"
-      WHERE "id" = ${jobId}
-        AND "invoiceDocId" IS NULL
-        AND "invoiceIssuingAt" IS NULL
-    `;
-    if (stillOpen === 0) {
-      return { error: "JOB_INVOICED" as const };
+    const lockedJob = await lockJobForPartMutation(tx, jobId);
+    if (!lockedJob) {
+      return null;
+    }
+    const lockedMutationError = jobMutationError(lockedJob);
+    if (lockedMutationError) {
+      return lockedMutationError;
     }
 
-    let decremented: Array<{
-      costPrice?: number | string | null;
-      stockQuantity: number | string;
-    }> = [];
-    if (input.partId) {
-      decremented = await tx.$queryRaw<
-        Array<{
-          costPrice?: number | string | null;
-          stockQuantity: number | string;
-        }>
-      >`
-        UPDATE "parts_catalog"
-        SET "stockQuantity" = "stockQuantity" - ${input.quantity}
-        WHERE "id" = ${input.partId} AND "stockQuantity" >= ${input.quantity}
-        RETURNING "stockQuantity", "costPrice"
-      `;
-      if (decremented.length === 0) {
-        return { error: "INSUFFICIENT_STOCK" as const };
-      }
-
-      await createStockMovement(tx, {
-        balanceAfter: decrementedReader(decremented),
-        createdById: userId,
-        partId: input.partId,
-        quantity: -input.quantity,
-        type: "CONSUMPTION",
-      });
-    }
-
-    const unitCostAtUse = input.partId ? costPriceReader(decremented) : null;
-    const created = await createPartRepo(tx, {
-      category: input.category,
-      isAccessory: input.isAccessory === true,
-      job: { connect: { id: jobId } },
-      part: input.partId ? { connect: { id: input.partId } } : undefined,
-      partName: input.partName,
-      quantity: input.quantity,
-      supplier: input.supplier ?? null,
-      totalCost,
-      unitCostAtUse,
-      unitPrice: input.unitPrice,
-      createdBy: { connect: { id: userId } },
-    });
-
-    // Alert OWNERs when this consumption pushed a catalog part to its
-    // reorder level. Runs inside the same tx and swallows its own errors.
-    if (input.partId) {
-      const app = getAppInstance();
-      if (app) {
-        await alertLowStock(app, input.partId, tx);
-      }
-    }
-
-    await createAuditLog(tx, {
-      action: AuditAction.PART_ADDED,
+    return await createJobPartAfterLock(
+      tx,
       jobId,
-      metadata: { partId: input.partId, totalCost },
-      toValue: `${input.partName} x${input.quantity}`,
+      input,
       userId,
-    });
-
-    return created;
+      totalCost,
+      tradeIn?.code,
+      tradeIn?.purchasePrice === null || tradeIn?.purchasePrice === undefined
+        ? null
+        : Number(tradeIn.purchasePrice)
+    );
   });
 
   // Consumo de um artigo listado muda o "em stock" da montra pública.
-  if (input.partId && !("error" in result)) {
+  if (input.partId && result && !("error" in result)) {
     await markStoreDirtyIfListed(prisma, input.partId);
   }
 
@@ -162,20 +264,24 @@ export async function remove(
     }
   }
 
-  const removed = await prisma.$transaction(async (tx) => {
-    // A verificação fora da transação não fecha a corrida com a emissão:
-    // este UPDATE condicional toma o lock da linha e devolve 0 se a
-    // reparação já estiver reclamada/faturada — sem baixa de stock órfã.
-    const stillOpen = await tx.$executeRaw`
-      UPDATE "jobs" SET "updatedAt" = "updatedAt"
-      WHERE "id" = ${jobId}
-        AND "invoiceIssuingAt" IS NULL
-        AND "invoiceDocId" IS NULL
-    `;
-    if (stillOpen === 0) {
-      return { error: "JOB_INVOICED" as const };
+  const result = await prisma.$transaction(async (tx) => {
+    const lockedJob = await lockJobForPartMutation(tx, jobId);
+    if (!lockedJob) {
+      return null;
     }
+    const lockedMutationError = jobMutationError(lockedJob);
+    if (lockedMutationError) {
+      return lockedMutationError;
+    }
+
     await deletePartById(tx, partId);
+    // Uma revenda ligada retirada antes da fatura volta ao stock de retomas.
+    if (part.tradeInId) {
+      await tx.tradeIn.updateMany({
+        data: { status: "PURCHASED" },
+        where: { id: part.tradeInId, status: "SOLD" },
+      });
+    }
     // Restore stock for catalog parts consumed by this line.
     if (part.partId) {
       const updated = await tx.partsCatalog.update({
@@ -197,17 +303,14 @@ export async function remove(
       jobId,
       userId,
     });
+    return true;
   });
 
-  if (typeof removed === "object" && removed !== null && "error" in removed) {
-    return removed;
-  }
-
-  if (part.partId) {
+  if (part.partId && result === true) {
     await markStoreDirtyIfListed(prisma, part.partId);
   }
 
-  return true;
+  return result;
 }
 
 function costPriceReader(

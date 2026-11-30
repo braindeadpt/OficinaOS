@@ -29,6 +29,10 @@ function makePrisma(
     stockMovement: {
       create: vi.fn().mockResolvedValue({}),
     },
+    tradeIn: {
+      findMany: vi.fn().mockResolvedValue([]),
+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+    },
     sale: {
       create: vi
         .fn()
@@ -127,6 +131,52 @@ describe("create sale", () => {
       create(prisma, makeApp(), baseInput, "user-1")
     ).rejects.toThrow(AppError);
     expect(prisma.sale.create).not.toHaveBeenCalled();
+  });
+
+  it("links a purchased trade-in atomically and freezes the M13 margin line", async () => {
+    const prisma = makePrisma([]);
+    prisma.tradeIn.findMany.mockResolvedValue([
+      {
+        code: "RET-2026-000001",
+        id: "ti-1",
+        purchasePrice: 10_000,
+        status: "PURCHASED",
+      },
+    ]);
+    const input = {
+      items: [
+        {
+          category: "OTHER" as const,
+          name: "iPhone 12 usado",
+          quantity: 1,
+          tradeInId: "ti-1",
+          unitPrice: 22_300,
+        },
+      ],
+      payments: [{ amount: 22_300, method: "CASH" as const }],
+    };
+
+    await create(prisma, makeApp(), input, "user-1");
+
+    expect(prisma.tradeIn.updateMany).toHaveBeenCalledWith({
+      data: { status: "SOLD" },
+      where: { id: "ti-1", status: "PURCHASED" },
+    });
+    expect(prisma.sale.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          items: expect.objectContaining({
+            create: [
+              expect.objectContaining({
+                itemCode: "RET-2026-000001",
+                taxExemptionReason: "M13",
+                taxRatePercent: 0,
+              }),
+            ],
+          }),
+        }),
+      })
+    );
   });
 
   it("fires the low-stock hook inside the transaction", async () => {

@@ -17,11 +17,16 @@ function mockPrisma() {
       delete: vi.fn(),
     },
     partsCatalog: {
+      findUnique: vi.fn().mockResolvedValue({ code: "P-000001" }),
       update: vi.fn().mockResolvedValue({ stockQuantity: 9 }),
       updateMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
     stockMovement: {
       create: vi.fn().mockResolvedValue({}),
+    },
+    tradeIn: {
+      findUnique: vi.fn().mockResolvedValue(null),
+      updateMany: vi.fn().mockResolvedValue({ count: 0 }),
     },
     $queryRaw: vi.fn().mockResolvedValue([{ stock_quantity: 9 }]),
     $executeRaw: vi.fn().mockResolvedValue(1),
@@ -143,6 +148,36 @@ describe("add", () => {
     expect(result).toEqual({ error: "JOB_IN_TERMINAL_STATUS" });
   });
 
+  it("relê o estado sob lock e não reclama retoma numa reparação entretanto cancelada", async () => {
+    (prisma.job.findUnique as ReturnType<typeof vi.fn>)
+      .mockResolvedValueOnce({ id: "job-1", status: "IN_REPAIR" })
+      .mockResolvedValueOnce({ id: "job-1", status: "CANCELLED" });
+    (prisma.tradeIn.findUnique as ReturnType<typeof vi.fn>).mockResolvedValue({
+      code: "RET-2026-000001",
+      id: "ti-1",
+      status: "PURCHASED",
+    });
+
+    const result = await add(
+      prisma,
+      "job-1",
+      {
+        category: "SCREEN",
+        partId: undefined,
+        partName: "iPhone 12 usado",
+        quantity: 1,
+        supplier: undefined,
+        tradeInId: "ti-1",
+        unitPrice: 200,
+      },
+      "user-1"
+    );
+
+    expect(result).toEqual({ error: "JOB_IN_TERMINAL_STATUS" });
+    expect(prisma.tradeIn.updateMany).not.toHaveBeenCalled();
+    expect(prisma.jobPart.create).not.toHaveBeenCalled();
+  });
+
   it("calculates totalCost as unitPrice * quantity", async () => {
     (prisma.job.findUnique as ReturnType<typeof vi.fn>).mockResolvedValue({
       id: "job-1",
@@ -210,6 +245,10 @@ describe("remove", () => {
 
   beforeEach(() => {
     prisma = mockPrisma();
+    (prisma.job.findUnique as ReturnType<typeof vi.fn>).mockResolvedValue({
+      id: "job-1",
+      status: "IN_REPAIR",
+    });
   });
 
   it("returns null when part not found", async () => {
@@ -233,6 +272,26 @@ describe("remove", () => {
     const result = await remove(prisma, "job-1", "part-1", "user-1");
 
     expect(result).toEqual({ error: "JOB_IN_TERMINAL_STATUS" });
+  });
+
+  it("relê a reparação sob lock antes de libertar a retoma", async () => {
+    (prisma.jobPart.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue({
+      id: "part-1",
+      job: { status: "IN_REPAIR" },
+      partName: "iPhone 12 usado",
+      quantity: 1,
+      tradeInId: "ti-1",
+    });
+    (prisma.job.findUnique as ReturnType<typeof vi.fn>).mockResolvedValue({
+      id: "job-1",
+      status: "CANCELLED",
+    });
+
+    const result = await remove(prisma, "job-1", "part-1", "user-1");
+
+    expect(result).toEqual({ error: "JOB_IN_TERMINAL_STATUS" });
+    expect(prisma.jobPart.delete).not.toHaveBeenCalled();
+    expect(prisma.tradeIn.updateMany).not.toHaveBeenCalled();
   });
 
   it("deletes part and returns true on success", async () => {

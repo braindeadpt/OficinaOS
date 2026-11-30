@@ -168,7 +168,7 @@ function DesktopPartRow({
         <div className="flex flex-col">
           <span className={nameCls}>{part.name}</span>
           <span className="font-mono text-on-surface-variant text-xs">
-            {part.id.slice(0, 8)}
+            {part.code}
           </span>
         </div>
       </td>
@@ -356,7 +356,7 @@ function MobilePartCard({
         <div className="min-w-0">
           <h3 className={nameCls}>{part.name}</h3>
           <span className="font-mono text-on-surface-variant text-xs">
-            {part.id.slice(0, 8)}
+            {part.code}
           </span>
         </div>
         <span
@@ -1065,6 +1065,7 @@ export default function PartsCatalogPage() {
     try {
       await createPart({
         category: data.category,
+        code: data.code,
         defaultPrice: data.defaultPrice,
         name: data.name,
         supplier: data.supplier || undefined,
@@ -1109,6 +1110,7 @@ export default function PartsCatalogPage() {
     }
     try {
       await updatePart(editingPart.id, {
+        code: data.code,
         name: data.name,
         category: data.category,
         defaultPrice: data.defaultPrice,

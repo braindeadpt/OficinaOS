@@ -108,6 +108,9 @@ function mockHappyChain(opts: { fs?: boolean } = {}) {
   const order: string[] = [];
   fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
     const u = String(url);
+    if (u.includes("/taxes.json")) {
+      return jsonRes(200, { taxes: [{ name: "IVA23", value: 23 }] });
+    }
     if (u.includes("find-by-code")) {
       order.push("find");
       return jsonRes(200, {
@@ -241,6 +244,9 @@ describe("FX3 — desconto persistido na reparação", () => {
     let creates = 0;
     fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
       const u = String(url);
+      if (u.includes("/taxes.json")) {
+        return jsonRes(200, { taxes: [{ name: "IVA23", value: 23 }] });
+      }
       if (u.includes("find-by-code")) {
         // cliente INEXISTENTE no provider — criado antes de emitir
         return jsonRes(404, null);
@@ -299,6 +305,9 @@ describe("FX3 — email recusado na criação da ficha", () => {
     const clientBodies: Record<string, unknown>[] = [];
     fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
       const u = String(url);
+      if (u.includes("/taxes.json")) {
+        return jsonRes(200, { taxes: [{ name: "IVA23", value: 23 }] });
+      }
       if (u.includes("find-by-code") && u.includes("OFX-c1-2")) {
         return jsonRes(404, null);
       }
@@ -353,6 +362,9 @@ describe("FX3 — desconto do documento adotado", () => {
     // retry pede 20 % — a fatura adotada tem 10 % e é esse que se grava.
     fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
       const u = String(url);
+      if (u.includes("/taxes.json")) {
+        return jsonRes(200, { taxes: [{ name: "IVA23", value: 23 }] });
+      }
       if (u.includes("find-by-code")) {
         return jsonRes(200, {
           client: {
@@ -447,6 +459,9 @@ describe("FX3 — FS liquidada no InvoiceXpress", () => {
     const order: string[] = [];
     fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
       const u = String(url);
+      if (u.includes("/taxes.json")) {
+        return jsonRes(200, { taxes: [{ name: "IVA23", value: 23 }] });
+      }
       if (u.includes("simplified_invoices.json") && init?.method === "POST") {
         order.push("create-doc");
         return jsonRes(200, {
@@ -488,6 +503,9 @@ describe("FX3 — FS liquidada no InvoiceXpress", () => {
     const order: string[] = [];
     fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
       const u = String(url);
+      if (u.includes("/taxes.json")) {
+        return jsonRes(200, { taxes: [{ name: "IVA23", value: 23 }] });
+      }
       if (u.includes("simplified_invoices.json") && init?.method === "POST") {
         return jsonRes(200, { simplified_invoice: { id: 55 } });
       }
@@ -556,6 +574,9 @@ describe("T13 — erros do InvoiceXpress legíveis", () => {
     const puts: object[] = [];
     fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
       const u = String(url);
+      if (u.includes("/taxes.json")) {
+        return jsonRes(200, { taxes: [{ name: "IVA23", value: 23 }] });
+      }
       if (u.includes("find-by-code")) {
         return jsonRes(200, {
           client: {
@@ -603,6 +624,9 @@ describe("T13 — erros do InvoiceXpress legíveis", () => {
   it("422 com outra mensagem → INVOICING_PROVIDER_FAILED com ixErrors legíveis", async () => {
     fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
       const u = String(url);
+      if (u.includes("/taxes.json")) {
+        return jsonRes(200, { taxes: [{ name: "IVA23", value: 23 }] });
+      }
       if (u.includes("find-by-code")) {
         return jsonRes(200, {
           client: {
@@ -661,6 +685,9 @@ describe("rascunho pendente — caminho autorizado (pré-voo)", () => {
     let draftFinalized = false;
     fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
       const u = String(url);
+      if (u.includes("/taxes.json")) {
+        return jsonRes(200, { taxes: [{ name: "IVA23", value: 23 }] });
+      }
       if (u.includes("find-by-code")) {
         return jsonRes(200, {
           client: {
@@ -755,7 +782,9 @@ describe("rascunho pendente — caminho autorizado (pré-voo)", () => {
 
   it("linhas e total iguais → finalizado e adotado, sem DELETE", async () => {
     mockDraftChain({
-      draftItems: [{ name: "Ecrã", quantity: 1, unit_price: 104.878 }],
+      // o `name` da linha é o código do serviço — é assim que a app escreve
+      // o rascunho desde que os códigos de artigo estáveis entraram (FX2).
+      draftItems: [{ name: "SRV-REPARACAO", quantity: 1, unit_price: 104.878 }],
     });
     const prisma = fakePrisma({
       job: jobComNif(),

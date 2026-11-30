@@ -2,6 +2,7 @@ import type { Prisma } from "@generated/client";
 import type { DbClient } from "./types.js";
 
 export interface StockCandidate {
+  code: string;
   costPrice: Prisma.Decimal | null;
   defaultPrice: Prisma.Decimal;
   id: string;
@@ -16,6 +17,7 @@ export function findCatalogPartsByIds(
   return prisma.partsCatalog.findMany({
     where: { id: { in: ids } },
     select: {
+      code: true,
       id: true,
       stockQuantity: true,
       costPrice: true,

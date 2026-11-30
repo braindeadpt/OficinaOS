@@ -22,6 +22,7 @@ interface SupplierOption {
 
 interface AddPartFormData {
   category: PartCategoryType | "";
+  code: string;
   costPrice: string;
   defaultPrice: string;
   isActive: boolean;
@@ -37,8 +38,14 @@ interface AddPartFormData {
 
 export type AddPartSubmitData = Omit<
   AddPartFormData,
-  "costPrice" | "defaultPrice" | "reorderLevel" | "stockQuantity" | "supplierId"
+  | "code"
+  | "costPrice"
+  | "defaultPrice"
+  | "reorderLevel"
+  | "stockQuantity"
+  | "supplierId"
 > & {
+  code?: string;
   costPrice?: number | null;
   defaultPrice: number;
   reorderLevel: number;
@@ -63,6 +70,7 @@ function parseAmount(raw: string): number {
 
 const INITIAL_FORM: AddPartFormData = {
   name: "",
+  code: "",
   category: "",
   costPrice: "",
   defaultPrice: "",
@@ -81,6 +89,7 @@ function isDirty(
   if (editingPart) {
     return (
       form.name !== editingPart.name ||
+      form.code !== editingPart.code ||
       form.category !== editingPart.category ||
       parseAmount(form.defaultPrice) !== Number(editingPart.defaultPrice) ||
       form.costPrice !==
@@ -96,6 +105,7 @@ function isDirty(
   }
   return (
     form.name !== INITIAL_FORM.name ||
+    form.code !== INITIAL_FORM.code ||
     form.category !== INITIAL_FORM.category ||
     form.defaultPrice !== INITIAL_FORM.defaultPrice ||
     form.supplier !== INITIAL_FORM.supplier ||
@@ -138,6 +148,7 @@ export default function AddPartModal({
     if (editingPart) {
       return {
         name: editingPart.name,
+        code: editingPart.code,
         category: editingPart.category as PartCategoryType,
         costPrice:
           editingPart.costPrice === null || editingPart.costPrice === undefined
@@ -224,6 +235,7 @@ export default function AddPartModal({
     onSubmit({
       costPrice,
       name: form.name,
+      code: form.code.trim() || undefined,
       category: form.category as PartCategoryType,
       defaultPrice: priceVal,
       supplier: form.supplier,
@@ -308,6 +320,22 @@ export default function AddPartModal({
                   {errors.name}
                 </p>
               )}
+            </div>
+
+            <div>
+              <Label className="mb-2 block" htmlFor="part-code">
+                {t("article_code")}
+              </Label>
+              <Input
+                autoComplete="off"
+                id="part-code"
+                onChange={(e) => update("code", e.target.value)}
+                placeholder="P-000001"
+                value={form.code}
+              />
+              <p className="mt-1 text-on-surface-variant text-xs">
+                {t("article_code_hint")}
+              </p>
             </div>
 
             <div>

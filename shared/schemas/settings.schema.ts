@@ -78,6 +78,14 @@ export const updateShopSettingsSchema = z
     printerPort: z.number().int().min(1).max(65_535).optional(),
     printerHighContrast: z.boolean().optional(),
     countryCode: z.string().max(8).optional(),
+    fiscalRegion: z.enum(["CONTINENTE", "MADEIRA", "ACORES"]).optional(),
+    tradeInAutoPurgeYears: z
+      .number()
+      .int()
+      .min(1)
+      .max(20)
+      .nullable()
+      .optional(),
     timezone: z
       .string()
       .min(1)
@@ -195,6 +203,8 @@ export const updateShopSettingsSchema = z
       data.printerPort !== undefined ||
       data.printerHighContrast !== undefined ||
       data.countryCode !== undefined ||
+      data.fiscalRegion !== undefined ||
+      data.tradeInAutoPurgeYears !== undefined ||
       data.timezone !== undefined ||
       data.monthlyRevenueGoal !== undefined ||
       data.reviewUrl !== undefined ||
@@ -361,6 +371,14 @@ export const updateInvoicingSettingsSchema = z
       )
       .optional(),
     enabled: z.boolean().optional(),
+    fiscalRegion: z.enum(["CONTINENTE", "MADEIRA", "ACORES"]).optional(),
+    tradeInAutoPurgeYears: z
+      .number()
+      .int()
+      .min(1)
+      .max(20)
+      .nullable()
+      .optional(),
     taxName: z
       .union([
         z.literal(""),

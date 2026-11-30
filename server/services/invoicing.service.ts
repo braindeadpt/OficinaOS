@@ -1,5 +1,12 @@
 import { AuditAction, type PrismaClient } from "@generated/client";
 import { AppError, isAppError } from "@shared/errors/app-error.js";
+import {
+  expectedInvoicingTaxName,
+  MARGIN_EXEMPTION_CODE,
+  MARGIN_EXEMPTION_MENTION,
+  normalVatRatePercent,
+  ZERO_RATED_TAX_NAME,
+} from "@shared/fiscal.js";
 import type { FastifyBaseLogger } from "fastify";
 import { resolveShopTimezone } from "../../shared/timezones";
 import { getAppInstance } from "../jobs/app-registry.js";
@@ -11,6 +18,7 @@ import { issuingKeys } from "../utils/issuing-claims.js";
 import { isModuleEnabled } from "../utils/modules.js";
 import { dayRange } from "../utils/time-range.js";
 import { createAuditLog } from "./audit.service.js";
+import { taxRatePercentFromName } from "./margin.service.js";
 
 /**
  * Faturação (módulo Pro "invoicing") — emissão de documentos fiscais via
@@ -25,7 +33,6 @@ import { createAuditLog } from "./audit.service.js";
  */
 
 const MODULE = "invoicing";
-const TAX_RATE_RE = /IVA(\d+)/i;
 const ACCOUNT_RE = /^[a-z0-9-]+$/i;
 
 export interface IssuedInvoice {
@@ -52,6 +59,8 @@ export interface IssuedInvoice {
 }
 
 interface InvoiceLine {
+  itemCode?: string | null;
+  marginScheme?: boolean;
   name: string;
   quantity: number;
   taxName?: string;
@@ -69,6 +78,7 @@ interface InvoiceCustomer {
 interface SettingsLike {
   cloudEntitlements: unknown;
   cloudSyncedAt: Date | null;
+  fiscalRegion?: string | null;
   invoicingAccount: string | null;
   invoicingApiKeyEncrypted: string | null;
   invoicingEnabled: boolean;
@@ -90,6 +100,7 @@ interface IxDocument {
 async function loadInvoicingConfig(prisma: PrismaClient): Promise<{
   account: string;
   apiKey: string;
+  ratePercent: number;
   taxName: string;
 }> {
   const settings = (await getOrCreateShopSettings(
@@ -111,13 +122,20 @@ async function loadInvoicingConfig(prisma: PrismaClient): Promise<{
   if (!(ACCOUNT_RE.test(account) && apiKey)) {
     throw new AppError("INVOICING_NOT_CONFIGURED");
   }
-  return { account, apiKey, taxName: settings.invoicingTaxName || "IVA23" };
+  return {
+    account,
+    apiKey,
+    ratePercent: normalVatRatePercent(settings.fiscalRegion),
+    taxName: expectedInvoicingTaxName(
+      settings.fiscalRegion,
+      settings.invoicingTaxName
+    ),
+  };
 }
 
-/** "IVA23" → 0.23. Unknown names default to the standard continental rate. */
+/** "IVA23" → 0.23 (fração). Nomes desconhecidos usam a taxa continental. */
 function taxRate(taxName: string): number {
-  const m = TAX_RATE_RE.exec(taxName);
-  return m ? Number.parseInt(m[1], 10) / 100 : 0.23;
+  return taxRatePercentFromName(taxName) / 100;
 }
 
 // A data fiscal de emissão é a do dia civil da loja, não a do fuso do
@@ -291,6 +309,56 @@ async function ixRaw(
 }
 
 const norm = (v: string | null | undefined): string => (v ?? "").trim();
+
+interface IxTax {
+  name?: string;
+  value?: string | number;
+}
+
+/**
+ * Antes de emitir confirma-se que a conta tem o imposto normal da região
+ * fiscal. Sem esta validação o InvoiceXpress aplicava o imposto por omissão
+ * quando o nome não existia — uma fatura fiscalmente errada saía como se
+ * estivesse certa. A emissão falha fechada, antes de criar qualquer rascunho.
+ */
+async function assertRegionalTaxExists(
+  account: string,
+  apiKey: string,
+  taxName: string,
+  ratePercent: number,
+  requireZeroRated = false
+): Promise<void> {
+  const res = await ixRaw(account, apiKey, "/taxes.json");
+  if (res.status !== 200) {
+    throw new AppError("INVOICING_PROVIDER_FAILED", {
+      providerStatus: res.status,
+    });
+  }
+  const taxes = Array.isArray(res.body?.taxes)
+    ? (res.body.taxes as IxTax[])
+    : [];
+  const found = taxes.find(
+    (tax) => norm(tax.name).toLowerCase() === taxName.toLowerCase()
+  );
+  const value = Number(found?.value);
+  if (
+    !(found && Number.isFinite(value) && Math.abs(value - ratePercent) < 0.001)
+  ) {
+    throw new AppError("INVOICING_REGION_TAX_MISSING", { taxName });
+  }
+  if (requireZeroRated) {
+    const zero = taxes.find(
+      (tax) =>
+        norm(tax.name).toLowerCase() === ZERO_RATED_TAX_NAME.toLowerCase()
+    );
+    const zeroValue = Number(zero?.value);
+    if (!(zero && Number.isFinite(zeroValue) && Math.abs(zeroValue) < 0.001)) {
+      throw new AppError("INVOICING_REGION_TAX_MISSING", {
+        taxName: ZERO_RATED_TAX_NAME,
+      });
+    }
+  }
+}
 
 /**
  * T5 — o cliente OFX-<id> no InvoiceXpress tem de refletir os dados atuais
@@ -916,7 +984,7 @@ function recoveredTaxRatePercent(doc: IxDocument): number | null {
     return (taxes / beforeTaxes) * 100;
   }
   const taxName = doc.items?.find((item) => item.tax?.name)?.tax?.name;
-  return taxName ? taxRate(taxName) * 100 : null;
+  return taxName ? taxRatePercentFromName(taxName) : null;
 }
 
 function itemTaxRatePercent(doc: IxDocument): number | null {
@@ -947,12 +1015,21 @@ async function issueDocument(
     trackDocumentDiscount?: boolean;
   }
 ): Promise<IssuedInvoice> {
-  const { account, apiKey, taxName } = await loadInvoicingConfig(prisma);
-  const rate = taxRate(taxName);
+  const { account, apiKey, ratePercent, taxName } =
+    await loadInvoicingConfig(prisma);
   const hasTaxId = Boolean(input.customer?.taxId?.trim());
   const docPath = hasTaxId ? "invoice_receipts" : "simplified_invoices";
   const settings = await getOrCreateShopSettings(prisma);
   const date = toDateString(new Date(), resolveShopTimezone(settings));
+
+  const hasMarginLines = input.lines.some((line) => line.marginScheme);
+  await assertRegionalTaxExists(
+    account,
+    apiKey,
+    taxName,
+    ratePercent,
+    hasMarginLines
+  );
 
   const synced = input.customer
     ? await syncIxClient(prisma, account, apiKey, input.customer)
@@ -976,15 +1053,37 @@ async function issueDocument(
             : { code: "CF", name: "Consumidor final" },
           date,
           due_date: date,
-          items: input.lines.map((l) => ({
-            name: l.name,
-            quantity: l.quantity,
-            tax: { name: taxName },
-            unit_price: (
-              Math.round((l.unitPriceGrossCents / 100 / (1 + rate)) * 10_000) /
-              10_000
-            ).toFixed(4),
-          })),
+          items: input.lines.map((l) => {
+            const lineRate = l.marginScheme ? 0 : ratePercent;
+            const itemCode = l.itemCode?.trim() || "ART-GENERICO";
+            const description = l.marginScheme
+              ? `${l.name} — ${MARGIN_EXEMPTION_MENTION}`.slice(0, 200)
+              : l.name.slice(0, 200);
+            return {
+              // No InvoiceXpress o campo `name` da linha é o código único do
+              // artigo/serviço; a designação legível vai na descrição.
+              name: itemCode,
+              code: itemCode,
+              description,
+              quantity: l.quantity,
+              tax: { name: l.marginScheme ? ZERO_RATED_TAX_NAME : taxName },
+              ...(l.marginScheme
+                ? { tax_exemption: MARGIN_EXEMPTION_CODE }
+                : {}),
+              unit_price: (
+                Math.round(
+                  (l.unitPriceGrossCents / 100 / (1 + lineRate / 100)) * 10_000
+                ) / 10_000
+              ).toFixed(4),
+            };
+          }),
+          observations:
+            [
+              hasMarginLines ? MARGIN_EXEMPTION_MENTION : null,
+              input.observations || null,
+            ]
+              .filter(Boolean)
+              .join("\n") || undefined,
           reference: input.reference,
           // https://invoicexpress.com/api-v2/invoices/create/ — desconto
           // global sobre o documento (percentagem ou valor absoluto).
@@ -996,7 +1095,10 @@ async function issueDocument(
                 },
               }
             : {}),
-          observations: input.observations || undefined,
+          // O InvoiceXpress v2 documenta o motivo de isenção ao nível do
+          // documento. Num documento misto, as linhas normais mantêm a sua
+          // taxa regional; o M13 identifica a operação em regime da margem.
+          tax_exemption: hasMarginLines ? MARGIN_EXEMPTION_CODE : undefined,
         },
         // Idempotência do lado do provider (API v2): um segundo documento
         // com o mesmo uid é recusado (409) — mesmo que o processo reinicie,
@@ -1568,6 +1670,8 @@ export async function issueInvoiceForSale(
     const issued = await issueDocument(prisma, log, {
       customer: sale.customer,
       lines: sale.items.map((i) => ({
+        itemCode: i.itemCode,
+        marginScheme: i.taxExemptionReason === "M13" || Boolean(i.tradeInId),
         name: i.name,
         quantity: i.quantity,
         unitPriceGrossCents: Math.round(Number(i.unitPrice) * 100),
@@ -1662,8 +1766,16 @@ function compareDraftLines(input: {
 } {
   const { draftEntity, lines, shopTaxName } = input;
   const rate = taxRate(shopTaxName);
-  const netUnit = (grossCents: number) =>
-    (Math.round((grossCents / 100 / (1 + rate)) * 10_000) / 10_000).toFixed(4);
+  // Linhas em regime da margem saem a 0 % com o imposto IVA0 — a assinatura
+  // tem de usar a mesma taxa e o mesmo código de artigo da emissão, senão
+  // qualquer rascunho correto era descartado como «linhas mudaram».
+  const lineRate = (li: InvoiceLine) => (li.marginScheme ? 0 : rate);
+  const lineTax = (li: InvoiceLine) =>
+    li.marginScheme ? ZERO_RATED_TAX_NAME : shopTaxName;
+  const netUnit = (grossCents: number, rateFraction: number) =>
+    (
+      Math.round((grossCents / 100 / (1 + rateFraction)) * 10_000) / 10_000
+    ).toFixed(4);
   const signature = (
     name: string,
     qty: number,
@@ -1684,10 +1796,10 @@ function compareDraftLines(input: {
   const jobSignatures = lines
     .map((li) =>
       signature(
-        li.name,
+        li.itemCode?.trim() || "ART-GENERICO",
         li.quantity,
-        netUnit(li.unitPriceGrossCents),
-        shopTaxName
+        netUnit(li.unitPriceGrossCents, lineRate(li)),
+        lineTax(li)
       )
     )
     .sort();
@@ -1697,7 +1809,8 @@ function compareDraftLines(input: {
     0
   );
   const jobNetTotal = lines.reduce(
-    (sum, li) => sum + Number(netUnit(li.unitPriceGrossCents)) * li.quantity,
+    (sum, li) =>
+      sum + Number(netUnit(li.unitPriceGrossCents, lineRate(li))) * li.quantity,
     0
   );
   return {
@@ -1838,6 +1951,61 @@ async function discardStaleDraftIfLinesChanged(
   return { matchedDraftId: null };
 }
 
+// Validação leve ANTES do claim — os dados financeiros (pagamentos,
+// depósito, linhas) só se leem DEPOIS de reclamada a marca, senão um
+// pagamento removido entre a leitura e o bloqueio ainda contava para
+// uma FR que o certificava. O claim em si é o bloqueio de emissão em curso:
+// reclama a reparação ANTES de congelar as linhas. As mutações financeiras
+// verificam esta marca (com TTL de 5 min para um encalhe por crash) e
+// recusam-se enquanto ela existir — sem ela, uma peça adicionada durante a
+// emissão ficava fora da fatura e bloqueada para sempre.
+async function claimJobForIssuance(
+  prisma: PrismaClient,
+  jobId: string
+): Promise<{ id: string; jobCode: string }> {
+  const job = await prisma.job.findUnique({
+    select: { id: true, invoiceDocId: true, jobCode: true, status: true },
+    where: { id: jobId },
+  });
+  if (!job) {
+    throw new AppError("JOB_NOT_FOUND");
+  }
+  if (job.invoiceDocId) {
+    throw new AppError("ALREADY_INVOICED");
+  }
+  if (job.status === "CANCELLED") {
+    throw new AppError("JOB_IN_TERMINAL_STATUS");
+  }
+
+  const claimed = await prisma.job.updateMany({
+    data: { invoiceIssuingAt: new Date() },
+    where: {
+      id: jobId,
+      invoiceDocId: null,
+      status: { not: "CANCELLED" },
+      OR: [
+        { invoiceIssuingAt: null },
+        {
+          invoiceIssuingAt: {
+            lt: new Date(Date.now() - ISSUING_LOCK_TTL_MS),
+          },
+        },
+      ],
+    },
+  });
+  if (claimed.count === 0) {
+    const current = await prisma.job.findUnique({
+      select: { status: true },
+      where: { id: jobId },
+    });
+    if (current?.status === "CANCELLED") {
+      throw new AppError("JOB_IN_TERMINAL_STATUS");
+    }
+    throw new AppError("ALREADY_INVOICED");
+  }
+  return job;
+}
+
 export async function issueInvoiceForJob(
   prisma: PrismaClient,
   jobId: string,
@@ -1855,44 +2023,7 @@ export async function issueInvoiceForJob(
   // da emissão que a detém, senão as linhas ficavam editáveis a meio.
   let lockAcquired = false;
   try {
-    // Validação leve ANTES do claim — os dados financeiros (pagamentos,
-    // depósito, linhas) só se leem DEPOIS de reclamada a marca, senão um
-    // pagamento removido entre a leitura e o bloqueio ainda contava para
-    // uma FR que o certificava.
-    const job = await prisma.job.findUnique({
-      select: { id: true, invoiceDocId: true, jobCode: true },
-      where: { id: jobId },
-    });
-    if (!job) {
-      throw new AppError("JOB_NOT_FOUND");
-    }
-    if (job.invoiceDocId) {
-      throw new AppError("ALREADY_INVOICED");
-    }
-
-    // Bloqueio de emissão em curso: reclama a reparação ANTES de congelar
-    // as linhas. As mutações financeiras verificam esta marca (com TTL de
-    // 5 min para um encalhe por crash) e recusam-se enquanto ela existir —
-    // sem ela, uma peça adicionada durante a emissão ficava fora da fatura
-    // e bloqueada para sempre. É libertada no `finally` lá em baixo.
-    const claimed = await prisma.job.updateMany({
-      data: { invoiceIssuingAt: new Date() },
-      where: {
-        id: jobId,
-        invoiceDocId: null,
-        OR: [
-          { invoiceIssuingAt: null },
-          {
-            invoiceIssuingAt: {
-              lt: new Date(Date.now() - ISSUING_LOCK_TTL_MS),
-            },
-          },
-        ],
-      },
-    });
-    if (claimed.count === 0) {
-      throw new AppError("ALREADY_INVOICED");
-    }
+    const job = await claimJobForIssuance(prisma, jobId);
     lockAcquired = true;
 
     const [lockedJob, repairs, parts] = await Promise.all([
@@ -1905,14 +2036,17 @@ export async function issueInvoiceForJob(
         where: { id: jobId },
       }),
       prisma.jobRepair.findMany({
-        select: { price: true, repairName: true },
+        select: { itemCode: true, price: true, repairName: true },
         where: { jobId },
       }),
       prisma.jobPart.findMany({
         select: {
+          itemCode: true,
           partName: true,
           quantity: true,
+          taxExemptionReason: true,
           totalCost: true,
+          tradeInId: true,
           unitPrice: true,
         },
         where: { jobId },
@@ -1920,11 +2054,14 @@ export async function issueInvoiceForJob(
     ]);
     const lines: InvoiceLine[] = [
       ...repairs.map((r) => ({
+        itemCode: r.itemCode ?? "SRV-REPARACAO",
         name: r.repairName,
         quantity: 1,
         unitPriceGrossCents: Math.round(Number(r.price) * 100),
       })),
       ...parts.map((p) => ({
+        itemCode: p.itemCode,
+        marginScheme: p.taxExemptionReason === "M13" || Boolean(p.tradeInId),
         name: p.partName,
         quantity: p.quantity,
         unitPriceGrossCents: Math.round(Number(p.unitPrice) * 100),

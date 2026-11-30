@@ -181,26 +181,32 @@ export const transitionStatusSchema = z
     }
   });
 
-export const addJobPartSchema = z.object({
-  partId: z.string().optional(),
-  partName: z.string().min(1).max(120),
-  category: z.enum([
-    PartCategory.SCREEN,
-    PartCategory.BATTERY,
-    PartCategory.CHARGING_PORT,
-    PartCategory.CAMERA,
-    PartCategory.SPEAKER,
-    PartCategory.MICROPHONE,
-    PartCategory.MOTHERBOARD,
-    PartCategory.HOUSING,
-    PartCategory.BUTTON,
-    PartCategory.OTHER,
-  ]),
-  unitPrice: z.number().min(0).max(99_999_999.99),
-  quantity: z.number().int().min(1).max(10_000).default(1),
-  supplier: z.string().max(120).optional(),
-  isAccessory: z.boolean().optional(),
-});
+export const addJobPartSchema = z
+  .object({
+    partId: z.string().optional(),
+    // Retoma vendida como linha da reparação — equipamento único, quantidade 1.
+    tradeInId: z.string().optional(),
+    partName: z.string().min(1).max(120),
+    category: z.enum([
+      PartCategory.SCREEN,
+      PartCategory.BATTERY,
+      PartCategory.CHARGING_PORT,
+      PartCategory.CAMERA,
+      PartCategory.SPEAKER,
+      PartCategory.MICROPHONE,
+      PartCategory.MOTHERBOARD,
+      PartCategory.HOUSING,
+      PartCategory.BUTTON,
+      PartCategory.OTHER,
+    ]),
+    unitPrice: z.number().min(0).max(99_999_999.99),
+    quantity: z.number().int().min(1).max(10_000).default(1),
+    supplier: z.string().max(120).optional(),
+    isAccessory: z.boolean().optional(),
+  })
+  .refine((data) => !(data.partId && data.tradeInId), {
+    message: "validations.invalid_trade_in_line",
+  });
 
 export const addJobRepairSchema = z.object({
   repairId: z.string().optional(),

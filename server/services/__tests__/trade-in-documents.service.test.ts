@@ -1,0 +1,218 @@
+import { readFile, rm, writeFile } from "node:fs/promises";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { encryptBuffer } from "../../lib/crypto.js";
+import {
+  deleteTradeInDocument,
+  purgeExpiredTradeInDocuments,
+  readTradeInDocument,
+  saveTradeInDocument,
+} from "../trade-in-documents.service.js";
+
+const writtenPaths: string[] = [];
+
+afterEach(async () => {
+  await Promise.all(
+    writtenPaths
+      .splice(0)
+      .map((p) => rm(p, { force: true }).catch(() => undefined))
+  );
+});
+
+function prismaMock(row?: Record<string, unknown>) {
+  const mock = {
+    shopSettings: {
+      findUnique: vi.fn(async () => ({ tradeInAutoPurgeYears: null })),
+    },
+    tradeIn: {
+      findUnique: vi.fn(async () => ({ id: "ti-1" })),
+    },
+    tradeInDocumentAccessLog: {
+      create: vi.fn(async () => ({})),
+    },
+    tradeInDocumentAttachment: {
+      create: vi.fn(({ data }: { data: Record<string, unknown> }) => {
+        writtenPaths.push(String(data.encryptedPath));
+        return Promise.resolve(data);
+      }),
+      findMany: vi.fn(async () => []),
+      findUnique: vi.fn(async () => row),
+      update: vi.fn(async () => ({})),
+    },
+    $transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn(mock)),
+  };
+  return mock as never;
+}
+
+describe("anexos digitais da retoma cifrados em disco", () => {
+  it("grava cifrado, lê com registo de acesso e apaga com registo", async () => {
+    const prisma = prismaMock();
+    const saved = await saveTradeInDocument(
+      prisma,
+      "ti-1",
+      {
+        buffer: Buffer.from("%PDF-1.4\ndocumento de identificação secreto"),
+        fileName: "cc.pdf",
+        kind: "ID_DOCUMENT",
+        mimeType: "application/pdf",
+      },
+      "user-1"
+    );
+    const encryptedPath = writtenPaths[0];
+    const encrypted = await readFile(String(encryptedPath));
+    expect(encrypted.toString("utf8")).not.toContain(
+      "documento de identificação secreto"
+    );
+
+    const row = {
+      encryptedPath: String(encryptedPath),
+      fileName: "cc.pdf",
+      id: saved.id,
+      mimeType: "application/pdf",
+      deletedAt: null,
+    };
+    const prisma2 = prismaMock(row);
+    const read = await readTradeInDocument(prisma2, saved.id, "user-2");
+    expect(read.buffer.toString()).toBe(
+      "%PDF-1.4\ndocumento de identificação secreto"
+    );
+    expect(read.safeInline).toBe(true);
+    expect(
+      (
+        prisma2 as {
+          tradeInDocumentAccessLog: { create: ReturnType<typeof vi.fn> };
+        }
+      ).tradeInDocumentAccessLog.create
+    ).toHaveBeenCalledWith({
+      data: { action: "VIEW", attachmentId: saved.id, userId: "user-2" },
+    });
+
+    await deleteTradeInDocument(prisma2, saved.id, "user-3");
+    expect(
+      (
+        prisma2 as {
+          tradeInDocumentAccessLog: { create: ReturnType<typeof vi.fn> };
+        }
+      ).tradeInDocumentAccessLog.create
+    ).toHaveBeenCalledWith({
+      data: { action: "DELETE", attachmentId: saved.id, userId: "user-3" },
+    });
+    await expect(readFile(String(encryptedPath))).rejects.toThrow();
+  });
+
+  it("rejeita um ficheiro com MIME falsificado no upload", async () => {
+    const prisma = prismaMock();
+    await expect(
+      saveTradeInDocument(
+        prisma,
+        "ti-1",
+        {
+          buffer: Buffer.from("<html><script>alert(1)</script></html>"),
+          fileName: "cc.pdf",
+          kind: "ID_DOCUMENT",
+          mimeType: "application/pdf",
+        },
+        "user-1"
+      )
+    ).rejects.toMatchObject({ code: "INVALID_FILE_TYPE" });
+  });
+
+  it("não serve inline um anexo antigo cuja assinatura não corresponde ao MIME", async () => {
+    const prisma = prismaMock();
+    const saved = await saveTradeInDocument(
+      prisma,
+      "ti-1",
+      {
+        buffer: Buffer.from("%PDF-1.4\nconteúdo válido"),
+        fileName: "cc.pdf",
+        kind: "ID_DOCUMENT",
+        mimeType: "application/pdf",
+      },
+      "user-1"
+    );
+    const encryptedPath = String(writtenPaths[0]);
+    await writeFile(
+      encryptedPath,
+      encryptBuffer(Buffer.from("<html><script>alert(1)</script></html>")),
+      { mode: 0o600 }
+    );
+    const row = {
+      encryptedPath,
+      fileName: "cc.pdf",
+      id: saved.id,
+      mimeType: "application/pdf",
+      deletedAt: null,
+    };
+    const read = await readTradeInDocument(prismaMock(row), saved.id, "user-2");
+    expect(read.safeInline).toBe(false);
+    expect(read.mimeType).toBe("application/octet-stream");
+  });
+
+  it("rejeita um ficheiro cifrado adulterado e regista o acesso falhado", async () => {
+    const prisma = prismaMock();
+    const saved = await saveTradeInDocument(
+      prisma,
+      "ti-1",
+      {
+        buffer: Buffer.from("%PDF-1.4\nconteúdo válido"),
+        fileName: "cc.pdf",
+        kind: "ID_DOCUMENT",
+        mimeType: "application/pdf",
+      },
+      "user-1"
+    );
+    const encryptedPath = String(writtenPaths[0]);
+    const encrypted = await readFile(encryptedPath);
+    encrypted[encrypted.length - 1] = encrypted.at(-1) === 0 ? 1 : 0;
+    await writeFile(encryptedPath, encrypted, { mode: 0o600 });
+    const row = {
+      encryptedPath,
+      fileName: "cc.pdf",
+      id: saved.id,
+      mimeType: "application/pdf",
+      deletedAt: null,
+    };
+    const prisma2 = prismaMock(row);
+
+    await expect(
+      readTradeInDocument(prisma2, saved.id, "user-2")
+    ).rejects.toMatchObject({ code: "TRADE_IN_DOCUMENT_UNREADABLE" });
+    expect(
+      (
+        prisma2 as {
+          tradeInDocumentAccessLog: { create: ReturnType<typeof vi.fn> };
+        }
+      ).tradeInDocumentAccessLog.create
+    ).toHaveBeenCalledWith({
+      data: { action: "VIEW_FAILED", attachmentId: saved.id, userId: "user-2" },
+    });
+  });
+
+  it("purga automática não corre quando está desligada", async () => {
+    const prisma = prismaMock();
+    await expect(purgeExpiredTradeInDocuments(prisma)).resolves.toBe(0);
+    expect(
+      (
+        prisma as {
+          tradeInDocumentAttachment: { findMany: ReturnType<typeof vi.fn> };
+        }
+      ).tradeInDocumentAttachment.findMany
+    ).not.toHaveBeenCalled();
+  });
+
+  it("purga automática só procura expirados quando está ligada", async () => {
+    const prisma = prismaMock();
+    (
+      prisma as {
+        shopSettings: { findUnique: ReturnType<typeof vi.fn> };
+      }
+    ).shopSettings.findUnique.mockResolvedValue({ tradeInAutoPurgeYears: 5 });
+    await expect(purgeExpiredTradeInDocuments(prisma)).resolves.toBe(0);
+    expect(
+      (
+        prisma as {
+          tradeInDocumentAttachment: { findMany: ReturnType<typeof vi.fn> };
+        }
+      ).tradeInDocumentAttachment.findMany
+    ).toHaveBeenCalled();
+  });
+});

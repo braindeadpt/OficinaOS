@@ -44,3 +44,15 @@ export async function update(
 ) {
   return await prisma.tradeIn.update({ data, include: INCLUDE, where: { id } });
 }
+
+export async function updateIfOffered(
+  prisma: DbClient,
+  id: string,
+  data: Prisma.TradeInUpdateManyMutationInput
+) {
+  const result = await prisma.tradeIn.updateMany({
+    data,
+    where: { id, status: "OFFERED" },
+  });
+  return result.count;
+}

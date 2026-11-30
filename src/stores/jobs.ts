@@ -27,6 +27,7 @@ interface JobsState {
     jobId: string,
     data: {
       partId?: string;
+      tradeInId?: string;
       partName: string;
       category: string;
       unitPrice: number;

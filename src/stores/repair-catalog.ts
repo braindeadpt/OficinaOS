@@ -6,6 +6,7 @@ import api, { getErrorMessage } from "@/lib/api";
 interface RepairCatalogState {
   clearError: () => void;
   createRepair: (data: {
+    code?: string;
     name: string;
     category: string;
     defaultPrice: number;
