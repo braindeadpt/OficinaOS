@@ -212,6 +212,17 @@ describe.skipIf(!serverReachable)(
       expect(reloaded.stockQuantity).toBe(150);
     });
 
+    it("aceita total de imposto com diferença de exatamente um cêntimo", async () => {
+      const u = await user("tax-tolerance");
+      const p = await part("tax-tolerance");
+      const invoice = await confirmSupplierInvoice(
+        db(),
+        input({ lines: [stockLine(p.id)], totalTax: 4.61 }),
+        u.id
+      );
+      expect(Number(invoice.totalTax)).toBe(4.6);
+    });
+
     it("rejeita um total de imposto incoerente com as taxas e o imposto de selo", async () => {
       const u = await user("tax-mismatch");
       const p = await part("tax-mismatch");

@@ -119,6 +119,13 @@ describe("parseSupplierInvoiceQr", () => {
     expect(after.vatRateTotals[0]?.rate).toBe(16);
   });
 
+  it("preserva a taxa histórica quando uma NC posterior corrige uma fatura anterior", () => {
+    const qr = parseSupplierInvoiceQr(
+      "A:123456789*B:999999990*C:PT*D:NC*E:N*F:20210702*G:NC AC/1*H:ABC-5*I1:PT-AC*I7:100.00*I8:18.00*N:18.00*O:118.00*Q:abcd*R:9999"
+    );
+    expect(qr.vatRateTotals[0]?.rate).toBe(18);
+  });
+
   it("usa a taxa reduzida da Madeira conforme a data da fatura", () => {
     const before = parseSupplierInvoiceQr(
       "A:123456789*B:999999990*C:PT*D:FT*E:N*F:20240930*G:FT MA/1*H:ABC-3*I1:PT-MA*I3:100.00*I4:5.00*N:5.00*O:105.00*Q:abcd*R:9999"

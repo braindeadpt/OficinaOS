@@ -297,7 +297,7 @@ function documentTotals(input: ConfirmSupplierInvoiceInput) {
   if (
     input.totalTax !== null &&
     input.totalTax !== undefined &&
-    Math.abs(input.totalTax - documentTax) > 0.01
+    Math.abs(roundMoney(input.totalTax - documentTax)) > 0.01
   ) {
     throw new AppError("VALIDATION_ERROR", {
       errors: { totalTax: ["validations.total_tax_mismatch"] },

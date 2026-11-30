@@ -47,6 +47,7 @@ interface LineRow {
   isShipping: boolean;
   newPartName: string;
   partId: string;
+  partName: string;
   quantity: string;
   suggestion: string;
   supplierReference: string;
@@ -120,6 +121,7 @@ function blankLine(): LineRow {
     isShipping: false,
     newPartName: "",
     partId: "",
+    partName: "",
     quantity: "1",
     supplierReference: "",
     suggestion: "",
@@ -412,7 +414,9 @@ export default function SupplierInvoicesPage() {
     [expectedRates, header.stampTax]
   );
   const totalTaxMatches =
-    Math.abs(numberValue(header.totalTax) - documentTaxExpected) <= 0.01;
+    Math.round(
+      Math.abs(numberValue(header.totalTax) - documentTaxExpected) * 100
+    ) <= 1;
 
   const suggestPart = async (line: LineRow) => {
     if (!(line.supplierReference.trim() && header.issuerTaxId)) {
@@ -446,6 +450,7 @@ export default function SupplierInvoicesPage() {
               ? {
                   ...row,
                   partId: suggestion.part.id,
+                  partName: suggestion.part.name,
                   suggestion: t("supplier_invoices.reference_suggestion", {
                     part: suggestion.part.name,
                   }),
@@ -852,9 +857,15 @@ export default function SupplierInvoicesPage() {
                       <Field label={t("supplier_invoices.part")}>
                         <Select
                           disabled={line.isShipping}
-                          onChange={(event) =>
-                            updateLine(line.id, { partId: event.target.value })
-                          }
+                          onChange={(event) => {
+                            const selected = parts.find(
+                              (part) => part.id === event.target.value
+                            );
+                            updateLine(line.id, {
+                              partId: event.target.value,
+                              partName: selected?.name ?? "",
+                            });
+                          }}
                           value={line.partId}
                         >
                           <option value="">
@@ -865,6 +876,13 @@ export default function SupplierInvoicesPage() {
                               {part.name}
                             </option>
                           ))}
+                          {line.partId &&
+                            line.partName &&
+                            !parts.some((part) => part.id === line.partId) && (
+                              <option value={line.partId}>
+                                {line.partName}
+                              </option>
+                            )}
                           <option value="__new">
                             {t("supplier_invoices.new_part")}
                           </option>

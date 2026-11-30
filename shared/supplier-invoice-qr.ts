@@ -131,9 +131,25 @@ function inferredRate(
   tax: number,
   documentDate?: string
 ): number {
-  const known = applicablePtRates(region, documentDate)?.[kind];
-  if (known !== undefined) {
-    return known;
+  const current = applicablePtRates(region, documentDate)?.[kind];
+  if (current !== undefined) {
+    const historical = PT_RATES[region]?.[kind];
+    const candidates = [current];
+    if (historical !== undefined && historical !== current) {
+      candidates.push(historical);
+    }
+    if (base > 0) {
+      const inferred = Math.round((tax / base) * 10_000) / 100;
+      // Uma NC pode corrigir uma fatura anterior à mudança de taxa. Quando os
+      // montantes provam exatamente a taxa histórica, ela ganha ao defeito da data.
+      const exact = candidates.find(
+        (rate) => Math.abs(inferred - rate) <= 0.01
+      );
+      if (exact !== undefined) {
+        return exact;
+      }
+    }
+    return current;
   }
   if (base > 0) {
     return Math.round((tax / base) * 10_000) / 100;
