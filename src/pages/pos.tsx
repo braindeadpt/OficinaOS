@@ -264,12 +264,6 @@ export default function PosPage() {
     try {
       const paymentsToSend = applyCashChange(payments, changeDue);
       const sale = await checkout(paymentsToSend.filter((p) => p.amount > 0));
-      try {
-        const detail = await api.get(`/sales/${sale.id}`);
-        setCompletedSale(detail.data as CompletedSaleSummary);
-      } catch {
-        setCompletedSale(null);
-      }
       toast.success(t("pos.sale_completed", { code: sale.saleCode }), {
         action: invoicingReady
           ? {
@@ -285,6 +279,10 @@ export default function PosPage() {
       } else if (receiptTab) {
         receiptTab.location.href = `/api/sales/${sale.id}/receipt`;
       }
+      api
+        .get(`/sales/${sale.id}`)
+        .then((detail) => setCompletedSale(detail.data as CompletedSaleSummary))
+        .catch(() => setCompletedSale(null));
     } catch (err: unknown) {
       receiptTab?.close();
       const apiErr = err as ApiError & { message?: string };
