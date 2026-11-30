@@ -182,10 +182,6 @@ function pontoUpdateData(fields: PontoUserFields): Record<string, unknown> {
 
 export async function createUser(
   prisma: DbClient,
-  authApi: {
-    createUser: (args: unknown) => Promise<{ user?: { id: string } }>;
-  },
-  headers: unknown,
   data: {
     username: string;
     email: string;
@@ -203,45 +199,55 @@ export async function createUser(
     throw new AppError("FORBIDDEN");
   }
 
+  const normalizedEmail = email.toLowerCase();
+  const normalizedUsername = username.toLowerCase();
   const existing = await userFindFirst(prisma, {
-    OR: [{ username }, { email }],
+    OR: [{ username: normalizedUsername }, { email: normalizedEmail }],
   });
   if (existing) {
     const errorCode =
-      existing.username === username ? "USERNAME_EXISTS" : "EMAIL_EXISTS";
+      existing.username === normalizedUsername
+        ? "USERNAME_EXISTS"
+        : "EMAIL_EXISTS";
     throw new AppError(errorCode);
   }
 
+  const passwordHash = await hashPassword(password);
   const staffData = pontoUpdateData(pontoFields);
-  const created = await authApi.createUser({
-    headers,
-    body: {
-      email,
-      password,
-      name: username,
-      role: role as RoleType,
-      data: {
-        username,
-        mustChangePassword: true,
-      },
-    },
-  });
-
-  if (!created?.user?.id) {
-    throw new AppError("INTERNAL_ERROR");
-  }
-  if (Object.keys(staffData).length > 0) {
-    await prisma.user.update({
-      data: staffData,
-      where: { id: created.user.id },
+  let user: Awaited<ReturnType<typeof userFindUniqueById>> = null;
+  try {
+    user = await prisma.$transaction(async (tx) => {
+      const created = await tx.user.create({
+        data: {
+          ...staffData,
+          displayUsername: username,
+          email: normalizedEmail,
+          emailVerified: false,
+          isActive: true,
+          mustChangePassword: true,
+          name: username,
+          role: role as RoleType,
+          username: normalizedUsername,
+        },
+        select: USER_SELECT_NO_IMAGE,
+      });
+      await tx.account.create({
+        data: {
+          accountId: created.id,
+          password: passwordHash,
+          providerId: "credential",
+          userId: created.id,
+        },
+      });
+      return created;
     });
+  } catch (err) {
+    const conflictMsg = isUniqueViolation(err);
+    if (conflictMsg) {
+      throw new AppError("CONFLICT", { message: conflictMsg });
+    }
+    throw err;
   }
-
-  const user = await userFindUniqueById(
-    prisma,
-    created.user.id,
-    USER_SELECT_NO_IMAGE
-  );
 
   await auditCreate(prisma, {
     action: "USER_CREATED" as Parameters<typeof auditCreate>[1]["action"],
