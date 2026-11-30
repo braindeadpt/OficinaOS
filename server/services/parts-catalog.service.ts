@@ -29,6 +29,34 @@ import { createAuditLog } from "./audit.service.js";
 import { markPricesDirty } from "./market-prices.service.js";
 import { markStoreDirty } from "./storefront.service.js";
 
+async function readLockedCost(
+  tx: Prisma.TransactionClient,
+  partId: string
+): Promise<number | null> {
+  const rows = await tx.$queryRaw<Array<{ costPrice: unknown }>>`
+    SELECT "costPrice" FROM "parts_catalog" WHERE "id" = ${partId} FOR UPDATE
+  `;
+  const value = rows[0]?.costPrice;
+  return value === null || value === undefined ? null : Number(value);
+}
+
+function costInputChanged(
+  lockedCost: number | null,
+  inputCost: number | null | undefined
+): boolean {
+  if (inputCost === undefined) {
+    return false;
+  }
+  if (inputCost === null) {
+    return lockedCost !== null;
+  }
+  return lockedCost !== inputCost;
+}
+
+function auditCostValues(cost: number | null | undefined): string {
+  return cost === null || cost === undefined ? "sem custo" : String(cost);
+}
+
 export async function list(prisma: PrismaClient, query: ListPartsQueryInput) {
   const { category, cursor, isActive, limit, needsRestock, search } = query;
 
@@ -166,27 +194,25 @@ export async function update(
     }
   };
 
-  const costChanged =
-    input.costPrice !== undefined &&
-    (input.costPrice === null
-      ? part.costPrice !== null
-      : Number(part.costPrice ?? Number.NaN) !== input.costPrice);
-
   if (stockDelta === 0) {
-    const updated = costChanged
-      ? await prisma.$transaction(async (tx) => {
-          const row = await updatePart(tx, id, input);
-          await createAuditLog(tx, {
-            action: AuditAction.COST_UPDATED,
-            fromValue: part.costPrice?.toString() ?? "sem custo",
-            jobId: null,
-            metadata: { partId: id, partName: part.name },
-            toValue: input.costPrice?.toString() ?? "sem custo",
-            userId,
+    const updated =
+      input.costPrice === undefined
+        ? await updatePart(prisma, id, input)
+        : await prisma.$transaction(async (tx) => {
+            const lockedCost = await readLockedCost(tx, id);
+            const row = await updatePart(tx, id, input);
+            if (costInputChanged(lockedCost, input.costPrice)) {
+              await createAuditLog(tx, {
+                action: AuditAction.COST_UPDATED,
+                fromValue: auditCostValues(lockedCost),
+                jobId: null,
+                metadata: { partId: id, partName: part.name },
+                toValue: auditCostValues(input.costPrice),
+                userId,
+              });
+            }
+            return row;
           });
-          return row;
-        })
-      : await updatePart(prisma, id, input);
     await markDirty(part.listedOnline, updated.listedOnline);
     await markPricesDirty(prisma).catch(() => null);
     return updated;
@@ -199,6 +225,8 @@ export async function update(
   // overwritten by an absolute value.
   const { stockQuantity: _target, ...rest } = input;
   const updated = await prisma.$transaction(async (tx) => {
+    const lockedCost =
+      input.costPrice === undefined ? null : await readLockedCost(tx, id);
     const part2 = await updatePart(tx, id, {
       ...rest,
       stockQuantity: { increment: stockDelta },
@@ -210,13 +238,13 @@ export async function update(
       quantity: stockDelta,
       type: "ADJUSTMENT",
     });
-    if (costChanged) {
+    if (costInputChanged(lockedCost, input.costPrice)) {
       await createAuditLog(tx, {
         action: AuditAction.COST_UPDATED,
-        fromValue: part.costPrice?.toString() ?? "sem custo",
+        fromValue: auditCostValues(lockedCost),
         jobId: null,
         metadata: { partId: id, partName: part.name },
-        toValue: input.costPrice?.toString() ?? "sem custo",
+        toValue: auditCostValues(input.costPrice),
         userId,
       });
     }
