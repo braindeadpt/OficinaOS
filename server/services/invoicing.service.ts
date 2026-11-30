@@ -27,8 +27,14 @@ const ACCOUNT_RE = /^[a-z0-9-]+$/i;
 export interface IssuedInvoice {
   docId: string;
   docType: "FS" | "FR";
+  /** T13: o provider recusou o email do cliente e a emissão prosseguiu sem
+   * ele — o operador deve corrigi-lo na ficha. */
+  emailRefused: boolean;
   number: string | null;
   permalink: string | null;
+  /** FS liquidada no InvoiceXpress (a FR nasce sempre liquidada). false =
+   * a liquidação falhou e convém confirmar no backoffice do provider. */
+  settled: boolean;
 }
 
 interface InvoiceLine {
@@ -115,6 +121,68 @@ function docKey(path: string): string {
   return collection.replace(TRAILING_S, "");
 }
 
+/** Erro do InvoiceXpress em formato legível — campo + mensagem do provider. */
+export interface IxFieldError {
+  field: string | null;
+  message: string;
+}
+
+/** O 422 da v2 traz `errors` como array de objetos ou texto livre — extrai
+ * campo e mensagem para a UI mostrar algo útil em vez de um código seco. */
+export function parseIxErrors(body: unknown): IxFieldError[] {
+  const errors = (body as Record<string, unknown> | null)?.errors;
+  if (!errors) {
+    return [];
+  }
+  if (typeof errors === "string") {
+    return [{ field: null, message: errors }];
+  }
+  if (Array.isArray(errors)) {
+    return errors.map((e) => {
+      if (typeof e === "string") {
+        return { field: null, message: e };
+      }
+      const obj = e as Record<string, unknown>;
+      return {
+        field: (obj.field as string) ?? (obj.param as string) ?? null,
+        message: String(obj.message ?? obj.error ?? JSON.stringify(obj)),
+      };
+    });
+  }
+  if (typeof errors === "object") {
+    // formato mapa campo → mensagem/lista
+    return Object.entries(errors as Record<string, unknown>).flatMap(
+      ([field, v]) =>
+        (Array.isArray(v) ? v : [v]).map((m) => ({
+          field,
+          message: String(m),
+        }))
+    );
+  }
+  return [];
+}
+
+/** true quando TODOS os erros são do campo email — o único caso em que a
+ * emissão pode prosseguir (repete-se sem o email) com aviso ao operador. */
+export function isOnlyEmailError(errors: IxFieldError[]): boolean {
+  return (
+    errors.length > 0 &&
+    errors.every((e) => (e.field ?? "").toLowerCase().includes("email"))
+  );
+}
+
+function providerFailure(
+  status: number,
+  body: Record<string, unknown> | null
+): AppError {
+  return new AppError("INVOICING_PROVIDER_FAILED", {
+    ambiguous: status >= 500 || undefined,
+    ixErrors: parseIxErrors(body),
+    providerStatus: status,
+    upstream: body?.errors,
+  });
+}
+
 async function ixFetch(
   account: string,
   apiKey: string,
@@ -140,13 +208,9 @@ async function ixFetch(
     unknown
   > | null;
   if (!res.ok) {
-    throw new AppError("INVOICING_PROVIDER_FAILED", {
-      // 5xx: o provider pode ter gravado o documento antes de falhar —
-      // resultado ambíguo, nunca se repete às cegas.
-      ambiguous: res.status >= 500 || undefined,
-      providerStatus: res.status,
-      upstream: body?.errors,
-    });
+    // 5xx: o provider pode ter gravado o documento antes de falhar —
+    // resultado ambíguo, nunca se repete às cegas.
+    throw providerFailure(res.status, body);
   }
   return ((body?.[docKey(path)] ?? body?.invoice ?? body) as IxDocument) ?? {};
 }
@@ -228,6 +292,7 @@ const MAX_CLIENT_SUFFIX = 20;
 interface ProbeOutcome {
   action: "use" | "next-suffix";
   code: string;
+  emailRefused?: boolean;
 }
 
 /** Atualiza os dados de contacto (e o NIF, só quando gravável) se divergem. */
@@ -237,31 +302,43 @@ async function updateIxClientIfStale(
   remote: IxClient & { id: number },
   customer: InvoiceCustomer,
   nifToWrite: string | undefined
-): Promise<void> {
+): Promise<{ emailRefused: boolean }> {
   const stale =
     norm(remote.name) !== norm(customer.name) ||
     norm(remote.email) !== norm(customer.email) ||
     nifToWrite !== undefined;
   if (!stale) {
-    return;
+    return { emailRefused: false };
   }
-  const updated = await ixRaw(account, apiKey, `/clients/${remote.id}.json`, {
-    body: {
-      client: {
-        // string vazia limpa o campo no provider — omitir (undefined)
-        // conservava o valor antigo e cada emissão futura repetia GET+PUT.
-        email: norm(customer.email),
-        fiscal_id: nifToWrite,
-        name: customer.name,
+  const put = (withEmail: boolean) =>
+    ixRaw(account, apiKey, `/clients/${remote.id}.json`, {
+      body: {
+        client: {
+          // string vazia limpa o campo no provider — omitir (undefined)
+          // conservava o valor antigo e cada emissão futura repetia GET+PUT.
+          email: withEmail ? norm(customer.email) : undefined,
+          fiscal_id: nifToWrite,
+          name: customer.name,
+        },
       },
-    },
-    method: "PUT",
-  });
-  if (updated.status !== 200) {
-    throw new AppError("INVOICING_PROVIDER_FAILED", {
-      providerStatus: updated.status,
+      method: "PUT",
     });
+  const updated = await put(true);
+  if (updated.status === 200) {
+    return { emailRefused: false };
   }
+  // T13: se o provider recusa SÓ o email (ex.: «Email com formato
+  // inválido»), repete sem ele — a emissão prossegue e o operador é
+  // avisado para corrigir o email na ficha do cliente.
+  const ixErrors = parseIxErrors(updated.body);
+  if (updated.status === 422 && isOnlyEmailError(ixErrors)) {
+    const retried = await put(false);
+    if (retried.status === 200) {
+      return { emailRefused: true };
+    }
+    throw providerFailure(retried.status, retried.body);
+  }
+  throw providerFailure(updated.status, updated.body);
 }
 
 /**
@@ -306,14 +383,14 @@ async function probeCandidate(
   }
   const nifToWrite =
     nifWritable && remoteNif !== localNif ? localNif : undefined;
-  await updateIxClientIfStale(
+  const { emailRefused } = await updateIxClientIfStale(
     account,
     apiKey,
     { ...remote, id: remote.id },
     customer,
     nifToWrite
   );
-  return { action: "use", code };
+  return { action: "use", code, emailRefused };
 }
 
 /**
@@ -334,10 +411,10 @@ async function syncIxClient(
   account: string,
   apiKey: string,
   customer: InvoiceCustomer
-): Promise<string> {
+): Promise<{ code: string; emailRefused: boolean }> {
   const baseCode = customer.id ? `OFX-${customer.id}` : "CF";
   if (!(customer.id && customer.taxId?.trim())) {
-    return baseCode;
+    return { code: baseCode, emailRefused: false };
   }
   const localNif = norm(customer.taxId);
 
@@ -354,7 +431,7 @@ async function syncIxClient(
   );
   if (baseOutcome.action === "use") {
     await persistIxCode(prisma, customer, baseCode, baseCode);
-    return baseCode;
+    return { code: baseCode, emailRefused: baseOutcome.emailRefused === true };
   }
   // O base tem um NIF real diferente — segue-se a cadeia de sufixos DESDE
   // o primeiro: cada código guarda o NIF com que foi criado, e voltar a um
@@ -372,7 +449,10 @@ async function syncIxClient(
     );
     if (outcome.action === "use") {
       await persistIxCode(prisma, customer, outcome.code, baseCode);
-      return outcome.code;
+      return {
+        code: outcome.code,
+        emailRefused: outcome.emailRefused === true,
+      };
     }
     code = outcome.code;
   }
@@ -506,6 +586,11 @@ async function issueDocument(
     lines: InvoiceLine[];
     proprietaryUid: string;
     reference: string;
+    /** Desconto global sobre o total — `global_discount` da API v2. */
+    discount?: { valueType: "percentage" | "absolute"; value: number };
+    /** Observações impressas no documento — a v2 não tem campo próprio de
+     * método de pagamento na fatura, por isso vai aqui. */
+    observations?: string;
   }
 ): Promise<IssuedInvoice> {
   const { account, apiKey, taxName } = await loadInvoicingConfig(prisma);
@@ -515,9 +600,10 @@ async function issueDocument(
   const settings = await getOrCreateShopSettings(prisma);
   const date = toDateString(new Date(), resolveShopTimezone(settings));
 
-  const clientCode = input.customer
+  const synced = input.customer
     ? await syncIxClient(prisma, account, apiKey, input.customer)
-    : "CF";
+    : { code: "CF", emailRefused: false };
+  const clientCode = synced.code;
 
   const createCall = () =>
     ixFetch(account, apiKey, `/${docPath}.json`, {
@@ -543,6 +629,17 @@ async function issueDocument(
             ).toFixed(4),
           })),
           reference: input.reference,
+          // https://invoicexpress.com/api-v2/invoices/create/ — desconto
+          // global sobre o documento (percentagem ou valor absoluto).
+          ...(input.discount
+            ? {
+                global_discount: {
+                  value: input.discount.value,
+                  value_type: input.discount.valueType,
+                },
+              }
+            : {}),
+          observations: input.observations || undefined,
         },
         // Idempotência do lado do provider (API v2): um segundo documento
         // com o mesmo uid é recusado (409) — mesmo que o processo reinicie,
@@ -601,11 +698,15 @@ async function issueDocument(
     return {
       docId: String(found.id),
       docType: hasTaxId ? "FR" : "FS",
+      emailRefused: synced.emailRefused,
       number:
         finalizedMeta?.inverted_sequence_number ??
         found.inverted_sequence_number ??
         null,
       permalink: finalizedMeta?.permalink ?? found.permalink ?? null,
+      // Documento adotado — o estado de liquidação é desconhecido; se já
+      // foi recuperado finalizado, assume-se liquidável manualmente.
+      settled: docPath !== "simplified_invoices",
     };
   }
 
@@ -636,11 +737,31 @@ async function issueDocument(
     throw err;
   });
 
+  // FS (sem NIF) nasce «por pagar» no InvoiceXpress mesmo depois de paga
+  // — liquida-a explicitamente por change-state (a FR, fatura-recibo, já
+  // nasce liquidada pela natureza do documento). Best-effort: a FS
+  // finalizada é válida; se a liquidação falhar, o operador é avisado e
+  // pode liquidá-la manualmente no backoffice do provider.
+  let settled = true;
+  if (docPath === "simplified_invoices") {
+    try {
+      await ixFetch(account, apiKey, `/${docPath}/${docId}/change-state.json`, {
+        body: { invoice: { state: "settled" } },
+        method: "PUT",
+      });
+    } catch (err) {
+      settled = false;
+      log.warn({ docId, err }, "FS finalizada mas a liquidação falhou");
+    }
+  }
+
   return {
     docId: String(docId),
     docType: hasTaxId ? "FR" : "FS",
+    emailRefused: synced.emailRefused,
     number: finalized.inverted_sequence_number ?? null,
     permalink: finalized.permalink ?? created.permalink ?? null,
+    settled,
   };
 }
 
@@ -747,10 +868,136 @@ async function recoverOrThrow(opts: {
   return found;
 }
 
+function docPathFor(docType: "FS" | "FR"): string {
+  return docType === "FR" ? "invoice_receipts" : "simplified_invoices";
+}
+
+/**
+ * Envia o documento por email via InvoiceXpress (`email-document`).
+ * https://invoicexpress.com/api-v2/invoices/send-by-email/
+ */
+export async function sendDocumentEmail(
+  prisma: PrismaClient,
+  input: { docType: "FS" | "FR"; docId: string; email: string; name: string }
+): Promise<void> {
+  const { account, apiKey } = await loadInvoicingConfig(prisma);
+  await ixFetch(
+    account,
+    apiKey,
+    `/${docPathFor(input.docType)}/${input.docId}/email-document.json`,
+    {
+      body: {
+        message: {
+          body: "Segue em anexo o documento da sua compra. Obrigado pela preferência.",
+          client: { email: input.email, save: "0" },
+          subject: "O seu documento",
+        },
+      },
+      method: "PUT",
+    }
+  );
+}
+
+/**
+ * Pede o PDF ao InvoiceXpress na hora — assíncrono (202 enquanto gera,
+ * repetir até 200). O `pdfUrl` é um link público temporário: usa-se para
+ * descarregar os bytes e NUNCA é gravado nem devolvido ao cliente.
+ * https://invoicexpress.com/api-v2/invoices/generate-pdf/
+ */
+export async function fetchDocumentPdf(
+  prisma: PrismaClient,
+  docId: string
+): Promise<Buffer> {
+  const { account, apiKey } = await loadInvoicingConfig(prisma);
+  const path = `/api/pdf/${docId}.json`;
+  const deadline = Date.now() + 30_000;
+  for (;;) {
+    const res = await fetch(
+      `https://${account}.app.invoicexpress.com${path}?api_key=${encodeURIComponent(apiKey)}`
+    );
+    if (res.status === 200) {
+      const body = (await res.json().catch(() => null)) as {
+        output?: { pdfUrl?: string };
+      } | null;
+      const pdfUrl = body?.output?.pdfUrl;
+      if (!pdfUrl) {
+        throw new AppError("INVOICING_PROVIDER_FAILED", { ambiguous: true });
+      }
+      const pdf = await fetch(pdfUrl);
+      if (!pdf.ok) {
+        throw new AppError("INVOICING_PROVIDER_FAILED", {
+          providerStatus: pdf.status,
+        });
+      }
+      return Buffer.from(await pdf.arrayBuffer());
+    }
+    if (res.status !== 202) {
+      throw providerFailure(
+        res.status,
+        (await res.json().catch(() => null)) as Record<string, unknown> | null
+      );
+    }
+    if (Date.now() > deadline) {
+      throw new AppError("INVOICING_PROVIDER_FAILED", { ambiguous: true });
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+  }
+}
+
+/** Opções do momento de fecho (ecrã «Faturar»). */
+export interface IssueInvoiceOptions {
+  /** Desconto global sobre o total — percentagem (0-100) ou valor absoluto
+   * em euros, aplicado no documento via `global_discount` da API v2. */
+  discount?: { valueType: "percentage" | "absolute"; value: number };
+}
+
+/** O método de pagamento vai nas observações — a API v2 não tem campo
+ * próprio na fatura (só existe `payment_mechanism` em recibos/pagamentos
+ * parciais, que não se aplicam ao documento liquidado emitido aqui). */
+const PAYMENT_METHOD_PT: Record<string, string> = {
+  CARD: "cartão",
+  CASH: "dinheiro",
+  MB_WAY: "MB Way",
+  MULTIBANCO: "Multibanco",
+  OTHER: "outro",
+  TRANSFER: "transferência",
+};
+
+function paymentMethodsObservation(
+  methods: (string | undefined)[]
+): string | undefined {
+  const labels = [
+    ...new Set(methods.filter((m): m is string => Boolean(m))),
+  ].map((m) => PAYMENT_METHOD_PT[m] ?? m.toLowerCase());
+  if (labels.length === 0) {
+    return;
+  }
+  return `Pagamento recebido em ${labels.join(" e ")}.`;
+}
+
+/** Desconto em cêntimos sobre o total bruto, para a verificação do saldo:
+ * o operador regista pagamentos contra o total COM desconto, por isso a
+ * exigência de saldo zero mede-se contra esse valor. */
+function discountedTotalCents(
+  totalCents: number,
+  discount: IssueInvoiceOptions["discount"]
+): number {
+  if (!discount) {
+    return totalCents;
+  }
+  if (discount.valueType === "percentage") {
+    return totalCents - Math.round((totalCents * discount.value) / 100);
+  }
+  // desconto absoluto nunca leva o total abaixo de zero — senão a
+  // verificação do saldo passava sem pagamento nenhum.
+  return Math.max(0, totalCents - Math.round(discount.value * 100));
+}
+
 export async function issueInvoiceForSale(
   prisma: PrismaClient,
   saleId: string,
-  log: FastifyBaseLogger
+  log: FastifyBaseLogger,
+  options: IssueInvoiceOptions = {}
 ): Promise<IssuedInvoice> {
   const claimKey = `sale:${saleId}`;
   if (issuingKeys.has(claimKey)) {
@@ -763,7 +1010,7 @@ export async function issueInvoiceForSale(
       include: {
         customer: true,
         items: true,
-        payments: { select: { amount: true } },
+        payments: { select: { amount: true, method: true } },
       },
       where: { id: saleId },
     });
@@ -780,9 +1027,12 @@ export async function issueInvoiceForSale(
     // Mesma regra da reparação: a FS/FR certifica o total — venda por
     // receber não se fatura como liquidada.
     assertNoBalanceDue(
-      sale.items.reduce(
-        (sum, i) => sum + Math.round(Number(i.lineTotal) * 100),
-        0
+      discountedTotalCents(
+        sale.items.reduce(
+          (sum, i) => sum + Math.round(Number(i.lineTotal) * 100),
+          0
+        ),
+        options.discount
       ),
       0,
       sale.payments.reduce(
@@ -800,6 +1050,10 @@ export async function issueInvoiceForSale(
       })),
       proprietaryUid: claimKey,
       reference: sale.saleCode,
+      discount: options.discount,
+      observations: paymentMethodsObservation(
+        sale.payments.map((pay) => pay.method)
+      ),
     });
 
     await persistIssuedInvoice({
@@ -849,7 +1103,8 @@ export async function issueInvoiceForSale(
 export async function issueInvoiceForJob(
   prisma: PrismaClient,
   jobId: string,
-  log: FastifyBaseLogger
+  log: FastifyBaseLogger,
+  options: IssueInvoiceOptions = {}
 ): Promise<IssuedInvoice> {
   const claimKey = `job:${jobId}`;
   if (issuingKeys.has(claimKey)) {
@@ -907,7 +1162,7 @@ export async function issueInvoiceForJob(
         select: {
           customer: true,
           depositAmount: true,
-          payments: { select: { amount: true } },
+          payments: { select: { amount: true, method: true } },
         },
         where: { id: jobId },
       }),
@@ -952,11 +1207,14 @@ export async function issueInvoiceForJob(
     // unitPrice arredondado das linhas da fatura exigia diferenças de
     // arredondamento que o registo de pagamentos recusa.
     assertNoBalanceDue(
-      repairs.reduce((sum, r) => sum + Math.round(Number(r.price) * 100), 0) +
-        parts.reduce(
-          (sum, pt) => sum + Math.round(Number(pt.totalCost) * 100),
-          0
-        ),
+      discountedTotalCents(
+        repairs.reduce((sum, r) => sum + Math.round(Number(r.price) * 100), 0) +
+          parts.reduce(
+            (sum, pt) => sum + Math.round(Number(pt.totalCost) * 100),
+            0
+          ),
+        options.discount
+      ),
       Math.round(Number(lockedJob?.depositAmount ?? 0) * 100),
       (lockedJob?.payments ?? []).reduce(
         (sum, pay) => sum + Math.round(Number(pay.amount) * 100),
@@ -969,6 +1227,10 @@ export async function issueInvoiceForJob(
       lines,
       proprietaryUid: claimKey,
       reference: job.jobCode,
+      discount: options.discount,
+      observations: paymentMethodsObservation(
+        (lockedJob?.payments ?? []).map((pay) => pay.method)
+      ),
     });
 
     await persistIssuedInvoice({

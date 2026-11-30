@@ -1,6 +1,16 @@
 import type { FastifyPluginAsync } from "fastify";
+import { z } from "zod";
 import { requirePermission } from "../middlewares/rbac.js";
+import {
+  fetchDocumentPdf,
+  sendDocumentEmail,
+} from "../services/invoicing.service.js";
 import { isModuleEnabled } from "../utils/modules.js";
+
+const docParams = z.object({
+  docId: z.string().min(1),
+  docType: z.enum(["FS", "FR"]),
+});
 
 // Lightweight capability probe for POS/job UIs — staff roles have no
 // `settings` permission, so they cannot read /api/settings/invoicing to
@@ -29,6 +39,56 @@ export const invoicingRoutes: FastifyPluginAsync = async (app) => {
         ),
         module: isModuleEnabled(row, "invoicing"),
       });
+    }
+  );
+
+  // Envia o documento emitido por email ao cliente (InvoiceXpress
+  // email-document). Só faz sentido quando o cliente tem email — a UI
+  // esconde a opção caso contrário.
+  app.post(
+    "/documents/:docType/:docId/email",
+    {
+      schema: {
+        body: {
+          properties: {
+            email: { format: "email", type: "string" },
+            name: { type: "string" },
+          },
+          required: ["email"],
+          type: "object",
+        },
+        tags: ["invoicing"],
+      },
+      preHandler: [requirePermission({ payments: ["create"] })],
+    },
+    async (req, reply) => {
+      const params = docParams.parse(req.params);
+      const body = req.body as { email: string; name?: string };
+      await sendDocumentEmail(app.prisma, {
+        docId: params.docId,
+        docType: params.docType,
+        email: body.email,
+        name: body.name ?? "",
+      });
+      return reply.status(204).send();
+    }
+  );
+
+  // PDF pedido ao InvoiceXpress na hora — o link público temporário nunca
+  // é gravado nem exposto; só os bytes chegam ao operador.
+  app.get(
+    "/documents/:docType/:docId/pdf",
+    {
+      schema: { tags: ["invoicing"] },
+      preHandler: [requirePermission({ payments: ["create"] })],
+    },
+    async (req, reply) => {
+      const params = docParams.parse(req.params);
+      const pdf = await fetchDocumentPdf(app.prisma, params.docId);
+      return reply
+        .header("content-disposition", 'inline; filename="documento.pdf"')
+        .type("application/pdf")
+        .send(pdf);
     }
   );
 };

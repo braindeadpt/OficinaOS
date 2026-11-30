@@ -3289,5 +3289,39 @@
   "invoiced_lock_notice": "Invoiced ({{number}}) — to correct it you need a credit note",
   "timezone": "Timezone",
   "timezone_auto": "Automatic (from the country)",
-  "timezone_cash_today": "There has already been a cash session today. Change the timezone before opening the register, or tomorrow."
+  "timezone_cash_today": "There has already been a cash session today. Change the timezone before opening the register, or tomorrow.",
+  "common": {
+    "yes": "Yes",
+    "no": "No",
+    "close": "Close"
+  },
+  "faturar": {
+    "title": "Invoice",
+    "lines_title": "Lines",
+    "subtotal": "Subtotal",
+    "accessories_title": "Add accessory",
+    "accessory_search": "Search the catalog (case, protector, charger…)",
+    "accessory_add": "Add",
+    "accessory_badge": "accessory",
+    "accessory_failed": "Could not add the accessory — check the stock.",
+    "accessory_suggestions_hint": "Suggestions for this device model",
+    "discount_title": "Discount",
+    "discount_none": "No discount",
+    "discount_percentage": "Percentage %",
+    "discount_absolute": "Amount €",
+    "payment_title": "Payment",
+    "payment_method": "Payment method",
+    "payment_register": "Register",
+    "issue_button": "Issue document — {{total}}",
+    "issue_requires_zero": "The document can only be issued once the balance is fully paid.",
+    "issuing": "Issuing…",
+    "issue_failed": "The document could not be issued.",
+    "issued_title": "{{type}} {{number}} issued",
+    "email_send": "Email the customer",
+    "email_sent": "Email sent",
+    "email_refused_warning": "Customer email refused by InvoiceXpress — fix it in the customer record.",
+    "settle_failed_warning": "The document was finalized but settlement in InvoiceXpress failed — confirm it in the InvoiceXpress backoffice.",
+    "pdf_download": "Download PDF",
+    "mark_delivered_question": "Mark the repair as delivered?"
+  }
 }

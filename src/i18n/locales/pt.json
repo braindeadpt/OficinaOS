@@ -3289,5 +3289,39 @@
   "invoiced_lock_notice": "Faturado ({{number}}) — para o corrigir precisa de uma nota de crédito",
   "timezone": "Fuso horário",
   "timezone_auto": "Automático (do país)",
-  "timezone_cash_today": "Já houve caixa hoje. Mude o fuso antes de abrir a caixa, ou amanhã."
+  "timezone_cash_today": "Já houve caixa hoje. Mude o fuso antes de abrir a caixa, ou amanhã.",
+  "common": {
+    "yes": "Sim",
+    "no": "Não",
+    "close": "Fechar"
+  },
+  "faturar": {
+    "title": "Faturar",
+    "lines_title": "Linhas",
+    "subtotal": "Subtotal",
+    "accessories_title": "Adicionar acessório",
+    "accessory_search": "Procurar no catálogo (capa, película, carregador…)",
+    "accessory_add": "Adicionar",
+    "accessory_badge": "acessório",
+    "accessory_failed": "Não foi possível acrescentar o acessório — verifique o stock.",
+    "accessory_suggestions_hint": "Sugestões para este modelo de aparelho",
+    "discount_title": "Desconto",
+    "discount_none": "Sem desconto",
+    "discount_percentage": "Percentagem %",
+    "discount_absolute": "Valor €",
+    "payment_title": "Pagamento",
+    "payment_method": "Método de pagamento",
+    "payment_register": "Registar",
+    "issue_button": "Emitir documento — {{total}}",
+    "issue_requires_zero": "O documento só pode ser emitido com o saldo totalmente pago.",
+    "issuing": "A emitir…",
+    "issue_failed": "Não foi possível emitir o documento.",
+    "issued_title": "{{type}} {{number}} emitido",
+    "email_send": "Enviar por email ao cliente",
+    "email_sent": "Email enviado",
+    "email_refused_warning": "Email do cliente recusado pelo InvoiceXpress — corrija-o na ficha.",
+    "settle_failed_warning": "O documento foi finalizado mas a liquidação no InvoiceXpress falhou — confirme no backoffice do InvoiceXpress.",
+    "pdf_download": "Descarregar PDF",
+    "mark_delivered_question": "Marcar a reparação como entregue?"
+  }
 }

@@ -174,6 +174,36 @@ function LoanerSpec({ job }: { job: Job }) {
   );
 }
 
+/** Payload do ecrã «Faturar» — construído fora do render para não
+ * inflacionar a complexidade do componente. */
+function buildFaturarJob(job: Job, balanceDue: number, deposit: number) {
+  return {
+    balanceDue,
+    customerEmail: job.customer?.email ?? null,
+    customerName: job.customer?.name ?? "",
+    depositAmount: deposit,
+    deviceModel: job.device?.model ?? "",
+    id: job.id,
+    jobCode: job.jobCode,
+    lines: [
+      ...(job.repairs ?? []).map((r) => ({
+        kind: "repair" as const,
+        name: r.repairName,
+        quantity: 1,
+        total: toNum(r.price),
+      })),
+      ...(job.partsUsed ?? []).map((pt) => ({
+        kind: "part" as const,
+        name: pt.partName,
+        quantity: pt.quantity,
+        total: toNum(pt.totalCost),
+        isAccessory: Boolean((pt as { isAccessory?: boolean }).isAccessory),
+      })),
+    ],
+    status: job.status,
+  };
+}
+
 function invoiceProps(job: Job) {
   return {
     invoiceNumber: job.invoiceNumber ?? null,
@@ -629,6 +659,7 @@ export default function JobDetailPage() {
       <div className="mt-8 rounded-2xl bg-surface-container p-6">
         <JobPaymentsSection
           balanceDue={balanceDue}
+          faturarJob={buildFaturarJob(job, balanceDue, deposit)}
           {...invoiceProps(job)}
           jobId={job.id}
           onChanged={() => fetchJob()}

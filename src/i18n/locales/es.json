@@ -3289,5 +3289,39 @@
   "invoiced_lock_notice": "Facturado ({{number}}) — para corregirlo necesitas una nota de crédito",
   "timezone": "Zona horaria",
   "timezone_auto": "Automático (del país)",
-  "timezone_cash_today": "Ya hubo caja hoy. Cambie la zona horaria antes de abrir la caja, o mañana."
+  "timezone_cash_today": "Ya hubo caja hoy. Cambie la zona horaria antes de abrir la caja, o mañana.",
+  "common": {
+    "yes": "Sí",
+    "no": "No",
+    "close": "Cerca"
+  },
+  "faturar": {
+    "title": "Factura",
+    "lines_title": "Pauta",
+    "subtotal": "Total parcial",
+    "accessories_title": "Añadir accesorio",
+    "accessory_search": "Busca en el catálogo (funda, protector, cargador…)",
+    "accessory_add": "Agregar",
+    "accessory_badge": "accesorio",
+    "accessory_failed": "No se pudo agregar el accesorio; consulte el stock.",
+    "accessory_suggestions_hint": "Sugerencias para este modelo de dispositivo",
+    "discount_title": "Descuento",
+    "discount_none": "Sin descuento",
+    "discount_percentage": "Porcentaje %",
+    "discount_absolute": "Importe €",
+    "payment_title": "Pago",
+    "payment_method": "Método de pago",
+    "payment_register": "Registro",
+    "issue_button": "Documento de emisión: {{total}}",
+    "issue_requires_zero": "El documento sólo podrá emitirse una vez que el saldo esté totalmente pagado.",
+    "issuing": "Emisor…",
+    "issue_failed": "No se pudo emitir el documento.",
+    "issued_title": "{{type}} {{number}} emitido",
+    "email_send": "Envíe un correo electrónico al cliente",
+    "email_sent": "Correo electrónico enviado",
+    "email_refused_warning": "Correo electrónico del cliente rechazado por InvoiceXpress: corríjalo en el registro del cliente.",
+    "settle_failed_warning": "El documento se finalizó pero la liquidación en InvoiceXpress falló; confírmela en el backoffice de InvoiceXpress.",
+    "pdf_download": "Descargar PDF",
+    "mark_delivered_question": "¿Marcar la reparación como entregada?"
+  }
 }

@@ -66,6 +66,7 @@ export async function add(
 
     const created = await createPartRepo(tx, {
       category: input.category,
+      isAccessory: input.isAccessory === true,
       job: { connect: { id: jobId } },
       part: input.partId ? { connect: { id: input.partId } } : undefined,
       partName: input.partName,

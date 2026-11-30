@@ -32,6 +32,7 @@ interface JobsState {
       unitPrice: number;
       quantity?: number;
       supplier?: string;
+      isAccessory?: boolean;
     }
   ) => Promise<JobPart>;
   addPayment: (

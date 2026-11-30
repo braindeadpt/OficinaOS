@@ -210,6 +210,7 @@ export const addJobPartSchema = z.object({
   unitPrice: z.number().min(0).max(99_999_999.99),
   quantity: z.number().int().min(1).max(10_000).default(1),
   supplier: z.string().max(120).optional(),
+  isAccessory: z.boolean().optional(),
 });
 
 export const addJobRepairSchema = z.object({
@@ -241,6 +242,23 @@ export const jobListQuerySchema = z.object({
 
 export type UpdateJobInput = z.infer<typeof updateJobSchema>;
 export type TransitionStatusInput = z.infer<typeof transitionStatusSchema>;
+export const issueInvoiceSchema = z.object({
+  discount: z
+    .discriminatedUnion("valueType", [
+      z.object({
+        valueType: z.literal("percentage"),
+        value: z.number().positive().max(100),
+      }),
+      z.object({
+        valueType: z.literal("absolute"),
+        value: z.number().positive().max(99_999_999.99),
+      }),
+    ])
+    .optional(),
+});
+
+export type IssueInvoiceInput = z.infer<typeof issueInvoiceSchema>;
+
 export type AddJobPartInput = z.infer<typeof addJobPartSchema>;
 export type AddJobRepairInput = z.infer<typeof addJobRepairSchema>;
 export type AddJobNoteInput = z.infer<typeof addJobNoteSchema>;

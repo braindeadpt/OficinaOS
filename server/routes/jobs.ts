@@ -8,6 +8,7 @@ import {
   addJobRepairSchema,
   addWaitingPartSchema,
   createJobSchema,
+  issueInvoiceSchema,
   jobListQuerySchema,
   photoStageQuerySchema,
   transitionStatusSchema,
@@ -599,7 +600,16 @@ export const jobRoutes: FastifyPluginAsync = async (app) => {
     },
     async (req, reply) => {
       const { id } = req.params as { id: string };
-      const issued = await issueInvoiceForJob(app.prisma, id, app.log);
+      const parsed = issueInvoiceSchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        throw new AppError("VALIDATION_ERROR");
+      }
+      const issued = await issueInvoiceForJob(
+        app.prisma,
+        id,
+        app.log,
+        parsed.data
+      );
       return reply.status(201).send(issued);
     }
   );

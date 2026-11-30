@@ -829,6 +829,9 @@ model JobPart {
   quantity  Int          @default(1)
   supplier  String?
   totalCost Decimal      @db.Decimal(10, 2)
+  // Acessório de venda adicionada no fecho da reparação (capa, película…) —
+  // distinguível das peças da reparação nos relatórios.
+  isAccessory Boolean       @default(false)
 
   createdById String
   createdBy   User     @relation(fields: [createdById], references: [id], onDelete: Restrict)

@@ -3289,5 +3289,39 @@
   "invoiced_lock_notice": "Facturé ({{number}}) — pour le corriger, vous avez besoin d'une note de crédit",
   "timezone": "Fuseau horaire",
   "timezone_auto": "Automatique (depuis le pays)",
-  "timezone_cash_today": "Il y a déjà eu une caisse aujourd'hui. Changez le fuseau horaire avant d'ouvrir la caisse, ou demain."
+  "timezone_cash_today": "Il y a déjà eu une caisse aujourd'hui. Changez le fuseau horaire avant d'ouvrir la caisse, ou demain.",
+  "common": {
+    "yes": "Oui",
+    "no": "Non",
+    "close": "Fermer"
+  },
+  "faturar": {
+    "title": "Facture",
+    "lines_title": "Lignes",
+    "subtotal": "Total",
+    "accessories_title": "Ajouter un accessoire",
+    "accessory_search": "Rechercher dans le catalogue (étui, protecteur, chargeur…)",
+    "accessory_add": "Ajouter",
+    "accessory_badge": "accessoire",
+    "accessory_failed": "Impossible d'ajouter l'accessoire — vérifiez le stock.",
+    "accessory_suggestions_hint": "Suggestions pour ce modèle d'appareil",
+    "discount_title": "Rabais",
+    "discount_none": "Pas de réduction",
+    "discount_percentage": "Pourcentage %",
+    "discount_absolute": "Montant €",
+    "payment_title": "Paiement",
+    "payment_method": "Mode de paiement",
+    "payment_register": "Registre",
+    "issue_button": "Document de publication – {{total}}",
+    "issue_requires_zero": "Le document ne peut être délivré qu’une fois le solde entièrement payé.",
+    "issuing": "Délivrance…",
+    "issue_failed": "Le document n'a pas pu être délivré.",
+    "issued_title": "{{type}} {{number}} émis",
+    "email_send": "Envoyer un e-mail au client",
+    "email_sent": "E-mail envoyé",
+    "email_refused_warning": "E-mail client refusé par InvoiceXpress — corrigez-le dans la fiche client.",
+    "settle_failed_warning": "Le document a été finalisé mais le règlement dans InvoiceXpress a échoué – confirmez-le dans le backoffice InvoiceXpress.",
+    "pdf_download": "Télécharger le PDF",
+    "mark_delivered_question": "Marquer la réparation comme livrée ?"
+  }
 }

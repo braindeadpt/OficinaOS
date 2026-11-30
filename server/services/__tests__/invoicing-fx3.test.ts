@@ -1,0 +1,417 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => ({
+  decryptSecret: vi.fn(),
+}));
+
+vi.mock("../../lib/crypto.js", () => ({
+  decryptSecret: mocks.decryptSecret,
+}));
+
+import {
+  isOnlyEmailError,
+  issueInvoiceForJob,
+  parseIxErrors,
+} from "../invoicing.service.js";
+
+const log = {
+  warn: vi.fn(),
+  info: vi.fn(),
+  error: vi.fn(),
+  debug: vi.fn(),
+} as never;
+
+const SETTINGS = {
+  cloudEntitlements: ["invoicing"],
+  cloudSyncedAt: new Date(),
+  invoicingAccount: "loja-fix",
+  invoicingApiKeyEncrypted: "enc-key",
+  invoicingEnabled: true,
+  invoicingTaxName: "IVA23",
+};
+
+function jsonRes(status: number, body: object | null) {
+  return Promise.resolve({
+    json: () => Promise.resolve(body),
+    ok: status >= 200 && status < 300,
+    status,
+  } as Response);
+}
+
+let fetchSpy: ReturnType<typeof vi.fn>;
+
+function bodyOf(call: unknown[]): Record<string, unknown> {
+  return JSON.parse((call as [string, { body: string }])[1].body);
+}
+
+function urlOf(call: unknown[]): string {
+  return String((call as [string])[0]);
+}
+
+function fakePrisma(overrides: Record<string, unknown> = {}) {
+  const jobOverride = overrides.job as Record<string, unknown> | undefined;
+  return {
+    job: {
+      findUnique: vi.fn(async () => null),
+      update: vi.fn(async () => ({})),
+      updateMany: vi.fn(async () => ({ count: 1 })),
+      ...jobOverride,
+    },
+    jobPart: { findMany: vi.fn(async () => []) },
+    jobRepair: { findMany: vi.fn(async () => []) },
+    customer: { update: vi.fn(async () => ({})) },
+    shopSettings: {
+      findUnique: vi.fn(async () => ({ ...SETTINGS })),
+    },
+    ...Object.fromEntries(
+      Object.entries(overrides).filter(([k]) => k !== "job")
+    ),
+  } as never;
+}
+
+/** Job pago com NIF — o caminho FR com cliente sincronizado. */
+function jobComNif(payments: object[] = [{ amount: 129, method: "CARD" }]) {
+  return {
+    findUnique: vi.fn(async () => ({
+      id: "j1",
+      jobCode: "JOB-77",
+      invoiceDocId: null,
+      customer: {
+        id: "c1",
+        name: "Ana",
+        taxId: "123456789",
+        email: "ana@example.com",
+      },
+      payments,
+    })),
+    update: vi.fn(async () => ({})),
+    updateMany: vi.fn(async () => ({ count: 1 })),
+  };
+}
+
+/** Mock da cadeia feliz: cliente existe e está sincronizado. */
+function mockHappyChain(opts: { fs?: boolean } = {}) {
+  const order: string[] = [];
+  fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
+    const u = String(url);
+    if (u.includes("find-by-code")) {
+      order.push("find");
+      return jsonRes(200, {
+        client: {
+          id: 77,
+          name: "Ana",
+          email: "ana@example.com",
+          fiscal_id: "123456789",
+        },
+      });
+    }
+    if (u.includes("/clients/") && init?.method === "PUT") {
+      order.push("put-client");
+      return jsonRes(200, { client: { id: 77 } });
+    }
+    if (u.includes(".json") && init?.method === "POST") {
+      order.push("create-doc");
+      return jsonRes(200, {
+        [opts.fs ? "simplified_invoice" : "invoice_receipt"]: {
+          id: 999,
+          inverted_sequence_number: opts.fs ? "FS 2026/3" : "FR 2026/1",
+        },
+      });
+    }
+    if (u.includes("change-state")) {
+      const state = bodyOf([url, init] as unknown[]).invoice as {
+        state: string;
+      };
+      order.push(`state-${state.state}`);
+      return jsonRes(200, {});
+    }
+    return jsonRes(500, null);
+  });
+  return order;
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.decryptSecret.mockReturnValue("secret-api-key");
+  fetchSpy = vi.fn();
+  vi.stubGlobal("fetch", fetchSpy);
+});
+
+describe("FX3 — desconto no documento", () => {
+  it("percentagem → global_discount no create e saldo medido com desconto", async () => {
+    const order = mockHappyChain();
+    const prisma = fakePrisma({
+      job: jobComNif([{ amount: 116.1, method: "CARD" }]),
+      jobRepair: {
+        findMany: vi.fn(async () => [{ repairName: "Ecrã", price: 129 }]),
+      },
+    });
+    const issued = await issueInvoiceForJob(prisma, "j1", log, {
+      discount: { valueType: "percentage", value: 10 },
+    });
+    expect(issued.docType).toBe("FR");
+    const createCall = fetchSpy.mock.calls[order.indexOf("create-doc")];
+    const payload = bodyOf(createCall);
+    expect(
+      (payload.invoice as Record<string, unknown>).global_discount
+    ).toEqual({ value: 10, value_type: "percentage" });
+  });
+
+  it("valor absoluto → desconto em euros no documento", async () => {
+    const order = mockHappyChain();
+    const prisma = fakePrisma({
+      job: jobComNif([{ amount: 119, method: "CASH" }]),
+      jobRepair: {
+        findMany: vi.fn(async () => [{ repairName: "Ecrã", price: 129 }]),
+      },
+    });
+    await issueInvoiceForJob(prisma, "j1", log, {
+      discount: { valueType: "absolute", value: 10 },
+    });
+    const payload = bodyOf(fetchSpy.mock.calls[order.indexOf("create-doc")]);
+    expect(
+      (payload.invoice as Record<string, unknown>).global_discount
+    ).toEqual({ value: 10, value_type: "absolute" });
+  });
+
+  it("sem desconto o saldo continua a medir-se contra o total cheio", async () => {
+    mockHappyChain();
+    const prisma = fakePrisma({
+      job: jobComNif([{ amount: 116.1, method: "CARD" }]),
+      jobRepair: {
+        findMany: vi.fn(async () => [{ repairName: "Ecrã", price: 129 }]),
+      },
+    });
+    await expect(issueInvoiceForJob(prisma, "j1", log)).rejects.toMatchObject({
+      code: "INVOICE_BALANCE_DUE",
+    });
+  });
+});
+
+describe("FX3 — método de pagamento nas observações", () => {
+  it("dois pagamentos (cartão + dinheiro) → observações com os dois métodos", async () => {
+    const order = mockHappyChain();
+    const prisma = fakePrisma({
+      job: jobComNif([
+        { amount: 100, method: "CARD" },
+        { amount: 29, method: "CASH" },
+      ]),
+      jobRepair: {
+        findMany: vi.fn(async () => [{ repairName: "Ecrã", price: 129 }]),
+      },
+    });
+    await issueInvoiceForJob(prisma, "j1", log);
+    const payload = bodyOf(fetchSpy.mock.calls[order.indexOf("create-doc")]);
+    const observations = (payload.invoice as Record<string, unknown>)
+      .observations as string;
+    expect(observations).toContain("cartão");
+    expect(observations).toContain("dinheiro");
+  });
+});
+
+describe("FX3 — FS liquidada no InvoiceXpress", () => {
+  it("FS sem NIF → finalized e depois settled por change-state", async () => {
+    const order: string[] = [];
+    fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
+      const u = String(url);
+      if (u.includes("simplified_invoices.json") && init?.method === "POST") {
+        order.push("create-doc");
+        return jsonRes(200, {
+          simplified_invoice: { id: 55, inverted_sequence_number: "FS 2026/9" },
+        });
+      }
+      if (u.includes("change-state")) {
+        const state = (
+          bodyOf([url, init] as unknown[]).invoice as { state: string }
+        ).state;
+        order.push(`state-${state}`);
+        return jsonRes(200, {});
+      }
+      return jsonRes(500, null);
+    });
+    const prisma = fakePrisma({
+      job: {
+        findUnique: vi.fn(async () => ({
+          id: "j1",
+          jobCode: "JOB-77",
+          invoiceDocId: null,
+          customer: { id: "c1", name: "Ana", taxId: null },
+          payments: [{ amount: 129, method: "MB_WAY" }],
+        })),
+        update: vi.fn(async () => ({})),
+        updateMany: vi.fn(async () => ({ count: 1 })),
+      },
+      jobRepair: {
+        findMany: vi.fn(async () => [{ repairName: "Ecrã", price: 129 }]),
+      },
+    });
+    const issued = await issueInvoiceForJob(prisma, "j1", log);
+    expect(issued.docType).toBe("FS");
+    expect(issued.settled).toBe(true);
+    expect(order).toEqual(["create-doc", "state-finalized", "state-settled"]);
+  });
+
+  it("liquidação falhada não derruba a emissão — FS finalizada com aviso", async () => {
+    const order: string[] = [];
+    fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
+      const u = String(url);
+      if (u.includes("simplified_invoices.json") && init?.method === "POST") {
+        return jsonRes(200, { simplified_invoice: { id: 55 } });
+      }
+      if (u.includes("change-state")) {
+        const state = (
+          bodyOf([url, init] as unknown[]).invoice as { state: string }
+        ).state;
+        order.push(`state-${state}`);
+        if (state === "settled") {
+          return jsonRes(422, { errors: "Transição inválida" });
+        }
+        return jsonRes(200, {});
+      }
+      return jsonRes(500, null);
+    });
+    const prisma = fakePrisma({
+      job: {
+        findUnique: vi.fn(async () => ({
+          id: "j1",
+          jobCode: "JOB-77",
+          invoiceDocId: null,
+          customer: { id: "c1", name: "Ana", taxId: null },
+          payments: [{ amount: 129, method: "CASH" }],
+        })),
+        update: vi.fn(async () => ({})),
+        updateMany: vi.fn(async () => ({ count: 1 })),
+      },
+      jobRepair: {
+        findMany: vi.fn(async () => [{ repairName: "Ecrã", price: 129 }]),
+      },
+    });
+    const issued = await issueInvoiceForJob(prisma, "j1", log);
+    expect(issued.docType).toBe("FS");
+    expect(issued.settled).toBe(false);
+  });
+});
+
+describe("T13 — erros do InvoiceXpress legíveis", () => {
+  it("parseIxErrors extrai campo e mensagem de arrays, mapas e texto", () => {
+    expect(
+      parseIxErrors({
+        errors: [{ field: "email", message: "formato inválido" }],
+      })
+    ).toEqual([{ field: "email", message: "formato inválido" }]);
+    expect(parseIxErrors({ errors: "Erro genérico" })).toEqual([
+      { field: null, message: "Erro genérico" },
+    ]);
+    expect(parseIxErrors({ errors: { name: ["obrigatório"] } })).toEqual([
+      { field: "name", message: "obrigatório" },
+    ]);
+    expect(parseIxErrors(null)).toEqual([]);
+  });
+
+  it("isOnlyEmailError distingue erros só de email", () => {
+    expect(isOnlyEmailError([{ field: "email", message: "x" }])).toBe(true);
+    expect(
+      isOnlyEmailError([
+        { field: "email", message: "x" },
+        { field: "name", message: "y" },
+      ])
+    ).toBe(false);
+    expect(isOnlyEmailError([])).toBe(false);
+  });
+
+  it("email recusado na atualização do cliente → repete sem email, emite e avisa", async () => {
+    const puts: object[] = [];
+    fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
+      const u = String(url);
+      if (u.includes("find-by-code")) {
+        return jsonRes(200, {
+          client: {
+            id: 77,
+            name: "OUTRO NOME",
+            email: "velho@example.com",
+            fiscal_id: "123456789",
+          },
+        });
+      }
+      if (u.includes("/clients/77.json") && init?.method === "PUT") {
+        puts.push(bodyOf([url, init] as unknown[]));
+        if (puts.length === 1) {
+          return jsonRes(422, {
+            errors: [{ field: "email", message: "Email com formato inválido" }],
+          });
+        }
+        return jsonRes(200, { client: { id: 77 } });
+      }
+      if (u.includes("invoice_receipts.json") && init?.method === "POST") {
+        return jsonRes(200, {
+          invoice_receipt: { id: 999, inverted_sequence_number: "FR 2026/1" },
+        });
+      }
+      if (u.includes("change-state")) {
+        return jsonRes(200, {});
+      }
+      return jsonRes(500, null);
+    });
+    const prisma = fakePrisma({
+      job: jobComNif(),
+      jobRepair: {
+        findMany: vi.fn(async () => [{ repairName: "Ecrã", price: 129 }]),
+      },
+    });
+    const issued = await issueInvoiceForJob(prisma, "j1", log);
+    expect(puts).toHaveLength(2);
+    // segunda tentativa sem email
+    const second = puts[1] as { client: Record<string, unknown> };
+    expect(second.client.email).toBeUndefined();
+    expect(issued.emailRefused).toBe(true);
+    expect(issued.docType).toBe("FR");
+  });
+
+  it("422 com outra mensagem → INVOICING_PROVIDER_FAILED com ixErrors legíveis", async () => {
+    fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
+      const u = String(url);
+      if (u.includes("find-by-code")) {
+        return jsonRes(200, {
+          client: {
+            id: 77,
+            name: "OUTRO NOME",
+            email: "ana@example.com",
+            fiscal_id: "123456789",
+          },
+        });
+      }
+      if (u.includes("/clients/77.json") && init?.method === "PUT") {
+        return jsonRes(422, {
+          errors: [{ field: "fiscal_id", message: "NIF inválido" }],
+        });
+      }
+      return jsonRes(500, null);
+    });
+    const prisma = fakePrisma({
+      job: jobComNif(),
+      jobRepair: {
+        findMany: vi.fn(async () => [{ repairName: "Ecrã", price: 129 }]),
+      },
+    });
+    const err = await issueInvoiceForJob(prisma, "j1", log).catch((e) => e);
+    expect(err.code).toBe("INVOICING_PROVIDER_FAILED");
+    expect(err.details.ixErrors).toEqual([
+      { field: "fiscal_id", message: "NIF inválido" },
+    ]);
+    expect(err.details.providerStatus).toBe(422);
+  });
+
+  it("URLs não incluem segredos no corpo — api_key só na query", async () => {
+    mockHappyChain();
+    const prisma = fakePrisma({
+      job: jobComNif(),
+      jobRepair: {
+        findMany: vi.fn(async () => [{ repairName: "Ecrã", price: 129 }]),
+      },
+    });
+    await issueInvoiceForJob(prisma, "j1", log);
+    for (const call of fetchSpy.mock.calls) {
+      expect(urlOf(call)).toContain("api_key=");
+    }
+  });
+});

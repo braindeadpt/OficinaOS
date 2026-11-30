@@ -1,0 +1,1 @@
+ALTER TABLE "job_parts" ADD COLUMN "isAccessory" BOOLEAN NOT NULL DEFAULT false;
