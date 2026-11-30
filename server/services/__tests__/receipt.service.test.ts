@@ -6,6 +6,7 @@ import {
   renderLabelHtml,
   renderLoanerAgreementHtml,
   renderReceiptHtml,
+  renderTradeInReceiptHtml,
   termsProvenanceLine,
 } from "../receipt.service";
 
@@ -103,6 +104,39 @@ describe("datas impressas no fuso da loja", () => {
         {}
       );
       expect(html).toContain("15/07/2026");
+    } finally {
+      if (original === undefined) {
+        delete process.env.TZ;
+      } else {
+        process.env.TZ = original;
+      }
+    }
+  });
+
+  it("recibo de retoma imprime no fuso da loja, não no do processo", async () => {
+    // 15 jul 2026, 23:30 UTC = 16 jul, 00:30 em Lisboa. Antes da correção
+    // o recibo de retoma não recebia o fuso e imprimia 15/07 (UTC).
+    const original = process.env.TZ;
+    delete process.env.TZ;
+    try {
+      const html = await renderTradeInReceiptHtml(
+        mockPrisma({ ...FULL_SETTINGS, countryCode: "PT", timezone: null }),
+        {
+          code: "RT-2026-0001",
+          condition: "USED",
+          createdAt: new Date("2026-07-15T23:30:00.000Z"),
+          customer: { name: "João Vendedor", phone: "962345678" },
+          deviceBrand: "Apple",
+          deviceModel: "iPhone 12",
+          paymentMethod: "CASH",
+          purchasePrice: 150,
+          sellerIdNumber: "12345678",
+          sellerIdType: "CC",
+        },
+        {}
+      );
+      expect(html).toContain("16/07/2026");
+      expect(html).not.toContain("15/07/2026");
     } finally {
       if (original === undefined) {
         delete process.env.TZ;

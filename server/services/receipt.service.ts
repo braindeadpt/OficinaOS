@@ -1506,7 +1506,10 @@ export async function renderTradeInReceiptHtml(
   const prefs = prefsFrom(settings);
   const currency = settings?.currency ?? "EUR";
   const locale = resolveDocumentLocale(options?.locale, settings?.countryCode);
-  const s = TRADE_IN_STRINGS[locale] ?? TRADE_IN_STRINGS.pt;
+  const s = {
+    ...(TRADE_IN_STRINGS[locale] ?? TRADE_IN_STRINGS.pt),
+    timeZone: resolveShopTimezone(settings),
+  };
   const shopHeader = shopHeaderHtml(settings);
   const date = new Date(tradeIn.createdAt).toLocaleString(s.dateLocale, {
     timeZone: s.timeZone,
@@ -1857,8 +1860,11 @@ export async function renderOrdersReportHtml(
     ({ fr: "fr-FR", en: "en-GB", es: "es-ES" } as Record<string, string>)[
       locale
     ] ?? "pt-PT";
+  const reportTz = resolveShopTimezone(settings);
   const fmtDate = (iso?: string) =>
-    iso ? new Date(iso).toLocaleDateString(dateLocale) : "—";
+    iso
+      ? new Date(iso).toLocaleDateString(dateLocale, { timeZone: reportTz })
+      : "—";
 
   const rowsHtml = report.rows
     .map(
@@ -1897,7 +1903,7 @@ export async function renderOrdersReportHtml(
 </head>
 <body onload="window.print()">
   <h1>${shopName} — ${esc(s.title)}</h1>
-  <p class="meta">${esc(s.period)}: ${esc(opts.from)} → ${esc(opts.to)} &nbsp;·&nbsp; ${esc(s.status)}: ${esc(statusLabel)} &nbsp;·&nbsp; ${new Date().toLocaleString(dateLocale)}</p>
+  <p class="meta">${esc(s.period)}: ${esc(opts.from)} → ${esc(opts.to)} &nbsp;·&nbsp; ${esc(s.status)}: ${esc(statusLabel)} &nbsp;·&nbsp; ${new Date().toLocaleString(dateLocale, { timeZone: reportTz })}</p>
   <div class="totals">
     <div class="t"><b>${report.summary.totalOrders}</b><span>${esc(s.totalOrders)}</span></div>
     <div class="t"><b>${fmtMoney(report.summary.totalValue, reportCurrency, dateLocale)}</b><span>${esc(s.totalValue)}</span></div>

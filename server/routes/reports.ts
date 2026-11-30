@@ -156,9 +156,13 @@ export const reportsRoutes: FastifyPluginAsync = async (app) => {
           locale
         ] ?? "pt-PT";
       const html = await renderOrdersReportHtml(app.prisma, report, {
-        from: range.start.toLocaleDateString(dateLocale),
+        from: range.start.toLocaleDateString(dateLocale, {
+          timeZone: scope.shopTz,
+        }),
         // range.end is exclusive — display the last covered day instead.
-        to: new Date(range.end.getTime() - 1).toLocaleDateString(dateLocale),
+        to: new Date(range.end.getTime() - 1).toLocaleDateString(dateLocale, {
+          timeZone: scope.shopTz,
+        }),
         status: q.status,
         includeMargin,
         locale,
