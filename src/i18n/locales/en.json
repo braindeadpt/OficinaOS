@@ -3284,5 +3284,7 @@
   "duplicates.merged": "Customers merged. The removal is recorded in the audit log.",
   "duplicates.error": "Could not complete the operation",
   "duplicates.keep_this_merge": "Keep this one, merge {{name}}",
-  "invoiced_lock_notice": "Invoiced ({{number}}) — to correct it you need a credit note"
+  "invoiced_lock_notice": "Invoiced ({{number}}) — to correct it you need a credit note",
+  "timezone": "Timezone",
+  "timezone_auto": "Automatic (from the country)"
 }

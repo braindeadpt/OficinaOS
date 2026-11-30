@@ -3284,5 +3284,7 @@
   "duplicates.merged": "Clients fusionnés. La fusion est consignée dans le journal d'audit.",
   "duplicates.error": "Impossible de terminer l'opération",
   "duplicates.keep_this_merge": "Conserver cette fiche et fusionner «{{name}}»",
-  "invoiced_lock_notice": "Facturé ({{number}}) — pour le corriger, vous avez besoin d'une note de crédit"
+  "invoiced_lock_notice": "Facturé ({{number}}) — pour le corriger, vous avez besoin d'une note de crédit",
+  "timezone": "Fuseau horaire",
+  "timezone_auto": "Automatique (depuis le pays)"
 }

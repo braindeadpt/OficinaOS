@@ -78,7 +78,7 @@ export const updateShopSettingsSchema = z
     printerPort: z.number().int().min(1).max(65_535).optional(),
     printerHighContrast: z.boolean().optional(),
     countryCode: z.string().max(8).optional(),
-    timezone: z.string().min(1).optional(),
+    timezone: z.string().min(1).nullable().optional(),
     // Meta mensal de faturação (€). 0/null limpa a meta.
     monthlyRevenueGoal: z.number().min(0).max(99_999_999).nullable().optional(),
     // Public review link (e.g. Google Business "write a review" URL) shown
