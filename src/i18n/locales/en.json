@@ -3327,6 +3327,7 @@
     "pdf_download": "Download PDF",
     "mark_delivered_question": "Mark the repair as delivered?",
     "email_failed": "The email could not be sent — try again or check the customer's address.",
-    "pdf_failed": "The PDF could not be downloaded — try again in a few seconds."
+    "pdf_failed": "The PDF could not be downloaded — try again in a few seconds.",
+    "draft_pending_warning": "There is a pending invoice in InvoiceXpress. When issuing, it will be completed if it matches this repair; otherwise, it will be replaced."
   }
 }

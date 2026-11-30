@@ -3327,6 +3327,7 @@
     "pdf_download": "Télécharger le PDF",
     "mark_delivered_question": "Marquer la réparation comme livrée ?",
     "email_failed": "L'e-mail n'a pas pu être envoyé : réessayez ou vérifiez l'adresse du client.",
-    "pdf_failed": "Le PDF n'a pas pu être téléchargé. Réessayez dans quelques secondes."
+    "pdf_failed": "Le PDF n'a pas pu être téléchargé. Réessayez dans quelques secondes.",
+    "draft_pending_warning": "Il existe une facture en attente dans InvoiceXpress. Lors de l'émission, elle sera finalisée si elle correspond à cette réparation ; sinon, elle sera remplacée."
   }
 }

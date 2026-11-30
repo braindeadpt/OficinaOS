@@ -646,6 +646,9 @@ describe("T13 — erros do InvoiceXpress legíveis", () => {
   });
 });
 
+const DRAFT_LIST_RE = /\/\d+\.json/;
+const DRAFT_DOC_RE = /invoice_receipts\/555\.json/;
+
 describe("rascunho pendente — caminho autorizado (pré-voo)", () => {
   function mockDraftChain(opts: {
     draftItems: Array<{ name: string; quantity: number; unit_price: number }>;
@@ -671,7 +674,7 @@ describe("rascunho pendente — caminho autorizado (pré-voo)", () => {
         u.includes("invoice_receipts.json") &&
         init?.method !== "POST" &&
         init?.method !== "DELETE" &&
-        !/\/\d+\.json/.test(u)
+        !DRAFT_LIST_RE.test(u)
       ) {
         // lista do pré-voo/recuperação: rascunho com o uid da reparação
         return jsonRes(200, {
@@ -680,7 +683,7 @@ describe("rascunho pendente — caminho autorizado (pré-voo)", () => {
             : [{ id: 555, proprietary_uid: "job:j1", state: "draft" }],
         });
       }
-      if (/invoice_receipts\/555\.json/.test(u) && init?.method === "DELETE") {
+      if (DRAFT_DOC_RE.test(u) && init?.method === "DELETE") {
         if (opts.deleteFails) {
           return jsonRes(500, null);
         }
@@ -688,7 +691,7 @@ describe("rascunho pendente — caminho autorizado (pré-voo)", () => {
         return jsonRes(200, {});
       }
       if (
-        /invoice_receipts\/555\.json/.test(u) &&
+        DRAFT_DOC_RE.test(u) &&
         init?.method !== "PUT" &&
         init?.method !== "DELETE"
       ) {

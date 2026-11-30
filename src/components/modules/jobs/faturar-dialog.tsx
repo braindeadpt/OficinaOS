@@ -35,6 +35,7 @@ interface FaturarJob {
   deviceModel: string;
   hasLoanerDevice?: boolean;
   id: string;
+  invoiceIssuingAt?: string | null;
   jobCode: string;
   lines: InvoiceLine[];
   loanerNote?: string | null;
@@ -664,6 +665,12 @@ export default function FaturarDialog({
             <Icon name="close" />
           </button>
         </div>
+
+        {job.invoiceIssuingAt && (
+          <div className="mt-4 rounded-xl border border-warning/40 bg-warning/10 px-4 py-3 text-on-surface text-sm">
+            {t("faturar.draft_pending_warning")}
+          </div>
+        )}
 
         {/* ── 1. Linhas ── */}
         <section className="mt-4">

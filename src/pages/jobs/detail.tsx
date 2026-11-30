@@ -185,6 +185,8 @@ function buildFaturarJob(job: Job, balanceDue: number, deposit: number) {
     deviceModel: job.device?.model ?? "",
     hasLoanerDevice: Boolean(job.hasLoanerDevice),
     id: job.id,
+    invoiceIssuingAt:
+      (job as { invoiceIssuingAt?: string | null }).invoiceIssuingAt ?? null,
     jobCode: job.jobCode,
     lines: [
       ...(job.repairs ?? []).map((r) => ({

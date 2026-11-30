@@ -3327,6 +3327,7 @@
     "pdf_download": "Descarregar PDF",
     "mark_delivered_question": "Marcar a reparação como entregue?",
     "email_failed": "Não foi possível enviar o email — tente de novo ou verifique o endereço do cliente.",
-    "pdf_failed": "Não foi possível descarregar o PDF — tente de novo dentro de segundos."
+    "pdf_failed": "Não foi possível descarregar o PDF — tente de novo dentro de segundos.",
+    "draft_pending_warning": "Existe uma fatura pendente no InvoiceXpress. Ao emitir, será concluída se coincidir com esta reparação; caso contrário, será substituída."
   }
 }

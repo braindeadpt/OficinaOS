@@ -3327,6 +3327,7 @@
     "pdf_download": "Descargar PDF",
     "mark_delivered_question": "¿Marcar la reparación como entregada?",
     "email_failed": "No se pudo enviar el correo electrónico; inténtelo nuevamente o verifique la dirección del cliente.",
-    "pdf_failed": "No se pudo descargar el PDF; inténtelo nuevamente en unos segundos."
+    "pdf_failed": "No se pudo descargar el PDF; inténtelo nuevamente en unos segundos.",
+    "draft_pending_warning": "Existe una factura pendiente en InvoiceXpress. Al emitir, se completará si coincide con esta reparación; de lo contrario, será sustituida."
   }
 }
