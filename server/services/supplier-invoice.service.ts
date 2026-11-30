@@ -101,6 +101,7 @@ async function resolveSupplier(
 async function updateStockAndCost(
   tx: Prisma.TransactionClient,
   input: {
+    lineValue: number;
     partId: string;
     quantity: number;
     unitCost: number;
@@ -117,9 +118,9 @@ async function updateStockAndCost(
       SET
         "stockQuantity" = "stockQuantity" + ${input.quantity},
         "costPrice" = CASE
-          WHEN "costPrice" IS NULL OR "stockQuantity" <= 0 THEN ${input.unitCost}::numeric
+          WHEN "costPrice" IS NULL OR "stockQuantity" <= 0 THEN ROUND(${input.lineValue}::numeric / NULLIF(${input.quantity}, 0), 2)
           ELSE ROUND(
-            (("stockQuantity"::numeric * "costPrice") + (${input.quantity}::numeric * ${input.unitCost}::numeric))
+            (("stockQuantity"::numeric * "costPrice") + ${input.lineValue}::numeric)
             / ("stockQuantity" + ${input.quantity}),
             2
           )
@@ -253,6 +254,7 @@ async function createStockLine(
   const signedQuantity =
     input.documentType === "NC" ? -input.line.quantity : input.line.quantity;
   const stock = await updateStockAndCost(tx, {
+    lineValue: input.line.lineNet,
     partId: part.id,
     quantity: signedQuantity,
     unitCost: input.line.effectiveUnitCost,
@@ -281,6 +283,27 @@ async function createStockLine(
     supplierId: input.supplier.id,
   });
   return { movementId: movement.id, part };
+}
+
+function documentTotals(input: ConfirmSupplierInvoiceInput) {
+  const documentNet = roundMoney(
+    input.vatRateTotals.reduce((total, rate) => total + rate.base, 0) +
+      input.notSubjectAmount
+  );
+  const documentTax = roundMoney(
+    input.vatRateTotals.reduce((total, rate) => total + rate.tax, 0) +
+      input.stampTax
+  );
+  if (
+    input.totalTax !== null &&
+    input.totalTax !== undefined &&
+    Math.abs(input.totalTax - documentTax) > 0.01
+  ) {
+    throw new AppError("VALIDATION_ERROR", {
+      errors: { totalTax: ["validations.total_tax_mismatch"] },
+    });
+  }
+  return { documentNet, documentTax };
 }
 
 /** Confirma a fatura do fornecedor: movimentos PURCHASE (assinados em NC),
@@ -329,16 +352,7 @@ export async function confirmSupplierInvoice(
       const supplier = await resolveSupplier(tx, input);
       const calculatedLines = input.lines.map(calculateSupplierInvoiceLine);
       const totals = invoiceTotals(calculatedLines);
-      const documentNet = roundMoney(
-        input.vatRateTotals.reduce((total, rate) => total + rate.base, 0) +
-          input.notSubjectAmount
-      );
-      const documentTax =
-        input.totalTax ??
-        roundMoney(
-          input.vatRateTotals.reduce((total, rate) => total + rate.tax, 0) +
-            input.stampTax
-        );
+      const { documentNet, documentTax } = documentTotals(input);
 
       const invoice = await tx.supplierInvoice.create({
         data: {

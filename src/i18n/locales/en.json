@@ -2358,7 +2358,8 @@
     "invalid_trade_in_line": "A line cannot link both a catalog part and a trade-in.",
     "part_required": "Choose a catalogue part or create a new one.",
     "default_price_required": "Enter the default sale price for the new part.",
-    "supplier_tax_id_mismatch": "The selected supplier does not have this tax ID."
+    "supplier_tax_id_mismatch": "The selected supplier does not have this tax ID.",
+    "total_tax_mismatch": "Tax total does not match the fiscal rows plus stamp tax"
   },
   "view_all_critical": "View All Overdue",
   "warranty_returns": "Warranty Returns",
@@ -3453,6 +3454,7 @@
     "empty": "No supplier invoices imported yet.",
     "not_subject_amount": "Amount not subject to VAT (L)",
     "stamp_tax": "Stamp tax (M)",
-    "withholding_tax": "Withholding tax (P)"
+    "withholding_tax": "Withholding tax (P)",
+    "total_tax_mismatch": "Tax total does not match the fiscal rows plus stamp tax (expected {{expected}})."
   }
 }

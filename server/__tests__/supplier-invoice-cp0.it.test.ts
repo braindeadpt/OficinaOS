@@ -185,6 +185,49 @@ describe.skipIf(!serverReachable)(
       expect(Number(movement.unitCost)).toBe(10);
     });
 
+    it("usa o valor líquido com desconto no custo médio sem perder cêntimos de arredondamento", async () => {
+      const u = await user("discount-average");
+      const p = await part("discount-average");
+      await recordPurchase(db(), p.id, { quantity: 50, unitCost: 0.01 }, u.id);
+
+      await confirmSupplierInvoice(
+        db(),
+        input({
+          lines: [
+            {
+              ...stockLine(p.id, 0.01, 100),
+              discountPercent: 60,
+            },
+          ],
+          totalDocument: 0.49,
+          vatRateTotals: [{ base: 0.4, rate: 23, region: "PT", tax: 0.09 }],
+        }),
+        u.id
+      );
+
+      const reloaded = await db().partsCatalog.findUniqueOrThrow({
+        where: { id: p.id },
+      });
+      expect(Number(reloaded.costPrice)).toBe(0.01);
+      expect(reloaded.stockQuantity).toBe(150);
+    });
+
+    it("rejeita um total de imposto incoerente com as taxas e o imposto de selo", async () => {
+      const u = await user("tax-mismatch");
+      const p = await part("tax-mismatch");
+      await expect(
+        confirmSupplierInvoice(
+          db(),
+          input({ lines: [stockLine(p.id)], totalTax: 0 }),
+          u.id
+        )
+      ).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+      expect(
+        (await db().partsCatalog.findUniqueOrThrow({ where: { id: p.id } }))
+          .stockQuantity
+      ).toBe(0);
+    });
+
     it("portes conferem no total mas ficam fora do custo médio e sem movimento de stock", async () => {
       const u = await user("shipping");
       const p = await part("shipping");

@@ -2358,7 +2358,8 @@
     "invalid_trade_in_line": "Une ligne ne peut pas relier simultanément un article du catalogue et une reprise.",
     "part_required": "Choisissez une pièce de catalogue ou créez-en une nouvelle.",
     "default_price_required": "Saisissez le prix de vente par défaut pour la nouvelle pièce.",
-    "supplier_tax_id_mismatch": "Le fournisseur sélectionné ne possède pas ce numéro fiscal."
+    "supplier_tax_id_mismatch": "Le fournisseur sélectionné ne possède pas ce numéro fiscal.",
+    "total_tax_mismatch": "Le total des taxes ne correspond pas aux lignes fiscales plus le droit de timbre"
   },
   "view_all_critical": "Voir tous les en retard",
   "warranty_returns": "Retours garantie",
@@ -3453,6 +3454,7 @@
     "empty": "Aucune facture fournisseur importée pour le moment.",
     "not_subject_amount": "Montant non soumis à la TVA (L)",
     "stamp_tax": "Droit de timbre (M)",
-    "withholding_tax": "Retenue à la source (P)"
+    "withholding_tax": "Retenue à la source (P)",
+    "total_tax_mismatch": "Le total des taxes ne correspond pas aux lignes fiscales plus le droit de timbre (attendu {{expected}})."
   }
 }

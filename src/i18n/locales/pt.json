@@ -2358,7 +2358,8 @@
     "invalid_trade_in_line": "Uma linha não pode ligar simultaneamente um artigo do catálogo e uma retoma.",
     "part_required": "Escolha uma peça do catálogo ou crie uma nova.",
     "default_price_required": "Introduza o preço de venda padrão para a nova peça.",
-    "supplier_tax_id_mismatch": "O fornecedor selecionado não possui este ID fiscal."
+    "supplier_tax_id_mismatch": "O fornecedor selecionado não possui este ID fiscal.",
+    "total_tax_mismatch": "O total do imposto não corresponde às linhas fiscais acrescidas do imposto de selo"
   },
   "view_all_critical": "Ver todos os atrasos",
   "warranty_returns": "Devoluções de garantia",
@@ -3453,6 +3454,7 @@
     "empty": "Ainda não foram importadas faturas de fornecedor.",
     "not_subject_amount": "Valor não sujeito a IVA (L)",
     "stamp_tax": "Imposto do selo (M)",
-    "withholding_tax": "Retenção na fonte (P)"
+    "withholding_tax": "Retenção na fonte (P)",
+    "total_tax_mismatch": "O total do imposto não corresponde às linhas fiscais acrescidas do imposto de selo (esperado {{expected}})."
   }
 }

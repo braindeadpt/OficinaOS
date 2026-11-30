@@ -110,13 +110,28 @@ const PT_RATES: Record<
   "PT-MA": { intermediate: 12, reduced: 5, standard: 22 },
 };
 
+function applicablePtRates(region: string, documentDate?: string) {
+  const rates = PT_RATES[region];
+  if (!rates) {
+    return rates;
+  }
+  if (region === "PT-AC" && documentDate && documentDate >= "2021-07-01") {
+    return { ...rates, standard: 16 };
+  }
+  if (region === "PT-MA" && documentDate && documentDate >= "2024-10-01") {
+    return { ...rates, reduced: 4 };
+  }
+  return rates;
+}
+
 function inferredRate(
   region: string,
   kind: "reduced" | "intermediate" | "standard",
   base: number,
-  tax: number
+  tax: number,
+  documentDate?: string
 ): number {
-  const known = PT_RATES[region]?.[kind];
+  const known = applicablePtRates(region, documentDate)?.[kind];
   if (known !== undefined) {
     return known;
   }
@@ -148,7 +163,8 @@ function appendRate(
 }
 
 export function vatRateTotals(
-  regions: SupplierInvoiceVatRegion[]
+  regions: SupplierInvoiceVatRegion[],
+  documentDate?: string
 ): SupplierInvoiceVatRateTotal[] {
   const totals: SupplierInvoiceVatRateTotal[] = [];
   for (const region of regions) {
@@ -160,7 +176,8 @@ export function vatRateTotals(
         region.region,
         "reduced",
         region.reducedBase,
-        region.reducedTax
+        region.reducedTax,
+        documentDate
       ),
       region.reducedBase,
       region.reducedTax
@@ -172,7 +189,8 @@ export function vatRateTotals(
         region.region,
         "intermediate",
         region.intermediateBase,
-        region.intermediateTax
+        region.intermediateTax,
+        documentDate
       ),
       region.intermediateBase,
       region.intermediateTax
@@ -184,7 +202,8 @@ export function vatRateTotals(
         region.region,
         "standard",
         region.standardBase,
-        region.standardTax
+        region.standardTax,
+        documentDate
       ),
       region.standardBase,
       region.standardTax
@@ -233,7 +252,7 @@ export function parseSupplierInvoiceQr(raw: string): SupplierInvoiceQr {
     status: fields.get("E") ?? "",
     totalDocument: money(fields, "O"),
     totalTax: money(fields, "N"),
-    vatRateTotals: vatRateTotals(regions),
+    vatRateTotals: vatRateTotals(regions, dateIso(fields.get("F") ?? "")),
     withholdingTax: money(fields, "P"),
   };
 }

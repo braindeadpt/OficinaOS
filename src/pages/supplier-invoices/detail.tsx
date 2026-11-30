@@ -1,14 +1,15 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useParams } from "react-router";
+import { useCan } from "@/hooks/use-can";
 import api from "@/lib/api";
 import { formatCurrency } from "@/lib/format";
 
 interface InvoiceLine {
   id: string;
   isShipping: boolean;
-  lineNet: string;
-  lineTax: string;
+  lineNet?: string;
+  lineTax?: string;
   part?: { name: string } | null;
   partName: string;
   quantity: number;
@@ -24,11 +25,11 @@ interface SupplierInvoiceDetail {
   documentNumber: string;
   id: string;
   lines: InvoiceLine[];
-  shippingNet: string;
+  shippingNet?: string;
   supplier?: { name: string } | null;
-  totalGross: string;
-  totalNet: string;
-  totalTax: string;
+  totalGross?: string;
+  totalNet?: string;
+  totalTax?: string;
   withholdingTax: string | null;
 }
 
@@ -36,9 +37,11 @@ const money = (value: unknown) => formatCurrency(Number(value ?? 0), "EUR");
 
 export default function SupplierInvoiceDetailPage() {
   const { t } = useTranslation();
+  const canViewCost = useCan({ parts: ["viewCost"] });
   const { id } = useParams();
   const [invoice, setInvoice] = useState<SupplierInvoiceDetail | null>(null);
   const [missing, setMissing] = useState(false);
+  const costValue = (value: unknown) => (canViewCost ? money(value) : "—");
 
   useEffect(() => {
     api
@@ -79,31 +82,33 @@ export default function SupplierInvoiceDetailPage() {
           <p className="text-on-surface-variant text-xs uppercase">
             {t("supplier_invoices.total_net")}
           </p>
-          <p className="font-bold text-xl">{money(invoice.totalNet)}</p>
+          <p className="font-bold text-xl">{costValue(invoice.totalNet)}</p>
         </div>
         <div>
           <p className="text-on-surface-variant text-xs uppercase">
             {t("supplier_invoices.total_tax")}
           </p>
-          <p className="font-bold text-xl">{money(invoice.totalTax)}</p>
+          <p className="font-bold text-xl">{costValue(invoice.totalTax)}</p>
         </div>
         <div>
           <p className="text-on-surface-variant text-xs uppercase">
             {t("supplier_invoices.total_document")}
           </p>
-          <p className="font-bold text-xl">{money(invoice.totalGross)}</p>
+          <p className="font-bold text-xl">{costValue(invoice.totalGross)}</p>
         </div>
         <div>
           <p className="text-on-surface-variant text-xs uppercase">
             {t("supplier_invoices.shipping")}
           </p>
-          <p className="font-bold text-xl">{money(invoice.shippingNet)}</p>
+          <p className="font-bold text-xl">{costValue(invoice.shippingNet)}</p>
         </div>
         <div>
           <p className="text-on-surface-variant text-xs uppercase">
             {t("supplier_invoices.withholding_tax")}
           </p>
-          <p className="font-bold text-xl">{money(invoice.withholdingTax)}</p>
+          <p className="font-bold text-xl">
+            {costValue(invoice.withholdingTax)}
+          </p>
         </div>
       </section>
 
@@ -147,8 +152,8 @@ export default function SupplierInvoiceDetailPage() {
                   {line.unitCost === undefined ? "—" : money(line.unitCost)}
                 </td>
                 <td className="p-3">{Number(line.vatRate)}%</td>
-                <td className="p-3">{money(line.lineNet)}</td>
-                <td className="p-3">{money(line.lineTax)}</td>
+                <td className="p-3">{costValue(line.lineNet)}</td>
+                <td className="p-3">{costValue(line.lineTax)}</td>
               </tr>
             ))}
           </tbody>

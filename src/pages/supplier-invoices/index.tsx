@@ -12,6 +12,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import { useTranslation } from "react-i18next";
@@ -175,6 +176,13 @@ function errorPayload(error: unknown): {
   return {};
 }
 
+async function fetchParts(search = "") {
+  const { data } = await api.get("/parts", {
+    params: { isActive: true, limit: 100, ...(search ? { search } : {}) },
+  });
+  return data.parts ?? [];
+}
+
 function duplicateFromError(details: Record<string, unknown> | undefined) {
   if (!details?.existingInvoiceId) {
     return null;
@@ -189,11 +197,14 @@ export default function SupplierInvoicesPage() {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const canManage = useCan({ parts: ["manageCatalog"] });
+  const canViewCost = useCan({ parts: ["viewCost"] });
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [invoices, setInvoices] = useState<Record<string, unknown>[]>([]);
   const [parts, setParts] = useState<
     { id: string; name: string; category: PartCategoryType }[]
   >([]);
+  const [partSearch, setPartSearch] = useState("");
+  const issuerTaxIdRef = useRef("");
   const [header, setHeader] = useState<HeaderState>(blankHeader);
   const [vatRows, setVatRows] = useState<VatRow[]>([blankVatRow()]);
   const [lines, setLines] = useState<LineRow[]>([blankLine()]);
@@ -210,15 +221,14 @@ export default function SupplierInvoicesPage() {
 
   const load = useCallback(async () => {
     try {
-      const [{ data: status }, { data: list }, { data: partsList }] =
-        await Promise.all([
-          api.get("/supplier-invoices/status"),
-          api.get("/supplier-invoices"),
-          api.get("/parts", { params: { limit: 100 } }),
-        ]);
+      const [{ data: status }, { data: list }, partsList] = await Promise.all([
+        api.get("/supplier-invoices/status"),
+        api.get("/supplier-invoices"),
+        fetchParts(),
+      ]);
       setEnabled(Boolean(status.enabled));
       setInvoices(list.data ?? []);
-      setParts(partsList.parts ?? []);
+      setParts(partsList);
     } catch {
       setEnabled(false);
     }
@@ -227,6 +237,19 @@ export default function SupplierInvoicesPage() {
   useEffect(() => {
     load();
   }, [load]);
+
+  useEffect(() => {
+    issuerTaxIdRef.current = header.issuerTaxId;
+  }, [header.issuerTaxId]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      fetchParts(partSearch.trim())
+        .then(setParts)
+        .catch(() => null);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [partSearch]);
 
   const updateHeader = useCallback(
     (patch: Partial<HeaderState>) =>
@@ -382,6 +405,15 @@ export default function SupplierInvoicesPage() {
     ]
   );
 
+  const documentTaxExpected = useMemo(
+    () =>
+      expectedRates.reduce((total, rate) => total + rate.tax, 0) +
+      numberValue(header.stampTax),
+    [expectedRates, header.stampTax]
+  );
+  const totalTaxMatches =
+    Math.abs(numberValue(header.totalTax) - documentTaxExpected) <= 0.01;
+
   const suggestPart = async (line: LineRow) => {
     if (!(line.supplierReference.trim() && header.issuerTaxId)) {
       return;
@@ -397,13 +429,30 @@ export default function SupplierInvoicesPage() {
         }
       );
       const suggestion = data.data;
-      if (suggestion?.part && !line.partId) {
-        updateLine(line.id, {
-          partId: suggestion.part.id,
-          suggestion: t("supplier_invoices.reference_suggestion", {
-            part: suggestion.part.name,
-          }),
-        });
+      if (suggestion?.part) {
+        const reference = line.supplierReference.trim();
+        const supplierTaxId = header.issuerTaxId;
+        setParts((current) =>
+          current.some((part) => part.id === suggestion.part.id)
+            ? current
+            : [...current, suggestion.part]
+        );
+        setLines((rows) =>
+          rows.map((row) =>
+            row.id === line.id &&
+            !row.partId &&
+            row.supplierReference.trim() === reference &&
+            supplierTaxId === issuerTaxIdRef.current
+              ? {
+                  ...row,
+                  partId: suggestion.part.id,
+                  suggestion: t("supplier_invoices.reference_suggestion", {
+                    part: suggestion.part.name,
+                  }),
+                }
+              : row
+          )
+        );
       }
     } catch {
       // Sugestão é assistência; falhar não bloqueia a digitação manual.
@@ -412,6 +461,9 @@ export default function SupplierInvoicesPage() {
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    if (fileBusy) {
+      return;
+    }
     setBusy(true);
     try {
       const { data } = await api.post("/supplier-invoices", {
@@ -493,7 +545,9 @@ export default function SupplierInvoicesPage() {
   ]);
   const canConfirm =
     canManage &&
+    !fileBusy &&
     reconciliation.matches &&
+    totalTaxMatches &&
     blockingErrors.size === 0 &&
     !validation.duplicate &&
     calculatedLines.length > 0 &&
@@ -778,6 +832,14 @@ export default function SupplierInvoicesPage() {
                 {t("supplier_invoices.add_line")}
               </Button>
             </div>
+            <div className="mt-4 max-w-md">
+              <Input
+                aria-label={t("search_parts_placeholder")}
+                onChange={(event) => setPartSearch(event.target.value)}
+                placeholder={t("search_parts_placeholder")}
+                value={partSearch}
+              />
+            </div>
             <div className="mt-4 space-y-4">
               {lines.map((line) => {
                 const calc = calculateSupplierInvoiceLine(payloadLine(line));
@@ -992,6 +1054,13 @@ export default function SupplierInvoicesPage() {
                 </tbody>
               </table>
             </div>
+            {!totalTaxMatches && (
+              <p className="mt-3 text-error text-sm">
+                {t("supplier_invoices.total_tax_mismatch", {
+                  expected: money(documentTaxExpected),
+                })}
+              </p>
+            )}
             <p
               className={`mt-3 font-bold ${reconciliation.matches ? "text-primary" : "text-error"}`}
             >
@@ -1005,7 +1074,7 @@ export default function SupplierInvoicesPage() {
             )}
             <Button
               className="mt-4"
-              disabled={!canConfirm || busy}
+              disabled={!canConfirm || busy || fileBusy}
               loading={busy}
               type="submit"
               variant="primary-gradient"
@@ -1044,7 +1113,9 @@ export default function SupplierInvoicesPage() {
                     "pt-PT"
                   )}
                 </span>
-                <span>{money(Number(invoice.totalGross))}</span>
+                <span>
+                  {canViewCost ? money(Number(invoice.totalGross)) : "—"}
+                </span>
               </Link>
             ))
           )}

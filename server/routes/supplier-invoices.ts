@@ -65,13 +65,31 @@ async function canViewCost(
   ).success;
 }
 
+const COST_RESPONSE_KEYS = new Set([
+  "costPrice",
+  "discountPercent",
+  "effectiveUnitCost",
+  "lineGross",
+  "lineNet",
+  "lineTax",
+  "rawQr",
+  "shippingNet",
+  "shippingTax",
+  "taxBreakdown",
+  "totalGross",
+  "totalNet",
+  "totalTax",
+  "unitCost",
+  "withholdingTax",
+]);
+
 function stripCosts<T>(value: T, allowed: boolean): T {
   if (allowed) {
     return value;
   }
   return JSON.parse(
     JSON.stringify(value, (key, current) =>
-      key === "unitCost" || key === "costPrice" ? undefined : current
+      COST_RESPONSE_KEYS.has(key) ? undefined : current
     )
   ) as T;
 }

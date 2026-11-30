@@ -108,6 +108,28 @@ describe("parseSupplierInvoiceQr", () => {
     });
   });
 
+  it("usa a taxa normal dos Açores conforme a data da fatura", () => {
+    const before = parseSupplierInvoiceQr(
+      "A:123456789*B:999999990*C:PT*D:FT*E:N*F:20210630*G:FT AC/1*H:ABC-1*I1:PT-AC*I7:100.00*I8:18.00*N:18.00*O:118.00*Q:abcd*R:9999"
+    );
+    const after = parseSupplierInvoiceQr(
+      "A:123456789*B:999999990*C:PT*D:FT*E:N*F:20210701*G:FT AC/2*H:ABC-2*I1:PT-AC*I7:100.00*I8:16.00*N:16.00*O:116.00*Q:abcd*R:9999"
+    );
+    expect(before.vatRateTotals[0]?.rate).toBe(18);
+    expect(after.vatRateTotals[0]?.rate).toBe(16);
+  });
+
+  it("usa a taxa reduzida da Madeira conforme a data da fatura", () => {
+    const before = parseSupplierInvoiceQr(
+      "A:123456789*B:999999990*C:PT*D:FT*E:N*F:20240930*G:FT MA/1*H:ABC-3*I1:PT-MA*I3:100.00*I4:5.00*N:5.00*O:105.00*Q:abcd*R:9999"
+    );
+    const after = parseSupplierInvoiceQr(
+      "A:123456789*B:999999990*C:PT*D:FT*E:N*F:20241001*G:FT MA/2*H:ABC-4*I1:PT-MA*I3:100.00*I4:4.00*N:4.00*O:104.00*Q:abcd*R:9999"
+    );
+    expect(before.vatRateTotals[0]?.rate).toBe(5);
+    expect(after.vatRateTotals[0]?.rate).toBe(4);
+  });
+
   it("rejeita uma string sem os campos obrigatórios", () => {
     expect(() => parseSupplierInvoiceQr("A:1*B:2")).toThrow(
       SupplierInvoiceQrParseError
