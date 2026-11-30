@@ -340,6 +340,39 @@ export default function SettingsShopTab({
     }
   }
 
+  // O fuso decide o dia operacional do ponto — em modo ponto_only é a
+  // única definição regional que interessa, por isso renderiza-se fora do
+  // cartão regional (escondido nesse modo). Se o valor gravado não estiver
+  // na lista curada (ex.: gravado pela API), entra como opção extra para o
+  // seletor o conseguir mostrar.
+  const tzOptions =
+    shopForm.timezone &&
+    !TIMEZONE_OPTIONS.some((o) => o.value === shopForm.timezone)
+      ? [
+          ...TIMEZONE_OPTIONS,
+          { value: shopForm.timezone, label: shopForm.timezone },
+        ]
+      : TIMEZONE_OPTIONS;
+  const timezoneField = (
+    <Field label={t("timezone")}>
+      <Select
+        id="shop-timezone"
+        onChange={(e) => {
+          setShopForm((f) => ({ ...f, timezone: e.target.value }));
+          onDirtyChange(true);
+        }}
+        value={shopForm.timezone}
+      >
+        <option value="">{t("timezone_auto")}</option>
+        {tzOptions.map((tz) => (
+          <option key={tz.value} value={tz.value}>
+            {tz.label}
+          </option>
+        ))}
+      </Select>
+    </Field>
+  );
+
   return (
     <form className="space-y-6" onSubmit={handleShopSubmit} ref={formRef}>
       <div className="rounded-2xl bg-surface-container-low p-5">
@@ -477,23 +510,7 @@ export default function SettingsShopTab({
               ))}
             </Select>
           </Field>
-          <Field label={t("timezone")}>
-            <Select
-              id="shop-timezone"
-              onChange={(e) => {
-                setShopForm((f) => ({ ...f, timezone: e.target.value }));
-                onDirtyChange(true);
-              }}
-              value={shopForm.timezone}
-            >
-              <option value="">{t("timezone_auto")}</option>
-              {TIMEZONE_OPTIONS.map((tz) => (
-                <option key={tz.value} value={tz.value}>
-                  {tz.label}
-                </option>
-              ))}
-            </Select>
-          </Field>
+          {!isPontoOnly && timezoneField}
           <Field label={t("currency")}>
             <Select
               id="shop-currency"
@@ -545,6 +562,15 @@ export default function SettingsShopTab({
           </Field>
         </div>
       </div>
+
+      {isPontoOnly && (
+        <div className="rounded-2xl bg-surface-container-low p-5">
+          <p className="mb-4 font-semibold text-on-surface text-sm">
+            {t("regional_settings_label")}
+          </p>
+          {timezoneField}
+        </div>
+      )}
 
       <div
         className="rounded-2xl bg-surface-container-low p-5"
