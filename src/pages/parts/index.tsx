@@ -1083,6 +1083,7 @@ export default function PartsCatalogPage() {
     try {
       await togglePartActive(part.id, !part.isActive);
       showToast(t("part_status_changed"));
+      await fetchParts(fetchParams);
     } catch {
       showToast(t("failed_to_update_status"), true);
     } finally {
@@ -1116,6 +1117,7 @@ export default function PartsCatalogPage() {
       });
       setEditingPart(null);
       showToast(t("part_updated_successfully"));
+      await fetchParts(fetchParams);
     } catch {
       showToast(t("errors.update_part"), true);
     }
@@ -1126,6 +1128,7 @@ export default function PartsCatalogPage() {
     try {
       await deletePart(part.id);
       showToast(t("part_deleted_successfully"));
+      await fetchParts(fetchParams);
     } catch {
       showToast(t("failed_to_delete_part"), true);
     }

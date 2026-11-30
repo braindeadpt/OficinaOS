@@ -101,6 +101,17 @@ async function resolveAssignAccess(req: FastifyRequest): Promise<AssignAccess> {
   return { canAssign: assign.success, canSelfAssign: selfAssign.success };
 }
 
+function stripUnitCostAtUse<T>(value: T, allowed: boolean): T {
+  if (allowed) {
+    return value;
+  }
+  const { unitCostAtUse: _unitCostAtUse, ...rest } = value as Record<
+    string,
+    unknown
+  >;
+  return rest as T;
+}
+
 function stripJobPartCosts<T>(job: T, allowed: boolean): T {
   const partsUsed = (job as { partsUsed?: unknown }).partsUsed;
   if (allowed || !Array.isArray(partsUsed)) {
@@ -108,13 +119,7 @@ function stripJobPartCosts<T>(job: T, allowed: boolean): T {
   }
   return {
     ...job,
-    partsUsed: partsUsed.map((part) => {
-      const { unitCostAtUse: _unitCostAtUse, ...rest } = part as Record<
-        string,
-        unknown
-      >;
-      return rest;
-    }),
+    partsUsed: partsUsed.map((part) => stripUnitCostAtUse(part, false)),
   };
 }
 
@@ -813,7 +818,9 @@ export const jobRoutes: FastifyPluginAsync = async (app) => {
         throw new AppError("JOB_NOT_FOUND");
       }
       throwIfError(result);
-      return reply.status(201).send(result);
+      return reply
+        .status(201)
+        .send(stripUnitCostAtUse(result, await canViewCost(req)));
     }
   );
 

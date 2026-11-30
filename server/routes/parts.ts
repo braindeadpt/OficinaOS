@@ -236,7 +236,7 @@ export const partsRoutes: FastifyPluginAsync = async (app) => {
       if (!result) {
         throw new AppError("PART_NOT_FOUND");
       }
-      return reply.send(result);
+      return reply.send(stripCost(result, await canViewCost(req)));
     }
   );
 

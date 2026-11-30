@@ -75,7 +75,7 @@ export async function create(
       name: item.name,
       partId: item.partId ?? null,
       quantity: item.quantity,
-      unitCostAtUse: part?.costPrice ?? null,
+      unitCostAtUse: null as number | null,
       unitPrice: item.unitPrice,
     };
   });
@@ -98,6 +98,7 @@ export async function create(
           throw new AppError("INSUFFICIENT_STOCK");
         }
         item.balanceAfter = updated.balanceAfter;
+        item.unitCostAtUse = updated.costPrice;
       }
 
       const saleCode = await generateSaleCode(tx);

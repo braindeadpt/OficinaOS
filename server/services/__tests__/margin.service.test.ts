@@ -28,6 +28,20 @@ describe("margin details", () => {
     expect(margin.coverage).toEqual({ known: 2, total: 3 });
   });
 
+  it("distinguishes missing hourly cost from a computable contribution", () => {
+    const margin = buildMarginDetails({
+      lines: [{ quantity: 1, unitCostAtUse: 10 }],
+      revenueGross: 61.5,
+      taxRate: 23,
+    });
+    const missing = addLaborContribution(margin, {
+      hourlyCost: null,
+      hours: 1,
+    });
+    expect(missing.labor.status).toBe("missing_hourly_cost");
+    expect(missing.labor.contribution).toBeNull();
+  });
+
   it("computes contribution with labor time and reports missing time", () => {
     const margin = buildMarginDetails({
       lines: [{ quantity: 1, unitCostAtUse: 10 }],

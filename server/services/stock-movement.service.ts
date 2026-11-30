@@ -209,7 +209,7 @@ function costPriceReader(
   if (first === null || first === undefined) {
     return null;
   }
-  return typeof first === "string" ? Number.parseFloat(first) : first;
+  return Number(first);
 }
 
 export function getMovement(prisma: PrismaClient, id: string) {

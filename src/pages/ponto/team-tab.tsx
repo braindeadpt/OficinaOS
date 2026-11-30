@@ -162,6 +162,11 @@ export default function TeamTab() {
                 <th className="px-4 py-3 font-semibold">
                   {t("ponto.col_phone")}
                 </th>
+                {canViewCost && (
+                  <th className="px-4 py-3 font-semibold">
+                    {t("user_labor_cost_per_hour")}
+                  </th>
+                )}
                 <th className="px-4 py-3 font-semibold">
                   {t("ponto.col_ponto")}
                 </th>
@@ -189,6 +194,14 @@ export default function TeamTab() {
                   <td className="px-4 py-2.5 text-on-surface-variant">
                     {u.phoneE164 ?? "—"}
                   </td>
+                  {canViewCost && (
+                    <td className="px-4 py-2.5 text-on-surface-variant">
+                      {u.laborCostPerHour === null ||
+                      u.laborCostPerHour === undefined
+                        ? "—"
+                        : Number(u.laborCostPerHour).toFixed(2)}
+                    </td>
+                  )}
                   <td className="px-4 py-2.5">
                     {u.pontoEnabled ? (
                       <Badge variant="success">{t("ponto.enabled")}</Badge>
