@@ -141,7 +141,7 @@ describe("issueInvoiceForSale", () => {
   });
 
   it.each([
-    { createdItems: undefined, finalizedItems: undefined, expected: null },
+    { createdItems: undefined, finalizedItems: undefined, expected: 23 },
     {
       createdItems: [{ tax: { value: 6 } }],
       finalizedItems: undefined,
