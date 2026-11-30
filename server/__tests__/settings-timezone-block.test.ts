@@ -2,13 +2,13 @@ import { AppError } from "@shared/errors/app-error.js";
 import { describe, expect, it, vi } from "vitest";
 import { assertTimezoneChangeAllowed } from "../routes/settings.js";
 
-/** Sessão aberta HOJE no fuso dado: o dia civil atual nesse fuso. */
+import { todayRange } from "../utils/time-range.js";
+
+/** Sessão aberta HOJE no fuso dado: o início do dia civil atual nesse
+ * fuso, calculado com a mesma função do serviço — uma meia-noite UTC crua
+ * caía no dia errado entre as 23:00 e as 00:00 UTC no verão. */
 function openToday(timezone: string) {
-  // meia-noite de hoje em UTC serve para o teste correr em qualquer fuso do
-  // processo — a janela de 3 dias cobre a diferença civil
-  const day = new Date();
-  day.setUTCHours(0, 0, 0, 0);
-  return { day, timezone };
+  return { day: todayRange(timezone, new Date()).start, timezone };
 }
 
 function fakePrisma(rows: { day: Date; timezone: string }[]) {
