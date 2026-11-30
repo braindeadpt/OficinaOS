@@ -433,11 +433,11 @@ Mitigação possível, não garantia absoluta:
    `our_reference="ofx:<entidade>:<id>"` e pelo tipo/série pretendidos. Se
    encontrar o documento correspondente, associá-lo à emissão local e não emitir
    outro.
-2. Gravar a tentativa no estado local da emissão/outbox da OficinaOS antes de
-   enviar o pedido. Se não existir
-   correspondência nem tentativa gravada sem resultado confirmado, emitir com
-   esse `our_reference`. Se o processo reiniciar com uma tentativa gravada sem
-   resultado confirmado, reconciliar antes de emitir.
+2. Verificar no estado local da emissão/outbox da OficinaOS se já existe uma
+   tentativa anterior com a mesma referência. Se existir sem resultado
+   confirmado, não emitir: a emissão fica indeterminada e exige reconciliação.
+   Se não existir, gravar a nova tentativa antes de enviar o pedido e só então
+   emitir com esse `our_reference`.
 3. Se o pedido falhar com timeout/erro de rede, procurar pela referência.
    Se encontrar o documento correspondente, associá-lo à emissão local.
    Uma pesquisa sem resultados deixa o estado da emissão **indeterminado**.
@@ -822,7 +822,7 @@ ofereça.
 | `listCompanies` | não aplicável; a API key já identifica a conta | `POST /v1/companies/getAll/` |
 | `findCustomerByVat` | não usado hoje; a v2 usada pela integração só procura por código com `GET /clients/find-by-code.json?client_code=…` (v3: `GET /api/v3/clients?term=<nif>` + validação exata local) | `POST /v1/customers/getByVat/` |
 | `findCustomerByPhone` | não usado/documentado hoje; nem a v2 nem o `term` documentado da v3 incluem telefone com certeza | **sem endpoint documentado**; scan de `customers/getAll` ou índice local |
-| `searchCustomers` | não usado hoje como pesquisa geral; a integração só usa procura por código em `GET /clients/find-by-code.json?client_code=…`. A v2 tem ainda `GET /clients/find-by-name.json`, fora da integração atual (v3: `GET /api/v3/clients?term=…`) | `POST /v1/customers/getBySearch/` |
+| `searchCustomers` | não usado hoje como pesquisa geral; a integração só usa procura por código em `GET /clients/find-by-code.json?client_code=…`. A v2 tem `GET /clients/find-by-name.json`, mas exige o nome completo e não faz pesquisa parcial; para pesquisa parcial em v2 é preciso listar clientes e filtrar localmente (v3: `GET /api/v3/clients?term=…`, com validação exata local) | `POST /v1/customers/getBySearch/` |
 | `upsertCustomer` | `POST /clients.json` / `PUT /clients/{id}.json` (v3: `POST /api/v3/clients` / `PUT /api/v3/clients/{id}`) | `POST /v1/customers/insert/` / `POST /v1/customers/update/` |
 | `listCustomersModifiedSince` | não usado/documentado; alternativa é listagem paginada da v2/v3 | `POST /v1/customers/getModifiedSince/` |
 | `listProductCategories` | não aplicável/não usado hoje | `POST /v1/productCategories/getAll/` |
