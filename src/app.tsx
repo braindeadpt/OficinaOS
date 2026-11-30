@@ -57,6 +57,10 @@ const SettingsPage = lazy(() => import("@/pages/settings"));
 const SignPage = lazy(() => import("@/pages/sign"));
 const SupplierRmasPage = lazy(() => import("@/pages/rmas"));
 const SuppliersPage = lazy(() => import("@/pages/suppliers"));
+const SupplierInvoicesPage = lazy(() => import("@/pages/supplier-invoices"));
+const SupplierInvoiceDetailPage = lazy(
+  () => import("@/pages/supplier-invoices/detail")
+);
 const SupplierDetailPage = lazy(() => import("@/pages/suppliers/detail"));
 const TrackingPage = lazy(() => import("@/pages/tracking"));
 
@@ -162,6 +166,22 @@ export default function App() {
                   </DashboardLayout>
                 }
                 path="/purchase-orders"
+              />
+              <Route
+                element={
+                  <DashboardLayout>
+                    <SupplierInvoicesPage />
+                  </DashboardLayout>
+                }
+                path="/supplier-invoices"
+              />
+              <Route
+                element={
+                  <DashboardLayout>
+                    <SupplierInvoiceDetailPage />
+                  </DashboardLayout>
+                }
+                path="/supplier-invoices/:id"
               />
             </Route>
             <Route element={<RequirePermission perm={{ jobs: ["view"] }} />}>

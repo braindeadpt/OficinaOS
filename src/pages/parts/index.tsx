@@ -3,7 +3,7 @@ import { PartCategory } from "@shared/constants";
 import type { PartsCatalog } from "@shared/types";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useSearchParams } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import { Can } from "@/components/modules/can";
 import AddPartModal, {
   type AddPartSubmitData,
@@ -17,6 +17,7 @@ import { LowStockBadge } from "@/components/ui/low-stock-badge";
 import { useCan } from "@/hooks/use-can";
 import { useDebounce } from "@/hooks/use-debounce";
 import { useFormatCurrency } from "@/hooks/use-format-currency";
+import api from "@/lib/api";
 import { PART_CATEGORY_TONES } from "@/lib/category-display";
 import { usePartsCatalogStore } from "@/stores/parts-catalog";
 
@@ -917,6 +918,34 @@ function ToastNotification({
   );
 }
 
+function SupplierInvoicesLink() {
+  const { t } = useTranslation();
+  const [enabled, setEnabled] = useState(false);
+
+  useEffect(() => {
+    api
+      .get("/supplier-invoices/status")
+      .then(({ data }) => setEnabled(Boolean(data.enabled)))
+      .catch(() => setEnabled(false));
+  }, []);
+
+  if (!enabled) {
+    return null;
+  }
+
+  return (
+    <Link
+      className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl bg-secondary px-4 py-3 font-bold text-on-secondary text-sm shadow-md transition-all hover:bg-secondary/90 active:scale-[0.98] sm:flex-none md:px-8"
+      to="/supplier-invoices"
+    >
+      <Icon name="receipt_long" size="sm" />
+      <span className="whitespace-nowrap">
+        {t("supplier_invoices.nav_label")}
+      </span>
+    </Link>
+  );
+}
+
 export default function PartsCatalogPage() {
   const { t } = useTranslation();
   const fmt = useFormatCurrency();
@@ -1172,16 +1201,19 @@ export default function PartsCatalogPage() {
             {t("parts_inventory_desc")}
           </p>
         </div>
-        <Can perm={{ parts: ["manageCatalog"] }}>
-          <button
-            className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl bg-primary px-4 py-3 font-bold text-on-primary text-sm shadow-md shadow-primary/10 transition-all hover:bg-primary/90 active:scale-[0.98] sm:flex-none md:px-8"
-            onClick={() => setShowAddModal(true)}
-            type="button"
-          >
-            <Icon name="add" size="sm" />
-            <span className="whitespace-nowrap">{t("add_new_part")}</span>
-          </button>
-        </Can>
+        <div className="flex flex-col gap-2 sm:flex-row">
+          <SupplierInvoicesLink />
+          <Can perm={{ parts: ["manageCatalog"] }}>
+            <button
+              className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl bg-primary px-4 py-3 font-bold text-on-primary text-sm shadow-md shadow-primary/10 transition-all hover:bg-primary/90 active:scale-[0.98] sm:flex-none md:px-8"
+              onClick={() => setShowAddModal(true)}
+              type="button"
+            >
+              <Icon name="add" size="sm" />
+              <span className="whitespace-nowrap">{t("add_new_part")}</span>
+            </button>
+          </Can>
+        </div>
       </div>
 
       {!showEmptyCatalog && (

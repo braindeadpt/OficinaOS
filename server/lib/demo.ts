@@ -77,6 +77,9 @@ const BLOCKED_MUTATIONS = [
   // Fleet edits + return stamps dirty the shared demo data; GETs stay
   // open so the loaners board renders.
   "/api/loaners",
+  // Fatura de fornecedor mexe no stock partilhado da demo; leituras ficam
+  // abertas para a página renderizar.
+  "/api/supplier-invoices",
   // MCP personal tokens create/revoke read credentials — a shared demo
   // must not hand out data-access tokens; GETs feed the settings list.
   "/api/mcp/tokens",
