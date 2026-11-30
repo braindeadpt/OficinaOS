@@ -6,12 +6,14 @@ import { Dialog } from "@/components/ui/dialog";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
+import { useCan } from "@/hooks/use-can";
 import type { PontoUserPayload } from "@/stores/users";
 import { useUsersStore } from "@/stores/users";
 import TeamInfoSheets from "./team-info-sheets";
 
 interface EditState {
   externalWork: boolean;
+  laborCostPerHour: string;
   phoneE164: string;
   pontoEnabled: boolean;
   pontoScheduleEnd: string;
@@ -42,6 +44,39 @@ function SwitchRow({
   );
 }
 
+function buildPontoPayload(
+  editing: EditState
+):
+  | { error: "phone" | "schedule" | "labor_cost" }
+  | { payload: PontoUserPayload } {
+  const phone = editing.phoneE164.trim();
+  const start = editing.pontoScheduleStart.trim();
+  const end = editing.pontoScheduleEnd.trim();
+  if (phone && !E164.test(phone)) {
+    return { error: "phone" };
+  }
+  if ((start && !HHMM.test(start)) || (end && !HHMM.test(end))) {
+    return { error: "schedule" };
+  }
+  const laborCost = editing.laborCostPerHour.trim();
+  if (laborCost && Number.isNaN(Number.parseFloat(laborCost))) {
+    return { error: "labor_cost" };
+  }
+  return {
+    payload: {
+      externalWork: editing.externalWork,
+      laborCostPerHour: laborCost === "" ? null : Number.parseFloat(laborCost),
+      phoneE164: phone || null,
+      pontoEnabled: editing.pontoEnabled,
+      pontoScheduleEnd: end || null,
+      pontoScheduleExempt: editing.pontoScheduleExempt,
+      pontoScheduleStart: start || null,
+      pontoSmsAllowed: editing.pontoSmsAllowed,
+      pontoTeleworkDays: editing.pontoTeleworkDays,
+    },
+  };
+}
+
 export default function TeamTab() {
   const { i18n, t } = useTranslation();
   const users = useUsersStore((s) => s.users);
@@ -51,6 +86,7 @@ export default function TeamTab() {
   // equipa precisa de toda a gente — sem isto só apareciam 20.
   const fetchAllUsers = useUsersStore((s) => s.fetchAllUsers);
   const updateUserProfile = useUsersStore((s) => s.updateUserProfile);
+  const canViewCost = useCan({ parts: ["viewCost"] });
   const [editing, setEditing] = useState<EditState | null>(null);
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -65,6 +101,10 @@ export default function TeamTab() {
     setFormError(null);
     setEditing({
       externalWork: u.externalWork,
+      laborCostPerHour:
+        u.laborCostPerHour === null || u.laborCostPerHour === undefined
+          ? ""
+          : String(u.laborCostPerHour),
       phoneE164: u.phoneE164 ?? "",
       pontoEnabled: u.pontoEnabled,
       pontoScheduleEnd: u.pontoScheduleEnd ?? "",
@@ -80,31 +120,21 @@ export default function TeamTab() {
     if (!editing) {
       return;
     }
-    const phone = editing.phoneE164.trim();
-    const start = editing.pontoScheduleStart.trim();
-    const end = editing.pontoScheduleEnd.trim();
-    if (phone && !E164.test(phone)) {
-      setFormError(t("ponto.err_phone"));
-      return;
-    }
-    if ((start && !HHMM.test(start)) || (end && !HHMM.test(end))) {
-      setFormError(t("ponto.err_schedule"));
+    const result = buildPontoPayload(editing);
+    if ("error" in result) {
+      let errorKey = "ponto.err_save";
+      if (result.error === "phone") {
+        errorKey = "ponto.err_phone";
+      } else if (result.error === "schedule") {
+        errorKey = "ponto.err_schedule";
+      }
+      setFormError(t(errorKey));
       return;
     }
     setBusy(true);
     setFormError(null);
     try {
-      const payload: PontoUserPayload = {
-        externalWork: editing.externalWork,
-        phoneE164: phone || null,
-        pontoEnabled: editing.pontoEnabled,
-        pontoScheduleEnd: end || null,
-        pontoScheduleExempt: editing.pontoScheduleExempt,
-        pontoScheduleStart: start || null,
-        pontoSmsAllowed: editing.pontoSmsAllowed,
-        pontoTeleworkDays: editing.pontoTeleworkDays,
-      };
-      await updateUserProfile(editing.userId, payload);
+      await updateUserProfile(editing.userId, result.payload);
       setEditing(null);
       // Ativar/desativar o ponto muda quem precisa da folha RGPD — o
       // aviso do painel e a lista de entregas refrescam sem recarregar.
@@ -212,6 +242,21 @@ export default function TeamTab() {
       >
         {editing && (
           <div className="space-y-4">
+            {canViewCost && (
+              <Field label={t("user_labor_cost_per_hour")}>
+                <Input
+                  inputMode="decimal"
+                  min="0"
+                  onChange={(e) =>
+                    setEditing({ ...editing, laborCostPerHour: e.target.value })
+                  }
+                  placeholder="0.00"
+                  step="0.01"
+                  type="number"
+                  value={editing.laborCostPerHour}
+                />
+              </Field>
+            )}
             <Field label={t("ponto.phone_label")}>
               <Input
                 onChange={(e) =>

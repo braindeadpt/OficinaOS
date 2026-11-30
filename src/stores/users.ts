@@ -10,6 +10,7 @@ interface UserRow {
   id: string;
   image: string | null;
   isActive: boolean;
+  laborCostPerHour?: number | null;
   mustChangePassword: boolean;
   name: string | null;
   phoneE164: string | null;
@@ -27,6 +28,7 @@ interface UserRow {
 // "ponto"); o backend ignora-os sem o módulo e o self-edit é filtrado.
 export interface PontoUserPayload {
   externalWork?: boolean;
+  laborCostPerHour?: number | null;
   phoneE164?: string | null;
   pontoEnabled?: boolean;
   pontoScheduleEnd?: string | null;
