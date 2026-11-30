@@ -564,10 +564,11 @@ Passos exatos para o dono, sem partilhar credenciais com ninguém:
       servidor nessa rota. Mesmo assim, copiar o URL completo da barra de
       endereço e extrair o parâmetro `code`.
    4. Num terminal local da loja, trocar o código por tokens com este script
-      completo (pede os valores interativamente; não é preciso editar nada):
+      completo (cria um script temporário sem segredos, executa-o e apaga-o; os
+      valores são pedidos interativamente e não é preciso editar nada):
 
       ```bash
-      python3 - <<'PY'
+      cat > /tmp/moloni-oauth-test.py <<'PY'
       import getpass
       import os
       import pathlib
@@ -588,17 +589,20 @@ Passos exatos para o dono, sem partilhar credenciais com ninguém:
       response = urllib.request.urlopen(url, timeout=30).read().decode("utf-8")
       out = pathlib.Path.home() / ".moloni-test-tokens.json"
       fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+      os.fchmod(fd, 0o600)
       with os.fdopen(fd, "w", encoding="utf-8") as f:
           f.write(response)
       print(f"Tokens guardados em {out}")
       PY
+      python3 /tmp/moloni-oauth-test.py
+      rm /tmp/moloni-oauth-test.py
       ```
 
       O `getpass` evita eco e histórico com a Chave Secreta; ao contrário de uma
       linha `curl` com valores substituídos, os segredos não aparecem nos
       argumentos do processo e caracteres como aspas ou barras não precisam de
       escape manual. A resposta fica em `~/.moloni-test-tokens.json` com modo
-      `600`, fora do repositório.
+      `600`, mesmo quando o ficheiro já existia, fora do repositório.
 
    5. Guardar `access_token` e `refresh_token` apenas num ficheiro local fora do
       repositório. Não copiar comandos com valores reais para tickets, PRs ou
@@ -608,7 +612,7 @@ Passos exatos para o dono, sem partilhar credenciais com ninguém:
    final, porque expõe a password da conta à aplicação/terminal:
 
    ```bash
-   python3 - <<'PY'
+   cat > /tmp/moloni-oauth-test.py <<'PY'
    import getpass
    import os
    import pathlib
@@ -630,10 +634,13 @@ Passos exatos para o dono, sem partilhar credenciais com ninguém:
    response = urllib.request.urlopen(url, timeout=30).read().decode("utf-8")
    out = pathlib.Path.home() / ".moloni-test-tokens.json"
    fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+   os.fchmod(fd, 0o600)
    with os.fdopen(fd, "w", encoding="utf-8") as f:
        f.write(response)
    print(f"Tokens guardados em {out}")
    PY
+   python3 /tmp/moloni-oauth-test.py
+   rm /tmp/moloni-oauth-test.py
    ```
 
 10. Com o access token, chamar `companies/getAll`, escolher a empresa de testes
