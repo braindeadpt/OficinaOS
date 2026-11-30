@@ -320,9 +320,9 @@ describe.skipIf(skip)(
       expect(res.text).toContain("Substituição de ecrã");
       expect(res.text).toContain("Ecrã Modelo X");
       expect(res.text).toContain("Nota normal do técnico");
-      // o schema não guarda custo real na linha — o MCP não inventa um:
-      // nem unitCost nem o totalCost bruto saem na resposta
-      expect(res.text).not.toContain("unitCost");
+      // Com parts:viewCost sai o custo real congelado na linha; o totalCost
+      // bruto (preço de venda × quantidade) continua fora do MCP.
+      expect(res.text).toContain("unitCostAtUse");
       expect(res.text).not.toContain("totalCost");
       // Cruzamento InvoiceXpress: número/tipo/data saem; o permalink NUNCA.
       expect(res.text).toContain("FR 2026/7");

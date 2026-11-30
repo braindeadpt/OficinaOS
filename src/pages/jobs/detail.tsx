@@ -1,5 +1,6 @@
 import { isImeiCategory } from "@shared/constants/device-categories";
 import type { Customer, Job } from "@shared/types";
+import type { JobMarginDetails } from "@shared/types/margin";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useParams } from "react-router";
@@ -364,7 +365,7 @@ export default function JobDetailPage() {
   );
   const finalCost = partsTotal + repairsTotal - deposit;
   const jobMargin = (job as Record<string, unknown>).margin as
-    | number
+    | JobMarginDetails
     | undefined;
 
   return (

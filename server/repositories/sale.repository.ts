@@ -2,6 +2,7 @@ import type { Prisma } from "@generated/client";
 import type { DbClient } from "./types.js";
 
 export interface StockCandidate {
+  costPrice: Prisma.Decimal | null;
   defaultPrice: Prisma.Decimal;
   id: string;
   listedOnline: boolean;
@@ -17,6 +18,7 @@ export function findCatalogPartsByIds(
     select: {
       id: true,
       stockQuantity: true,
+      costPrice: true,
       defaultPrice: true,
       listedOnline: true,
     },
@@ -27,22 +29,31 @@ export async function decrementStock(
   prisma: DbClient,
   id: string,
   quantity: number
-): Promise<{ balanceAfter: number } | null> {
+): Promise<{ balanceAfter: number; costPrice: number | null } | null> {
   const rows = await prisma.$queryRaw<
-    Array<{ stockQuantity: number | string }>
+    Array<{
+      costPrice: number | string | null;
+      stockQuantity: number | string;
+    }>
   >`
     UPDATE "parts_catalog"
     SET "stockQuantity" = "stockQuantity" - ${quantity}
     WHERE "id" = ${id} AND "stockQuantity" >= ${quantity}
-    RETURNING "stockQuantity"
+    RETURNING "stockQuantity", "costPrice"
   `;
   if (rows.length === 0) {
     return null;
   }
-  const first = rows[0]?.stockQuantity;
+  const first = rows[0];
   return {
     balanceAfter:
-      typeof first === "string" ? Number.parseInt(first, 10) : (first ?? 0),
+      typeof first?.stockQuantity === "string"
+        ? Number.parseInt(first.stockQuantity, 10)
+        : (first?.stockQuantity ?? 0),
+    costPrice:
+      first?.costPrice === null || first?.costPrice === undefined
+        ? null
+        : Number(first.costPrice),
   };
 }
 

@@ -29,6 +29,8 @@ export interface IssuedInvoice {
   docType: "FS" | "FR";
   number: string | null;
   permalink: string | null;
+  /** Percentagem de IVA usada nas linhas do documento (23 = 23%). */
+  taxRate: number | null;
 }
 
 interface InvoiceLine {
@@ -55,9 +57,14 @@ interface SettingsLike {
 }
 
 interface IxDocument {
+  before_taxes?: number | string | null;
   id?: number;
   inverted_sequence_number?: string | null;
+  items?: Array<{
+    tax?: { name?: string | null; value?: number | null } | null;
+  }>;
   permalink?: string | null;
+  taxes?: number | string | null;
 }
 
 async function loadInvoicingConfig(prisma: PrismaClient): Promise<{
@@ -498,6 +505,31 @@ function assertNoBalanceDue(
   }
 }
 
+function recoveredTaxRatePercent(doc: IxDocument): number | null {
+  const beforeTaxes = Number(doc.before_taxes?.toString().trim() || Number.NaN);
+  const taxes = Number(doc.taxes?.toString().trim() || Number.NaN);
+  if (
+    Number.isFinite(beforeTaxes) &&
+    beforeTaxes > 0 &&
+    Number.isFinite(taxes) &&
+    taxes >= 0
+  ) {
+    return (taxes / beforeTaxes) * 100;
+  }
+  const taxName = doc.items?.find((item) => item.tax?.name)?.tax?.name;
+  return taxName ? taxRate(taxName) * 100 : null;
+}
+
+function itemTaxRatePercent(doc: IxDocument): number | null {
+  for (const item of doc.items ?? []) {
+    const value = item.tax?.value;
+    if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+      return value;
+    }
+  }
+  return null;
+}
+
 async function issueDocument(
   prisma: PrismaClient,
   log: FastifyBaseLogger,
@@ -598,14 +630,38 @@ async function issueDocument(
         "recovered invoice finalize attempt failed — likely already finalized"
       );
     }
+    let recoveredDetails: IxDocument | null = null;
+    try {
+      recoveredDetails = await ixFetch(
+        account,
+        apiKey,
+        `/${docPath}/${found.id}.json`
+      );
+    } catch (detailErr) {
+      log.info(
+        { docId: found.id, err: detailErr },
+        "recovered invoice detail lookup failed — linking without freezing the tax rate"
+      );
+    }
+    const taxSource = {
+      ...found,
+      ...(finalizedMeta ?? {}),
+      ...(recoveredDetails ?? {}),
+    };
     return {
       docId: String(found.id),
       docType: hasTaxId ? "FR" : "FS",
       number:
         finalizedMeta?.inverted_sequence_number ??
+        recoveredDetails?.inverted_sequence_number ??
         found.inverted_sequence_number ??
         null,
-      permalink: finalizedMeta?.permalink ?? found.permalink ?? null,
+      permalink:
+        finalizedMeta?.permalink ??
+        recoveredDetails?.permalink ??
+        found.permalink ??
+        null,
+      taxRate: recoveredTaxRatePercent(taxSource),
     };
   }
 
@@ -641,6 +697,7 @@ async function issueDocument(
     docType: hasTaxId ? "FR" : "FS",
     number: finalized.inverted_sequence_number ?? null,
     permalink: finalized.permalink ?? created.permalink ?? null,
+    taxRate: itemTaxRatePercent(finalized) ?? itemTaxRatePercent(created),
   };
 }
 
@@ -818,6 +875,7 @@ export async function issueInvoiceForSale(
             invoiceDocType: issued.docType,
             invoiceNumber: issued.number,
             invoicePermalink: issued.permalink,
+            invoiceTaxRate: issued.taxRate,
             invoicedAt: new Date(),
           },
           where: { id: sale.id },
@@ -987,6 +1045,7 @@ export async function issueInvoiceForJob(
             invoiceDocType: issued.docType,
             invoiceNumber: issued.number,
             invoicePermalink: issued.permalink,
+            invoiceTaxRate: issued.taxRate,
             invoicedAt: new Date(),
           },
           where: { id: job.id },

@@ -6,13 +6,14 @@ import {
   togglePartStatusSchema,
   updatePartSchema,
 } from "@shared/schemas/parts-catalog.schema";
-import type { FastifyPluginAsync } from "fastify";
+import type { FastifyPluginAsync, FastifyRequest } from "fastify";
 import { requirePermission } from "../middlewares/rbac.js";
 import {
   create as createPart,
   remove as deletePart,
   getById as getPartById,
   list as listParts,
+  stockValuation,
   toggleActive,
   update as updatePart,
 } from "../services/parts-catalog.service.js";
@@ -24,12 +25,41 @@ import {
   recordAdjustment,
   recordPurchase,
 } from "../services/stock-movement.service.js";
-import { getUserId } from "../utils/request.js";
+import { getRole, getUserId } from "../utils/request.js";
 import { resolveZodErrors } from "../utils/resolve-validation-messages.js";
+
+function stripCost<T extends Record<string, unknown>>(
+  part: T,
+  allowed: boolean
+) {
+  if (allowed) {
+    return part;
+  }
+  const { costPrice: _costPrice, ...rest } = part;
+  return rest;
+}
+
+function stripMovementCost<T extends Record<string, unknown>>(
+  movement: T,
+  allowed: boolean
+) {
+  if (allowed) {
+    return movement;
+  }
+  const { unitCost: _unitCost, ...rest } = movement;
+  return rest;
+}
 
 // biome-ignore lint/suspicious/useAwait: FastifyPluginAsync requires async
 export const partsRoutes: FastifyPluginAsync = async (app) => {
   app.addHook("preHandler", requirePermission({ parts: ["viewCatalog"] }));
+
+  async function canViewCost(req: FastifyRequest) {
+    const result = await app.auth.api.userHasPermission({
+      body: { role: getRole(req), permissions: { parts: ["viewCost"] } },
+    });
+    return result.success;
+  }
 
   app.get(
     "/",
@@ -50,8 +80,15 @@ export const partsRoutes: FastifyPluginAsync = async (app) => {
           ),
         });
       }
+      const allowed = await canViewCost(req);
       const result = await listParts(app.prisma, parsed.data);
-      return reply.send(result);
+      return reply.send({
+        ...result,
+        parts: result.parts.map((part) => stripCost(part, allowed)),
+        ...(allowed
+          ? { stockValuation: await stockValuation(app.prisma) }
+          : {}),
+      });
     }
   );
 
@@ -98,7 +135,7 @@ export const partsRoutes: FastifyPluginAsync = async (app) => {
       if (!part) {
         throw new AppError("PART_NOT_FOUND");
       }
-      return reply.send(part);
+      return reply.send(stripCost(part, await canViewCost(req)));
     }
   );
 
@@ -123,7 +160,7 @@ export const partsRoutes: FastifyPluginAsync = async (app) => {
         });
       }
       const part = await createPart(app.prisma, parsed.data, getUserId(req));
-      return reply.status(201).send(part);
+      return reply.status(201).send(stripCost(part, await canViewCost(req)));
     }
   );
 
@@ -153,6 +190,9 @@ export const partsRoutes: FastifyPluginAsync = async (app) => {
           ),
         });
       }
+      if (parsed.data.costPrice !== undefined && !(await canViewCost(req))) {
+        throw new AppError("FORBIDDEN");
+      }
       const result = await updatePart(
         app.prisma,
         id,
@@ -162,7 +202,7 @@ export const partsRoutes: FastifyPluginAsync = async (app) => {
       if (!result) {
         throw new AppError("PART_NOT_FOUND");
       }
-      return reply.send(result);
+      return reply.send(stripCost(result, await canViewCost(req)));
     }
   );
 
@@ -196,7 +236,7 @@ export const partsRoutes: FastifyPluginAsync = async (app) => {
       if (!result) {
         throw new AppError("PART_NOT_FOUND");
       }
-      return reply.send(result);
+      return reply.send(stripCost(result, await canViewCost(req)));
     }
   );
 
@@ -243,7 +283,15 @@ export const partsRoutes: FastifyPluginAsync = async (app) => {
       if (!result) {
         throw new AppError("PART_NOT_FOUND");
       }
-      return reply.status(201).send(result);
+      const allowed = await canViewCost(req);
+      const { costPrice: _costPrice, ...resultWithoutCost } = result as Record<
+        string,
+        unknown
+      >;
+      return reply.status(201).send({
+        ...(allowed ? result : resultWithoutCost),
+        movement: stripMovementCost(result.movement, allowed),
+      });
     }
   );
 
@@ -279,8 +327,14 @@ export const partsRoutes: FastifyPluginAsync = async (app) => {
       if (!parsed.success) {
         throw new AppError("VALIDATION_ERROR");
       }
+      const allowed = await canViewCost(req);
       const result = await listStockMovements(app.prisma, id, parsed.data);
-      return reply.send(result);
+      return reply.send({
+        ...result,
+        movements: result.movements.map((movement) =>
+          stripMovementCost(movement, allowed)
+        ),
+      });
     }
   );
 

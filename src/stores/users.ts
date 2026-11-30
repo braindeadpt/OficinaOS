@@ -10,6 +10,7 @@ interface UserRow {
   id: string;
   image: string | null;
   isActive: boolean;
+  laborCostPerHour?: number | null;
   mustChangePassword: boolean;
   name: string | null;
   phoneE164: string | null;
@@ -27,6 +28,7 @@ interface UserRow {
 // "ponto"); o backend ignora-os sem o módulo e o self-edit é filtrado.
 export interface PontoUserPayload {
   externalWork?: boolean;
+  laborCostPerHour?: number | null;
   phoneE164?: string | null;
   pontoEnabled?: boolean;
   pontoScheduleEnd?: string | null;
@@ -138,7 +140,7 @@ export const useUsersStore = create<UsersState>((set) => ({
       const res = await api.patch(`/users/${id}/status`, { isActive });
       const updated = res.data as UserRow;
       set((state) => ({
-        users: state.users.map((u) => (u.id === id ? updated : u)),
+        users: state.users.map((u) => (u.id === id ? { ...u, ...updated } : u)),
       }));
     } catch (err: unknown) {
       const message = getErrorMessage(err, i18n.t("errors.toggle_user_status"));

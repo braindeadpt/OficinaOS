@@ -3289,5 +3289,16 @@
   "invoiced_lock_notice": "Faturado ({{number}}) — para o corrigir precisa de uma nota de crédito",
   "timezone": "Fuso horário",
   "timezone_auto": "Automático (do país)",
-  "timezone_cash_today": "Já houve caixa hoje. Mude o fuso antes de abrir a caixa, ou amanhã."
+  "timezone_cash_today": "Já houve caixa hoje. Mude o fuso antes de abrir a caixa, ou amanhã.",
+  "labor_hours_hours": "Horas",
+  "labor_hours_minutes": "Minutos",
+  "labor_no_time": "Sem tempo registado",
+  "labor_contribution": "Contribuição",
+  "margin_incomplete": "Incompleta",
+  "margin_coverage": "Custo conhecido em {{known}} de {{total}} peças",
+  "parts_stock_value": "Valor do stock",
+  "part_cost_price": "Preço de custo",
+  "user_labor_cost_per_hour": "Custo de mão-de-obra por hora",
+  "labor_cost_load_failed": "Não foi possível carregar o custo da mão-de-obra.",
+  "labor_no_hourly_cost": "Sem custo/hora registado"
 }

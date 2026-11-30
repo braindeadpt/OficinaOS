@@ -20,7 +20,7 @@ import { useFormatCurrency } from "@/hooks/use-format-currency";
 import { PART_CATEGORY_TONES } from "@/lib/category-display";
 import { usePartsCatalogStore } from "@/stores/parts-catalog";
 
-type SortField = "name" | "category" | "defaultPrice" | "supplier";
+type SortField = "name" | "category" | "costPrice" | "supplier";
 
 const CATEGORIES: (PartCategoryType | "ALL")[] = [
   "ALL",
@@ -197,7 +197,9 @@ function DesktopPartRow({
       {showCost && (
         <td className="px-5 py-4">
           <span className="font-mono font-semibold text-sm">
-            {fmt(Number(part.defaultPrice))}
+            {part.costPrice === null || part.costPrice === undefined
+              ? "\u2014"
+              : fmt(Number(part.costPrice))}
           </span>
         </td>
       )}
@@ -380,7 +382,9 @@ function MobilePartCard({
         </div>
         {showCost && (
           <span className="font-bold font-mono text-primary text-sm">
-            {fmt(Number(part.defaultPrice))}
+            {part.costPrice === null || part.costPrice === undefined
+              ? "\u2014"
+              : fmt(Number(part.costPrice))}
           </span>
         )}
       </div>
@@ -743,12 +747,12 @@ function PartsDesktopTable({
           </th>
           {showCost && (
             <th
-              aria-sort={getAriaSort(sortBy, sortDir, "defaultPrice")}
+              aria-sort={getAriaSort(sortBy, sortDir, "costPrice")}
               className={sortableCls}
-              onClick={() => onSort("defaultPrice")}
+              onClick={() => onSort("costPrice")}
             >
               {t("unit_cost")}
-              {sortBy === "defaultPrice" && (
+              {sortBy === "costPrice" && (
                 <Icon
                   className="ms-1 align-middle text-primary"
                   name={sortDir === "asc" ? "arrow_upward" : "arrow_downward"}
@@ -814,6 +818,52 @@ function PartsDesktopTable({
   );
 }
 
+function catalogStats(parts: PartsCatalog[]) {
+  const active = parts.filter((part) => part.isActive);
+  return {
+    activeCount: active.length,
+    uniqueSuppliers: new Set(
+      active
+        .filter(
+          (part): part is PartsCatalog & { supplier: string } =>
+            part.supplier !== null
+        )
+        .map((part) => part.supplier)
+    ).size,
+  };
+}
+
+function StockValueMetric({
+  fmt,
+  stockValuation,
+  t,
+}: {
+  fmt: (value: number) => string;
+  stockValuation?: {
+    coverage: { known: number; total: number };
+    value: number;
+  } | null;
+  t: (key: string, options?: Record<string, unknown>) => string;
+}) {
+  const coverage = stockValuation?.coverage ?? null;
+  const value = stockValuation?.value ?? 0;
+  return (
+    <div className="rounded-xl bg-surface-container-low p-4">
+      <p className="font-medium text-on-surface-variant text-xs uppercase tracking-wide">
+        {t("inventory_value")}
+      </p>
+      <p className="mt-1 font-extrabold font-headline text-2xl text-on-surface">
+        {fmt(value)}
+      </p>
+      {coverage && (
+        <p className="mt-1 text-on-surface-variant text-xs">
+          {t("margin_coverage", coverage)}
+        </p>
+      )}
+    </div>
+  );
+}
+
 function EmptyCatalogState({
   onAdd,
   t,
@@ -873,6 +923,7 @@ export default function PartsCatalogPage() {
   const canViewCost = useCan({ parts: ["viewCost"] });
   const {
     parts,
+    stockValuation,
     isLoading,
     error,
     totalCount,
@@ -981,7 +1032,11 @@ export default function PartsCatalogPage() {
         const mul = sortDir === "asc" ? 1 : -1;
         const av = a[sortBy];
         const bv = b[sortBy];
-        if (typeof av === "string" && typeof bv === "string") {
+        if (
+          sortBy !== "costPrice" &&
+          typeof av === "string" &&
+          typeof bv === "string"
+        ) {
           return mul * av.localeCompare(bv);
         }
         return mul * (Number(av) - Number(bv));
@@ -1000,25 +1055,7 @@ export default function PartsCatalogPage() {
     });
   }, []);
 
-  const { activeCount, catalogValue, uniqueSuppliers } = useMemo(() => {
-    const active = parts.filter((p) => p.isActive);
-    return {
-      activeCount: active.length,
-      // Value of what is on the shelf: unit cost × quantity in stock.
-      catalogValue: active.reduce(
-        (acc, p) =>
-          acc + Number(p.defaultPrice) * Math.max(0, p.stockQuantity ?? 0),
-        0
-      ),
-      uniqueSuppliers: new Set(
-        active
-          .filter(
-            (p): p is PartsCatalog & { supplier: string } => p.supplier !== null
-          )
-          .map((p) => p.supplier)
-      ).size,
-    };
-  }, [parts]);
+  const { activeCount, uniqueSuppliers } = catalogStats(parts);
 
   const handleAddPart = async (data: AddPartSubmitData) => {
     if (!data.category) {
@@ -1050,6 +1087,7 @@ export default function PartsCatalogPage() {
     try {
       await togglePartActive(part.id, !part.isActive);
       showToast(t("part_status_changed"));
+      await fetchParts(fetchParams);
     } catch {
       showToast(t("failed_to_update_status"), true);
     } finally {
@@ -1076,12 +1114,14 @@ export default function PartsCatalogPage() {
         defaultPrice: data.defaultPrice,
         supplier: data.supplier || undefined,
         supplierId: data.supplierId,
+        costPrice: data.costPrice,
         isActive: data.isActive,
         listedOnline: data.listedOnline,
         reorderLevel: data.reorderLevel,
       });
       setEditingPart(null);
       showToast(t("part_updated_successfully"));
+      await fetchParts(fetchParams);
     } catch {
       showToast(t("errors.update_part"), true);
     }
@@ -1092,6 +1132,7 @@ export default function PartsCatalogPage() {
     try {
       await deletePart(part.id);
       showToast(t("part_deleted_successfully"));
+      await fetchParts(fetchParams);
     } catch {
       showToast(t("failed_to_delete_part"), true);
     }
@@ -1162,14 +1203,11 @@ export default function PartsCatalogPage() {
               </p>
             </div>
             {canViewCost && (
-              <div className="rounded-xl bg-surface-container-low p-4">
-                <p className="font-medium text-on-surface-variant text-xs uppercase tracking-wide">
-                  {t("inventory_value")}
-                </p>
-                <p className="mt-1 font-extrabold font-headline text-2xl text-on-surface">
-                  {fmt(catalogValue)}
-                </p>
-              </div>
+              <StockValueMetric
+                fmt={fmt}
+                stockValuation={stockValuation}
+                t={t}
+              />
             )}
             <div className="rounded-xl bg-surface-container-low p-4">
               <p className="font-medium text-on-surface-variant text-xs uppercase tracking-wide">

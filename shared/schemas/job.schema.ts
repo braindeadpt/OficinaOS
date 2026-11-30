@@ -165,17 +165,6 @@ export const transitionStatusSchema = z
       });
     }
 
-    if (
-      val.status === JobStatus.DONE &&
-      (val.actualLaborHours === undefined || val.actualLaborHours === null)
-    ) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["actualLaborHours"],
-        message: "validations.labor_hours_required",
-      });
-    }
-
     if (val.status === JobStatus.DONE) {
       const missing = QC_CHECK_ITEMS.some(
         (item) =>

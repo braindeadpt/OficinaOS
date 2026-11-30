@@ -26,6 +26,7 @@ const pontoScheduleField = z
   .optional();
 
 const pontoUserFields = {
+  laborCostPerHour: z.number().min(0).max(99_999.99).nullable().optional(),
   phoneE164: z
     .union([
       z.literal(""),

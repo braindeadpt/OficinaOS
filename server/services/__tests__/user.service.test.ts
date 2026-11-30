@@ -72,12 +72,18 @@ describe("createUser role guard", () => {
     prisma.account.create.mockResolvedValue({});
     prisma.auditLog.create.mockResolvedValue({});
 
-    const user = await createUser(prisma, createData, "u-caller", "OWNER");
+    const user = await createUser(
+      prisma,
+      { ...createData, laborCostPerHour: 12.5 },
+      "u-caller",
+      "OWNER"
+    );
 
     expect(user).toMatchObject({ id: "u-new" });
     expect(prisma.user.create).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
+          laborCostPerHour: 12.5,
           mustChangePassword: true,
           username: "newowner",
         }),

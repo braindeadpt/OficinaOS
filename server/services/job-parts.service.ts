@@ -42,14 +42,21 @@ export async function add(
   // guards against overselling when two jobs consume the last unit, and
   // RETURNING exposes the exact balance for the movement ledger.
   const result = await prisma.$transaction(async (tx) => {
+    let decremented: Array<{
+      costPrice?: number | string | null;
+      stockQuantity: number | string;
+    }> = [];
     if (input.partId) {
-      const decremented = await tx.$queryRaw<
-        Array<{ stockQuantity: number | string }>
+      decremented = await tx.$queryRaw<
+        Array<{
+          costPrice?: number | string | null;
+          stockQuantity: number | string;
+        }>
       >`
         UPDATE "parts_catalog"
         SET "stockQuantity" = "stockQuantity" - ${input.quantity}
         WHERE "id" = ${input.partId} AND "stockQuantity" >= ${input.quantity}
-        RETURNING "stockQuantity"
+        RETURNING "stockQuantity", "costPrice"
       `;
       if (decremented.length === 0) {
         return { error: "INSUFFICIENT_STOCK" as const };
@@ -64,6 +71,7 @@ export async function add(
       });
     }
 
+    const unitCostAtUse = input.partId ? costPriceReader(decremented) : null;
     const created = await createPartRepo(tx, {
       category: input.category,
       job: { connect: { id: jobId } },
@@ -72,6 +80,7 @@ export async function add(
       quantity: input.quantity,
       supplier: input.supplier ?? null,
       totalCost,
+      unitCostAtUse,
       unitPrice: input.unitPrice,
       createdBy: { connect: { id: userId } },
     });
@@ -155,6 +164,16 @@ export async function remove(
   }
 
   return true;
+}
+
+function costPriceReader(
+  rows: Array<{ costPrice?: number | string | null }>
+): number | null {
+  const first = rows[0]?.costPrice;
+  if (first === null || first === undefined) {
+    return null;
+  }
+  return Number(first);
 }
 
 function decrementedReader(

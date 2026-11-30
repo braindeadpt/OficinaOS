@@ -132,6 +132,7 @@ export async function getById(prisma: DbClient, id: string, nonOwner = false) {
 // ""/null limpam os campos nullable; os booleanos são flags diretas.
 export interface PontoUserFields {
   externalWork?: boolean;
+  laborCostPerHour?: number | null;
   phoneE164?: string | null;
   pontoEnabled?: boolean;
   pontoScheduleEnd?: string | null;
@@ -149,6 +150,9 @@ function pontoUpdateData(fields: PontoUserFields): Record<string, unknown> {
     }
     return v === "" ? null : v;
   };
+  if (fields.laborCostPerHour !== undefined) {
+    out.laborCostPerHour = fields.laborCostPerHour;
+  }
   if (fields.phoneE164 !== undefined) {
     out.phoneE164 = nullable(fields.phoneE164);
   }

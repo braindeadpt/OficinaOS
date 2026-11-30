@@ -21,7 +21,6 @@ import { requirePermission } from "../middlewares/rbac.js";
 import { issueInvoiceForJob } from "../services/invoicing.service.js";
 import {
   type AssignAccess,
-  computeMargin,
   create as createJob,
   getById as getJobById,
   getJobHistory,
@@ -62,6 +61,7 @@ import {
   createLoanerSignatureSession,
   getLoanerAgreementPreview,
 } from "../services/loaner-signature.service.js";
+import { jobMargin } from "../services/margin.service.js";
 import { notify } from "../services/notification-dispatch.js";
 import {
   clearPaymentOnDelivery,
@@ -101,10 +101,39 @@ async function resolveAssignAccess(req: FastifyRequest): Promise<AssignAccess> {
   return { canAssign: assign.success, canSelfAssign: selfAssign.success };
 }
 
+function stripUnitCostAtUse<T>(value: T, allowed: boolean): T {
+  if (allowed) {
+    return value;
+  }
+  const { unitCostAtUse: _unitCostAtUse, ...rest } = value as Record<
+    string,
+    unknown
+  >;
+  return rest as T;
+}
+
+function stripJobPartCosts<T>(job: T, allowed: boolean): T {
+  const partsUsed = (job as { partsUsed?: unknown }).partsUsed;
+  if (allowed || !Array.isArray(partsUsed)) {
+    return job;
+  }
+  return {
+    ...job,
+    partsUsed: partsUsed.map((part) => stripUnitCostAtUse(part, false)),
+  };
+}
+
 // biome-ignore lint/suspicious/useAwait: FastifyPluginAsync requires async
 export const jobRoutes: FastifyPluginAsync = async (app) => {
   const codeLockout = createCodeLockout(app.prisma);
   app.addHook("preHandler", requirePermission({ jobs: ["view"] }));
+
+  async function canViewCost(req: FastifyRequest): Promise<boolean> {
+    const result = await app.auth.api.userHasPermission({
+      body: { role: getRole(req), permissions: { parts: ["viewCost"] } },
+    });
+    return result.success;
+  }
 
   // Public: no auth — used by customer self-tracking page.
   // `config.public` is what actually bypasses the requirePermission hook
@@ -245,7 +274,7 @@ export const jobRoutes: FastifyPluginAsync = async (app) => {
       if (!job) {
         throw new AppError("JOB_NOT_FOUND");
       }
-      return reply.send(job);
+      return reply.send(stripJobPartCosts(job, await canViewCost(req)));
     }
   );
 
@@ -316,14 +345,17 @@ export const jobRoutes: FastifyPluginAsync = async (app) => {
       const marginResult = await req.server.auth.api.userHasPermission({
         body: {
           role: getRole(req),
-          permissions: { reports: ["viewMargin"] },
+          permissions: { parts: ["viewCost"] },
         },
       });
       if (marginResult.success) {
-        const margin = computeMargin(job);
+        const margin = await jobMargin(app.prisma, job);
         return reply.send({ ...job, loanerSignatureValid, margin });
       }
-      return reply.send({ ...job, loanerSignatureValid });
+      return reply.send({
+        ...stripJobPartCosts(job, false),
+        loanerSignatureValid,
+      });
     }
   );
 
@@ -455,7 +487,7 @@ export const jobRoutes: FastifyPluginAsync = async (app) => {
         throw new AppError("JOB_NOT_FOUND");
       }
       throwIfError(result);
-      return reply.send(result);
+      return reply.send(stripJobPartCosts(result, await canViewCost(req)));
     }
   );
 
@@ -535,7 +567,7 @@ export const jobRoutes: FastifyPluginAsync = async (app) => {
         });
       }
       throwIfError(result);
-      return reply.send(result);
+      return reply.send(stripJobPartCosts(result, await canViewCost(req)));
     }
   );
 
@@ -786,7 +818,9 @@ export const jobRoutes: FastifyPluginAsync = async (app) => {
         throw new AppError("JOB_NOT_FOUND");
       }
       throwIfError(result);
-      return reply.status(201).send(result);
+      return reply
+        .status(201)
+        .send(stripUnitCostAtUse(result, await canViewCost(req)));
     }
   );
 

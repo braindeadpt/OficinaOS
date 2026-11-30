@@ -51,6 +51,45 @@ function touchesPontoCloudStaff(
 
 // biome-ignore lint/suspicious/useAwait: FastifyPluginAsync requires async
 export const usersRoutes: FastifyPluginAsync = async (app) => {
+  async function canViewLaborCost(request: FastifyRequest): Promise<boolean> {
+    const result = await app.auth.api.userHasPermission({
+      body: {
+        role: getRole(request),
+        permissions: { parts: ["viewCost"] },
+      },
+    });
+    return result.success;
+  }
+
+  function stripLaborCost<T extends Record<string, unknown>>(
+    user: T,
+    allowed: boolean
+  ) {
+    if (allowed) {
+      return user;
+    }
+    const { laborCostPerHour: _laborCostPerHour, ...rest } = user;
+    return rest;
+  }
+
+  async function assertCanWriteLaborCost(
+    request: FastifyRequest,
+    data: { laborCostPerHour?: unknown }
+  ): Promise<void> {
+    if (data.laborCostPerHour === undefined) {
+      return;
+    }
+    const [manage, viewCost] = await Promise.all([
+      app.auth.api.userHasPermission({
+        body: { role: getRole(request), permissions: { user: ["update"] } },
+      }),
+      canViewLaborCost(request),
+    ]);
+    if (!(manage.success && viewCost)) {
+      throw new AppError("FORBIDDEN");
+    }
+  }
+
   function syncPontoCloudStaff(request: FastifyRequest): void {
     // Best-effort e fora da resposta — a conta local é a autoridade e uma
     // Cloud em baixo nunca pode impedir criar/editar/desativar utilizadores.
@@ -104,7 +143,11 @@ export const usersRoutes: FastifyPluginAsync = async (app) => {
         parsed.data,
         getRole(request) !== Role.OWNER
       );
-      return reply.send(result);
+      const allowed = await canViewLaborCost(request);
+      return reply.send({
+        ...result,
+        users: result.users.map((user) => stripLaborCost(user, allowed)),
+      });
     }
   );
 
@@ -131,7 +174,12 @@ export const usersRoutes: FastifyPluginAsync = async (app) => {
         id,
         getRole(request) !== Role.OWNER // nonOwner → sem campos de ponto
       );
-      return reply.send(user);
+      return reply.send(
+        stripLaborCost(
+          user as Record<string, unknown>,
+          await canViewLaborCost(request)
+        )
+      );
     }
   );
 
@@ -163,6 +211,7 @@ export const usersRoutes: FastifyPluginAsync = async (app) => {
         });
       }
 
+      await assertCanWriteLaborCost(request, parsed.data);
       const user = await createUserSvc(
         app.prisma,
         parsed.data,
@@ -173,7 +222,14 @@ export const usersRoutes: FastifyPluginAsync = async (app) => {
         syncPontoCloudStaff(request);
       }
 
-      return reply.status(201).send(user);
+      return reply
+        .status(201)
+        .send(
+          stripLaborCost(
+            user as Record<string, unknown>,
+            await canViewLaborCost(request)
+          )
+        );
     }
   );
 
@@ -219,7 +275,12 @@ export const usersRoutes: FastifyPluginAsync = async (app) => {
       // Ativar/desativar entra diretamente no filtro da escala (isActive)
       // mesmo quando mais nenhum campo do utilizador mudou.
       syncPontoCloudStaff(request);
-      return reply.send(user);
+      return reply.send(
+        stripLaborCost(
+          user as Record<string, unknown>,
+          await canViewLaborCost(request)
+        )
+      );
     }
   );
 
@@ -298,6 +359,7 @@ export const usersRoutes: FastifyPluginAsync = async (app) => {
       // self-service: um técnico a editar o próprio perfil não pode ligar
       // pontoEnabled/externalWork/pontoSmsAllowed a si mesmo — externalWork
       // auto-aprova registos e smsAllowed abre o canal SMS.
+      await assertCanWriteLaborCost(request, parsed.data);
       let profileData = parsed.data;
       if (getUserId(request) === id) {
         const canManage = await app.auth.api.userHasPermission({
@@ -330,7 +392,9 @@ export const usersRoutes: FastifyPluginAsync = async (app) => {
       if (touchesPontoCloudStaff(profileData)) {
         syncPontoCloudStaff(request);
       }
-      return reply.send(updated);
+      return reply.send(
+        stripLaborCost(updated, await canViewLaborCost(request))
+      );
     }
   );
 
@@ -375,7 +439,17 @@ export const usersRoutes: FastifyPluginAsync = async (app) => {
       }
 
       const result = await getActivity(app.prisma, id, queryParsed.data);
-      return reply.send(result);
+      if (await canViewLaborCost(request)) {
+        return reply.send(result);
+      }
+      return reply.send({
+        ...result,
+        items: result.items.map((item) =>
+          item.action === "COST_UPDATED"
+            ? { ...item, fromValue: null, toValue: null }
+            : item
+        ),
+      });
     }
   );
 

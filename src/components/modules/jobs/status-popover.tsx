@@ -12,6 +12,8 @@ import { WorkflowStatesManager } from "@/components/modules/tasks/workflow-state
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Icon } from "@/components/ui/icon";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { useClickOutside } from "@/hooks/use-click-outside";
 import { useModalEffects } from "@/hooks/use-modal-effects";
@@ -39,6 +41,7 @@ export default function StatusPopover({
   const [pending, setPending] = useState<JobStatusType | null>(null);
   const [reason, setReason] = useState("");
   const [laborHours, setLaborHours] = useState("");
+  const [laborMinutes, setLaborMinutes] = useState("");
   const [qc, setQc] = useState<IntakeChecklist>({});
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -119,6 +122,7 @@ export default function StatusPopover({
         setPending(status);
         setReason("");
         setLaborHours("");
+        setLaborMinutes("");
         setQc({});
         setError(null);
         return;
@@ -141,10 +145,19 @@ export default function StatusPopover({
     [job.id, job.status, transitionStatus, onChanged, notifySuccess, t]
   );
 
-  // Returns the validated labor hours for DONE, or null (error already set).
-  const validateDonePanel = useCallback((): number | null => {
-    const parsed = Number.parseFloat(laborHours);
-    if (Number.isNaN(parsed) || parsed <= 0) {
+  // Returns validated labor hours for DONE; undefined means intentionally
+  // left blank (the owner asked for time tracking to stay optional).
+  const validateDonePanel = useCallback((): number | null | undefined => {
+    const hours = laborHours.trim() === "" ? 0 : Number.parseFloat(laborHours);
+    const minutes =
+      laborMinutes.trim() === "" ? 0 : Number.parseFloat(laborMinutes);
+    if (
+      Number.isNaN(hours) ||
+      Number.isNaN(minutes) ||
+      hours < 0 ||
+      minutes < 0 ||
+      minutes >= 60
+    ) {
       setError(t("validations.labor_hours_positive"));
       return null;
     }
@@ -152,8 +165,9 @@ export default function StatusPopover({
       setError(t("validations.qc_checklist_required"));
       return null;
     }
-    return parsed;
-  }, [laborHours, qc, t]);
+    const total = hours + minutes / 60;
+    return total > 0 ? total : undefined;
+  }, [laborHours, laborMinutes, qc, t]);
 
   const handleConfirmReason = useCallback(async () => {
     if (!pending) {
@@ -410,24 +424,46 @@ export default function StatusPopover({
               </button>
             </header>
             <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5">
-              <div>
-                <label
-                  className="mb-1 block font-label text-on-surface-variant text-xs"
-                  htmlFor="labor-hours"
-                >
-                  {t("tech_dashboard.labor_hours_label")}
-                </label>
-                <input
-                  className="w-full rounded-xl bg-surface-container-highest px-4 py-2.5 font-body text-on-surface text-sm"
-                  id="labor-hours"
-                  inputMode="decimal"
-                  min="0.1"
-                  onChange={(e) => setLaborHours(e.target.value)}
-                  placeholder={t("tech_dashboard.labor_hours_placeholder")}
-                  step="0.1"
-                  type="number"
-                  value={laborHours}
-                />
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <Label
+                    className="mb-1 block font-label text-on-surface-variant text-xs"
+                    htmlFor="labor-hours"
+                  >
+                    {t("labor_hours_hours")}
+                  </Label>
+                  <Input
+                    className="w-full rounded-xl bg-surface-container-highest px-4 py-2.5 font-body text-on-surface text-sm"
+                    id="labor-hours"
+                    inputMode="numeric"
+                    min="0"
+                    onChange={(e) => setLaborHours(e.target.value)}
+                    placeholder="0"
+                    step="1"
+                    type="number"
+                    value={laborHours}
+                  />
+                </div>
+                <div>
+                  <Label
+                    className="mb-1 block font-label text-on-surface-variant text-xs"
+                    htmlFor="labor-minutes"
+                  >
+                    {t("labor_hours_minutes")}
+                  </Label>
+                  <Input
+                    className="w-full rounded-xl bg-surface-container-highest px-4 py-2.5 font-body text-on-surface text-sm"
+                    id="labor-minutes"
+                    inputMode="numeric"
+                    max="59"
+                    min="0"
+                    onChange={(e) => setLaborMinutes(e.target.value)}
+                    placeholder="0"
+                    step="1"
+                    type="number"
+                    value={laborMinutes}
+                  />
+                </div>
               </div>
               <FunctionalChecklist
                 hint={t("qc_dialog.checklist_hint")}

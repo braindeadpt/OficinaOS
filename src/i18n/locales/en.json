@@ -3289,5 +3289,16 @@
   "invoiced_lock_notice": "Invoiced ({{number}}) — to correct it you need a credit note",
   "timezone": "Timezone",
   "timezone_auto": "Automatic (from the country)",
-  "timezone_cash_today": "There has already been a cash session today. Change the timezone before opening the register, or tomorrow."
+  "timezone_cash_today": "There has already been a cash session today. Change the timezone before opening the register, or tomorrow.",
+  "labor_hours_hours": "Hours",
+  "labor_hours_minutes": "Minutes",
+  "labor_no_time": "No time recorded",
+  "labor_contribution": "Contribution",
+  "margin_incomplete": "Incomplete",
+  "margin_coverage": "Cost known in {{known}} of {{total}} parts",
+  "parts_stock_value": "Stock value",
+  "part_cost_price": "Cost price",
+  "user_labor_cost_per_hour": "Labor cost per hour",
+  "labor_cost_load_failed": "Could not load the labor cost.",
+  "labor_no_hourly_cost": "No hourly cost recorded"
 }
