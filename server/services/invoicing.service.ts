@@ -57,9 +57,12 @@ interface SettingsLike {
 }
 
 interface IxDocument {
+  before_taxes?: number | string | null;
   id?: number;
   inverted_sequence_number?: string | null;
+  items?: Array<{ tax?: { name?: string | null } | null }>;
   permalink?: string | null;
+  taxes?: number | string | null;
 }
 
 async function loadInvoicingConfig(prisma: PrismaClient): Promise<{
@@ -500,6 +503,24 @@ function assertNoBalanceDue(
   }
 }
 
+function recoveredTaxRatePercent(
+  doc: IxDocument,
+  fallbackPercent: number
+): number {
+  const beforeTaxes = Number(doc.before_taxes);
+  const taxes = Number(doc.taxes);
+  if (
+    Number.isFinite(beforeTaxes) &&
+    beforeTaxes > 0 &&
+    Number.isFinite(taxes) &&
+    taxes >= 0
+  ) {
+    return (taxes / beforeTaxes) * 100;
+  }
+  const taxName = doc.items?.find((item) => item.tax?.name)?.tax?.name;
+  return taxName ? taxRate(taxName) * 100 : fallbackPercent;
+}
+
 async function issueDocument(
   prisma: PrismaClient,
   log: FastifyBaseLogger,
@@ -600,15 +621,25 @@ async function issueDocument(
         "recovered invoice finalize attempt failed — likely already finalized"
       );
     }
+    const recoveredDetails = await ixFetch(
+      account,
+      apiKey,
+      `/${docPath}/${found.id}.json`
+    );
     return {
       docId: String(found.id),
       docType: hasTaxId ? "FR" : "FS",
       number:
         finalizedMeta?.inverted_sequence_number ??
+        recoveredDetails.inverted_sequence_number ??
         found.inverted_sequence_number ??
         null,
-      permalink: finalizedMeta?.permalink ?? found.permalink ?? null,
-      taxRate: rate * 100,
+      permalink:
+        finalizedMeta?.permalink ??
+        recoveredDetails.permalink ??
+        found.permalink ??
+        null,
+      taxRate: recoveredTaxRatePercent(recoveredDetails, rate * 100),
     };
   }
 

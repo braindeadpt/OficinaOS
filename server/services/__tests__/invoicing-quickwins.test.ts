@@ -491,6 +491,15 @@ describe("robustez — emissão idempotente mesmo depois de reiniciar", () => {
         posts += 1;
         return Promise.reject(new Error("network timeout")); // falha ambígua
       }
+      if (u.includes("/invoice_receipts/4242.json")) {
+        return jsonRes(200, {
+          invoice_receipt: {
+            id: 4242,
+            before_taxes: 100,
+            taxes: 6,
+          },
+        });
+      }
       if (
         u.includes("invoice_receipts.json") &&
         (init?.method ?? "GET") === "GET"
@@ -528,6 +537,7 @@ describe("robustez — emissão idempotente mesmo depois de reiniciar", () => {
     expect(posts).toBe(1); // NUNCA repete o POST
     expect(issued.docId).toBe("4242");
     expect(issued.number).toBe("FR 2026/7");
+    expect(issued.taxRate).toBe(6);
   });
 
   it("409 de uid duplicado (reinício a meio) → adota o documento existente", async () => {
