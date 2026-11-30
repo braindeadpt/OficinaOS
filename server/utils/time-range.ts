@@ -179,6 +179,12 @@ export function localDayRange(tz: string, ymd: string): DateRange {
   return { start, end };
 }
 
+/** UTC instant of the shop-local midnight of January 1st of the year containing `now`. */
+export function yearStart(tz: string, now: Date = new Date()): Date {
+  const { year } = zonedParts(tz, now);
+  return utcFromZonedYmd(tz, year, 1, 1);
+}
+
 export function monthRange(tz: string, now: Date = new Date()): DateRange {
   const { year, month } = zonedParts(tz, now);
   const start = utcFromZonedYmd(tz, year, month, 1);
