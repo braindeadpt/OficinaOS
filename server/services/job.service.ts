@@ -1029,6 +1029,33 @@ async function checkTechnicianChange(
   return await validateTechnician(prisma, nextTechnicianId);
 }
 
+/** Campos financeiros escrevem-se só com a reparação ainda mutável sob
+ * o lock da linha — uma emissão reclamada depois da verificação externa
+ * é aqui recusada. Edições não financeiras seguem livres. */
+async function assertFinanciallyMutableInTx(
+  tx: {
+    $executeRaw: (
+      strings: TemplateStringsArray,
+      ...values: unknown[]
+    ) => Promise<number>;
+  },
+  input: Record<string, unknown>,
+  id: string
+): Promise<void> {
+  if (!("estimatedCost" in input || "depositAmount" in input)) {
+    return;
+  }
+  const stillOpen = await tx.$executeRaw`
+    UPDATE "jobs" SET "updatedAt" = "updatedAt"
+    WHERE "id" = ${id}
+      AND "invoiceDocId" IS NULL
+      AND "invoiceIssuingAt" IS NULL
+  `;
+  if (stillOpen === 0) {
+    throw new AppError("JOB_INVOICED");
+  }
+}
+
 export async function update(
   prisma: PrismaClient,
   id: string,
@@ -1095,6 +1122,10 @@ export async function update(
   }
 
   const updated = await prisma.$transaction(async (tx) => {
+    // Campos financeiros escrevem-se só com a reparação ainda mutável sob
+    // o lock da linha — uma emissão reclamada depois da verificação
+    // externa é aqui recusada. Edições não financeiras seguem livres.
+    await assertFinanciallyMutableInTx(tx, input, id);
     if (technicianId !== undefined) {
       await lockTechnicianSnapshot(tx, id, job.technicianId ?? null);
     }

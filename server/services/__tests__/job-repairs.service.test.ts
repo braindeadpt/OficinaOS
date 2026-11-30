@@ -16,7 +16,9 @@ function mockPrisma() {
       findFirst: vi.fn(),
       delete: vi.fn(),
     },
-    $transaction: vi.fn(async (callback) => callback(mock)),
+    $transaction: vi.fn(async (callback) =>
+      callback({ ...mock, $executeRaw: vi.fn(async () => 1) })
+    ),
   };
   return mock as unknown as PrismaClient;
 }
@@ -206,5 +208,72 @@ describe("remove", () => {
     expect(prisma.jobRepair.delete).toHaveBeenCalledWith({
       where: { id: "repair-1" },
     });
+  });
+});
+
+describe("guarda dentro da transação — emissão reclamada a meio", () => {
+  it("add: reparação faturada/reclamada depois da verificação → JOB_INVOICED, sem escrita", async () => {
+    const { add: addRepairToJob } = await import("../job-repairs.service.js");
+    const inner: any = {
+      jobRepair: { create: vi.fn() },
+      $executeRaw: vi.fn(async () => 0),
+    };
+    const prisma = {
+      $transaction: vi.fn(async (cb: (tx: unknown) => unknown) => cb(inner)),
+      job: {
+        findUnique: vi.fn(async () => ({
+          id: "j1",
+          invoiceDocId: null,
+          invoiceIssuingAt: null,
+          status: "IN_REPAIR",
+        })),
+      },
+    };
+    const result = await addRepairToJob(
+      prisma as never,
+      "j1",
+      { price: 10, repairName: "Ecrã" } as never,
+      "u1"
+    );
+    expect(result).toMatchObject({ error: "JOB_INVOICED" });
+    expect(inner.jobRepair.create).not.toHaveBeenCalled();
+  });
+
+  it("remove: mesma corrida → JOB_INVOICED, sem apagar", async () => {
+    const { remove: removeRepairFromJob } = await import(
+      "../job-repairs.service.js"
+    );
+    const inner: any = {
+      jobRepair: { delete: vi.fn() },
+      $executeRaw: vi.fn(async () => 0),
+    };
+    const prisma = {
+      $transaction: vi.fn(async (cb: (tx: unknown) => unknown) => cb(inner)),
+      job: {
+        findUnique: vi.fn(async () => ({
+          id: "j1",
+          invoiceDocId: null,
+          invoiceIssuingAt: null,
+          status: "IN_REPAIR",
+        })),
+      },
+      jobRepair: {
+        findFirst: vi.fn(async () => ({
+          id: "r1",
+          job: {
+            id: "j1",
+            invoiceDocId: null,
+            invoiceIssuingAt: null,
+            status: "IN_REPAIR",
+          },
+          jobId: "j1",
+          price: 10,
+          repairName: "Ecrã",
+        })),
+      },
+    };
+    const result = await removeRepairFromJob(prisma as never, "j1", "r1", "u1");
+    expect(result).toMatchObject({ error: "JOB_INVOICED" });
+    expect(inner.jobRepair.delete).not.toHaveBeenCalled();
   });
 });

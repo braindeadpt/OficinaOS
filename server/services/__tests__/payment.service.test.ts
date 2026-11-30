@@ -25,6 +25,7 @@ function makePrisma() {
     $queryRaw: vi.fn().mockResolvedValue([{ id: "job-1" }]),
     $transaction: vi.fn(async (fn: (tx: unknown) => unknown) =>
       fn({
+        $executeRaw: vi.fn(async () => 1),
         // The transaction re-reads the balance under the FOR UPDATE lock, so
         // it needs the same aggregates the outer pre-check used.
         job: {
@@ -320,5 +321,29 @@ describe("remove payment", () => {
 
     const result = await remove(prisma, "job-1", "pay-1", "user-1");
     expect(result).toMatchObject({ error: "PAYMENT_NOT_FOUND" });
+  });
+});
+
+describe("guarda dentro da transação — emissão reclamada a meio", () => {
+  it("delete: reparação reclamada depois da verificação → JOB_INVOICED, sem apagar", async () => {
+    const prisma = makePrisma();
+    prisma.payment.findUnique.mockResolvedValue({
+      id: "pay-1",
+      jobId: "job-1",
+      job: activeJob,
+    });
+    prisma.job.findUnique.mockResolvedValue(activeJob);
+    const innerPaymentDelete = vi.fn();
+    prisma.$transaction.mockImplementation(
+      async (fn: (tx: unknown) => unknown) =>
+        fn({
+          $executeRaw: vi.fn(async () => 0),
+          auditLog: { create: vi.fn() },
+          payment: { delete: innerPaymentDelete },
+        })
+    );
+    const result = await remove(prisma, "job-1", "pay-1", "user-1");
+    expect(result).toMatchObject({ error: "JOB_INVOICED" });
+    expect(innerPaymentDelete).not.toHaveBeenCalled();
   });
 });

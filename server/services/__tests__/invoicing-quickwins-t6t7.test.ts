@@ -22,7 +22,11 @@ function prismaForJob(job: object | null) {
       findUnique: vi.fn(async () => null),
     },
     partsCatalog: { update: vi.fn() },
-    $transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn({})),
+    $transaction: vi.fn(async (fn: (tx: unknown) => unknown) =>
+      fn({
+        $executeRaw: vi.fn(async () => 1),
+      })
+    ),
     $queryRaw: vi.fn(async () => []),
   } as never;
 }
@@ -93,6 +97,7 @@ describe("T6 — reparação faturada bloqueia alterações financeiras", () => 
       jobRepair: { findFirst: vi.fn(async () => null) },
       $transaction: vi.fn(async (fn: (tx: unknown) => unknown) =>
         fn({
+          $executeRaw: vi.fn(async () => 1),
           jobRepair: { create: vi.fn(async () => ({ id: "jr1" })) },
           auditLog: { create: vi.fn() },
         })
@@ -121,6 +126,7 @@ describe("T6 — reparação faturada bloqueia alterações financeiras", () => 
       },
       $transaction: vi.fn(async (fn: (tx: unknown) => unknown) =>
         fn({
+          $executeRaw: vi.fn(async () => 1),
           $queryRaw: vi.fn(async () => []),
           job: {
             findUnique: vi.fn(async () => ({
@@ -286,6 +292,7 @@ describe("emissão em curso bloqueia mutações (revisão — race das linhas)",
       },
       $transaction: vi.fn(async (fn: (tx: unknown) => unknown) =>
         fn({
+          $executeRaw: vi.fn(async () => 1),
           jobRepair: { create: vi.fn(async () => ({ id: "jr1" })) },
           auditLog: { create: vi.fn() },
         })

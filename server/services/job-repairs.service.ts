@@ -49,6 +49,18 @@ export async function add(
   }
 
   const jobRepair = await prisma.$transaction(async (tx) => {
+    // Recheck dentro da transação com lock da linha: uma emissão que
+    // reclame a reparação depois da verificação externa é aqui recusada —
+    // nenhuma escrita financeira acontece depois de a fatura ler as linhas.
+    const stillOpen = await tx.$executeRaw`
+      UPDATE "jobs" SET "updatedAt" = "updatedAt"
+      WHERE "id" = ${jobId}
+        AND "invoiceDocId" IS NULL
+        AND "invoiceIssuingAt" IS NULL
+    `;
+    if (stillOpen === 0) {
+      return { error: "JOB_INVOICED" as const };
+    }
     const created = await createRepairRepo(tx, {
       job: { connect: { id: jobId } },
       repair: input.repairId ? { connect: { id: input.repairId } } : undefined,
@@ -97,7 +109,19 @@ export async function remove(
     }
   }
 
-  await prisma.$transaction(async (tx) => {
+  const removed = await prisma.$transaction(async (tx) => {
+    // Recheck dentro da transação com lock da linha: uma emissão que
+    // reclame a reparação depois da verificação externa é aqui recusada —
+    // nenhuma escrita financeira acontece depois de a fatura ler as linhas.
+    const stillOpen = await tx.$executeRaw`
+      UPDATE "jobs" SET "updatedAt" = "updatedAt"
+      WHERE "id" = ${jobId}
+        AND "invoiceDocId" IS NULL
+        AND "invoiceIssuingAt" IS NULL
+    `;
+    if (stillOpen === 0) {
+      return { error: "JOB_INVOICED" as const };
+    }
     await deleteRepairById(tx, repairId);
     await createAuditLog(tx, {
       jobId,
@@ -105,7 +129,8 @@ export async function remove(
       action: AuditAction.REPAIR_REMOVED,
       fromValue: `${repair.repairName} — ${repair.price}`,
     });
+    return true;
   });
 
-  return true;
+  return removed;
 }

@@ -626,6 +626,12 @@ async function findIssuedDocument(
         return null;
       }
     }
+    // 10 páginas cheias sem encontrar o documento — a ausência não está
+    // confirmada (pode haver mais páginas). Em modo estrito a recuperação
+    // NÃO pode limpar a marca: trata como indeterminado.
+    if (strict) {
+      throw new Error("pagination cap reached before exhaustion");
+    }
     return null;
   } catch (err) {
     if (strict) {
@@ -693,9 +699,30 @@ async function readAdoptedDiscount(
       return { value: gd.value, valueType: gd.value_type };
     }
     if (!gd) {
-      // documento sem desconto — o valor correto é zero, não o do pedido
-      return { value: 0, valueType: "absolute" };
+      // Campo ausente NÃO é prova de ausência de desconto: confirma-se
+      // pelos totais — se o before_taxes bate com a soma das linhas, não
+      // há desconto nenhum; caso contrário a leitura é inconclusiva e a
+      // adoção fica ambígua em vez de gravar zero às cegas.
+      const entity = reread as {
+        before_taxes?: number | string | null;
+        items?: Array<{ quantity?: unknown; unit_price?: unknown }>;
+      };
+      const beforeTaxes = Number(entity.before_taxes ?? Number.NaN);
+      const itemsSum = (entity.items ?? []).reduce(
+        (sum, item) =>
+          sum + Number(item.unit_price ?? 0) * Number(item.quantity ?? 0),
+        0
+      );
+      if (
+        Number.isFinite(beforeTaxes) &&
+        (entity.items ?? []).length > 0 &&
+        Math.abs(beforeTaxes - itemsSum) <= 0.011
+      ) {
+        return { value: 0, valueType: "absolute" };
+      }
+      return null;
     }
+    // campo presente mas forma irreconhecível — não se pode confirmar
     return null;
   } catch (err) {
     // Gravar zero seria contabilidade errada — o documento PODE ter
@@ -758,7 +785,6 @@ async function adoptFoundDocument({
   createEmailRefused,
   docPath,
   err,
-  hasTaxId,
   input,
   log,
   syncedEmailRefused,
@@ -768,7 +794,6 @@ async function adoptFoundDocument({
   createEmailRefused: boolean;
   docPath: string;
   err: unknown;
-  hasTaxId: boolean;
   input: {
     reference: string;
     proprietaryUid: string;
@@ -819,9 +844,6 @@ async function adoptFoundDocument({
   // deixava a contabilidade local diferente da fatura. Relê o documento
   // e usa o desconto que ele realmente tem; se a leitura falhar, null
   // proíbe gravar o desconto do pedido novo como se fosse do documento.
-  const adoptedDiscount = input.trackDocumentDiscount
-    ? await readAdoptedDiscount(account, apiKey, docPath, found.id, log)
-    : undefined;
   // FX1: a taxa de IVA do documento adotado também fica congelada — a
   // releitura usa a mesma fonte do finalize com fallback para o rascunho.
   let recoveredDetails: IxDocument | null = null;
@@ -837,6 +859,22 @@ async function adoptFoundDocument({
       "recovered invoice detail lookup failed — linking without freezing the tax rate"
     );
   }
+  // Um finalize recusado não prova que o documento já esteja finalizado:
+  // só se adota como emitido se o estado observado for final. Se continua
+  // rascunho (ou o estado é desconhecido), NÃO se grava como fatura —
+  // fica recuperável para a próxima tentativa.
+  const observedState =
+    recoveredDetails?.state ?? finalizedMeta?.state ?? found.state ?? null;
+  if (observedState !== "final" && observedState !== "settled") {
+    log.warn(
+      { docId: found.id, state: observedState },
+      "recovered document is not in a final state — refusing to adopt as issued"
+    );
+    throw new AppError("INVOICING_PROVIDER_FAILED", { ambiguous: true });
+  }
+  const adoptedDiscount = input.trackDocumentDiscount
+    ? await readAdoptedDiscount(account, apiKey, docPath, found.id, log)
+    : undefined;
   const taxSource = {
     ...found,
     ...(finalizedMeta ?? {}),
@@ -845,7 +883,9 @@ async function adoptFoundDocument({
   return {
     adoptedDiscount,
     docId: String(found.id),
-    docType: hasTaxId ? "FR" : "FS",
+    // O tipo certo é o da coleção onde o documento foi encontrado — o NIF
+    // atual do cliente pode ter mudado depois da emissão.
+    docType: docPath === "invoice_receipts" ? "FR" : "FS",
     emailRefused: syncedEmailRefused || createEmailRefused,
     number:
       finalizedMeta?.inverted_sequence_number ??
@@ -989,7 +1029,6 @@ async function issueDocument(
       createEmailRefused,
       docPath,
       err,
-      hasTaxId,
       input,
       log,
       syncedEmailRefused: synced.emailRefused,
@@ -1005,23 +1044,24 @@ async function issueDocument(
 
   // A partir daqui o documento JÁ existe: qualquer falha no finalize é
   // ambígua para efeitos de retry, mesmo uma rejeição definitiva.
-  const finalized = await ixFetch(
-    account,
-    apiKey,
-    `/${docPath}/${docId}/change-state.json`,
-    {
-      body: { invoice: { state: "finalized" } },
-      method: "PUT",
-    }
-  ).catch((err) => {
-    if (isAppError(err) && err.code === "INVOICING_PROVIDER_FAILED") {
-      throw new AppError("INVOICING_PROVIDER_FAILED", {
-        ambiguous: true,
-        providerStatus: err.details?.providerStatus,
+  // Replay idempotente (201 com o documento original, já finalizado):
+  // não se manda finalize a um documento final — o provider recusa e a
+  // emissão caía em ambíguo sem gravar o documento existente.
+  const alreadyFinal = created.state === "final" || created.state === "settled";
+  const finalized = alreadyFinal
+    ? created
+    : await ixFetch(account, apiKey, `/${docPath}/${docId}/change-state.json`, {
+        body: { invoice: { state: "finalized" } },
+        method: "PUT",
+      }).catch((err) => {
+        if (isAppError(err) && err.code === "INVOICING_PROVIDER_FAILED") {
+          throw new AppError("INVOICING_PROVIDER_FAILED", {
+            ambiguous: true,
+            providerStatus: err.details?.providerStatus,
+          });
+        }
+        throw err;
       });
-    }
-    throw err;
-  });
 
   // FS (sem NIF) nasce «por pagar» no InvoiceXpress mesmo depois de paga
   // — liquida-a explicitamente por change-state (a FR, fatura-recibo, já
@@ -1163,6 +1203,31 @@ async function recoverOrThrow(opts: {
  * - não existe → a emissão morreu antes do create: limpa a marca;
  * - provider incontactável → "unknown" e o bloqueio mantém-se.
  */
+/** Procura o documento nos dois tipos em modo estrito — devolve o tipo em
+ * que foi achado para as chamadas seguintes usarem o caminho certo. */
+async function searchBothDocPaths(
+  account: string,
+  apiKey: string,
+  uid: string,
+  reference: string
+): Promise<{ docPath: string; found: IxDocument | null }> {
+  const docPaths = ["invoice_receipts", "simplified_invoices"];
+  for (const path of docPaths) {
+    const found = await findIssuedDocument(
+      account,
+      apiKey,
+      path,
+      uid,
+      reference,
+      true
+    );
+    if (found?.id) {
+      return { docPath: path, found };
+    }
+  }
+  return { docPath: docPaths[0], found: null };
+}
+
 export type IssuanceLockResettle = "mutable" | "invoiced" | "unknown";
 
 export async function resettleJobIssuanceLock(
@@ -1199,6 +1264,15 @@ export async function resettleJobIssuanceLock(
   if (!full.invoiceIssuingAt) {
     return "mutable";
   }
+  // A claim que estamos a resolver é a que o chamador leu — se a marca
+  // mudou entretanto, pertence a uma emissão NOVA e limpar/consultar em
+  // nome da antiga podia limpar o bloqueio dela.
+  if (
+    job.invoiceIssuingAt &&
+    full.invoiceIssuingAt.getTime() !== job.invoiceIssuingAt.getTime()
+  ) {
+    return "unknown";
+  }
   let account: string;
   let apiKey: string;
   try {
@@ -1209,24 +1283,14 @@ export async function resettleJobIssuanceLock(
   }
   // Procurar nos DOIS tipos — o NIF pode ter sido acrescentado depois de
   // uma emissão interrompida de FS, e procurar só FR escondia-a.
-  const docPaths = ["invoice_receipts", "simplified_invoices"];
-  let found: IxDocument | null = null;
-  let docPath = docPaths[0];
+  let located: { docPath: string; found: IxDocument | null } | null = null;
   try {
-    for (const path of docPaths) {
-      found = await findIssuedDocument(
-        account,
-        apiKey,
-        path,
-        `job:${job.id}`,
-        full.jobCode,
-        true
-      );
-      if (found?.id) {
-        docPath = path;
-        break;
-      }
-    }
+    located = await searchBothDocPaths(
+      account,
+      apiKey,
+      `job:${job.id}`,
+      full.jobCode
+    );
   } catch (err) {
     log?.warn(
       { err, jobId: job.id },
@@ -1234,6 +1298,7 @@ export async function resettleJobIssuanceLock(
     );
     return "unknown";
   }
+  const { docPath, found } = located;
   // Rascunho (crash entre o create e o finalize): quem não tem permissão
   // de faturação NUNCA o finaliza nem apaga — o bloqueio mantém-se até um
   // utilizador autorizado o resolver no ecrã Faturar.
@@ -1246,7 +1311,10 @@ export async function resettleJobIssuanceLock(
     // apagar a marca dela desbloqueava linhas a meio da emissão.
     const cleared = await prisma.job.updateMany({
       data: { invoiceIssuingAt: null },
-      where: { id: job.id, invoiceIssuingAt: full.invoiceIssuingAt },
+      where: {
+        id: job.id,
+        invoiceIssuingAt: job.invoiceIssuingAt ?? full.invoiceIssuingAt,
+      },
     });
     if (cleared.count === 0) {
       return "unknown";
@@ -1264,7 +1332,6 @@ export async function resettleJobIssuanceLock(
     err: new AppError("INVOICING_PROVIDER_FAILED", {
       ambiguous: true,
     }),
-    hasTaxId: Boolean(full.customer?.taxId?.trim()),
     input: {
       proprietaryUid: `job:${job.id}`,
       reference: full.jobCode,
@@ -1564,25 +1631,121 @@ function taxRateName(config: { taxName?: string | null }): string {
 
 /** Pré-voo do caminho autorizado: rascunho pendente de emissão
  * interrompida. Só conta como igual se tiver as MESMAS linhas (nome,
- * quantidade, preço unitário e taxa) e o mesmo total — igual segue e a
- * recuperação finaliza-o e adota-o; diferente é apagado no provider e
- * emite-se documento novo. Se o apagamento falhar, NADA é emitido —
- * nunca podem ficar dois documentos. Cada conclusão/apagamento fica na
- * auditoria. */
+ * quantidade, preço unitário sem IVA como foi enviado, taxa), o mesmo
+ * total líquido e o MESMO desconto — igual segue e a recuperação
+ * finaliza-o e adota-o; diferente é apagado no provider (change-state
+ * `deleted`, o caminho documentado) e emite-se documento novo. Se o
+ * apagamento falhar, NADA é emitido — nunca podem ficar dois documentos.
+ * A auditoria da conclusão é escrita pelo chamador DEPOIS da adoção;
+ * a do apagamento fica aqui, após o apagamento confirmado. */
+/** Comparação linha a linha na base líquida — o provider guarda preços sem
+ * IVA com 4 casas, por isso as linhas da reparação convertem-se antes de
+ * comparar; o total admite 1 cêntimo de arredondamento. */
+function compareDraftLines(input: {
+  draftEntity:
+    | {
+        items?: Array<{
+          name?: unknown;
+          quantity?: unknown;
+          tax?: { name?: unknown } | null;
+          unit_price?: unknown;
+        }>;
+      }
+    | undefined;
+  lines: InvoiceLine[];
+  shopTaxName: string;
+}): {
+  draftNetTotal: number;
+  jobNetTotal: number;
+  sameLines: boolean;
+  sameTotal: boolean;
+} {
+  const { draftEntity, lines, shopTaxName } = input;
+  const rate = taxRate(shopTaxName);
+  const netUnit = (grossCents: number) =>
+    (Math.round((grossCents / 100 / (1 + rate)) * 10_000) / 10_000).toFixed(4);
+  const signature = (
+    name: string,
+    qty: number,
+    unitPrice: string,
+    tax: string
+  ) => `${name}|${qty}|${unitPrice}|${tax}`;
+  const draftItems = draftEntity?.items ?? [];
+  const draftSignatures = draftItems
+    .map((di) =>
+      signature(
+        String(di.name ?? ""),
+        Number(di.quantity ?? 0),
+        Number(di.unit_price ?? 0).toFixed(4),
+        String((di.tax as { name?: unknown } | null | undefined)?.name ?? "")
+      )
+    )
+    .sort();
+  const jobSignatures = lines
+    .map((li) =>
+      signature(
+        li.name,
+        li.quantity,
+        netUnit(li.unitPriceGrossCents),
+        shopTaxName
+      )
+    )
+    .sort();
+  const draftNetTotal = draftItems.reduce(
+    (sum, item) =>
+      sum + Number(item.unit_price ?? 0) * Number(item.quantity ?? 0),
+    0
+  );
+  const jobNetTotal = lines.reduce(
+    (sum, li) => sum + Number(netUnit(li.unitPriceGrossCents)) * li.quantity,
+    0
+  );
+  return {
+    draftNetTotal,
+    jobNetTotal,
+    sameLines:
+      draftSignatures.length === jobSignatures.length &&
+      draftSignatures.every((sig, idx) => sig === jobSignatures[idx]),
+    sameTotal: Math.abs(draftNetTotal - jobNetTotal) <= 0.011,
+  };
+}
+
+/** Desconto do rascunho tem de coincidir com o pedido — ambos nulos/zero
+ * contam como iguais; caso contrário tipo e valor comparam-se à décima de
+ * milésima. */
+function draftDiscountMatches(
+  gd: { value?: unknown; value_type?: unknown } | null | undefined,
+  discount: { value: number; valueType: "percentage" | "absolute" } | null
+): boolean {
+  const draftDiscount =
+    gd &&
+    (gd.value_type === "percentage" || gd.value_type === "absolute") &&
+    typeof gd.value === "number"
+      ? { value: gd.value, valueType: gd.value_type }
+      : null;
+  if (draftDiscount === null) {
+    return !(discount && discount.value > 0);
+  }
+  return (
+    discount != null &&
+    draftDiscount.valueType === discount.valueType &&
+    Math.abs(draftDiscount.value - discount.value) <= 0.0001
+  );
+}
+
 async function discardStaleDraftIfLinesChanged(
   log: FastifyBaseLogger,
   input: {
     claimKey: string;
+    discount?: { value: number; valueType: "percentage" | "absolute" } | null;
     jobCode: string;
     jobId: string;
     lines: InvoiceLine[];
-    linesTotalCents: number;
     prisma: PrismaClient;
     userId?: string;
   }
-): Promise<void> {
-  const { claimKey, jobCode, jobId, lines, linesTotalCents, prisma, userId } =
-    input;
+): Promise<{ matchedDraftId: string | null }> {
+  const { claimKey, discount, jobCode, jobId, lines, prisma, userId } = input;
   try {
     const preflightConfig = await loadInvoicingConfig(prisma);
     for (const path of ["invoice_receipts", "simplified_invoices"]) {
@@ -1603,6 +1766,7 @@ async function discardStaleDraftIfLinesChanged(
       )) as Record<string, unknown>;
       const draftEntity = draftDoc as
         | {
+            global_discount?: { value?: unknown; value_type?: unknown } | null;
             items?: Array<{
               name?: unknown;
               quantity?: unknown;
@@ -1611,61 +1775,40 @@ async function discardStaleDraftIfLinesChanged(
             }>;
           }
         | undefined;
-      const draftItems = draftEntity?.items ?? [];
-      const shopTaxName = taxRateName(preflightConfig);
-      const sameLines =
-        draftItems.length === lines.length &&
-        draftItems.every((di) =>
-          lines.some(
-            (li) =>
-              li.name === di.name &&
-              Number(di.quantity ?? 0) === li.quantity &&
-              Math.round(Number(di.unit_price ?? 0) * 100) ===
-                li.unitPriceGrossCents &&
-              String(
-                (di.tax as { name?: unknown } | null | undefined)?.name ?? ""
-              ) === shopTaxName
-          )
-        );
-      const draftCents = Math.round(
-        draftItems.reduce(
-          (sum, item) =>
-            sum + Number(item.unit_price ?? 0) * Number(item.quantity ?? 0),
-          0
-        ) * 100
+      const { draftNetTotal, jobNetTotal, sameLines, sameTotal } =
+        compareDraftLines({
+          draftEntity,
+          lines,
+          shopTaxName: taxRateName(preflightConfig),
+        });
+
+      const sameDiscount = draftDiscountMatches(
+        draftEntity?.global_discount,
+        discount ?? null
       );
-      const sameTotal = Math.abs(draftCents - linesTotalCents) <= 1;
-      if (sameLines && sameTotal) {
-        if (userId) {
-          await createAuditLog(prisma, {
-            action: AuditAction.INVOICE_DRAFT_RESOLVED,
-            jobId,
-            metadata: {
-              draftId: String(pending.id),
-              resolution: "finalized",
-            },
-            userId,
-          }).catch(() => {
-            // auditoria best-effort — não bloqueia a emissão
-          });
-        }
+
+      if (sameLines && sameTotal && sameDiscount) {
         log.info(
           { docId: pending.id },
           "pending invoice draft matches the job — finalizing and adopting"
         );
-        return;
+        return { matchedDraftId: String(pending.id) };
       }
-      // Linhas ou total diferentes — o rascunho TEM de ser apagado antes
-      // de emitir. Se o DELETE falhar, nada é emitido: dois documentos
-      // nunca podem coexistir.
+      // Linhas, total ou desconto diferentes — o rascunho TEM de ser
+      // apagado antes de emitir, pelo caminho documentado (change-state
+      // `deleted`; um documento final nunca se apaga, mas o rascunho sim).
+      // Se falhar, nada é emitido: dois documentos nunca coexistem.
       await ixFetch(
         preflightConfig.account,
         preflightConfig.apiKey,
-        `/${path}/${pending.id}.json`,
-        { method: "DELETE" }
+        `/${path}/${pending.id}/change-state.json`,
+        {
+          body: { invoice: { state: "deleted" } },
+          method: "PUT",
+        }
       );
       log.warn(
-        { docId: pending.id, draftCents, linesTotalCents },
+        { docId: pending.id, draftNetTotal, jobNetTotal },
         "stale invoice draft discarded — lines changed since the interrupted issuance"
       );
       if (userId) {
@@ -1681,7 +1824,7 @@ async function discardStaleDraftIfLinesChanged(
           // auditoria best-effort
         });
       }
-      return;
+      return { matchedDraftId: null };
     }
   } catch (preflightErr) {
     if (preflightErr instanceof AppError) {
@@ -1692,6 +1835,7 @@ async function discardStaleDraftIfLinesChanged(
       "draft preflight failed — proceeding; recovery still prevents duplicates"
     );
   }
+  return { matchedDraftId: null };
 }
 
 export async function issueInvoiceForJob(
@@ -1822,12 +1966,12 @@ export async function issueInvoiceForJob(
         (sum, pt) => sum + Math.round(Number(pt.totalCost) * 100),
         0
       );
-    await discardStaleDraftIfLinesChanged(log, {
+    const preflight = await discardStaleDraftIfLinesChanged(log, {
       claimKey,
+      discount: options.discount ?? null,
       jobCode: job.jobCode,
       jobId,
       lines,
-      linesTotalCents,
       prisma,
       userId: options.userId,
     });
@@ -1880,6 +2024,26 @@ export async function issueInvoiceForJob(
           where: { id: job.id },
         }),
     });
+    // Auditoria da conclusão do rascunho SÓ depois de o documento estar
+    // adotado e persistido — registar antes podia mentir (ex.: a sincronização
+    // do cliente falhar a seguir e o rascunho continuar por finalizar).
+    if (
+      preflight.matchedDraftId &&
+      preflight.matchedDraftId === issued.docId &&
+      options.userId
+    ) {
+      await createAuditLog(prisma, {
+        action: AuditAction.INVOICE_DRAFT_RESOLVED,
+        jobId,
+        metadata: {
+          draftId: preflight.matchedDraftId,
+          resolution: "finalized",
+        },
+        userId: options.userId,
+      }).catch(() => {
+        // auditoria best-effort — não bloqueia a emissão já concluída
+      });
+    }
     return issued;
   } catch (err) {
     ambiguousFailure = isAmbiguousProviderFailure(err);

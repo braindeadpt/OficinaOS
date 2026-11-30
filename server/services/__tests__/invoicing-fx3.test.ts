@@ -144,7 +144,9 @@ function mockHappyChain(opts: { fs?: boolean } = {}) {
   return order;
 }
 
-beforeEach(() => {
+beforeEach(async () => {
+  const { issuingKeys } = await import("../../utils/issuing-claims.js");
+  issuingKeys.clear();
   vi.clearAllMocks();
   mocks.decryptSecret.mockReturnValue("secret-api-key");
   fetchSpy = vi.fn();
@@ -389,6 +391,7 @@ describe("FX3 — desconto do documento adotado", () => {
         return jsonRes(200, {
           invoice_receipt: {
             id: 555,
+            state: "final",
             global_discount: { value: 10, value_type: "percentage" },
           },
         });
@@ -655,6 +658,7 @@ describe("rascunho pendente — caminho autorizado (pré-voo)", () => {
     deleteFails?: boolean;
   }) {
     let draftDeleted = false;
+    let draftFinalized = false;
     fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
       const u = String(url);
       if (u.includes("find-by-code")) {
@@ -683,7 +687,11 @@ describe("rascunho pendente — caminho autorizado (pré-voo)", () => {
             : [{ id: 555, proprietary_uid: "job:j1", state: "draft" }],
         });
       }
-      if (DRAFT_DOC_RE.test(u) && init?.method === "DELETE") {
+      if (
+        u.includes("change-state") &&
+        init?.method === "PUT" &&
+        String((init?.body as string) ?? "").includes('"deleted"')
+      ) {
         if (opts.deleteFails) {
           return jsonRes(500, null);
         }
@@ -695,15 +703,20 @@ describe("rascunho pendente — caminho autorizado (pré-voo)", () => {
         init?.method !== "PUT" &&
         init?.method !== "DELETE"
       ) {
-        // leitura do rascunho para comparação de linhas
+        // leitura do rascunho/documento — estado reflete finalização
+        const items = opts.draftItems.map((i) => ({
+          ...i,
+          tax: { name: "IVA23" },
+        }));
+        const netTotal = items
+          .reduce((s, it) => s + it.unit_price * it.quantity, 0)
+          .toFixed(2);
         return jsonRes(200, {
           invoice_receipt: {
             id: 555,
-            items: opts.draftItems.map((i) => ({
-              ...i,
-              tax: { name: "IVA23" },
-            })),
-            state: "draft",
+            before_taxes: netTotal,
+            items,
+            state: draftFinalized ? "final" : "draft",
           },
         });
       }
@@ -722,6 +735,12 @@ describe("rascunho pendente — caminho autorizado (pré-voo)", () => {
         // o número vem do documento finalizado: 555 = rascunho adotado,
         // 999 = documento novo
         const isDraft = u.includes("/555/");
+        if (
+          isDraft &&
+          String((init?.body as string) ?? "").includes('"finalized"')
+        ) {
+          draftFinalized = true;
+        }
         return jsonRes(200, {
           invoice_receipt: {
             id: isDraft ? 555 : 999,
@@ -736,7 +755,7 @@ describe("rascunho pendente — caminho autorizado (pré-voo)", () => {
 
   it("linhas e total iguais → finalizado e adotado, sem DELETE", async () => {
     mockDraftChain({
-      draftItems: [{ name: "Ecrã", quantity: 1, unit_price: 129 }],
+      draftItems: [{ name: "Ecrã", quantity: 1, unit_price: 104.878 }],
     });
     const prisma = fakePrisma({
       job: jobComNif(),
@@ -746,7 +765,11 @@ describe("rascunho pendente — caminho autorizado (pré-voo)", () => {
     });
     const issued = await issueInvoiceForJob(prisma, "j1", log, {});
     const deletes = fetchSpy.mock.calls.filter(
-      (c) => (c as [string, { method?: string }])[1]?.method === "DELETE"
+      (c) =>
+        String((c as [string])[0]).includes("change-state") &&
+        String(
+          ((c as [string, { body?: string }])[1]?.body as string) ?? ""
+        ).includes('"deleted"')
     );
     expect(deletes).toHaveLength(0);
     expect(issued.number).toBe("FR 2026/8");
@@ -754,7 +777,7 @@ describe("rascunho pendente — caminho autorizado (pré-voo)", () => {
 
   it("mesmo total mas linhas diferentes → rascunho apagado e documento novo", async () => {
     mockDraftChain({
-      draftItems: [{ name: "Capa", quantity: 1, unit_price: 129 }],
+      draftItems: [{ name: "Capa", quantity: 1, unit_price: 104.878 }],
     });
     const prisma = fakePrisma({
       job: jobComNif(),
@@ -764,7 +787,11 @@ describe("rascunho pendente — caminho autorizado (pré-voo)", () => {
     });
     const issued = await issueInvoiceForJob(prisma, "j1", log, {});
     const deletes = fetchSpy.mock.calls.filter(
-      (c) => (c as [string, { method?: string }])[1]?.method === "DELETE"
+      (c) =>
+        String((c as [string])[0]).includes("change-state") &&
+        String(
+          ((c as [string, { body?: string }])[1]?.body as string) ?? ""
+        ).includes('"deleted"')
     );
     expect(deletes.length).toBeGreaterThan(0);
     expect(issued.number).toBe("FR 2026/9");
@@ -772,7 +799,7 @@ describe("rascunho pendente — caminho autorizado (pré-voo)", () => {
 
   it("total diferente → rascunho apagado e documento novo", async () => {
     mockDraftChain({
-      draftItems: [{ name: "Ecrã", quantity: 1, unit_price: 99 }],
+      draftItems: [{ name: "Ecrã", quantity: 1, unit_price: 80.4878 }],
     });
     const prisma = fakePrisma({
       job: jobComNif(),
@@ -782,7 +809,11 @@ describe("rascunho pendente — caminho autorizado (pré-voo)", () => {
     });
     const issued = await issueInvoiceForJob(prisma, "j1", log, {});
     const deletes = fetchSpy.mock.calls.filter(
-      (c) => (c as [string, { method?: string }])[1]?.method === "DELETE"
+      (c) =>
+        String((c as [string])[0]).includes("change-state") &&
+        String(
+          ((c as [string, { body?: string }])[1]?.body as string) ?? ""
+        ).includes('"deleted"')
     );
     expect(deletes.length).toBeGreaterThan(0);
     expect(issued.number).toBe("FR 2026/9");

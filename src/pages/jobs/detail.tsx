@@ -400,10 +400,15 @@ export default function JobDetailPage() {
     toNum(
       (job as { invoiceDiscountCents?: number | null }).invoiceDiscountCents
     ) / 100;
-  const balanceDue = Math.max(
-    0,
-    partsTotal + repairsTotal - invoiceDiscount - deposit - paidTotal
-  );
+  // Arredondado a cêntimos como o servidor — uma soma de floats com
+  // desconto podia dar 0,0000001 e ativar controles errados.
+  const balanceDue =
+    Math.round(
+      Math.max(
+        0,
+        partsTotal + repairsTotal - invoiceDiscount - deposit - paidTotal
+      ) * 100
+    ) / 100;
   const finalCost = partsTotal + repairsTotal - invoiceDiscount - deposit;
   const jobMargin = (job as Record<string, unknown>).margin as
     | JobMarginDetails

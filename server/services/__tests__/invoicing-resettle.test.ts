@@ -119,7 +119,7 @@ describe("resettleJobIssuanceLock — janela de ambiguidade sem expiração", ()
     const result = await resettleJobIssuanceLock(prisma as never, {
       id: "j1",
       invoiceDocId: null,
-      invoiceIssuingAt: new Date(),
+      invoiceIssuingAt: LOCKED_JOB.invoiceIssuingAt,
     });
     expect(result).toBe("invoiced");
     // docId persistido — a reparação fica faturada, mutações recusadas
@@ -141,7 +141,7 @@ describe("resettleJobIssuanceLock — janela de ambiguidade sem expiração", ()
     const result = await resettleJobIssuanceLock(prisma as never, {
       id: "j1",
       invoiceDocId: null,
-      invoiceIssuingAt: new Date(),
+      invoiceIssuingAt: LOCKED_JOB.invoiceIssuingAt,
     });
     expect(result).toBe("mutable");
     const clear = (
@@ -167,7 +167,7 @@ describe("resettleJobIssuanceLock — janela de ambiguidade sem expiração", ()
     const result = await resettleJobIssuanceLock(prisma as never, {
       id: "j1",
       invoiceDocId: null,
-      invoiceIssuingAt: new Date(),
+      invoiceIssuingAt: LOCKED_JOB.invoiceIssuingAt,
     });
     expect(result).toBe("unknown");
     // sem qualquer escrita — nem limpeza nem adoção
@@ -188,7 +188,7 @@ describe("resettleJobIssuanceLock — janela de ambiguidade sem expiração", ()
     const result = await resettleJobIssuanceLock(prisma as never, {
       id: "j1",
       invoiceDocId: null,
-      invoiceIssuingAt: new Date(Date.now() - 30 * 60_000), // crash há 30 min
+      invoiceIssuingAt: LOCKED_JOB.invoiceIssuingAt,
     });
     expect(result).toBe("invoiced");
     const updates = (prisma.job.update as ReturnType<typeof vi.fn>).mock.calls;
@@ -208,7 +208,7 @@ describe("resettleJobIssuanceLock — janela de ambiguidade sem expiração", ()
       resettleJobIssuanceLock(prisma as never, {
         id: "j1",
         invoiceDocId: null,
-        invoiceIssuingAt: new Date(),
+        invoiceIssuingAt: LOCKED_JOB.invoiceIssuingAt,
       })
     ).rejects.toMatchObject({ code: "INVOICE_DRAFT_PENDING" });
     // nenhum finalize foi tentado nem nada persistido
@@ -227,7 +227,7 @@ describe("resettleJobIssuanceLock — janela de ambiguidade sem expiração", ()
     const result = await resettleJobIssuanceLock(prisma as never, {
       id: "j1",
       invoiceDocId: null,
-      invoiceIssuingAt: new Date(),
+      invoiceIssuingAt: LOCKED_JOB.invoiceIssuingAt,
     });
     expect(result).toBe("invoiced");
   });

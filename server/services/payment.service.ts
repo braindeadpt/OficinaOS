@@ -200,7 +200,19 @@ export async function remove(
     }
   }
 
-  await prisma.$transaction(async (tx) => {
+  const deleted = await prisma.$transaction(async (tx) => {
+    // Recheck dentro da transação com lock da linha: uma emissão que
+    // reclame a reparação depois da verificação externa é aqui recusada —
+    // nenhuma escrita financeira acontece depois de a fatura ler as linhas.
+    const stillOpen = await tx.$executeRaw`
+      UPDATE "jobs" SET "updatedAt" = "updatedAt"
+      WHERE "id" = ${jobId}
+        AND "invoiceDocId" IS NULL
+        AND "invoiceIssuingAt" IS NULL
+    `;
+    if (stillOpen === 0) {
+      return { error: "JOB_INVOICED" as const };
+    }
     await deletePaymentById(tx, paymentId);
     await createAuditLog(tx, {
       action: AuditAction.PAYMENT_DELETED,
@@ -209,9 +221,10 @@ export async function remove(
       metadata: { paymentId },
       userId,
     });
+    return true;
   });
 
-  return true;
+  return deleted;
 }
 
 // ─── Paid-on-delivery (one click) ────────────────────────────────────
