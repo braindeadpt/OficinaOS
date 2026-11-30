@@ -60,7 +60,7 @@ describe("datas impressas no fuso da loja", () => {
     // máquina e sem fuso nas definições, o país PT manda: o recibo imprime
     // 16/07, não 15/07 (que é o que o fuso do processo em UTC daria).
     const original = process.env.TZ;
-    delete process.env.TZ;
+    process.env.TZ = "UTC";
     try {
       const job = {
         ...BASE_JOB,
@@ -87,7 +87,7 @@ describe("datas impressas no fuso da loja", () => {
     // 15 jul 2026, 23:30 UTC = 23:30 nos Açores (UTC+0 no verão) — dia 15;
     // em Lisboa seria já dia 16. O fuso explícito das definições manda.
     const original = process.env.TZ;
-    delete process.env.TZ;
+    process.env.TZ = "UTC";
     try {
       const job = {
         ...BASE_JOB,
@@ -117,7 +117,7 @@ describe("datas impressas no fuso da loja", () => {
     // 15 jul 2026, 23:30 UTC = 16 jul, 00:30 em Lisboa. Antes da correção
     // o recibo de retoma não recebia o fuso e imprimia 15/07 (UTC).
     const original = process.env.TZ;
-    delete process.env.TZ;
+    process.env.TZ = "UTC";
     try {
       const html = await renderTradeInReceiptHtml(
         mockPrisma({ ...FULL_SETTINGS, countryCode: "PT", timezone: null }),
