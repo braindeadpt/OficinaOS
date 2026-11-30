@@ -7,6 +7,7 @@ import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { useCan } from "@/hooks/use-can";
+import { useFormatCurrency } from "@/hooks/use-format-currency";
 import type { PontoUserPayload } from "@/stores/users";
 import { useUsersStore } from "@/stores/users";
 import TeamInfoSheets from "./team-info-sheets";
@@ -87,6 +88,7 @@ export default function TeamTab() {
   const fetchAllUsers = useUsersStore((s) => s.fetchAllUsers);
   const updateUserProfile = useUsersStore((s) => s.updateUserProfile);
   const canViewCost = useCan({ parts: ["viewCost"] });
+  const fmt = useFormatCurrency();
   const [editing, setEditing] = useState<EditState | null>(null);
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -199,7 +201,7 @@ export default function TeamTab() {
                       {u.laborCostPerHour === null ||
                       u.laborCostPerHour === undefined
                         ? "—"
-                        : Number(u.laborCostPerHour).toFixed(2)}
+                        : fmt(Number(u.laborCostPerHour))}
                     </td>
                   )}
                   <td className="px-4 py-2.5">

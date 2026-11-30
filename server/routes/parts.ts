@@ -284,8 +284,12 @@ export const partsRoutes: FastifyPluginAsync = async (app) => {
         throw new AppError("PART_NOT_FOUND");
       }
       const allowed = await canViewCost(req);
+      const { costPrice: _costPrice, ...resultWithoutCost } = result as Record<
+        string,
+        unknown
+      >;
       return reply.status(201).send({
-        ...result,
+        ...(allowed ? result : resultWithoutCost),
         movement: stripMovementCost(result.movement, allowed),
       });
     }

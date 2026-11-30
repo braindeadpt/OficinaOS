@@ -3294,7 +3294,7 @@
   "labor_hours_minutes": "Minutos",
   "labor_no_time": "Sem tempo registado",
   "labor_contribution": "Contribuição",
-  "margin_incomplete": "Incompleto",
+  "margin_incomplete": "Incompleta",
   "margin_coverage": "Custo conhecido em {{known}} de {{total}} peças",
   "parts_stock_value": "Valor do stock",
   "part_cost_price": "Preço de custo",
