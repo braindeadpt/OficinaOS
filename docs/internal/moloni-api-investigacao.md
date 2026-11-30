@@ -429,9 +429,12 @@ Mitigação possível, não garantia absoluta:
 
 <!-- coderabbit-ai-generated-section:v1:fdbc29cd116d336a41f11c2714936f0c2da00c29acd719d7376238717652a976 -->
 
-1. Antes de emitir, procurar `documents/getAll` por
-   `our_reference="ofx:<entidade>:<id>"` e pelo tipo/série pretendidos.
-2. Emitir com esse `our_reference`.
+1. Antes da primeira tentativa, procurar `documents/getAll` por
+   `our_reference="ofx:<entidade>:<id>"` e pelo tipo/série pretendidos. Se
+   encontrar o documento correspondente, associá-lo à emissão local e não emitir
+   outro.
+2. Se não existir correspondência nem tentativa anterior ambígua, emitir com
+   esse `our_reference`.
 3. Se o pedido falhar com timeout/erro de rede, procurar pela referência.
    Se encontrar o documento correspondente, associá-lo à emissão local.
    Uma pesquisa sem resultados deixa o estado da emissão **indeterminado**.
