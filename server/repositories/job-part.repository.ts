@@ -18,7 +18,12 @@ export function findPartWithJob(
     where: { id: partId, jobId },
     include: {
       job: {
-        select: { invoiceDocId: true, invoiceIssuingAt: true, status: true },
+        select: {
+          id: true,
+          invoiceDocId: true,
+          invoiceIssuingAt: true,
+          status: true,
+        },
       },
     },
   });

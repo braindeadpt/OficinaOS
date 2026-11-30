@@ -642,7 +642,15 @@ async function readAdoptedDiscount(
   log: FastifyBaseLogger
 ): Promise<IssuedInvoice["adoptedDiscount"]> {
   try {
-    const reread = await ixFetch(account, apiKey, `/${docPath}/${docId}.json`);
+    // A releitura acontece segundos depois do finalize — uma falha aqui é
+    // quase sempre transitória; uma repetição cobre o caso comum.
+    let reread: unknown;
+    try {
+      reread = await ixFetch(account, apiKey, `/${docPath}/${docId}.json`);
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      reread = await ixFetch(account, apiKey, `/${docPath}/${docId}.json`);
+    }
     const gd = (
       reread as {
         global_discount?: { value?: unknown; value_type?: unknown };
@@ -712,6 +720,95 @@ async function createWithEmailRetry({
   }
 }
 
+/** Adoção de documento em recuperação ambígua: procura pelo uid, finaliza
+ * o rascunho se preciso, relê o desconto real (reparações) e devolve o
+ * documento adotado. */
+async function adoptFoundDocument({
+  account,
+  apiKey,
+  createEmailRefused,
+  docPath,
+  err,
+  hasTaxId,
+  input,
+  log,
+  syncedEmailRefused,
+}: {
+  account: string;
+  apiKey: string;
+  createEmailRefused: boolean;
+  docPath: string;
+  err: unknown;
+  hasTaxId: boolean;
+  input: {
+    reference: string;
+    proprietaryUid: string;
+    trackDocumentDiscount?: boolean;
+  };
+  log: FastifyBaseLogger;
+  syncedEmailRefused: boolean;
+}): Promise<IssuedInvoice> {
+  const found = await recoverOrThrow({
+    account,
+    apiKey,
+    docPath,
+    err,
+    log,
+    reference: input.reference,
+    uid: input.proprietaryUid,
+  });
+  if (!found) {
+    throw err;
+  }
+  // O documento adotado pode ser um RASCUNHO (se a falha aconteceu no
+  // create): sem o finalizar, a app registava uma «fatura emitida» que
+  // não vale fiscalmente e já não podia ser finalizada na app. Tenta
+  // finalizar; se já estiver finalizado o provider recusa e seguimos —
+  // o documento existe e é esse que interessa.
+  // O rascunho não tem número nem link — quem os tem é o documento
+  // finalizado, por isso a resposta do finalize é a fonte certa (com
+  // fallback para o que o rascunho tiver).
+  let finalizedMeta: IxDocument | null = null;
+  try {
+    finalizedMeta = await ixFetch(
+      account,
+      apiKey,
+      `/${docPath}/${found.id}/change-state.json`,
+      {
+        body: { invoice: { state: "finalized" } },
+        method: "PUT",
+      }
+    );
+  } catch (finalizeErr) {
+    log.info(
+      { docId: found.id, err: finalizeErr },
+      "recovered invoice finalize attempt failed — likely already finalized"
+    );
+  }
+  // O documento adotado pode ter sido criado por uma tentativa com um
+  // desconto diferente do pedido atual — gravar o desconto do pedido novo
+  // deixava a contabilidade local diferente da fatura. Relê o documento
+  // e usa o desconto que ele realmente tem; se a leitura falhar, null
+  // proíbe gravar o desconto do pedido novo como se fosse do documento.
+  const adoptedDiscount = input.trackDocumentDiscount
+    ? await readAdoptedDiscount(account, apiKey, docPath, found.id, log)
+    : undefined;
+  return {
+    adoptedDiscount,
+    docId: String(found.id),
+    docType: hasTaxId ? "FR" : "FS",
+    emailRefused: syncedEmailRefused || createEmailRefused,
+    number:
+      finalizedMeta?.inverted_sequence_number ??
+      found.inverted_sequence_number ??
+      null,
+    permalink: finalizedMeta?.permalink ?? found.permalink ?? null,
+    // Documento adotado — o estado de liquidação é desconhecido; se já
+    // foi recuperado finalizado, assume-se liquidável manualmente.
+    settled: docPath !== "simplified_invoices",
+  };
+}
+
 async function issueDocument(
   prisma: PrismaClient,
   log: FastifyBaseLogger,
@@ -725,6 +822,9 @@ async function issueDocument(
     /** Observações impressas no documento — a v2 não tem campo próprio de
      * método de pagamento na fatura, por isso vai aqui. */
     observations?: string;
+    /** Reparações persistem o desconto do documento — a adoção relê-o e
+     * uma leitura impossível falha como ambíguo. Vendas não o usam. */
+    trackDocumentDiscount?: boolean;
   }
 ): Promise<IssuedInvoice> {
   const { account, apiKey, taxName } = await loadInvoicingConfig(prisma);
@@ -803,69 +903,17 @@ async function issueDocument(
     created = outcome.created;
     createEmailRefused = outcome.emailRefused;
   } catch (err) {
-    const found = await recoverOrThrow({
+    return adoptFoundDocument({
       account,
       apiKey,
+      createEmailRefused,
       docPath,
       err,
+      hasTaxId,
+      input,
       log,
-      reference: input.reference,
-      uid: input.proprietaryUid,
+      syncedEmailRefused: synced.emailRefused,
     });
-    if (!found) {
-      throw err;
-    }
-    // O documento adotado pode ser um RASCUNHO (se a falha aconteceu no
-    // create): sem o finalizar, a app registava uma «fatura emitida» que
-    // não vale fiscalmente e já não podia ser finalizada na app. Tenta
-    // finalizar; se já estiver finalizado o provider recusa e seguimos —
-    // o documento existe e é esse que interessa.
-    // O rascunho não tem número nem link — quem os tem é o documento
-    // finalizado, por isso a resposta do finalize é a fonte certa (com
-    // fallback para o que o rascunho tiver).
-    let finalizedMeta: IxDocument | null = null;
-    try {
-      finalizedMeta = await ixFetch(
-        account,
-        apiKey,
-        `/${docPath}/${found.id}/change-state.json`,
-        {
-          body: { invoice: { state: "finalized" } },
-          method: "PUT",
-        }
-      );
-    } catch (finalizeErr) {
-      log.info(
-        { docId: found.id, err: finalizeErr },
-        "recovered invoice finalize attempt failed — likely already finalized"
-      );
-    }
-    // O documento adotado pode ter sido criado por uma tentativa com um
-    // desconto diferente do pedido atual — gravar o desconto do pedido novo
-    // deixava a contabilidade local diferente da fatura. Relê o documento
-    // e usa o desconto que ele realmente tem; se a leitura falhar, null
-    // proíbe gravar o desconto do pedido novo como se fosse do documento.
-    const adoptedDiscount = await readAdoptedDiscount(
-      account,
-      apiKey,
-      docPath,
-      found.id,
-      log
-    );
-    return {
-      adoptedDiscount,
-      docId: String(found.id),
-      docType: hasTaxId ? "FR" : "FS",
-      emailRefused: synced.emailRefused || createEmailRefused,
-      number:
-        finalizedMeta?.inverted_sequence_number ??
-        found.inverted_sequence_number ??
-        null,
-      permalink: finalizedMeta?.permalink ?? found.permalink ?? null,
-      // Documento adotado — o estado de liquidação é desconhecido; se já
-      // foi recuperado finalizado, assume-se liquidável manualmente.
-      settled: docPath !== "simplified_invoices",
-    };
   }
 
   const docId = created.id;
@@ -1398,6 +1446,7 @@ export async function issueInvoiceForJob(
       observations: paymentMethodsObservation(
         (lockedJob?.payments ?? []).map((pay) => pay.method)
       ),
+      trackDocumentDiscount: true,
     });
 
     // Documento adotado pela recuperação: o desconto persistido é o do

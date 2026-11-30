@@ -86,16 +86,24 @@ export const usePartsCatalogStore = create<PartsCatalogState>((set) => ({
       return;
     }
     set({ isLoadingMore: true });
+    const mySeq = fetchSeq;
     try {
       const res = await api.get("/parts", {
         params: { ...params, cursor: state.nextCursor },
       });
+      // Uma pesquisa nova entretanto invalida a página pedida ao filtro antigo.
+      if (mySeq !== fetchSeq) {
+        return;
+      }
       set((state) => ({
         parts: [...state.parts, ...(res.data.parts ?? [])],
         nextCursor: res.data.nextCursor ?? null,
         isLoadingMore: false,
       }));
     } catch (err: unknown) {
+      if (mySeq !== fetchSeq) {
+        return;
+      }
       const message = getErrorMessage(err, i18n.t("errors.fetch_parts"));
       set({ isLoadingMore: false, error: message });
     }
