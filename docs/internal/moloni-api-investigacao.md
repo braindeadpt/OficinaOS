@@ -540,9 +540,11 @@ Passos exatos para o dono, sem partilhar credenciais com ninguém:
 6. Em **URI de Resposta (Callback)**, registar o callback local previsto para a
    futura integração, por exemplo
    `http://localhost:4000/api/invoicing/moloni/callback`. Este caminho é uma
-   convenção proposta nesta investigação, ainda não existe código; se for
-   escolhida a aplicação OAuth única na Cloud, o callback passa a ser em
-   `cloud.oficinaos.app` (decisão em aberto, ver §17).
+   convenção proposta para o teste manual, ainda não existe código; o URI usado
+   na autorização e na troca do código tem de ser exatamente este callback
+   registado. Se mais tarde for escolhida a aplicação OAuth única na Cloud,
+   esse fluxo usará um registo/callback próprio em `cloud.oficinaos.app`
+   (decisão em aberto, ver §17).
 7. Clicar em **Atualizar** e copiar/guardar localmente a **Chave Secreta**
    (`client_secret`). Não enviar password nem Client Secret ao Devin nem os
    escrever em tickets/PRs.
@@ -568,7 +570,8 @@ Passos exatos para o dono, sem partilhar credenciais com ninguém:
       valores são pedidos interativamente e não é preciso editar nada):
 
       ```bash
-      cat > /tmp/moloni-oauth-test.py <<'PY'
+      SCRIPT=$(mktemp "$HOME/.moloni-oauth-test.XXXXXX.py")
+      cat > "$SCRIPT" <<'PY'
       import getpass
       import os
       import pathlib
@@ -594,8 +597,8 @@ Passos exatos para o dono, sem partilhar credenciais com ninguém:
           f.write(response)
       print(f"Tokens guardados em {out}")
       PY
-      python3 /tmp/moloni-oauth-test.py
-      rm /tmp/moloni-oauth-test.py
+      python3 "$SCRIPT"
+      rm -f "$SCRIPT"
       ```
 
       O `getpass` evita eco e histórico com a Chave Secreta; ao contrário de uma
@@ -612,7 +615,8 @@ Passos exatos para o dono, sem partilhar credenciais com ninguém:
    final, porque expõe a password da conta à aplicação/terminal:
 
    ```bash
-   cat > /tmp/moloni-oauth-test.py <<'PY'
+   SCRIPT=$(mktemp "$HOME/.moloni-oauth-test.XXXXXX.py")
+   cat > "$SCRIPT" <<'PY'
    import getpass
    import os
    import pathlib
@@ -639,8 +643,8 @@ Passos exatos para o dono, sem partilhar credenciais com ninguém:
        f.write(response)
    print(f"Tokens guardados em {out}")
    PY
-   python3 /tmp/moloni-oauth-test.py
-   rm /tmp/moloni-oauth-test.py
+   python3 "$SCRIPT"
+   rm -f "$SCRIPT"
    ```
 
 10. Com o access token, chamar `companies/getAll`, escolher a empresa de testes
