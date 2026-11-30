@@ -225,34 +225,64 @@ describe("T6 — reparação faturada bloqueia alterações financeiras", () => 
 });
 
 describe("emissão em curso bloqueia mutações (revisão — race das linhas)", () => {
-  it("juntar serviço durante emissão (marca fresca) → JOB_INVOICED", async () => {
-    const result = await addRepair(
-      prismaForJob({
-        id: "j1",
-        status: "IN_PROGRESS",
-        invoiceDocId: null,
-        invoiceIssuingAt: new Date(), // emissão a decorrer AGORA
-        technicianId: null,
-      }),
-      "j1",
-      { repairName: "Ecrã", price: 50, category: "HARDWARE" } as never,
-      "u1"
-    );
-    expect(result).toMatchObject({ error: "JOB_INVOICED" });
+  it("juntar serviço com marca por resolver e provider inconfirmável → INVOICE_CONFIRMING", async () => {
+    // Sem configuração do provider no mock, a marca não pode ser confirmada
+    // nem limpa — a mutação é recusada com «tente daqui a pouco» e o
+    // bloqueio mantém-se (nunca se assume que o documento não existe).
+    await expect(
+      addRepair(
+        prismaForJob({
+          id: "j1",
+          status: "IN_PROGRESS",
+          invoiceDocId: null,
+          invoiceIssuingAt: new Date(),
+          technicianId: null,
+        }),
+        "j1",
+        { repairName: "Ecrã", price: 50, category: "HARDWARE" } as never,
+        "u1"
+      )
+    ).rejects.toMatchObject({ code: "INVOICE_CONFIRMING" });
   });
 
-  it("marca encalhada há mais de 5 minutos (crash) → mutação aceite", async () => {
+  it("marca encalhada por crash, provider sem documento → marca limpa e mutação aceite", async () => {
+    // Provider responde: NÃO há documento nenhum com este uid — a emissão
+    // morreu antes do create, por isso a marca é limpa e a mutação segue.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({
+        json: async () => ({ simplified_invoices: [] }),
+        ok: true,
+        status: 200,
+      }))
+    );
     const prisma = {
       job: {
         findUnique: vi.fn(async () => ({
           id: "j1",
+          jobCode: "JOB-1",
           status: "IN_PROGRESS",
           invoiceDocId: null,
           invoiceIssuingAt: new Date(Date.now() - 6 * 60 * 1000),
           technicianId: null,
         })),
+        update: vi.fn(async () => ({})),
       },
-      jobRepair: { findFirst: vi.fn(async () => null) },
+      jobPart: { findMany: vi.fn(async () => []) },
+      shopSettings: {
+        findUnique: vi.fn(async () => ({
+          cloudEntitlements: ["invoicing"],
+          cloudSyncedAt: new Date(),
+          invoicingAccount: "loja",
+          invoicingApiKeyEncrypted: "enc",
+          invoicingEnabled: true,
+          invoicingTaxName: "IVA23",
+        })),
+      },
+      jobRepair: {
+        findFirst: vi.fn(async () => null),
+        findMany: vi.fn(async () => []),
+      },
       $transaction: vi.fn(async (fn: (tx: unknown) => unknown) =>
         fn({
           jobRepair: { create: vi.fn(async () => ({ id: "jr1" })) },
