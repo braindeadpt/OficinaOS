@@ -1,14 +1,17 @@
 import { AppError } from "@shared/errors/app-error.js";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { assertTimezoneChangeAllowed } from "../routes/settings.js";
 
-import { todayRange } from "../utils/time-range.js";
+// Relógio fixo em 2026-07-15T23:30Z: em Lisboa já é 16 jul 00:30 — as
+// datas civis de UTC e Lisboa diferem, por isso o teste discrimina mesmo
+// a virgem do dia. O início do dia da sessão fica hardcoded (23:00 UTC de
+// 15 jul = meia-noite de 16 jul em Lisboa), sem usar a função da
+// validação — se a lógica civil da implementação partir, o teste falha.
+const NOW_FIXED = new Date("2026-07-15T23:30:00.000Z");
+const LISBON_DAY_START = new Date("2026-07-15T23:00:00.000Z");
 
-/** Sessão aberta HOJE no fuso dado: o início do dia civil atual nesse
- * fuso, calculado com a mesma função do serviço — uma meia-noite UTC crua
- * caía no dia errado entre as 23:00 e as 00:00 UTC no verão. */
-function openToday(timezone: string) {
-  return { day: todayRange(timezone, new Date()).start, timezone };
+function openToday() {
+  return { day: LISBON_DAY_START, timezone: "Europe/Lisbon" };
 }
 
 function fakePrisma(rows: { day: Date; timezone: string }[]) {
@@ -20,10 +23,18 @@ function fakePrisma(rows: { day: Date; timezone: string }[]) {
 }
 
 describe("assertTimezoneChangeAllowed", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW_FIXED);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("mudar o fuso com a caixa aberta é recusado com CASH_SESSION_OPEN", async () => {
     await expect(
       assertTimezoneChangeAllowed(
-        fakePrisma([openToday("Europe/Lisbon")]),
+        fakePrisma([openToday()]),
         { countryCode: "PT", timezone: null },
         { timezone: "Atlantic/Azores" }
       )
@@ -45,7 +56,7 @@ describe("assertTimezoneChangeAllowed", () => {
     // fuso efetivo: não há transição nenhuma, a caixa pode continuar aberta
     await expect(
       assertTimezoneChangeAllowed(
-        fakePrisma([openToday("Europe/Lisbon")]),
+        fakePrisma([openToday()]),
         { countryCode: "PT", timezone: "Europe/Lisbon" },
         { timezone: "Europe/Lisbon" }
       )
@@ -55,7 +66,7 @@ describe("assertTimezoneChangeAllowed", () => {
   it("sessão esquecida aberta de há dias não bloqueia para sempre", async () => {
     // o fecho só atua no dia de hoje — se uma sessão de há 5 dias ficasse
     // a bloquear, o fuso nunca mais podia mudar (beco operacional)
-    const stale = new Date(Date.now() - 5 * 86_400_000);
+    const stale = new Date(NOW_FIXED.getTime() - 5 * 86_400_000);
     await expect(
       assertTimezoneChangeAllowed(
         fakePrisma([{ day: stale, timezone: "Europe/Lisbon" }]),
@@ -68,7 +79,7 @@ describe("assertTimezoneChangeAllowed", () => {
   it("mudança de país que altera o fuso efetivo também é bloqueada", async () => {
     await expect(
       assertTimezoneChangeAllowed(
-        fakePrisma([openToday("Europe/Lisbon")]),
+        fakePrisma([openToday()]),
         { countryCode: "PT", timezone: null },
         { countryCode: "ES" }
       )
