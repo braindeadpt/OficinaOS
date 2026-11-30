@@ -257,6 +257,13 @@ export default function PosPage() {
     setPayMethod("CASH");
   }, [payAmount, payMethod, payReference]);
 
+  const openCheckout = useCallback(() => {
+    latestCheckout.current += 1;
+    setPayments([]);
+    setPayAmount(cartTotal > 0 ? String(cartTotal) : "");
+    setShowCheckout(true);
+  }, [cartTotal]);
+
   const handleCheckout = useCallback(async () => {
     const checkoutId = ++latestCheckout.current;
     // window.open after `await` is popup-blocked — reserve the tab now.
@@ -490,11 +497,7 @@ export default function PosPage() {
             <button
               className="mt-4 w-full rounded-xl bg-primary py-3 font-bold font-headline text-on-primary text-sm disabled:opacity-50"
               disabled={cart.length === 0}
-              onClick={() => {
-                setPayments([]);
-                setPayAmount(cartTotal > 0 ? String(cartTotal) : "");
-                setShowCheckout(true);
-              }}
+              onClick={openCheckout}
               type="button"
             >
               {t("pos.checkout")}

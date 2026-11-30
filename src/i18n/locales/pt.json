@@ -3299,5 +3299,6 @@
   "parts_stock_value": "Valor do stock",
   "part_cost_price": "Preço de custo",
   "user_labor_cost_per_hour": "Custo de mão-de-obra por hora",
+  "labor_cost_load_failed": "Não foi possível carregar o custo da mão-de-obra.",
   "labor_no_hourly_cost": "Sem custo/hora registado"
 }

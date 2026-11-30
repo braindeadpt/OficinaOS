@@ -36,18 +36,19 @@ function LaborCostCard({ userId }: { userId?: string }) {
   const [editingCost, setEditingCost] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const loadRequest = useRef(0);
   const updateUserProfile = useUsersStore((s) => s.updateUserProfile);
 
-  useEffect(() => {
+  const loadCost = useCallback(() => {
     if (!(canViewCost && userId)) {
       return;
     }
-    let active = true;
+    const requestId = ++loadRequest.current;
     setCostLoadStatus("loading");
     api
       .get(`/users/${userId}`)
       .then((res) => {
-        if (!active) {
+        if (requestId !== loadRequest.current) {
           return;
         }
         const value = res.data.laborCostPerHour;
@@ -60,14 +61,18 @@ function LaborCostCard({ userId }: { userId?: string }) {
         setCostLoadStatus("success");
       })
       .catch(() => {
-        if (active) {
+        if (requestId === loadRequest.current) {
           setCostLoadStatus("error");
         }
       });
-    return () => {
-      active = false;
-    };
   }, [canViewCost, userId]);
+
+  useEffect(() => {
+    loadCost();
+    return () => {
+      loadRequest.current += 1;
+    };
+  }, [loadCost]);
 
   if (!canViewCost) {
     return null;
@@ -144,6 +149,14 @@ function LaborCostCard({ userId }: { userId?: string }) {
             variant="ghost"
           >
             {t("cancel")}
+          </Button>
+        </div>
+      )}
+      {costLoadStatus === "error" && !editingCost && (
+        <div className="mt-3 flex items-center gap-2">
+          <p className="text-error text-xs">{t("labor_cost_load_failed")}</p>
+          <Button onClick={loadCost} size="sm" type="button" variant="ghost">
+            {t("retry")}
           </Button>
         </div>
       )}

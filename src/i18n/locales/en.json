@@ -3299,5 +3299,6 @@
   "parts_stock_value": "Stock value",
   "part_cost_price": "Cost price",
   "user_labor_cost_per_hour": "Labor cost per hour",
+  "labor_cost_load_failed": "Could not load the labor cost.",
   "labor_no_hourly_cost": "No hourly cost recorded"
 }
