@@ -140,6 +140,7 @@ beforeAll(async () => {
       customerId: customer.id,
       deviceId: device.id,
       reportedProblem: "Ecrã partido",
+      depositAmount: 20,
       invoiceDocType: "FR",
       invoiceNumber: "FR 2026/7",
       invoicePermalink: "https://NAO-PODE-SAIR.example/FR-7",
@@ -320,7 +321,9 @@ describe.skipIf(skip)(
       // Totais da fonte computeJobBalance: 79,90 + 45 = 124,90; pagos 50 → 74,90
       expect(res.text).toContain('"total": 124.9');
       expect(res.text).toContain('"paidTotal": 50');
-      expect(res.text).toContain('"balanceDue": 74.9');
+      expect(res.text).toContain('"balanceDue": 54.9');
+      // o sinal não engorda o pago — sem esta distinção ambas as fórmulas passariam
+      expect(res.text).toContain('"paidTotal": 50');
       // Máscara RGPD sem showPii: telefone/email do cliente mascarados
       expect(res.text).not.toContain("912345678");
       expect(res.text).not.toContain("cli@it.pt");
