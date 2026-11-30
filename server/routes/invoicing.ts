@@ -33,7 +33,9 @@ async function assertLocalDocument(
 }
 
 const docParams = z.object({
-  docId: z.string().min(1),
+  // ids do InvoiceXpress são alfanuméricos — separadores (/, ., ?, #, %)
+  // mudariam o path/query do pedido autenticado ao provider.
+  docId: z.string().regex(/^[A-Za-z0-9_-]+$/),
   docType: z.enum(["FS", "FR"]),
 });
 

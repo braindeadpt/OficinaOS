@@ -42,6 +42,18 @@ export async function add(
   // guards against overselling when two jobs consume the last unit, and
   // RETURNING exposes the exact balance for the movement ledger.
   const result = await prisma.$transaction(async (tx) => {
+    // A verificação fora da transação não fecha a corrida com a emissão:
+    // este UPDATE condicional toma o lock da linha e devolve 0 se a
+    // reparação já estiver reclamada/faturada — sem baixa de stock órfã.
+    const stillOpen = await tx.$executeRaw`
+      UPDATE "jobs" SET "updatedAt" = "updatedAt"
+      WHERE "id" = ${jobId}
+        AND "invoiceIssuingAt" IS NULL
+        AND "invoiceDocId" IS NULL
+    `;
+    if (stillOpen === 0) {
+      return { error: "JOB_INVOICED" as const };
+    }
     if (input.partId) {
       const decremented = await tx.$queryRaw<
         Array<{ stockQuantity: number | string }>
@@ -126,7 +138,19 @@ export async function remove(
     return invoiceError;
   }
 
-  await prisma.$transaction(async (tx) => {
+  const removed = await prisma.$transaction(async (tx) => {
+    // A verificação fora da transação não fecha a corrida com a emissão:
+    // este UPDATE condicional toma o lock da linha e devolve 0 se a
+    // reparação já estiver reclamada/faturada — sem baixa de stock órfã.
+    const stillOpen = await tx.$executeRaw`
+      UPDATE "jobs" SET "updatedAt" = "updatedAt"
+      WHERE "id" = ${jobId}
+        AND "invoiceIssuingAt" IS NULL
+        AND "invoiceDocId" IS NULL
+    `;
+    if (stillOpen === 0) {
+      return { error: "JOB_INVOICED" as const };
+    }
     await deletePartById(tx, partId);
     // Restore stock for catalog parts consumed by this line.
     if (part.partId) {
@@ -150,6 +174,10 @@ export async function remove(
       userId,
     });
   });
+
+  if (typeof removed === "object" && removed !== null && "error" in removed) {
+    return removed;
+  }
 
   if (part.partId) {
     await markStoreDirtyIfListed(prisma, part.partId);

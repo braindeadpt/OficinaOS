@@ -24,6 +24,7 @@ function mockPrisma() {
       create: vi.fn().mockResolvedValue({}),
     },
     $queryRaw: vi.fn().mockResolvedValue([{ stock_quantity: 9 }]),
+    $executeRaw: vi.fn().mockResolvedValue(1),
     $transaction: vi.fn(async (callback) => callback(mock)),
   };
   return mock as unknown as PrismaClient;
