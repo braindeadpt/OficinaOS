@@ -525,8 +525,9 @@ Passos exatos para o dono, sem partilhar credenciais com ninguém:
 6. Em **URI de Resposta (Callback)**, registar o callback local previsto para a
    futura integração, por exemplo
    `http://localhost:4000/api/invoicing/moloni/callback`. Este caminho é uma
-   convenção proposta nesta investigação, ainda não existe código; pode ser
-   substituído quando o MX seguinte definir a rota real.
+   convenção proposta nesta investigação, ainda não existe código; se for
+   escolhida a aplicação OAuth única na Cloud, o callback passa a ser em
+   `cloud.oficinaos.app` (decisão em aberto, ver §17).
 7. Clicar em **Atualizar** e copiar/guardar localmente a **Chave Secreta**
    (`client_secret`). Não enviar password nem Client Secret ao Devin nem os
    escrever em tickets/PRs.
@@ -598,7 +599,7 @@ evidência curta (pedido/resposta ou PDF) num relatório de testes posterior:
 | Produtos sem stock? | `has_stock`; representação exata de stock nesses artigos não documentada | [products/insert](https://www.moloni.pt/dev/products/products/insert/) |
 | Reserva de stock? | Não documentado/inexistente; há apenas movimentos | [productStocks](https://www.moloni.pt/dev/products/product-stocks/) |
 | Criar FR/FS? | `invoiceReceipts/insert` e `simplifiedInvoices/insert` | [FR](https://www.moloni.pt/dev/documents/invoice-receipts/insert/), [FS](https://www.moloni.pt/dev/documents/simplified-invoices/insert/) |
-| Rascunho vs fechado? | `status=0` rascunho, `status=1` fechado; update pode fechar | [FR update](https://www.moloni.pt/dev/documents/invoice-receipts/update/) |
+| Rascunho vs fechado? | `status=0` rascunho, `status=1` fechado no insert; fechar um rascunho por update não está confirmado | [FR update](https://www.moloni.pt/dev/documents/invoice-receipts/update/) |
 | Linhas e M13? | `products[]` com `product_id`, qty, price, discount, taxes e `exemption_reason`; M13 existe | [FR insert](https://www.moloni.pt/dev/documents/invoice-receipts/insert/), [isenções](https://www.moloni.pt/suporte/tabela-de-justificacoes-de-isencao-da-aplicacao-do-iva) |
 | Desconto global? | `financial_discount` percentual e `special_discount` monetário; correspondência terminológica a validar | [FR insert](https://www.moloni.pt/dev/documents/invoice-receipts/insert/), [desconto global](https://www.moloni.pt/suporte/o-que-e-um-desconto-global) |
 | Método de pagamento? | Estrutura `payments` com `payment_method_id`; métodos em `paymentMethods/getAll` | [paymentMethods](https://www.moloni.pt/dev/settings/payment-methods/getall/) |
@@ -733,35 +734,59 @@ Notas de desenho:
 
 ### Mapeamento método → endpoints
 
+A coluna InvoiceXpress reflete a integração atual em
+`server/services/invoicing.service.ts`: API **v2** no host
+`https://<conta>.app.invoicexpress.com`, com paths como `/clients.json` e
+`api_key` na query string. Quando há um equivalente v3 relevante, aparece entre
+parênteses como `(v3: …)`. «Não usado hoje» significa que a integração atual
+não faz essa chamada — não significa necessariamente que o InvoiceXpress não a
+ofereça.
+
 | Método comum | InvoiceXpress | Moloni |
 |---|---|---|
-| `testConnection` | `GET /api/v3/accounts` | `POST /v1/companies/getOne/` |
+| `testConnection` | validação atual por `GET /clients.json?per_page=1` (v3: `GET /api/v3/accounts`) | `POST /v1/companies/getOne/` |
 | `listCompanies` | não aplicável; a API key já identifica a conta | `POST /v1/companies/getAll/` |
-| `findCustomerByVat` | `GET /api/v3/clients?term=<nif>` + validação exata local | `POST /v1/customers/getByVat/` |
-| `findCustomerByPhone` | `GET /api/v3/clients?term=<telefone>` (telefone não está entre os campos documentados do `term`; melhor scan/local index) | **sem endpoint documentado**; scan de `customers/getAll` ou índice local |
-| `searchCustomers` | `GET /api/v3/clients?term=…` | `POST /v1/customers/getBySearch/` |
-| `upsertCustomer` | `POST /api/v3/clients` / `PUT /api/v3/clients/{id}` | `POST /v1/customers/insert/` / `POST /v1/customers/update/` |
-| `listCustomersModifiedSince` | não documentado; polling/listagem paginada | `POST /v1/customers/getModifiedSince/` |
-| `listProductCategories` | não aplicável/documentado | `POST /v1/productCategories/getAll/` |
-| `listProductsByCategory` | `GET /api/v3/items` (sem filtro de categoria comparável documentado) | `POST /v1/products/getAll/` com `category_id` |
-| `getProduct` | `GET /api/v3/items/{id}` | `POST /v1/products/getOne/` |
-| `listProductsModifiedSince` | não documentado | `POST /v1/products/getModifiedSince/` |
-| `listTaxes` | `GET /api/v3/taxes` | `POST /v1/taxes/getAll/` |
-| `listTaxExemptions` | tabela/códigos documentados da API; não necessariamente endpoint de listagem | `POST /v1/taxExemptions/getAll/` |
-| `listDocumentSeries` | `GET /api/v3/sequences` | `POST /v1/documentSets/getAll/` |
-| `listPaymentMethods` | enum/campo `payment_mechanism` nos pagamentos; sem lista de métodos personalizados comparável | `POST /v1/paymentMethods/getAll/` |
-| `createDocument` FR/FS | `POST /api/v3/invoice_receipts` ou `POST /api/v3/simplified_invoices` | `POST /v1/invoiceReceipts/insert/` ou `POST /v1/simplifiedInvoices/insert/` |
-| `finalizeDocument` | `PUT /api/v3/{type}/{id}/change-state.json` com `finalized` | transição rascunho→fechado por `update` com `status=1` não confirmada documentalmente |
-| `getDocument` | `GET /api/v3/{invoices-type}/{id}` | `POST /v1/documents/getOne/` ou endpoint específico `getOne` |
-| `findDocumentsByReference` | `GET /api/v3/invoices?reference=…` | `POST /v1/documents/getAll/` com `our_reference`/`your_reference` |
-| `listDocumentsModifiedSince` | não documentado; polling por janela e refresh por IDs | `POST /v1/documents/getModifiedSince/` |
-| `cancelDocument` | `PUT /api/v3/{type}/{id}/change-state.json` com `canceled` + motivo | `POST /v1/documents/documentCancel/` |
-| `createCreditNote` | `POST /api/v3/credit_notes` com `owner_invoice_id` | `POST /v1/creditNotes/insert/` com `associated_documents` e `related_id` |
-| `getDocumentPdf` | `GET /api/v3/{type}/{id}/pdf` ou link/token público | `POST /v1/documents/getPDFLink/` |
-| `sendDocumentByEmail` | `POST /api/v3/{invoices-type}/{id}/send` | **não documentado** |
+| `findCustomerByVat` | não usado hoje; a v2 usada pela integração só procura por código com `GET /clients/find-by-code.json?client_code=…` (v3: `GET /api/v3/clients?term=<nif>` + validação exata local) | `POST /v1/customers/getByVat/` |
+| `findCustomerByPhone` | não usado/documentado hoje; nem a v2 nem o `term` documentado da v3 incluem telefone com certeza | **sem endpoint documentado**; scan de `customers/getAll` ou índice local |
+| `searchCustomers` | `GET /clients/find-by-code.json?client_code=…` na integração atual (v3: `GET /api/v3/clients?term=…`) | `POST /v1/customers/getBySearch/` |
+| `upsertCustomer` | `POST /clients.json` / `PUT /clients/{id}.json` (v3: `POST /api/v3/clients` / `PUT /api/v3/clients/{id}`) | `POST /v1/customers/insert/` / `POST /v1/customers/update/` |
+| `listCustomersModifiedSince` | não usado/documentado; alternativa é listagem paginada da v2/v3 | `POST /v1/customers/getModifiedSince/` |
+| `listProductCategories` | não aplicável/não usado hoje | `POST /v1/productCategories/getAll/` |
+| `listProductsByCategory` | não usado hoje; a integração cria/atualiza itens implicitamente pelo `name` das linhas (v3: `GET /api/v3/items`, sem filtro de categoria comparável documentado) | `POST /v1/products/getAll/` com `category_id` |
+| `getProduct` | não usado hoje (v3: `GET /api/v3/items/{id}`) | `POST /v1/products/getOne/` |
+| `listProductsModifiedSince` | não usado/documentado | `POST /v1/products/getModifiedSince/` |
+| `listTaxes` | não usado hoje; a integração envia a taxa configurada por nome, ex. `IVA23` (v3: `GET /api/v3/taxes`) | `POST /v1/taxes/getAll/` |
+| `listTaxExemptions` | não usado hoje; a investigação IX documenta códigos/motivos, não um endpoint de listagem usado pela integração | `POST /v1/taxExemptions/getAll/` |
+| `listDocumentSeries` | não usado hoje; a integração usa a série predefinida da conta (v3: `GET /api/v3/sequences`) | `POST /v1/documentSets/getAll/` |
+| `listPaymentMethods` | não usado hoje; FR v2 fica liquidada na finalização, sem método configurável na emissão atual | `POST /v1/paymentMethods/getAll/` |
+| `createDocument` FR/FS | `POST /invoice_receipts.json` ou `POST /simplified_invoices.json`, com `proprietary_uid` (v3: `POST /api/v3/invoice_receipts` ou `POST /api/v3/simplified_invoices`) | `POST /v1/invoiceReceipts/insert/` ou `POST /v1/simplifiedInvoices/insert/` |
+| `finalizeDocument` | `PUT /{type}/{id}/change-state.json` com `{"invoice":{"state":"finalized"}}` (v3: mesmo caminho sob `/api/v3`, mas a chave do corpo é o singular do tipo) | transição rascunho→fechado por `update` com `status=1` não confirmada documentalmente |
+| `getDocument` | `GET /{type}/{id}.json` (v3: `GET /api/v3/{invoices-type}/{id}`) | `POST /v1/documents/getOne/` ou endpoint específico `getOne` |
+| `findDocumentsByReference` | hoje `GET /{type}.json?per_page=50&page=1` e comparação local de `proprietary_uid`/`reference` (v3: `GET /api/v3/invoices?reference=…`) | `POST /v1/documents/getAll/` com `our_reference`/`your_reference` |
+| `listDocumentsModifiedSince` | não usado/documentado; alternativa é polling por janela e refresh por IDs | `POST /v1/documents/getModifiedSince/` |
+| `cancelDocument` | não implementado hoje; endpoint v2 documentado: `PUT /{type}/{id}/change-state.json` com `canceled` + motivo | `POST /v1/documents/documentCancel/` |
+| `createCreditNote` | não implementado hoje; endpoint v2 documentado: `POST /credit_notes.json` com `owner_invoice_id` | `POST /v1/creditNotes/insert/` com `associated_documents` e `related_id` |
+| `getDocumentPdf` | não implementado hoje; endpoint v2 documentado: `GET /api/pdf/{document-id}.json` assíncrono (v3: `GET /api/v3/documents/{token}/pdf`) | `POST /v1/documents/getPDFLink/` |
+| `sendDocumentByEmail` | não implementado hoje; endpoint v2 documentado: `PUT /{type}/{id}/email-document.json` | **não documentado** |
 | `createSupplierInvoice` | fora do objeto central da integração InvoiceXpress atual/não comparável | `POST /v1/supplierInvoices/insert/` |
 
-## 17. Leitura final
+## 17. Decisões em aberto
+
+1. **Moloni clássico (v1) vs Moloni ON.** Confirmar qual dos produtos usam as
+   lojas-alvo antes de desenhar o conector. Esta investigação só cobre a API
+   clássica v1 de `moloni.pt/dev`; se as lojas usarem Moloni ON, o conector
+   precisa de investigação e desenho próprios sobre a API GraphQL.
+2. **Aplicação OAuth única na Cloud vs aplicação por loja.** A opção proposta
+   a decidir é uma aplicação OAuth única da OficinaOS, com callback na Cloud
+   (`cloud.oficinaos.app`), que conclui a autorização e entrega os tokens à
+   instalação da loja. Consequências a assumir explicitamente: a ligação passa
+   a depender do Pro/Cloud, os tokens passam pela Cloud e esse fluxo tem de
+   entrar na política de privacidade. A alternativa é cada loja registar a sua
+   aplicação na área de programadores do Moloni e usar callback local — mais
+   fricção de configuração, mas menos dependência da Cloud e menos dados de
+   autenticação a circular fora da instalação.
+
+## 18. Leitura final
 
 O Moloni é **mais forte** que o InvoiceXpress no modelo «dono do catálogo e do
 stock»: categorias, stock por armazém, documentos de compra e deltas por
