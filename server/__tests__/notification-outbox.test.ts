@@ -71,6 +71,28 @@ describe("queueNotification", () => {
     vi.clearAllMocks();
   });
 
+  it("não rebenta com um fuso inválido gravado nas definições", async () => {
+    // «Lisboa» gravado antes da validação IANA: o queueNotification resolve
+    // o fuso pela cadeia (país → TZ → UTC) e a entrada é criada na mesma —
+    // o envio pelo modelo da Meta não pode rebentar por causa do fuso
+    mocks.findShopSettingsUnique.mockResolvedValue({
+      countryCode: "PT",
+      timezone: "Lisboa",
+      ...WA_PRO,
+    });
+    mocks.createOutboxEntry.mockResolvedValue({ id: "out-tz" });
+
+    await queueNotification(prisma, {
+      templateName: "job-ready",
+      channel: "WHATSAPP",
+      recipientPhone: "05551234567",
+      templateVars: { name: "Ahmed" },
+      templateBody: "Hello {{name}}.",
+    });
+
+    expect(mocks.createOutboxEntry).toHaveBeenCalled();
+  });
+
   it("creates an outbox entry with QUEUED status", async () => {
     mocks.createOutboxEntry.mockResolvedValue({ id: "out-1" });
 

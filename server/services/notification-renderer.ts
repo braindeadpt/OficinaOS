@@ -30,8 +30,6 @@ function formatDate(value: string, locale: string, timeZone?: string): string {
   }).format(new Date(value));
 }
 
-/** Um fuso inválido gravado antes da validação IANA não pode derrubar o
- * envio da notificação — degrada para sem fuso (comportamento anterior). */
 /** A mesma formatação de valores aplicada na expansão do corpo — números
  * e datas no locale/fuso dados. Os parâmetros posicionais dos modelos da
  * Meta levam os valores já formatados, não os ISO crus. */
