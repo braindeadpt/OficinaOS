@@ -26,6 +26,7 @@ function mockPrisma() {
     // RETURNING echoes the column as written: "stockQuantity", camelCase.
     // (An earlier snake_case mock hid the balanceAfter=0 bug.)
     $queryRaw: vi.fn().mockResolvedValue([{ stockQuantity: 8 }]),
+    $executeRaw: vi.fn().mockResolvedValue(1),
     $transaction: vi.fn(async (callback) => callback(mock)),
   };
   return mock as unknown as PrismaClient;
