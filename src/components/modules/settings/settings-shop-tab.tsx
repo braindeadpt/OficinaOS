@@ -1,5 +1,4 @@
 import { COUNTRIES, CURRENCIES } from "@shared/constants";
-import { TIMEZONE_OPTIONS } from "@shared/timezones";
 import type { ShopSettings } from "@shared/types";
 import type { FormEvent } from "react";
 import {
@@ -149,7 +148,6 @@ const SHOP_FORM_DEFAULT = {
   shopLocality: "",
   phone: "",
   countryCode: "PT",
-  timezone: "",
   currency: "EUR",
   receiptFooter: "",
   intakeTerms: "",
@@ -187,7 +185,6 @@ function formFromSettings(shopSettings: ShopSettings) {
     shopLocality: textOrEmpty(shopSettings.shopLocality),
     phone: textOrEmpty(shopSettings.phone),
     countryCode: shopSettings.countryCode ?? "PT",
-    timezone: shopSettings.timezone ?? "",
     currency: shopSettings.currency ?? "EUR",
     receiptFooter: textOrEmpty(shopSettings.receiptFooter),
     intakeTerms: textOrEmpty(shopSettings.intakeTerms),
@@ -299,8 +296,6 @@ export default function SettingsShopTab({
     try {
       const payload = {
         ...shopForm,
-        // "" no seletor = sem fuso explícito → null (deriva do país).
-        timezone: shopForm.timezone || null,
         monthlyRevenueGoal: parsedGoal,
         printerHost: shopForm.printerHost.trim() || null,
         printerPort: Number(shopForm.printerPort) || 9100,
@@ -473,23 +468,6 @@ export default function SettingsShopTab({
               {COUNTRIES.map((c) => (
                 <option key={c.code} value={c.code}>
                   {c.label}
-                </option>
-              ))}
-            </Select>
-          </Field>
-          <Field label={t("timezone")}>
-            <Select
-              id="shop-timezone"
-              onChange={(e) => {
-                setShopForm((f) => ({ ...f, timezone: e.target.value }));
-                onDirtyChange(true);
-              }}
-              value={shopForm.timezone}
-            >
-              <option value="">{t("timezone_auto")}</option>
-              {TIMEZONE_OPTIONS.map((tz) => (
-                <option key={tz.value} value={tz.value}>
-                  {tz.label}
                 </option>
               ))}
             </Select>

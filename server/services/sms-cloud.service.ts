@@ -1,7 +1,6 @@
 import { OutboxStatus, type PrismaClient } from "@generated/client";
 import { toSmsText } from "@shared/utils/gsm7.js";
 import type { FastifyBaseLogger } from "fastify";
-import { resolveShopTimezone } from "../../shared/timezones";
 import { decryptSecret } from "../lib/crypto.js";
 import { documentLocaleForCountry } from "../lib/document-locale.js";
 import { getOrCreateShopSettings } from "../repositories/settings.repository.js";
@@ -178,7 +177,7 @@ async function syncSmsInboundCycle(
       "a loja",
     // Mesma precedência do resto da app — sem ela a vistaCliente caía
     // no fallback fixo de Lisboa e as datas saiam no dia errado.
-    timezone: resolveShopTimezone(settings),
+    timezone: settings.timezone ?? process.env.TZ ?? "UTC",
   };
 
   const ackIds: string[] = [];

@@ -1,7 +1,6 @@
 import { AppError } from "@shared/errors/app-error.js";
 import type { DashboardRole, Scope } from "@shared/types/dashboard";
 import type { FastifyReply, FastifyRequest } from "fastify";
-import { resolveShopTimezone } from "../../shared/timezones";
 
 const TTL_MS = 60_000;
 let cached: { expiresAt: number; value: string } | null = null;
@@ -17,9 +16,9 @@ async function getShopTimezone(req: FastifyRequest): Promise<string> {
   }
 
   const row = await req.server.prisma.shopSettings.findFirst({
-    select: { countryCode: true, timezone: true },
+    select: { timezone: true },
   });
-  const value = resolveShopTimezone(row);
+  const value = row?.timezone ?? process.env.TZ ?? "UTC";
   cached = { expiresAt: now + TTL_MS, value };
   return value;
 }

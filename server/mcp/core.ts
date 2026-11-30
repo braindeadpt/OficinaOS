@@ -1,6 +1,5 @@
 import type { PrismaClient } from "@generated/client";
 import { roles } from "@shared/permissions";
-import { resolveShopTimezone } from "../../shared/timezones";
 import {
   maskEmail,
   maskPhone,
@@ -58,10 +57,12 @@ const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 async function shopTz(prisma: PrismaClient): Promise<string> {
   try {
     const row = await prisma.shopSettings.findUnique({
-      select: { countryCode: true, timezone: true },
+      select: { timezone: true },
       where: { id: "default" },
     });
-    return resolveShopTimezone(row);
+    return (
+      row?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"
+    );
   } catch {
     return "UTC";
   }

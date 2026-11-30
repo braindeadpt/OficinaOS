@@ -2321,8 +2321,7 @@
     "setup_login_invalid": "Introduza um email válido ou um nome de utilizador com 3 a 30 letras, números ou _.",
     "passwords_dont_match": "As palavras-passe não coincidem.",
     "ponto_delivery_future": "A data de entrega não pode ser no futuro",
-    "invalid_api_key_format": "Isto não se parece com uma chave API InvoiceXpress (não cole o URL da consola)",
-    "invalid_timezone": "Tem de ser um fuso horário IANA válido (por exemplo, Europe/Lisbon)"
+    "invalid_api_key_format": "Isto não se parece com uma chave API InvoiceXpress (não cole o URL da consola)"
   },
   "view_all_critical": "Ver todos os atrasos",
   "warranty_returns": "Devoluções de garantia",
@@ -3261,7 +3260,7 @@
   "ponto.act_proof_location": "Localização no momento",
   "ponto.act_proof_external_photo": "Externo: localização + foto (não guardada)",
   "ponto.act_proof_manual": "Validado manualmente por {{name}}",
-  "ponto.info_doc_rights_5": "Pode pedir os seus registos a qualquer momento a enviar REGISTOS (ou REGISTOS MM/AAAA para um mês anterior) pelo mesmo canal que usa para picar o ponto: recebe um resumo do mês e um link de uso único, válido por 24 horas, para o PDF.",
+  "ponto.info_doc_rights_5": "Pode pedir os seus registos a qualquer momento enviando REGISTOS (ou REGISTOS MM/AAAA para um mês anterior) pelo mesmo canal que usa para picar o ponto: recebe um resumo do mês e um link de uso único, válido por 24 horas, para o PDF.",
   "ponto.act_proof_remote": "Teletrabalho — sem prova de local",
   "ponto.team_telework_days": "Teletrabalho",
   "ponto.team_telework_explain": "Em teletrabalho não pedimos a localização, para não revelar a sua morada.",
@@ -3285,7 +3284,5 @@
   "duplicates.merged": "Clientes juntados. A junção ficou registada na auditoria.",
   "duplicates.error": "Não foi possível concluir a operação",
   "duplicates.keep_this_merge": "Manter esta ficha, juntar «{{name}}»",
-  "invoiced_lock_notice": "Faturado ({{number}}) — para o corrigir precisa de uma nota de crédito",
-  "timezone": "Fuso horário",
-  "timezone_auto": "Automático (do país)"
+  "invoiced_lock_notice": "Faturado ({{number}}) — para o corrigir precisa de uma nota de crédito"
 }

@@ -13,7 +13,6 @@
 // bloqueava-lhe as marcações mesmo com o QR certo.
 
 import type { FastifyBaseLogger } from "fastify";
-import { resolveShopTimezone } from "../../../shared/timezones";
 import { decryptSecret } from "../../lib/crypto.js";
 import { getOrCreateShopSettings } from "../../repositories/settings.repository.js";
 import type { DbClient } from "../../repositories/types.js";
@@ -104,7 +103,7 @@ export function buildPontoConfigPayload(
     // A timezone efetiva — mesma resolução do dashboardScope
     // (definição → env TZ → UTC): os limites de dia que a Cloud avalia
     // têm de bater com o agrupamento que o painel mostra.
-    timezone: resolveShopTimezone(settings),
+    timezone: settings.timezone ?? process.env.TZ ?? "UTC",
     waNumber: settings.pontoWaNumber,
   };
 }
