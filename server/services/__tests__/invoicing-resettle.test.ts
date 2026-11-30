@@ -55,7 +55,7 @@ function fakePrisma(jobRow: object | null = LOCKED_JOB) {
     shopSettings: {
       findUnique: vi.fn(async () => ({ ...SETTINGS })),
     },
-  } as never;
+  };
 }
 
 /** Lista do provider: com ou sem o documento do uid job:j1. */
@@ -107,7 +107,7 @@ describe("resettleJobIssuanceLock — janela de ambiguidade sem expiração", ()
   it("documento existe no provider → adota-o e devolve invoiced", async () => {
     mockList({ withDoc: true });
     const prisma = fakePrisma();
-    const result = await resettleJobIssuanceLock(prisma, {
+    const result = await resettleJobIssuanceLock(prisma as never, {
       id: "j1",
       invoiceDocId: null,
       invoiceIssuingAt: new Date(),
@@ -129,7 +129,7 @@ describe("resettleJobIssuanceLock — janela de ambiguidade sem expiração", ()
   it("documento não existe → limpa a marca e devolve mutable", async () => {
     mockList({ withDoc: false });
     const prisma = fakePrisma();
-    const result = await resettleJobIssuanceLock(prisma, {
+    const result = await resettleJobIssuanceLock(prisma as never, {
       id: "j1",
       invoiceDocId: null,
       invoiceIssuingAt: new Date(),
@@ -152,7 +152,7 @@ describe("resettleJobIssuanceLock — janela de ambiguidade sem expiração", ()
   it("provider incontactável → unknown e a marca mantém-se", async () => {
     mockList({ down: true });
     const prisma = fakePrisma();
-    const result = await resettleJobIssuanceLock(prisma, {
+    const result = await resettleJobIssuanceLock(prisma as never, {
       id: "j1",
       invoiceDocId: null,
       invoiceIssuingAt: new Date(),
@@ -173,7 +173,7 @@ describe("resettleJobIssuanceLock — janela de ambiguidade sem expiração", ()
     // de uma fatura já emitida.
     mockList({ withDoc: true });
     const prisma = fakePrisma();
-    const result = await resettleJobIssuanceLock(prisma, {
+    const result = await resettleJobIssuanceLock(prisma as never, {
       id: "j1",
       invoiceDocId: null,
       invoiceIssuingAt: new Date(Date.now() - 30 * 60_000), // crash há 30 min
