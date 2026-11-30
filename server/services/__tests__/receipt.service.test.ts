@@ -84,14 +84,15 @@ describe("datas impressas no fuso da loja", () => {
   });
 
   it("loja PT nos Açores imprime no fuso dos Açores mesmo com país PT", async () => {
-    // 15 jul 2026, 23:30 UTC = 23:30 nos Açores (UTC+0 no verão) — dia 15;
-    // em Lisboa seria já dia 16. O fuso explícito das definições manda.
+    // 15 jan 2026, 00:30 UTC = 23:30 de 14 jan nos Açores (UTC-1 no inverno).
+    // Tanto o processo em UTC como o país PT (Lisboa, UTC+0 no inverno) dariam
+    // 15/01 — só o fuso explícito dos Açores imprime 14/01.
     const original = process.env.TZ;
     process.env.TZ = "UTC";
     try {
       const job = {
         ...BASE_JOB,
-        createdAt: new Date("2026-07-15T23:30:00.000Z"),
+        createdAt: new Date("2026-01-15T00:30:00.000Z"),
       };
       const html = await renderReceiptHtml(
         mockPrisma({
@@ -103,7 +104,8 @@ describe("datas impressas no fuso da loja", () => {
         "",
         {}
       );
-      expect(html).toContain("15/07/2026");
+      expect(html).toContain("14/01/2026");
+      expect(html).not.toContain("15/01/2026");
     } finally {
       if (original === undefined) {
         delete process.env.TZ;
