@@ -21,11 +21,7 @@ import {
   INBOX_HANDLED_SYSTEM,
   recordOutboundMessage,
 } from "./inbox.service.js";
-import {
-  formatTemplateVars,
-  renderTemplate,
-  safeResolveShopTimezone,
-} from "./notification-renderer.js";
+import { formatTemplateVars, renderTemplate } from "./notification-renderer.js";
 import { formatPhone } from "./notification-sender.js";
 import { decryptSmsConfig, type SendResult, sendSms } from "./sms.service.js";
 import {
@@ -152,9 +148,7 @@ export async function queueNotification(
   }
 ): Promise<void> {
   const shopSettingsRow = await findShopSettingsUnique(prisma);
-  const shopTz = safeResolveShopTimezone(() =>
-    resolveShopTimezone(shopSettingsRow)
-  );
+  const shopTz = resolveShopTimezone(shopSettingsRow);
   const renderedBody = renderTemplate(
     data.templateBody,
     data.templateVars,

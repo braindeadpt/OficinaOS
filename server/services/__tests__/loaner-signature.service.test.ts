@@ -163,6 +163,25 @@ describe("getLoanerAgreementPreview", () => {
     expect(preview.termsText).toContain("1.");
   });
 
+  it("pré-visualização com fuso inválido nas definições não rebenta", async () => {
+    // «Lisboa» gravado na BD (ex.: antes da validação IANA): o resolvedor
+    // ignora-o e cai no fuso do país — a pré-visualização constrói-se
+    const prisma = mockPrisma();
+    (
+      prisma as unknown as {
+        shopSettings: { findUnique: ReturnType<typeof vi.fn> };
+      }
+    ).shopSettings.findUnique.mockResolvedValue({
+      countryCode: "PT",
+      timezone: "Lisboa",
+    });
+
+    const preview = await getLoanerAgreementPreview(prisma, "job-1", "pt");
+
+    expect(preview.kind).toBe(LOANER_AGREEMENT_DOC_KIND);
+    expect(preview.timeZone).toBe("Europe/Lisbon");
+  });
+
   it("rejects jobs without an active loaner", async () => {
     const prisma = mockPrisma();
     prisma.job.findUnique.mockResolvedValue({

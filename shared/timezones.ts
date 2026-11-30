@@ -44,12 +44,41 @@ export interface ShopTimezoneSettings {
   timezone?: string | null;
 }
 
+const validationCache = new Map<string, boolean>();
+
+/** Valida de facto: um nome IANA desconhecido só rebenta no primeiro
+ * `format` — melhor rejeitá-lo aqui do que deixar o erro explodir longe
+ * da causa (ex.: no render de um recibo ou no envio de uma notificação). */
+function isValidIanaTimezone(tz: string): boolean {
+  const cached = validationCache.get(tz);
+  if (cached !== undefined) {
+    return cached;
+  }
+  let valid = false;
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: tz });
+    valid = true;
+  } catch {
+    valid = false;
+  }
+  validationCache.set(tz, valid);
+  return valid;
+}
+
+/** Nunca devolve um fuso inválido: um valor que o `Intl` rejeita é
+ * ignorado (com aviso no log) e a resolução segue para o nível seguinte.
+ * Assim nenhum consumidor precisa de validar outra vez. */
 export function resolveShopTimezone(
   settings?: ShopTimezoneSettings | null
 ): string {
   const explicit = settings?.timezone?.trim();
   if (explicit) {
-    return explicit;
+    if (isValidIanaTimezone(explicit)) {
+      return explicit;
+    }
+    console.warn(
+      `[timezone] fuso das definições inválido («${explicit}») — ignorado; segue país → TZ do processo → UTC`
+    );
   }
   const cc = settings?.countryCode?.trim().toUpperCase();
   if (cc && COUNTRY_TIMEZONES[cc]) {
@@ -57,7 +86,12 @@ export function resolveShopTimezone(
   }
   const env = process.env.TZ?.trim();
   if (env) {
-    return env;
+    if (isValidIanaTimezone(env)) {
+      return env;
+    }
+    console.warn(
+      `[timezone] TZ do processo inválido («${env}») — ignorado; cai em UTC`
+    );
   }
   return "UTC";
 }

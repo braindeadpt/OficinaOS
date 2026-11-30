@@ -32,19 +32,6 @@ function formatDate(value: string, locale: string, timeZone?: string): string {
 
 /** Um fuso inválido gravado antes da validação IANA não pode derrubar o
  * envio da notificação — degrada para sem fuso (comportamento anterior). */
-export function safeResolveShopTimezone(
-  resolve: () => string
-): string | undefined {
-  try {
-    const tz = resolve();
-    // valida de facto: IANA desconhecido só rebenta no primeiro format
-    new Intl.DateTimeFormat("en", { timeZone: tz });
-    return tz;
-  } catch {
-    return;
-  }
-}
-
 /** A mesma formatação de valores aplicada na expansão do corpo — números
  * e datas no locale/fuso dados. Os parâmetros posicionais dos modelos da
  * Meta levam os valores já formatados, não os ISO crus. */

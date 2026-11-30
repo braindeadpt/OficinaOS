@@ -23,7 +23,6 @@ vi.mock("../services/notification-renderer.js", () => ({
     body.replace(/\{\{(\w+)\}\}/g, (_: string, k: string) =>
       String(vars[k] ?? "")
     ),
-  safeResolveShopTimezone: (resolve: () => string) => resolve(),
 }));
 
 vi.mock("../services/notification-sender.js", () => ({

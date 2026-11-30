@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { resolveShopTimezone } from "../../../shared/timezones";
+import { formatTemplateVars } from "../../services/notification-renderer.js";
 import { dayRange } from "../time-range.js";
 
 describe("resolveShopTimezone", () => {
@@ -30,6 +31,38 @@ describe("resolveShopTimezone", () => {
     );
     expect(resolveShopTimezone(null)).toBe("UTC");
     expect(resolveShopTimezone(undefined)).toBe("UTC");
+    if (original === undefined) {
+      delete process.env.TZ;
+    } else {
+      process.env.TZ = original;
+    }
+  });
+
+  it("definição inválida («Lisboa») numa loja PT cai no fuso do país", () => {
+    // o valor inválido é ignorado com aviso no log e a resolução segue a
+    // cadeia — nenhum consumidor recebe um fuso que o Intl rejeitaria
+    expect(resolveShopTimezone({ countryCode: "PT", timezone: "Lisboa" })).toBe(
+      "Europe/Lisbon"
+    );
+  });
+
+  it("envio por modelo da Meta com definição inválida não rebenta", () => {
+    // a cadeia real: resolveShopTimezone alimenta o formatTemplateVars dos
+    // parâmetros do modelo — com «Lisboa» gravado, o fuso resolvido é
+    // válido e a formatação da data com hora acontece em Lisboa
+    const tz = resolveShopTimezone({ countryCode: "PT", timezone: "Lisboa" });
+    const vars = formatTemplateVars(
+      { entrega: "2026-07-15T23:30:00.000Z" },
+      "pt",
+      tz
+    );
+    expect(vars.entrega).toContain("16");
+  });
+
+  it("TZ do processo inválido também é ignorado e cai em UTC", () => {
+    const original = process.env.TZ;
+    process.env.TZ = "Lisboa";
+    expect(resolveShopTimezone(null)).toBe("UTC");
     if (original === undefined) {
       delete process.env.TZ;
     } else {
