@@ -211,6 +211,10 @@ beforeAll(async () => {
     data: {
       saleCode: "SALE-IT-1",
       total: 45,
+      invoiceDocType: "FS",
+      invoiceNumber: "FS 2026/3",
+      invoicePermalink: "https://NAO-PODE-SAIR.example/FS-3",
+      invoicedAt: new Date("2026-11-28T11:00:00Z"),
       customerId: customer.id,
       createdById: user.id,
     },
@@ -310,6 +314,7 @@ describe.skipIf(skip)(
       // Cruzamento InvoiceXpress: número/tipo/data saem; o permalink NUNCA.
       expect(res.text).toContain("FR 2026/7");
       expect(res.text).toContain('"invoiceDocType": "FR"');
+      expect(res.text).toContain("2026-11-28T10:00:00.000Z");
       expect(res.text).not.toContain("invoicePermalink");
       expect(res.text).not.toContain("NAO-PODE-SAIR");
       // Totais da fonte computeJobBalance: 79,90 + 45 = 124,90; pagos 50 → 74,90
@@ -365,6 +370,8 @@ describe.skipIf(skip)(
       expect(res.text).toContain("CARD");
       // 45 pagos de 45 → saldo zero
       expect(res.text).toContain('"paidTotal": 45');
+      expect(res.text).toContain("FS 2026/3");
+      expect(res.text).toContain("2026-11-28T11:00:00.000Z");
       expect(res.text).toContain('"balanceDue": 0');
       expect(res.text).not.toContain("invoicePermalink");
     });
@@ -468,6 +475,32 @@ describe.skipIf(skip)(
       // exatamente 1 entrada de hoje na loja — a das 23:45 UTC; se fosse UTC
       // seriam 0 (ambas «dia 15») e se ignorasse o fuso seriam 2.
       expect(res.text).toMatch(INTAKE_TODAY_RE);
+    });
+
+    it("viragem do dia no cash_summary: 22:30 UTC é 23:30 do mesmo dia na loja", async () => {
+      // 15 jul 2026, 22:30 UTC = 23:30 Lisboa (WEST) — o relatório de caixa
+      // do dia 15 tem de o incluir e o do dia 16 não.
+      const sale = await db().sale.findFirstOrThrow({
+        where: { saleCode: "SALE-IT-1" },
+      });
+      await db().salePayment.create({
+        data: {
+          saleId: sale.id,
+          amount: 10,
+          method: "CASH",
+          createdAt: new Date("2026-07-15T22:30:00.000Z"),
+        },
+      });
+      const day15 = await call("cash_summary", { date: "2026-07-15" });
+      expect(day15.isError).toBe(false);
+      expect(day15.text).toContain('"method": "CASH"');
+      expect(day15.text).toContain('"total": 10');
+      const day16 = await call("cash_summary", { date: "2026-07-16" });
+      expect(day16.isError).toBe(false);
+      expect(day16.text).not.toContain('"total": 10');
+      await db().salePayment.deleteMany({
+        where: { saleId: sale.id, amount: 10 },
+      });
     });
   }
 );
