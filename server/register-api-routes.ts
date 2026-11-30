@@ -35,6 +35,7 @@ import { settingsRoutes } from "./routes/settings.js";
 import { setupRoutes } from "./routes/setup.js";
 import { signatureSessionRoutes } from "./routes/signature-sessions.js";
 import { storefrontRoutes } from "./routes/storefront.js";
+import { supplierInvoicesRoutes } from "./routes/supplier-invoices.js";
 import { supplierRmasRoutes, suppliersRoutes } from "./routes/suppliers.js";
 import { tasksRoutes } from "./routes/tasks.js";
 import { tradeInsRoutes } from "./routes/trade-ins.js";
@@ -87,6 +88,7 @@ export async function registerApiRoutes(app: FastifyInstance): Promise<void> {
   app.register(feedbackRoutes, { prefix: "/api/feedback" });
   app.register(suppliersRoutes, { prefix: "/api/suppliers" });
   app.register(supplierRmasRoutes, { prefix: "/api/supplier-rmas" });
+  app.register(supplierInvoicesRoutes, { prefix: "/api/supplier-invoices" });
   app.register(externalRepairsRoutes, { prefix: "/api" });
   app.register(workflowRoutes, { prefix: "/api/workflow" });
   app.register(businessRoutes, { prefix: "/api/business" });

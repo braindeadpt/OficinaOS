@@ -376,6 +376,24 @@ export const ERRORS = {
     message: "errors.printer_unreachable",
   },
 
+  // ── Supplier invoices (Pro module: invoicing — QR da AT) ───────────────
+  SUPPLIER_INVOICE_DUPLICATE: {
+    status: 409,
+    message: "errors.supplier_invoice_duplicate",
+  },
+  SUPPLIER_INVOICE_TOTAL_MISMATCH: {
+    status: 409,
+    message: "errors.supplier_invoice_total_mismatch",
+  },
+  SUPPLIER_INVOICE_UNSUPPORTED_DOCUMENT: {
+    status: 400,
+    message: "errors.supplier_invoice_unsupported_document",
+  },
+  SUPPLIER_INVOICE_CANCELLED_DOCUMENT: {
+    status: 400,
+    message: "errors.supplier_invoice_cancelled_document",
+  },
+
   // ── Invoicing (Pro module: invoicing — InvoiceXpress) ──────────────────
   INVOICING_NOT_CONFIGURED: {
     status: 400,

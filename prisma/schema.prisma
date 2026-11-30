@@ -238,6 +238,7 @@ model User {
   jobRepairs            JobRepair[]
   paymentsCreated       Payment[]           @relation("PaymentCreatedBy")
   stockMovementsCreated StockMovement[]     @relation("StockMovementCreatedBy")
+  supplierInvoicesCreated SupplierInvoice[]     @relation("SupplierInvoiceCreatedBy")
   salesCreated          Sale[]              @relation("SaleCreatedBy")
   tradeInsCreated       TradeIn[]           @relation("TradeInCreatedBy")
   tradeInDocumentsCreated TradeInDocumentAttachment[] @relation("TradeInDocumentCreatedBy")
@@ -837,6 +838,8 @@ model PartsCatalog {
   jobParts       JobPart[]
   saleItems      SaleItem[]
   stockMovements StockMovement[]
+  supplierInvoiceLines SupplierInvoiceLine[]
+  supplierReferences   SupplierPartReference[]
   supplierRmas   SupplierRma[]
 
   @@index([name])
@@ -912,11 +915,17 @@ model StockMovement {
   reference    String?
   note         String?      @db.Text
 
+  supplierInvoiceId String?
+  supplierInvoice   SupplierInvoice? @relation(fields: [supplierInvoiceId], references: [id], onDelete: SetNull)
+
   createdById String
   createdBy   User     @relation("StockMovementCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
   createdAt   DateTime @default(now()) @db.Timestamptz
 
+  supplierInvoiceLines SupplierInvoiceLine[]
+
   @@index([partId, createdAt])
+  @@index([supplierInvoiceId])
   @@map("stock_movements")
 }
 
@@ -1852,6 +1861,8 @@ model Supplier {
 
   rmas             SupplierRma[]
   externalRepairs  ExternalRepair[]
+  supplierInvoices   SupplierInvoice[]
+  supplierReferences SupplierPartReference[]
   parts            PartsCatalog[]
 
   @@index([name])
@@ -2018,6 +2029,91 @@ model TaskRule {
 
   @@index([assigneeId])
   @@map("task_rules")
+}
+
+model SupplierInvoice {
+  id            String   @id @default(cuid())
+  supplierId    String
+  supplier      Supplier @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  supplierTaxId String
+  supplierName  String
+
+  documentType             String
+  documentNumber           String
+  documentNumberNormalized String
+  documentDate             DateTime @db.Timestamptz
+  atcud                    String?
+  buyerTaxId               String?
+  rawQr                    String?  @db.Text
+  notSubjectAmount         Decimal  @default(0) @db.Decimal(14, 2)
+  stampTax                 Decimal  @default(0) @db.Decimal(14, 2)
+
+  totalNet       Decimal  @db.Decimal(14, 2)
+  totalTax       Decimal  @db.Decimal(14, 2)
+  totalGross     Decimal  @db.Decimal(14, 2)
+  shippingNet    Decimal  @default(0) @db.Decimal(14, 2)
+  shippingTax    Decimal  @default(0) @db.Decimal(14, 2)
+  withholdingTax Decimal? @db.Decimal(14, 2)
+  taxBreakdown   Json
+
+  attachmentPath String?
+  attachmentMime String?
+  attachmentName String?
+
+  createdById String
+  createdBy   User     @relation("SupplierInvoiceCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  createdAt   DateTime @default(now()) @db.Timestamptz
+
+  lines     SupplierInvoiceLine[]
+  movements StockMovement[]
+
+  @@unique([supplierTaxId, documentNumberNormalized])
+  @@index([supplierId, createdAt])
+  @@index([createdAt])
+  @@map("supplier_invoices")
+}
+
+model SupplierInvoiceLine {
+  id        String          @id @default(cuid())
+  invoiceId String
+  invoice   SupplierInvoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+
+  partId String?
+  part   PartsCatalog? @relation(fields: [partId], references: [id], onDelete: SetNull)
+
+  partName          String
+  supplierReference String?
+  quantity          Int
+  unitCost          Decimal @db.Decimal(10, 2)
+  discountPercent   Decimal @default(0) @db.Decimal(5, 2)
+  vatRate           Decimal @db.Decimal(5, 2)
+  lineNet           Decimal @db.Decimal(14, 2)
+  lineTax           Decimal @db.Decimal(14, 2)
+  isShipping        Boolean @default(false)
+
+  stockMovementId String?        @unique
+  stockMovement   StockMovement? @relation(fields: [stockMovementId], references: [id], onDelete: SetNull)
+
+  @@index([invoiceId])
+  @@index([partId])
+  @@map("supplier_invoice_lines")
+}
+
+// Memória «fornecedor + referência → peça»: base da sugestão automática do CP2.
+model SupplierPartReference {
+  id                String       @id @default(cuid())
+  supplierId        String
+  supplier          Supplier     @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  supplierReference String
+  partId            String
+  part              PartsCatalog @relation(fields: [partId], references: [id], onDelete: Cascade)
+  lastUsedAt        DateTime     @default(now()) @db.Timestamptz
+  createdAt         DateTime     @default(now()) @db.Timestamptz
+  updatedAt         DateTime     @updatedAt @db.Timestamptz
+
+  @@unique([supplierId, supplierReference])
+  @@index([partId])
+  @@map("supplier_part_references")
 }
 
 model PurchaseOrder {
