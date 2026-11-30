@@ -22,7 +22,7 @@ BEGIN
   ) AS username_collisions;
 
   IF collisions IS NOT NULL THEN
-    RAISE EXCEPTION 'Normalização de autenticação abortada: usernames em conflito por maiúsculas: %. Resolva manualmente estes duplicados e volte a correr a migração.', collisions;
+    RAISE EXCEPTION 'Normalização de autenticação abortada: usernames em conflito por maiúsculas: %. Resolva manualmente estes duplicados, execute `bunx prisma migrate resolve --rolled-back 20261130181000_auth_identity_normalization` e só depois tente novamente o deploy.', collisions;
   END IF;
 END $$;
 
@@ -42,7 +42,7 @@ BEGIN
   ) AS email_collisions;
 
   IF collisions IS NOT NULL THEN
-    RAISE EXCEPTION 'Normalização de autenticação abortada: emails em conflito por maiúsculas: %. Resolva manualmente estes duplicados e volte a correr a migração.', collisions;
+    RAISE EXCEPTION 'Normalização de autenticação abortada: emails em conflito por maiúsculas: %. Resolva manualmente estes duplicados, execute `bunx prisma migrate resolve --rolled-back 20261130181000_auth_identity_normalization` e só depois tente novamente o deploy.', collisions;
   END IF;
 END $$;
 

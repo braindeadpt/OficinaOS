@@ -299,20 +299,26 @@ describe.skipIf(!serverReachable)(
         },
       });
 
-      await expect(
-        db().$executeRawUnsafe(
-          readFileSync(
-            "prisma/migrations/20261130181000_auth_identity_normalization/migration.sql",
-            "utf8"
+      try {
+        await expect(
+          db().$executeRawUnsafe(
+            readFileSync(
+              "prisma/migrations/20261130181000_auth_identity_normalization/migration.sql",
+              "utf8"
+            )
           )
-        )
-      ).rejects.toThrow(COLLISION_ERROR_PATTERN);
+        ).rejects.toThrow(COLLISION_ERROR_PATTERN);
 
-      expect(
-        await db().user.count({
+        expect(
+          await db().user.count({
+            where: { username: { in: ["CollisionUser", "collisionuser"] } },
+          })
+        ).toBe(2);
+      } finally {
+        await db().user.deleteMany({
           where: { username: { in: ["CollisionUser", "collisionuser"] } },
-        })
-      ).toBe(2);
+        });
+      }
     });
 
     it("preserves display capitalization when a profile save resends the lowercase username", async () => {
