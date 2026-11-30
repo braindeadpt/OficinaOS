@@ -235,6 +235,11 @@ describe("PATCH /api/jobs/:id/status", () => {
   });
 
   it("accepts DONE without actualLaborHours (time is optional)", async () => {
+    mocks.transitionStatus.mockResolvedValue({
+      id: "job-1",
+      status: "DONE",
+      finalCost: 0,
+    });
     const app = buildApp("user-1");
     const res = await app.inject({
       method: "PATCH",
