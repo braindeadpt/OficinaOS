@@ -101,10 +101,36 @@ async function resolveAssignAccess(req: FastifyRequest): Promise<AssignAccess> {
   return { canAssign: assign.success, canSelfAssign: selfAssign.success };
 }
 
+function stripJobPartCosts<T extends { partsUsed?: unknown }>(
+  job: T,
+  allowed: boolean
+): T {
+  if (allowed || !Array.isArray(job.partsUsed)) {
+    return job;
+  }
+  return {
+    ...job,
+    partsUsed: job.partsUsed.map((part) => {
+      const { unitCostAtUse: _unitCostAtUse, ...rest } = part as Record<
+        string,
+        unknown
+      >;
+      return rest;
+    }),
+  };
+}
+
 // biome-ignore lint/suspicious/useAwait: FastifyPluginAsync requires async
 export const jobRoutes: FastifyPluginAsync = async (app) => {
   const codeLockout = createCodeLockout(app.prisma);
   app.addHook("preHandler", requirePermission({ jobs: ["view"] }));
+
+  async function canViewCost(req: FastifyRequest): Promise<boolean> {
+    const result = await app.auth.api.userHasPermission({
+      body: { role: getRole(req), permissions: { parts: ["viewCost"] } },
+    });
+    return result.success;
+  }
 
   // Public: no auth — used by customer self-tracking page.
   // `config.public` is what actually bypasses the requirePermission hook
@@ -245,7 +271,7 @@ export const jobRoutes: FastifyPluginAsync = async (app) => {
       if (!job) {
         throw new AppError("JOB_NOT_FOUND");
       }
-      return reply.send(job);
+      return reply.send(stripJobPartCosts(job, await canViewCost(req)));
     }
   );
 
@@ -323,7 +349,10 @@ export const jobRoutes: FastifyPluginAsync = async (app) => {
         const margin = await jobMargin(app.prisma, job);
         return reply.send({ ...job, loanerSignatureValid, margin });
       }
-      return reply.send({ ...job, loanerSignatureValid });
+      return reply.send({
+        ...stripJobPartCosts(job, false),
+        loanerSignatureValid,
+      });
     }
   );
 
@@ -455,7 +484,7 @@ export const jobRoutes: FastifyPluginAsync = async (app) => {
         throw new AppError("JOB_NOT_FOUND");
       }
       throwIfError(result);
-      return reply.send(result);
+      return reply.send(stripJobPartCosts(result, await canViewCost(req)));
     }
   );
 
@@ -535,7 +564,7 @@ export const jobRoutes: FastifyPluginAsync = async (app) => {
         });
       }
       throwIfError(result);
-      return reply.send(result);
+      return reply.send(stripJobPartCosts(result, await canViewCost(req)));
     }
   );
 

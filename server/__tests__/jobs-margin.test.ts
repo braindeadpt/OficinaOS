@@ -162,7 +162,7 @@ describe("GET /api/jobs/:id — margin field", () => {
       id: "job-1",
       status: "IN_REPAIR",
       finalCost: 5000,
-      partsUsed: [{ totalCost: 2000 }, { totalCost: 1000 }],
+      partsUsed: [{ totalCost: 2000, unitCostAtUse: 7.5 }, { totalCost: 1000 }],
     });
 
     const app = buildApp("user-1", "OWNER");
@@ -217,5 +217,6 @@ describe("GET /api/jobs/:id — margin field", () => {
     expect(res.statusCode).toBe(200);
     const body = JSON.parse(res.body);
     expect(body.margin).toBeUndefined();
+    expect(body.partsUsed[0].unitCostAtUse).toBeUndefined();
   });
 });
