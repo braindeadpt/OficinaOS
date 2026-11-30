@@ -242,6 +242,7 @@ export default function SupplierInvoicesPage() {
 
   useEffect(() => {
     issuerTaxIdRef.current = header.issuerTaxId;
+    setValidation({ errors: [], warnings: [] });
   }, [header.issuerTaxId]);
 
   useEffect(() => {
@@ -273,13 +274,17 @@ export default function SupplierInvoicesPage() {
       return;
     }
     try {
+      const requestedTaxId = header.issuerTaxId;
       const { data } = await api.post("/supplier-invoices/validate-header", {
         buyerTaxId: header.buyerTaxId || null,
         documentNumber: header.documentNumber,
         documentStatus: header.documentStatus,
         documentType: header.documentType,
-        supplierTaxId: header.issuerTaxId,
+        supplierTaxId: requestedTaxId,
       });
+      if (requestedTaxId !== issuerTaxIdRef.current) {
+        return;
+      }
       setValidation(data.data);
       if (data.data.supplier?.name && !header.supplierName) {
         updateHeader({ supplierName: data.data.supplier.name });
@@ -345,6 +350,9 @@ export default function SupplierInvoicesPage() {
         form
       );
       setAttachment(uploaded.data);
+      setHeader(blankHeader());
+      setVatRows([blankVatRow()]);
+      setLines([blankLine()]);
       const raw =
         file.type === "application/pdf"
           ? await extractQrFromPdf(file)

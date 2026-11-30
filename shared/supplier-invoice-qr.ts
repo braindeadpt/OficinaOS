@@ -139,14 +139,14 @@ function inferredRate(
       candidates.push(historical);
     }
     if (base > 0) {
-      const inferred = Math.round((tax / base) * 10_000) / 100;
-      // Uma NC pode corrigir uma fatura anterior à mudança de taxa. Quando os
-      // montantes provam exatamente a taxa histórica, ela ganha ao defeito da data.
-      const exact = candidates.find(
-        (rate) => Math.abs(inferred - rate) <= 0.01
+      // Uma NC pode corrigir uma fatura anterior à mudança de taxa. Compara os
+      // cêntimos arredondados do imposto; se ambas couberem, ganha a taxa da data.
+      const matches = candidates.filter(
+        (rate) =>
+          Math.abs(Math.round(((base * rate) / 100) * 100) / 100 - tax) <= 0.01
       );
-      if (exact !== undefined) {
-        return exact;
+      if (matches.length === 1) {
+        return matches[0];
       }
     }
     return current;
