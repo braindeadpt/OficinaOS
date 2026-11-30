@@ -248,7 +248,11 @@ describe("transição de fuso a meio do dia", () => {
     // lá já é 30 set — e a sessão nova cobre [29 set 23:00, 30 set 23:00).
     // Sem o corte, os pagamentos das 23:00–24:00 UTC contavam nos dois
     // fechos. O início do relatório é truncado no fim da sessão fechada.
-    const lisbonScope = { role: "OWNER", shopTz: "Europe/Lisbon", userId: "u1" } as any;
+    const lisbonScope = {
+      role: "OWNER",
+      shopTz: "Europe/Lisbon",
+      userId: "u1",
+    } as any;
     const lisbonSession = makeRow({
       day: new Date("2026-09-29T23:00:00.000Z"),
       id: "cs-lisbon30",
@@ -262,7 +266,9 @@ describe("transição de fuso a meio do dia", () => {
       timezone: "UTC",
     });
     const prisma = makePrisma(lisbonSession);
-    (prisma.cashSession.findMany as ReturnType<typeof vi.fn>).mockResolvedValue([utcClosed]);
+    (prisma.cashSession.findMany as ReturnType<typeof vi.fn>).mockResolvedValue(
+      [utcClosed]
+    );
     const spy = vi
       .spyOn(await import("../cash-report.service.js"), "computeCashReport")
       .mockResolvedValue({

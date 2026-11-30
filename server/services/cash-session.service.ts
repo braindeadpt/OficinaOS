@@ -177,7 +177,6 @@ export async function getSessionForDay(
   }
 }
 
-
 /**
  * Report interval for a session: the civil day it was opened under, in its
  * own timezone — never "today at closing time", which after midnight in
