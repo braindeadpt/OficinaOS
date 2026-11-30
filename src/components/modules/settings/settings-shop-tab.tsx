@@ -223,6 +223,28 @@ interface SettingsShopTabProps {
   ref?: React.Ref<SettingsShopTabHandle>;
 }
 
+/** true enquanto houver uma sessão de caixa aberta — com a caixa aberta o
+ * fuso não pode mudar (regra do servidor: 409 CASH_SESSION_OPEN) e o campo
+ * fica desativado com a explicação, em vez de falhar só ao gravar. */
+function useCashSessionOpen(): boolean {
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    api
+      .get("/reports/cash/session")
+      .then((res) => {
+        if (alive) {
+          setOpen((res.data as { status?: string })?.status === "OPEN");
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, []);
+  return open;
+}
+
 export default function SettingsShopTab({
   ref,
   onDirtyChange,
@@ -340,6 +362,8 @@ export default function SettingsShopTab({
     }
   }
 
+  const cashOpen = useCashSessionOpen();
+
   // O fuso decide o dia operacional do ponto — em modo ponto_only é a
   // única definição regional que interessa, por isso renderiza-se fora do
   // cartão regional (escondido nesse modo). Se o valor gravado não estiver
@@ -353,9 +377,10 @@ export default function SettingsShopTab({
           { value: shopForm.timezone, label: shopForm.timezone },
         ]
       : TIMEZONE_OPTIONS;
-  const timezoneField = (
+  let timezoneField = (
     <Field label={t("timezone")}>
       <Select
+        disabled={cashOpen}
         id="shop-timezone"
         onChange={(e) => {
           setShopForm((f) => ({ ...f, timezone: e.target.value }));
@@ -372,6 +397,16 @@ export default function SettingsShopTab({
       </Select>
     </Field>
   );
+  if (cashOpen) {
+    timezoneField = (
+      <>
+        {timezoneField}
+        <p className="-mt-2 mb-4 text-on-surface-variant text-xs">
+          {t("timezone_close_cash_first")}
+        </p>
+      </>
+    );
+  }
 
   return (
     <form className="space-y-6" onSubmit={handleShopSubmit} ref={formRef}>

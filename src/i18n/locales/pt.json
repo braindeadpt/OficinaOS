@@ -655,7 +655,8 @@
     "demo_quota_exceeded": "Armazenamento de uploads cheio na demo — repõe de hora a hora",
     "job_invoiced": "Faturado – para corrigir precisa de uma nota de crédito",
     "invoicing_connection_rejected": "Conta ou chave rejeitada pelo InvoiceXpress — verifique ambos os campos",
-    "invoice_balance_due": "Faltam {{amount}} por receber — registe o pagamento antes de faturar"
+    "invoice_balance_due": "Faltam {{amount}} por receber — registe o pagamento antes de faturar",
+    "cash_session_open": "Feche a caixa antes de mudar o fuso horário."
   },
   "failed_to_create_part": "Falha ao criar peça",
   "failed_to_delete_part": "Falha ao eliminar peça",
@@ -3261,7 +3262,7 @@
   "ponto.act_proof_location": "Localização no momento",
   "ponto.act_proof_external_photo": "Externo: localização + foto (não guardada)",
   "ponto.act_proof_manual": "Validado manualmente por {{name}}",
-  "ponto.info_doc_rights_5": "Pode pedir os seus registos a qualquer momento enviando REGISTOS (ou REGISTOS MM/AAAA para um mês anterior) pelo mesmo canal que usa para picar o ponto: recebe um resumo do mês e um link de uso único, válido por 24 horas, para o PDF.",
+  "ponto.info_doc_rights_5": "Pode pedir os seus registos a qualquer momento a enviar REGISTOS (ou REGISTOS MM/AAAA para um mês anterior) pelo mesmo canal que usa para picar o ponto: recebe um resumo do mês e um link de uso único, válido por 24 horas, para o PDF.",
   "ponto.act_proof_remote": "Teletrabalho — sem prova de local",
   "ponto.team_telework_days": "Teletrabalho",
   "ponto.team_telework_explain": "Em teletrabalho não pedimos a localização, para não revelar a sua morada.",
@@ -3287,5 +3288,6 @@
   "duplicates.keep_this_merge": "Manter esta ficha, juntar «{{name}}»",
   "invoiced_lock_notice": "Faturado ({{number}}) — para o corrigir precisa de uma nota de crédito",
   "timezone": "Fuso horário",
-  "timezone_auto": "Automático (do país)"
+  "timezone_auto": "Automático (do país)",
+  "timezone_close_cash_first": "Feche a caixa antes de mudar o fuso horário."
 }

@@ -655,7 +655,8 @@
     "demo_quota_exceeded": "El almacenamiento de carga está lleno en la demostración: se reinicia cada hora",
     "job_invoiced": "Facturado: para corregirlo necesitas una nota de crédito",
     "invoicing_connection_rejected": "Cuenta o clave rechazada por InvoiceXpress: marque ambos campos",
-    "invoice_balance_due": "Aún faltan {{amount}} por cobrar — registre el pago antes de facturar"
+    "invoice_balance_due": "Aún faltan {{amount}} por cobrar — registre el pago antes de facturar",
+    "cash_session_open": "Cierre la caja antes de cambiar la zona horaria."
   },
   "failed_to_create_part": "No se pudo crear la pieza",
   "failed_to_delete_part": "No se pudo eliminar la parte",
@@ -3287,5 +3288,6 @@
   "duplicates.keep_this_merge": "Conservar esta ficha y fusionar «{{name}}»",
   "invoiced_lock_notice": "Facturado ({{number}}) — para corregirlo necesitas una nota de crédito",
   "timezone": "Zona horaria",
-  "timezone_auto": "Automático (del país)"
+  "timezone_auto": "Automático (del país)",
+  "timezone_close_cash_first": "Cierre la caja antes de cambiar la zona horaria."
 }

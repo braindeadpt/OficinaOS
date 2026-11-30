@@ -21,7 +21,11 @@ import {
   INBOX_HANDLED_SYSTEM,
   recordOutboundMessage,
 } from "./inbox.service.js";
-import { renderTemplate } from "./notification-renderer.js";
+import {
+  formatTemplateVars,
+  renderTemplate,
+  safeResolveShopTimezone,
+} from "./notification-renderer.js";
 import { formatPhone } from "./notification-sender.js";
 import { decryptSmsConfig, type SendResult, sendSms } from "./sms.service.js";
 import {
@@ -147,11 +151,15 @@ export async function queueNotification(
     templateBody: string;
   }
 ): Promise<void> {
+  const shopSettingsRow = await findShopSettingsUnique(prisma);
+  const shopTz = safeResolveShopTimezone(() =>
+    resolveShopTimezone(shopSettingsRow)
+  );
   const renderedBody = renderTemplate(
     data.templateBody,
     data.templateVars,
     "en",
-    resolveShopTimezone(await findShopSettingsUnique(prisma))
+    shopTz
   );
   await createOutboxEntry(prisma, {
     channel: data.channel,
@@ -171,9 +179,11 @@ export async function queueNotification(
     templateParams:
       data.channel === "WHATSAPP"
         ? {
+            // os valores posicionais seguem formatados como no corpo —
+            // a Meta mostra-os tal qual, sem expansão de datas
             params: orderedTemplateParams(
               data.templateBody,
-              data.templateVars,
+              formatTemplateVars(data.templateVars, "en", shopTz),
               data.metaKeep
             ),
             vars: data.templateVars,
@@ -368,9 +378,11 @@ async function resolveMetaParams(
   if (!orderBody) {
     return metaParams;
   }
+  // os params reordenados seguem a mesma formatação do corpo — sem ela,
+  // uma edição do modelo antes da entrega mostrava datas ISO cruas na Meta
   return orderedTemplateParams(
     orderBody,
-    storedParams.vars,
+    formatTemplateVars(storedParams.vars, "en", resolveShopTimezone(settings)),
     metaConditionalVars(settings ?? {})
   );
 }

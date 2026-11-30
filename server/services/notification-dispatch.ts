@@ -15,7 +15,10 @@ import {
   queueNotification,
   STAFF_INITIATED_TEMPLATES,
 } from "./notification-outbox.service.js";
-import { renderTemplate } from "./notification-renderer.js";
+import {
+  renderTemplate,
+  safeResolveShopTimezone,
+} from "./notification-renderer.js";
 import { metaConditionalVars } from "./whatsapp-templates.service.js";
 
 interface NotifyEvent {
@@ -87,11 +90,12 @@ const inAppHandler: ChannelHandler = {
       return;
     }
 
+    const shopSettings = await findShopSettingsUnique(prisma);
     const message = renderTemplate(
       context.templateBody,
       context.templateVars,
       "en",
-      resolveShopTimezone(await findShopSettingsUnique(prisma))
+      safeResolveShopTimezone(() => resolveShopTimezone(shopSettings))
     );
 
     const notifications = await createManyAndReturnInAppNotifications(

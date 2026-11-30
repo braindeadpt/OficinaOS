@@ -13,6 +13,7 @@ import {
   isPublicIpv6,
 } from "@shared/utils/ip-address.js";
 import type { FastifyPluginAsync } from "fastify";
+import { resolveShopTimezone } from "../../shared/timezones";
 import { loadEnv } from "../config/env.js";
 import { decryptSecret } from "../lib/crypto.js";
 import { assertNotDemoMode, isDemoMode } from "../lib/demo.js";
@@ -597,6 +598,9 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
         parsed.data.countryCode !== undefined;
       const previous =
         affectsTimezone && (await getOrCreateShopSettings(app.prisma));
+      if (previous) {
+        await assertTimezoneChangeAllowed(app.prisma, previous, parsed.data);
+      }
       const updated = await upsertShopSettings(app.prisma, parsed.data);
       if (
         previous &&
@@ -1207,6 +1211,29 @@ function resolveEvolutionCallbackBase(requestHost: string): string | null {
  * segredo (ver public.ts) — e o host resolvido por
  * resolveEvolutionCallbackBase.
  */
+/** Mudar o fuso efetivo com a caixa aberta deixava a sessão a meio entre
+ * dois fusos (relatórios impossíveis de encostar sem ambiguidade). Regra:
+ * a caixa fecha-se primeiro — cada sessão vive inteira no fuso em que foi
+ * aberta. Só bloqueia quando o fuso efetivo muda mesmo. */
+export async function assertTimezoneChangeAllowed(
+  prisma: DbClient,
+  previous: { countryCode?: string | null; timezone?: string | null },
+  patch: { countryCode?: string | null; timezone?: string | null }
+): Promise<void> {
+  const effectiveBefore = resolveShopTimezone(previous);
+  const effectiveAfter = resolveShopTimezone({ ...previous, ...patch });
+  if (effectiveBefore === effectiveAfter) {
+    return;
+  }
+  const openSession = await prisma.cashSession.findFirst({
+    select: { id: true },
+    where: { status: "OPEN" },
+  });
+  if (openSession) {
+    throw new AppError("CASH_SESSION_OPEN");
+  }
+}
+
 export async function tryRegisterEvolutionWebhook(
   prisma: Parameters<typeof getSmsSettings>[0],
   requestHost: string

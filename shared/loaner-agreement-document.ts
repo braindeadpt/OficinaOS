@@ -229,6 +229,9 @@ export function publicLoanerAgreementView(doc: LoanerAgreementDocument) {
     unit: unitLabel,
     repairDevice,
     expectedReturn: doc.expectedReturn,
+    // o fuso em que as datas foram escritas no documento — a página de
+    // assinatura mostra exatamente o que fica gravado, não o fuso do browser
+    timeZone: doc.timeZone ?? null,
     clauses: doc.clauses,
     acceptance: doc.acceptance,
     title: text.title,

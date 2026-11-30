@@ -30,6 +30,46 @@ function formatDate(value: string, locale: string, timeZone?: string): string {
   }).format(new Date(value));
 }
 
+/** Um fuso inválido gravado antes da validação IANA não pode derrubar o
+ * envio da notificação — degrada para sem fuso (comportamento anterior). */
+export function safeResolveShopTimezone(
+  resolve: () => string
+): string | undefined {
+  try {
+    const tz = resolve();
+    // valida de facto: IANA desconhecido só rebenta no primeiro format
+    new Intl.DateTimeFormat("en", { timeZone: tz });
+    return tz;
+  } catch {
+    return;
+  }
+}
+
+/** A mesma formatação de valores aplicada na expansão do corpo — números
+ * e datas no locale/fuso dados. Os parâmetros posicionais dos modelos da
+ * Meta levam os valores já formatados, não os ISO crus. */
+export function formatTemplateVars(
+  vars: Record<string, string | number>,
+  locale = "en",
+  timeZone?: string
+): Record<string, string> {
+  const processedVars: Record<string, string> = {};
+  for (const [key, value] of Object.entries(vars)) {
+    if (typeof value === "number") {
+      processedVars[key] = formatNumber(value, locale);
+    } else if (
+      typeof value === "string" &&
+      ISO_DATE_RE.test(value) &&
+      !Number.isNaN(Date.parse(value))
+    ) {
+      processedVars[key] = formatDate(value, locale, timeZone);
+    } else {
+      processedVars[key] = String(value ?? "");
+    }
+  }
+  return processedVars;
+}
+
 export function renderTemplate(
   body: string,
   vars: Record<string, string | number>,
@@ -49,20 +89,7 @@ export function renderTemplate(
     }
   );
 
-  const processedVars: Record<string, string> = {};
-  for (const [key, value] of Object.entries(vars)) {
-    if (typeof value === "number") {
-      processedVars[key] = formatNumber(value, locale);
-    } else if (
-      typeof value === "string" &&
-      ISO_DATE_RE.test(value) &&
-      !Number.isNaN(Date.parse(value))
-    ) {
-      processedVars[key] = formatDate(value, locale, timeZone);
-    } else {
-      processedVars[key] = String(value ?? "");
-    }
-  }
+  const processedVars = formatTemplateVars(vars, locale, timeZone);
 
   result = result.replace(
     TEMPLATE_VAR_RE,

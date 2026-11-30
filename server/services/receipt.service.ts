@@ -1205,7 +1205,7 @@ export async function renderLoanerAgreementHtml(
   const docRef = createHash("sha256")
     .update(
       canonicalize({
-        document: buildLoanerAgreementDocument(job, locale),
+        document: buildLoanerAgreementDocument(job, locale, s.timeZone),
         returnedOn: job.loanerReturnedAt
           ? new Date(job.loanerReturnedAt).toISOString()
           : null,

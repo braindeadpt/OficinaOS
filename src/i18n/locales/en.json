@@ -655,7 +655,8 @@
     "demo_quota_exceeded": "Upload storage is full in demo — it resets every hour",
     "job_invoiced": "Invoiced — to correct it you need a credit note",
     "invoicing_connection_rejected": "Account or key rejected by InvoiceXpress — check both fields",
-    "invoice_balance_due": "There is still {{amount}} to receive — record the payment before invoicing"
+    "invoice_balance_due": "There is still {{amount}} to receive — record the payment before invoicing",
+    "cash_session_open": "Close the cash register before changing the timezone."
   },
   "failed_to_create_part": "Failed to create part",
   "failed_to_delete_part": "Failed to delete part",
@@ -3287,5 +3288,6 @@
   "duplicates.keep_this_merge": "Keep this one, merge {{name}}",
   "invoiced_lock_notice": "Invoiced ({{number}}) — to correct it you need a credit note",
   "timezone": "Timezone",
-  "timezone_auto": "Automatic (from the country)"
+  "timezone_auto": "Automatic (from the country)",
+  "timezone_close_cash_first": "Close the cash register before changing the timezone."
 }
