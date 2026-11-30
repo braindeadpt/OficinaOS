@@ -63,6 +63,7 @@ function makePrisma(row: SessionRow | null) {
           })
         )
       ),
+      findMany: vi.fn().mockResolvedValue([]),
       findUnique: vi.fn().mockResolvedValue(row),
       update: vi.fn().mockImplementation(({ data }) => {
         const d = { ...data };
@@ -143,6 +144,103 @@ describe("getSessionForDay", () => {
       NOW
     );
     expect(dto.id).toBe("cs-winner");
+  });
+});
+
+describe("transição de fuso a meio do dia", () => {
+  // A loja abriu/fechou o dia com o fuso automático de Lisboa e o dono
+  // corrigiu para Atlantic/Azores a meio da tarde. O dia de Lisboa de
+  // 29 set 2026 começa às 23:00 UTC de 28 set (UTC+1 no verão).
+  const azoresScope = {
+    role: "OWNER",
+    shopTz: "Atlantic/Azores",
+    userId: "u1",
+  } as any;
+  const lisbonRow = (over: Partial<SessionRow> = {}) =>
+    makeRow({
+      day: new Date("2026-09-28T23:00:00.000Z"),
+      id: "cs-lisbon",
+      timezone: "Europe/Lisbon",
+      ...over,
+    });
+
+  function transitionalPrisma(row: SessionRow) {
+    const prisma = makePrisma(null);
+    (prisma.cashSession.findMany as ReturnType<typeof vi.fn>).mockResolvedValue(
+      [row]
+    );
+    return prisma;
+  }
+
+  it("adota a sessão aberta no fuso anterior em vez de abrir uma segunda", async () => {
+    const prisma = transitionalPrisma(lisbonRow());
+    const dto = await getSessionForDay(
+      prisma as unknown as PrismaClient,
+      azoresScope,
+      NOW
+    );
+    expect(dto.id).toBe("cs-lisbon");
+    expect(dto.timezone).toBe("Europe/Lisbon");
+    expect(prisma.cashSession.create).not.toHaveBeenCalled();
+  });
+
+  it("o fecho no fuso anterior impede um segundo fecho após mudar o fuso", async () => {
+    const prisma = transitionalPrisma(
+      lisbonRow({ status: CashSessionStatus.CLOSED })
+    );
+    await expect(
+      closeCashSession(
+        prisma as unknown as PrismaClient,
+        azoresScope,
+        { countedCash: 10 },
+        NOW
+      )
+    ).rejects.toMatchObject({ code: "CASH_SESSION_ALREADY_CLOSED" });
+  });
+
+  it("fecha a sessão adotada pelo id, não pela chave do fuso novo", async () => {
+    const prisma = transitionalPrisma(lisbonRow());
+    const spy = vi
+      .spyOn(await import("../cash-report.service.js"), "computeCashReport")
+      .mockResolvedValue({
+        byMethod: [],
+        byUser: [],
+        date: NOW.toISOString(),
+        largestPayment: null,
+        summary: {
+          cashTotal: 10,
+          paymentCount: 1,
+          totalCollected: 10,
+          transferTotal: 0,
+          userCount: 1,
+        },
+      } as never);
+    await closeCashSession(
+      prisma as unknown as PrismaClient,
+      azoresScope,
+      { countedCash: 10 },
+      NOW
+    );
+    expect(prisma.cashSession.update).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: "cs-lisbon" } })
+    );
+    spy.mockRestore();
+  });
+
+  it("não adota uma sessão de outro dia civil", async () => {
+    // Sessão de 28 set em Lisboa — ontem. Hoje (29) não tem sessão e abre-se.
+    const yesterday = lisbonRow({
+      day: new Date("2026-09-27T23:00:00.000Z"),
+      id: "cs-yesterday",
+    });
+    const prisma = transitionalPrisma(yesterday);
+    const dto = await getSessionForDay(
+      prisma as unknown as PrismaClient,
+      azoresScope,
+      NOW
+    );
+    expect(dto.id).not.toBe("cs-yesterday");
+    expect(prisma.cashSession.create).toHaveBeenCalled();
   });
 });
 

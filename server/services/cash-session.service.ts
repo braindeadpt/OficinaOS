@@ -11,7 +11,7 @@ import type {
   CashSessionDTO,
 } from "@shared/types/reports";
 import type { DbClient } from "../repositories/types.js";
-import { todayRange, toMoney } from "../utils/time-range.js";
+import { dayRange, todayRange, toMoney } from "../utils/time-range.js";
 import {
   computeCashReport,
   enrichWithCashSession,
@@ -123,6 +123,31 @@ export async function getSessionForDay(
     return toSessionDTO(existing);
   }
 
+  // Transição de fuso a meio do dia: a chave (dia, fuso) muda com o fuso
+  // novo e o dia apareceria aberto mesmo já tendo sido fechado no fuso
+  // anterior. Se há uma sessão recente cujo dia civil (no fuso em que foi
+  // aberta) é o dia civil de hoje no fuso atual, é essa a sessão do dia —
+  // preserva-se com os limites com que foi aberta até ao próximo dia
+  // operacional, nunca se abre uma segunda.
+  const todayCivil = dayRange(scope.shopTz, now).date;
+  const recent = await db.cashSession.findMany({
+    include: {
+      openedBy: { select: { id: true, name: true, username: true } },
+      closedBy: { select: { id: true, name: true, username: true } },
+    },
+    orderBy: { day: "desc" },
+    where: {
+      day: { gte: new Date(range.start.getTime() - 48 * 3_600_000) },
+    },
+    take: 10,
+  });
+  const transitional = recent.find(
+    (row) => dayRange(row.timezone, row.day).date === todayCivil
+  );
+  if (transitional) {
+    return toSessionDTO(transitional);
+  }
+
   try {
     const created = await db.cashSession.create({
       data: {
@@ -172,7 +197,6 @@ export async function closeCashSession(
   data: CloseCashSessionData,
   now: Date = new Date()
 ): Promise<CashSessionDTO> {
-  const range = todayRange(scope.shopTz, now);
   const session = await getSessionForDay(prisma, scope, now);
 
   if (session.status === "CLOSED") {
@@ -184,7 +208,9 @@ export async function closeCashSession(
 
   const db = prisma as unknown as Db;
   const updated = await db.cashSession.update({
-    where: { day_timezone: { day: range.start, timezone: scope.shopTz } },
+    // Pelo id, não pela chave (dia, fuso): numa transição de fuso a sessão
+    // do dia pode ter sido aberta com o fuso anterior.
+    where: { id: session.id },
     data: {
       status: CashSessionStatus.CLOSED,
       report: report as unknown as Prisma.InputJsonValue,
@@ -215,7 +241,6 @@ export async function reopenCashSession(
   scope: Scope,
   now: Date = new Date()
 ): Promise<CashSessionDTO> {
-  const range = todayRange(scope.shopTz, now);
   const session = await getSessionForDay(prisma, scope, now);
 
   if (session.status === "OPEN") {
@@ -224,7 +249,7 @@ export async function reopenCashSession(
 
   const db = prisma as unknown as Db;
   const updated = await db.cashSession.update({
-    where: { day_timezone: { day: range.start, timezone: scope.shopTz } },
+    where: { id: session.id },
     data: {
       status: CashSessionStatus.OPEN,
       reopenCount: { increment: 1 },
