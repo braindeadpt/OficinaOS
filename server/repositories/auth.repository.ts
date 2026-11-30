@@ -31,7 +31,7 @@ export function updateMustChangePassword(
 
 export function findUserByUsername(prisma: DbClient, username: string) {
   return prisma.user.findFirst({
-    where: { username: { equals: username, mode: "insensitive" } },
+    where: { username: username.toLowerCase() },
     select: { id: true },
   });
 }

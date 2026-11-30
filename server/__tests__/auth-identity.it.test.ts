@@ -16,6 +16,7 @@ import { changePassword } from "../services/auth.service.js";
 import { createFirstOwner } from "../services/setup.service.js";
 import { createUser } from "../services/user.service.js";
 
+const COLLISION_ERROR_PATTERN = /usernames em conflito.*collisionuser/i;
 const DB_NAME = `auth_it_${process.pid}_${Math.random().toString(36).slice(2, 8)}`;
 const baseUrl = process.env.DATABASE_URL as string;
 const m = baseUrl.match(
@@ -231,6 +232,70 @@ describe.skipIf(!serverReachable)(
       });
       expect(login.status).toBe(200);
       expect(login.json.user.id).toBe(legacy.id);
+    });
+
+    it("treats underscore as a literal character in duplicate checks", async () => {
+      const owner = await db().user.findFirstOrThrow({
+        where: { role: "OWNER" },
+      });
+      await createUser(
+        db(),
+        {
+          email: "axb@example.com",
+          password: "Segura123",
+          role: "TECHNICIAN",
+          username: "axb",
+        },
+        owner.id,
+        "OWNER"
+      );
+
+      const distinct = await createUser(
+        db(),
+        {
+          email: "a_b@example.com",
+          password: "Segura123",
+          role: "TECHNICIAN",
+          username: "a_b",
+        },
+        owner.id,
+        "OWNER"
+      );
+      expect(distinct?.username).toBe("a_b");
+    });
+
+    it("aborts identity normalization with an explicit case-collision error", async () => {
+      await db().user.create({
+        data: {
+          email: "collision-a@example.com",
+          name: "Collision A",
+          role: "TECHNICIAN",
+          username: "CollisionUser",
+        },
+      });
+      await db().user.create({
+        data: {
+          email: "collision-b@example.com",
+          name: "Collision B",
+          role: "TECHNICIAN",
+          username: "collisionuser",
+        },
+      });
+
+      await expect(
+        db().$executeRawUnsafe(
+          readFileSync(
+            "prisma/migrations/20261130181000_auth_identity_normalization/migration.sql",
+            "utf8"
+          )
+        )
+      ).rejects.toThrow(COLLISION_ERROR_PATTERN);
+
+      expect(
+        await db().user.count({
+          where: { username: { in: ["CollisionUser", "collisionuser"] } },
+        })
+      ).toBe(2);
     });
 
     it("keeps mandatory password change and username rotation compatible with login", async () => {

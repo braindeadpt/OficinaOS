@@ -40,7 +40,7 @@ async function checkUniqueFields(
 ): Promise<string | null> {
   for (const { field, value } of checks) {
     const where: Record<string, unknown> = {
-      [field]: { equals: value, mode: "insensitive" },
+      [field]: value.toLowerCase(),
       NOT: { id: excludeId },
     };
     const existing = await userFindFirst(prisma, where);
@@ -198,10 +198,7 @@ export async function createUser(
   const normalizedEmail = email.toLowerCase();
   const normalizedUsername = username.toLowerCase();
   const existing = await userFindFirst(prisma, {
-    OR: [
-      { username: { equals: normalizedUsername, mode: "insensitive" } },
-      { email: { equals: normalizedEmail, mode: "insensitive" } },
-    ],
+    OR: [{ username: normalizedUsername }, { email: normalizedEmail }],
   });
   if (existing) {
     const errorCode =
