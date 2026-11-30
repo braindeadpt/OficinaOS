@@ -546,10 +546,48 @@ Passos exatos para o dono, sem partilhar credenciais com ninguém:
 8. Pedir acesso à conta de demonstração da sandbox se a conta não aparecer no
    login: email para `apoio@moloni.pt` com o email do login, conforme a
    [documentação da sandbox](https://www.moloni.pt/dev/sandbox/).
-9. Fazer o fluxo OAuth web no próprio browser da loja. O utilizador autoriza no
-   Moloni; a aplicação troca o `code` por tokens. Para exploração manual isolada,
-   o Moloni também documenta `grant_type=password`, mas esse fluxo deve ser
-   evitado como desenho final.
+9. Fazer o fluxo OAuth web manualmente, porque a rota de callback ainda não
+   existe:
+
+   1. Abrir no browser da loja o URL abaixo, substituindo `<developer-id>` pelo
+      Developer ID registado:
+
+      ```text
+      https://www.moloni.pt/ac/root/oauth/?response_type=code&client_id=<developer-id>&redirect_uri=http%3A%2F%2Flocalhost%3A4000%2Fapi%2Finvoicing%2Fmoloni%2Fcallback
+      ```
+
+   2. Entrar na conta de testes e autorizar a aplicação.
+   3. O browser deve falhar ao abrir `localhost:4000`, porque ainda não há
+      servidor nessa rota. Mesmo assim, copiar o URL completo da barra de
+      endereço e extrair o parâmetro `code`.
+   4. Num terminal local da loja, trocar o código por tokens, substituindo os
+      valores entre `<>` pelos valores reais da conta de testes:
+
+      ```bash
+      curl -G 'https://api.moloni.pt/v1/grant/' \
+        --data-urlencode 'grant_type=authorization_code' \
+        --data-urlencode 'client_id=<developer-id>' \
+        --data-urlencode 'client_secret=<chave-secreta>' \
+        --data-urlencode 'redirect_uri=http://localhost:4000/api/invoicing/moloni/callback' \
+        --data-urlencode 'code=<code-copiado>'
+      ```
+
+   5. Guardar `access_token` e `refresh_token` apenas num ficheiro local fora do
+      repositório. Não copiar comandos com valores reais para tickets, PRs ou
+      sessões partilhadas.
+
+   Alternativa manual, apenas para exploração isolada e nunca como desenho
+   final, porque expõe a password da conta à aplicação/terminal:
+
+   ```bash
+   curl -G 'https://api.moloni.pt/v1/grant/' \
+     --data-urlencode 'grant_type=password' \
+     --data-urlencode 'client_id=<developer-id>' \
+     --data-urlencode 'client_secret=<chave-secreta>' \
+     --data-urlencode 'username=<email-da-conta-de-testes>' \
+     --data-urlencode 'password=<password-da-conta-de-testes>'
+   ```
+
 10. Com o access token, chamar `companies/getAll`, escolher a empresa de testes
     e guardar o `company_id` na configuração local da OficinaOS.
 11. Usar o [Moloni API Explorer](https://api.moloni.pt/sandbox/explorer.php) para
@@ -769,7 +807,7 @@ ofereça.
 | `listCompanies` | não aplicável; a API key já identifica a conta | `POST /v1/companies/getAll/` |
 | `findCustomerByVat` | não usado hoje; a v2 usada pela integração só procura por código com `GET /clients/find-by-code.json?client_code=…` (v3: `GET /api/v3/clients?term=<nif>` + validação exata local) | `POST /v1/customers/getByVat/` |
 | `findCustomerByPhone` | não usado/documentado hoje; nem a v2 nem o `term` documentado da v3 incluem telefone com certeza | **sem endpoint documentado**; scan de `customers/getAll` ou índice local |
-| `searchCustomers` | `GET /clients/find-by-code.json?client_code=…` na integração atual (v3: `GET /api/v3/clients?term=…`) | `POST /v1/customers/getBySearch/` |
+| `searchCustomers` | não usado hoje como pesquisa geral; a integração só usa procura por código em `GET /clients/find-by-code.json?client_code=…`. A v2 tem ainda `GET /clients/find-by-name.json`, fora da integração atual (v3: `GET /api/v3/clients?term=…`) | `POST /v1/customers/getBySearch/` |
 | `upsertCustomer` | `POST /clients.json` / `PUT /clients/{id}.json` (v3: `POST /api/v3/clients` / `PUT /api/v3/clients/{id}`) | `POST /v1/customers/insert/` / `POST /v1/customers/update/` |
 | `listCustomersModifiedSince` | não usado/documentado; alternativa é listagem paginada da v2/v3 | `POST /v1/customers/getModifiedSince/` |
 | `listProductCategories` | não aplicável/não usado hoje | `POST /v1/productCategories/getAll/` |
