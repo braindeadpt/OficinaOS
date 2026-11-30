@@ -293,6 +293,14 @@ function call(tool: string, args: Record<string, unknown> = {}) {
   return executeTool(db(), AUTH, tool, args);
 }
 
+// Extrai e faz parse do JSON dentro do envelope — os asserts de valores usam
+// toBe exato (um erro de um cêntimo falha o teste).
+function parseData(res: { text: string }): Record<string, unknown> {
+  const m = res.text.match(/<oficinaos_dados>\n([\s\S]*?)\n<\/oficinaos_dados>/);
+  expect(m, "envelope JSON presente").toBeTruthy();
+  return JSON.parse(m?.[1] ?? "") as Record<string, unknown>;
+}
+
 describe.skipIf(skip)(
   "MCP contra PostgreSQL real — todas as ferramentas",
   () => {
@@ -318,12 +326,13 @@ describe.skipIf(skip)(
       expect(res.text).toContain("2026-11-28T10:00:00.000Z");
       expect(res.text).not.toContain("invoicePermalink");
       expect(res.text).not.toContain("NAO-PODE-SAIR");
-      // Totais da fonte computeJobBalance: 79,90 + 45 = 124,90; pagos 50 → 74,90
-      expect(res.text).toContain('"total": 124.9');
-      expect(res.text).toContain('"paidTotal": 50');
-      expect(res.text).toContain('"balanceDue": 54.9');
-      // o sinal não engorda o pago — sem esta distinção ambas as fórmulas passariam
-      expect(res.text).toContain('"paidTotal": 50');
+      // Totais da fonte computeJobBalance, exatos ao cêntimo:
+      // 79,90 + 45 = 124,90; pago 50 (o sinal de 20 não engorda o pago —
+      // sem esta distinção ambas as fórmulas passavam); saldo 124,90−20−50.
+      const job = parseData(res);
+      expect(job.total).toBe(124.9);
+      expect(job.paidTotal).toBe(50);
+      expect(job.balanceDue).toBe(54.9);
       // Máscara RGPD sem showPii: telefone/email do cliente mascarados
       expect(res.text).not.toContain("912345678");
       expect(res.text).not.toContain("cli@it.pt");
@@ -371,11 +380,12 @@ describe.skipIf(skip)(
       expect(res.isError).toBe(false);
       expect(res.text).toContain("Capa");
       expect(res.text).toContain("CARD");
-      // 45 pagos de 45 → saldo zero
-      expect(res.text).toContain('"paidTotal": 45');
+      // 45 pagos de 45 → saldo zero, exato ao cêntimo
+      const sale = parseData(res);
+      expect(sale.paidTotal).toBe(45);
+      expect(sale.balanceDue).toBe(0);
       expect(res.text).toContain("FS 2026/3");
       expect(res.text).toContain("2026-11-28T11:00:00.000Z");
-      expect(res.text).toContain('"balanceDue": 0');
       expect(res.text).not.toContain("invoicePermalink");
     });
 
