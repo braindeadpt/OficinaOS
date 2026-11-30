@@ -40,7 +40,7 @@ async function checkUniqueFields(
 ): Promise<string | null> {
   for (const { field, value } of checks) {
     const where: Record<string, unknown> = {
-      [field]: { equals: value, mode: "insensitive" },
+      [field]: value,
       NOT: { id: excludeId },
     };
     const existing = await userFindFirst(prisma, where);
@@ -182,6 +182,10 @@ function pontoUpdateData(fields: PontoUserFields): Record<string, unknown> {
 
 export async function createUser(
   prisma: DbClient,
+  authApi: {
+    createUser: (args: unknown) => Promise<{ user?: { id: string } }>;
+  },
+  headers: unknown,
   data: {
     username: string;
     email: string;
@@ -199,58 +203,39 @@ export async function createUser(
     throw new AppError("FORBIDDEN");
   }
 
-  const normalizedEmail = email.toLowerCase();
-  const normalizedUsername = username.toLowerCase();
   const existing = await userFindFirst(prisma, {
-    OR: [
-      { username: { equals: normalizedUsername, mode: "insensitive" } },
-      { email: { equals: normalizedEmail, mode: "insensitive" } },
-    ],
+    OR: [{ username }, { email }],
   });
   if (existing) {
     const errorCode =
-      existing.username.toLowerCase() === normalizedUsername
-        ? "USERNAME_EXISTS"
-        : "EMAIL_EXISTS";
+      existing.username === username ? "USERNAME_EXISTS" : "EMAIL_EXISTS";
     throw new AppError(errorCode);
   }
 
-  const passwordHash = await hashPassword(password);
-  const staffData = pontoUpdateData(pontoFields);
-  let user: Awaited<ReturnType<typeof userFindUniqueById>> = null;
-  try {
-    user = await prisma.$transaction(async (tx) => {
-      const created = await tx.user.create({
-        data: {
-          ...staffData,
-          displayUsername: username,
-          email: normalizedEmail,
-          emailVerified: false,
-          isActive: true,
-          mustChangePassword: true,
-          name: username,
-          role: role as RoleType,
-          username: normalizedUsername,
-        },
-        select: USER_SELECT_NO_IMAGE,
-      });
-      await tx.account.create({
-        data: {
-          accountId: created.id,
-          password: passwordHash,
-          providerId: "credential",
-          userId: created.id,
-        },
-      });
-      return created;
-    });
-  } catch (err) {
-    const conflictMsg = isUniqueViolation(err);
-    if (conflictMsg) {
-      throw new AppError("CONFLICT", { message: conflictMsg });
-    }
-    throw err;
+  const created = await authApi.createUser({
+    headers,
+    body: {
+      email,
+      password,
+      name: username,
+      role: role as RoleType,
+      data: {
+        username,
+        mustChangePassword: true,
+        ...pontoUpdateData(pontoFields),
+      },
+    },
+  });
+
+  if (!created?.user?.id) {
+    throw new AppError("INTERNAL_ERROR");
   }
+
+  const user = await userFindUniqueById(
+    prisma,
+    created.user.id,
+    USER_SELECT_NO_IMAGE
+  );
 
   await auditCreate(prisma, {
     action: "USER_CREATED" as Parameters<typeof auditCreate>[1]["action"],
@@ -337,9 +322,7 @@ export async function updateUserProfileService(
     username?: string;
   } & PontoUserFields
 ) {
-  const rawUsername = data.username;
-  const email = data.email?.toLowerCase();
-  const username = data.username?.toLowerCase();
+  const { email, username } = data;
   let { name } = data;
 
   // A name that was only ever a copy of the login (the seeded owner is
@@ -360,13 +343,12 @@ export async function updateUserProfileService(
       nameUntouched &&
       username.toLowerCase() !== current.username?.toLowerCase()
     ) {
-      name = rawUsername;
+      name = username;
     }
   }
 
   const updateData = {
     ...buildUpdateData({ name, email, username }),
-    ...(username ? { displayUsername: rawUsername } : {}),
     ...pontoUpdateData(data),
   };
 

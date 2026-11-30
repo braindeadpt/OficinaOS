@@ -284,7 +284,7 @@ describe.skipIf(!serverReachable)("FX1 cost foundation (integration)", () => {
     await movement("CONSUMPTION", -1, 4, null, new Date(base.getTime() + 2000));
 
     const migrationSql = readFileSync(
-      "prisma/migrations/20261231212000_fx1_cost_margin/migration.sql",
+      "prisma/migrations/20261130180000_fx1_cost_margin/migration.sql",
       "utf8"
     );
     const backfillSql = migrationSql

@@ -4,7 +4,6 @@ import { opaqueIdSchema } from "./id.schema";
 export const passwordPolicy = z
   .string()
   .min(8, { error: "validations.password_min" })
-  .max(128)
   .regex(/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)/, {
     error: "validations.password_complexity",
   });
