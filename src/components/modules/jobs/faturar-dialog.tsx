@@ -1,5 +1,5 @@
 import { PAYMENT_METHODS } from "@shared/constants";
-import type { Job, PartsCatalog } from "@shared/types";
+import type { PartsCatalog } from "@shared/types";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import DeliverJobDialog from "@/components/modules/jobs/deliver-job-dialog";
@@ -32,9 +32,13 @@ interface FaturarJob {
   customerName: string;
   depositAmount: number;
   deviceModel: string;
+  hasLoanerDevice?: boolean;
   id: string;
   jobCode: string;
   lines: InvoiceLine[];
+  loanerNote?: string | null;
+  loanerReturnedAt?: string | Date | null;
+  paymentOnDeliveryMethod?: string | null;
   status: string;
 }
 
@@ -58,12 +62,18 @@ interface IxFieldError {
 }
 
 function extractIxErrors(err: unknown): IxFieldError[] {
-  const details = (
+  // O interceptor da API rejeita com {code, message, details} já achatado —
+  // procura aí primeiro e no envelope axios como fallback.
+  const direct = (err as { details?: { ixErrors?: IxFieldError[] } })?.details;
+  if (direct?.ixErrors) {
+    return direct.ixErrors;
+  }
+  const nested = (
     err as {
       response?: { data?: { details?: { ixErrors?: IxFieldError[] } } };
     }
   )?.response?.data?.details;
-  return details?.ixErrors ?? [];
+  return nested?.ixErrors ?? [];
 }
 
 function extractErrorCode(err: unknown): string | undefined {
@@ -430,7 +440,7 @@ export default function FaturarDialog({
       return;
     }
     refreshPayments();
-    fetchCatalogParts({ isActive: true, limit: 200 }).catch(() => {
+    fetchCatalogParts({ isActive: true, limit: 100 }).catch(() => {
       /* catálogo vazio não impede faturar */
     });
     document.body.style.overflow = "hidden";
@@ -518,11 +528,15 @@ export default function FaturarDialog({
     setIssueError(null);
     setIxErrors([]);
     try {
+      const rawValue = Number.parseFloat(discountValue.replace(",", "."));
       const discount =
         discountKind !== "none" && discountCents > 0
           ? {
               valueType: discountKind as "percentage" | "absolute",
-              value: Number.parseFloat(discountValue.replace(",", ".")),
+              // absoluto: envia o valor truncado que a pré-visualização
+              // mostrou — nunca um desconto maior do que o documento.
+              value:
+                discountKind === "absolute" ? discountCents / 100 : rawValue,
             }
           : undefined;
       const result = await issueJobInvoice(job.id, discount);
@@ -754,7 +768,12 @@ export default function FaturarDialog({
                 id: job.id,
                 jobCode: job.jobCode,
                 status: job.status,
-              } as Job & { id: string; jobCode: string; status: string }
+                depositAmount: job.depositAmount,
+                hasLoanerDevice: job.hasLoanerDevice,
+                loanerNote: job.loanerNote,
+                loanerReturnedAt: job.loanerReturnedAt,
+                paymentOnDeliveryMethod: job.paymentOnDeliveryMethod,
+              } as never
             }
             onCancel={() => setShowDeliver(false)}
             onDelivered={() => {
