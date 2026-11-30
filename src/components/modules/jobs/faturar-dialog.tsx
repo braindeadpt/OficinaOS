@@ -4,6 +4,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import DeliverJobDialog from "@/components/modules/jobs/deliver-job-dialog";
 import { Icon } from "@/components/ui/icon";
+import { Input } from "@/components/ui/input";
+import { Select } from "@/components/ui/select";
 import { useFormatCurrency } from "@/hooks/use-format-currency";
 import {
   downloadInvoicePdf,
@@ -200,7 +202,7 @@ function AccessoriesSection({
       <h3 className="font-bold font-label text-on-surface-variant text-xs uppercase tracking-wide">
         {t("faturar.accessories_title")}
       </h3>
-      <input
+      <Input
         className="mt-2 min-h-[44px] w-full rounded-lg border border-outline-variant bg-surface-container px-3 text-sm"
         onChange={(e) => onSearchChange(e.target.value)}
         placeholder={t("faturar.accessory_search")}
@@ -299,7 +301,7 @@ function PaymentSection({
       )}
       {balanceCents > 0 && (
         <div className="mt-2 flex items-center gap-2">
-          <input
+          <Input
             className="min-h-[44px] w-28 rounded-lg border border-outline-variant bg-surface-container px-3 text-sm"
             inputMode="decimal"
             onChange={(e) => onAmountChange(e.target.value)}
@@ -308,7 +310,7 @@ function PaymentSection({
               .replace(".", ",")}
             value={payAmount}
           />
-          <select
+          <Select
             aria-label={t("faturar.payment_method")}
             className="min-h-[44px] flex-1 rounded-lg border border-outline-variant bg-surface-container px-2 text-sm"
             onChange={(e) => onMethodChange(e.target.value)}
@@ -319,7 +321,7 @@ function PaymentSection({
                 {t(`payment_method.${m}`)}
               </option>
             ))}
-          </select>
+          </Select>
           <button
             className="min-h-[44px] rounded-lg bg-primary px-3 font-bold text-on-primary text-xs disabled:opacity-50"
             disabled={payBusy || !payAmount}
@@ -647,7 +649,7 @@ export default function FaturarDialog({
               {t("faturar.discount_title")}
             </h3>
             <div className="mt-2 flex items-center gap-2">
-              <select
+              <Select
                 aria-label={t("faturar.discount_title")}
                 className="min-h-[44px] rounded-lg border border-outline-variant bg-surface-container px-2 text-sm"
                 onChange={(e) =>
@@ -662,9 +664,9 @@ export default function FaturarDialog({
                 <option value="absolute">
                   {t("faturar.discount_absolute")}
                 </option>
-              </select>
+              </Select>
               {discountKind !== "none" && (
-                <input
+                <Input
                   className="min-h-[44px] w-28 rounded-lg border border-outline-variant bg-surface-container px-3 text-sm"
                   inputMode="decimal"
                   onChange={(e) => setDiscountValue(e.target.value)}
