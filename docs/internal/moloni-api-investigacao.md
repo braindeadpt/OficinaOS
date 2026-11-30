@@ -566,12 +566,16 @@ Passos exatos para o dono, sem partilhar credenciais com ninguém:
       servidor nessa rota. Mesmo assim, copiar o URL completo da barra de
       endereço e extrair o parâmetro `code`.
    4. Num terminal local da loja, trocar o código por tokens com este script
-      completo (cria um script temporário sem segredos, executa-o e apaga-o; os
-      valores são pedidos interativamente e não é preciso editar nada):
+      completo (cria um script num diretório temporário privado, aborta se a
+      preparação falhar, executa-o e apaga-o; os valores são pedidos
+      interativamente e não é preciso editar nada):
 
       ```bash
-      SCRIPT=$(mktemp "$HOME/.moloni-oauth-test.XXXXXX")
-      cat > "$SCRIPT" <<'PY'
+      (
+      set -e
+      DIR=$(mktemp -d "$HOME/.moloni-oauth-test.XXXXXX")
+      trap 'rm -f "$DIR/oauth.py"; rmdir "$DIR"' EXIT
+      cat > "$DIR/oauth.py" <<'PY'
       import getpass
       import os
       import pathlib
@@ -597,15 +601,17 @@ Passos exatos para o dono, sem partilhar credenciais com ninguém:
           f.write(response)
       print(f"Tokens guardados em {out}")
       PY
-      python3 "$SCRIPT"
-      rm -f "$SCRIPT"
+      python3 "$DIR/oauth.py"
+      )
       ```
 
       O `getpass` evita eco e histórico com a Chave Secreta; ao contrário de uma
       linha `curl` com valores substituídos, os segredos não aparecem nos
       argumentos do processo e caracteres como aspas ou barras não precisam de
-      escape manual. A resposta fica em `~/.moloni-test-tokens.json` com modo
-      `600`, mesmo quando o ficheiro já existia, fora do repositório.
+      escape manual. `mktemp -d` cria o diretório com modo `700`, `set -e`
+      impede a execução de um script incompleto e o `trap` apaga-o mesmo se
+      `python3` falhar. A resposta fica em `~/.moloni-test-tokens.json` com
+      modo `600`, mesmo quando o ficheiro já existia, fora do repositório.
 
    5. Guardar `access_token` e `refresh_token` apenas num ficheiro local fora do
       repositório. Não copiar comandos com valores reais para tickets, PRs ou
@@ -615,8 +621,11 @@ Passos exatos para o dono, sem partilhar credenciais com ninguém:
    final, porque expõe a password da conta à aplicação/terminal:
 
    ```bash
-   SCRIPT=$(mktemp "$HOME/.moloni-oauth-test.XXXXXX")
-   cat > "$SCRIPT" <<'PY'
+   (
+   set -e
+   DIR=$(mktemp -d "$HOME/.moloni-oauth-test.XXXXXX")
+   trap 'rm -f "$DIR/oauth.py"; rmdir "$DIR"' EXIT
+   cat > "$DIR/oauth.py" <<'PY'
    import getpass
    import os
    import pathlib
@@ -643,8 +652,8 @@ Passos exatos para o dono, sem partilhar credenciais com ninguém:
        f.write(response)
    print(f"Tokens guardados em {out}")
    PY
-   python3 "$SCRIPT"
-   rm -f "$SCRIPT"
+   python3 "$DIR/oauth.py"
+   )
    ```
 
 10. Com o access token, chamar `companies/getAll`, escolher a empresa de testes
