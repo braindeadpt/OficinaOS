@@ -45,11 +45,17 @@ export async function add(
     // A verificação fora da transação não fecha a corrida com a emissão:
     // este UPDATE condicional toma o lock da linha e devolve 0 se a
     // reparação já estiver reclamada/faturada — sem baixa de stock órfã.
+    // (A janela de 5 minutos replica o TTL do isJobInvoiceLocked.)
+    // Mesma janela do isJobInvoiceLocked (5 min): uma emissão interrompida
+    // deixa a marca expirar e as peças voltam a poder mexer-se.
     const stillOpen = await tx.$executeRaw`
       UPDATE "jobs" SET "updatedAt" = "updatedAt"
       WHERE "id" = ${jobId}
-        AND "invoiceIssuingAt" IS NULL
         AND "invoiceDocId" IS NULL
+        AND (
+          "invoiceIssuingAt" IS NULL
+          OR "invoiceIssuingAt" < NOW() - INTERVAL '5 minutes'
+        )
     `;
     if (stillOpen === 0) {
       return { error: "JOB_INVOICED" as const };

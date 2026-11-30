@@ -226,21 +226,18 @@ describe("FX3 — desconto persistido na reparação", () => {
     fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
       const u = String(url);
       if (u.includes("find-by-code")) {
-        return jsonRes(200, {
-          client: {
-            id: 77,
-            name: "Ana",
-            email: "ana@example.com",
-            fiscal_id: "123456789",
-          },
-        });
+        // cliente INEXISTENTE no provider — criado antes de emitir
+        return jsonRes(404, null);
+      }
+      if (u.includes("/clients.json") && init?.method === "POST") {
+        return jsonRes(200, { client: { id: 77, code: "C77" } });
       }
       if (u.includes("change-state")) {
         return jsonRes(200, {
           invoice_receipt: { inverted_sequence_number: "FR 2026/9" },
         });
       }
-      if (u.includes(".json") && init?.method === "POST") {
+      if (u.includes("invoice_receipts.json") && init?.method === "POST") {
         creates += 1;
         if (creates === 1) {
           return jsonRes(422, { errors: { email: ["is invalid"] } });

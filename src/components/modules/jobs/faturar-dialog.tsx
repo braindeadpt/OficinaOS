@@ -396,12 +396,23 @@ export default function FaturarDialog({
   const [issued, setIssued] = useState<IssuedInvoice | null>(null);
   const [emailBusy, setEmailBusy] = useState(false);
   const dialogRef = useRef<HTMLDivElement>(null);
-  useModalEffects(open, onClose, dialogRef);
+  // Com a confirmação de entrega aberta, o Escape pertence-lhe — sem isto
+  // fechava os dois e o operador perdia as ações de email/PDF pós-emissão.
+  const showDeliverRef = useRef(false);
+  const closeUnlessDelivering = useCallback(() => {
+    if (!showDeliverRef.current) {
+      onClose();
+    }
+  }, [onClose]);
+  useModalEffects(open, closeUnlessDelivering, dialogRef);
   const [emailSent, setEmailSent] = useState(false);
   const [emailError, setEmailError] = useState(false);
   const [pdfBusy, setPdfBusy] = useState(false);
   const [pdfError, setPdfError] = useState(false);
   const [showDeliver, setShowDeliver] = useState(false);
+  useEffect(() => {
+    showDeliverRef.current = showDeliver;
+  }, [showDeliver]);
 
   const linesTotal = useMemo(
     () => job.lines.reduce((sum, l) => sum + l.total, 0),
