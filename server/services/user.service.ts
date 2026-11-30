@@ -40,7 +40,7 @@ async function checkUniqueFields(
 ): Promise<string | null> {
   for (const { field, value } of checks) {
     const where: Record<string, unknown> = {
-      [field]: value,
+      [field]: { equals: value, mode: "insensitive" },
       NOT: { id: excludeId },
     };
     const existing = await userFindFirst(prisma, where);
@@ -202,11 +202,14 @@ export async function createUser(
   const normalizedEmail = email.toLowerCase();
   const normalizedUsername = username.toLowerCase();
   const existing = await userFindFirst(prisma, {
-    OR: [{ username: normalizedUsername }, { email: normalizedEmail }],
+    OR: [
+      { username: { equals: normalizedUsername, mode: "insensitive" } },
+      { email: { equals: normalizedEmail, mode: "insensitive" } },
+    ],
   });
   if (existing) {
     const errorCode =
-      existing.username === normalizedUsername
+      existing.username.toLowerCase() === normalizedUsername
         ? "USERNAME_EXISTS"
         : "EMAIL_EXISTS";
     throw new AppError(errorCode);
@@ -334,7 +337,9 @@ export async function updateUserProfileService(
     username?: string;
   } & PontoUserFields
 ) {
-  const { email, username } = data;
+  const rawUsername = data.username;
+  const email = data.email?.toLowerCase();
+  const username = data.username?.toLowerCase();
   let { name } = data;
 
   // A name that was only ever a copy of the login (the seeded owner is
@@ -355,12 +360,13 @@ export async function updateUserProfileService(
       nameUntouched &&
       username.toLowerCase() !== current.username?.toLowerCase()
     ) {
-      name = username;
+      name = rawUsername;
     }
   }
 
   const updateData = {
     ...buildUpdateData({ name, email, username }),
+    ...(username ? { displayUsername: rawUsername } : {}),
     ...pontoUpdateData(data),
   };
 

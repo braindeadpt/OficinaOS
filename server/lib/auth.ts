@@ -111,7 +111,7 @@ export function createAuth(prisma: PrismaClient) {
       },
     },
     plugins: [
-      username(),
+      username({ maxUsernameLength: 50 }),
       admin({
         adminRoles: [Role.OWNER],
         ac,
