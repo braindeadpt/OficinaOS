@@ -519,6 +519,24 @@ describe("robustez — emissão idempotente mesmo depois de reiniciar", () => {
       },
       expected: 6,
     },
+    {
+      // o valor numérico do imposto tem prioridade sobre o nome
+      details: {
+        before_taxes: 100,
+        taxes: null,
+        items: [{ tax: { name: "Isento", value: 0 } }],
+      },
+      expected: 0,
+    },
+    {
+      // «Isento» sem valor numérico NUNCA pode cair no fallback de 23 %
+      details: {
+        before_taxes: 100,
+        taxes: null,
+        items: [{ tax: { name: "Isento" } }],
+      },
+      expected: null,
+    },
     { details: { before_taxes: null, taxes: 6 }, expected: null },
   ])("timeout no create → adota documento com taxa $expected", async ({
     details,
