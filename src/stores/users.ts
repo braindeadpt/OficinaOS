@@ -140,7 +140,7 @@ export const useUsersStore = create<UsersState>((set) => ({
       const res = await api.patch(`/users/${id}/status`, { isActive });
       const updated = res.data as UserRow;
       set((state) => ({
-        users: state.users.map((u) => (u.id === id ? updated : u)),
+        users: state.users.map((u) => (u.id === id ? { ...u, ...updated } : u)),
       }));
     } catch (err: unknown) {
       const message = getErrorMessage(err, i18n.t("errors.toggle_user_status"));
