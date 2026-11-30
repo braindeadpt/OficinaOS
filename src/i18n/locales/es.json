@@ -3296,7 +3296,7 @@
   "labor_contribution": "Contribución",
   "margin_incomplete": "Incompleto",
   "margin_coverage": "Costo conocido en {{known}} de {{total}} partes",
-  "parts_stock_value": "Valor de las acciones",
+  "parts_stock_value": "Valor del stock",
   "part_cost_price": "precio de costo",
   "user_labor_cost_per_hour": "Costo de mano de obra por hora",
   "labor_no_hourly_cost": "Sin coste por hora registrado"
