@@ -1,3 +1,4 @@
+import { AppError } from "@shared/errors/app-error.js";
 import type { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
 import { requirePermission } from "../middlewares/rbac.js";
@@ -6,6 +7,30 @@ import {
   sendDocumentEmail,
 } from "../services/invoicing.service.js";
 import { isModuleEnabled } from "../utils/modules.js";
+
+/** O documento só se serve se estiver ligado a uma reparação ou venda
+ * desta loja — o id do provider é sequencial e adivinhável. */
+async function assertLocalDocument(
+  prisma: {
+    job: { findFirst: (a: never) => Promise<unknown> };
+    sale: { findFirst: (a: never) => Promise<unknown> };
+  },
+  docId: string
+): Promise<void> {
+  const [job, sale] = await Promise.all([
+    prisma.job.findFirst({
+      select: { id: true },
+      where: { invoiceDocId: docId },
+    } as never),
+    prisma.sale.findFirst({
+      select: { id: true },
+      where: { invoiceDocId: docId },
+    } as never),
+  ]);
+  if (!(job || sale)) {
+    throw new AppError("NOT_FOUND");
+  }
+}
 
 const docParams = z.object({
   docId: z.string().min(1),
@@ -63,6 +88,7 @@ export const invoicingRoutes: FastifyPluginAsync = async (app) => {
     },
     async (req, reply) => {
       const params = docParams.parse(req.params);
+      await assertLocalDocument(app.prisma, params.docId);
       const body = req.body as { email: string; name?: string };
       await sendDocumentEmail(app.prisma, {
         docId: params.docId,
@@ -84,6 +110,7 @@ export const invoicingRoutes: FastifyPluginAsync = async (app) => {
     },
     async (req, reply) => {
       const params = docParams.parse(req.params);
+      await assertLocalDocument(app.prisma, params.docId);
       const pdf = await fetchDocumentPdf(app.prisma, params.docId);
       return reply
         .header("content-disposition", 'inline; filename="documento.pdf"')
