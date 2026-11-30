@@ -129,6 +129,11 @@ describe("parseSupplierInvoiceQr", () => {
       "A:123456789*B:999999990*C:PT*D:NC*E:N*F:20210702*G:NC AC/2*H:ABC-6*I1:PT-AC*I7:1.03*I8:0.19*N:0.19*O:1.22*Q:abcd*R:9999"
     );
     expect(rounded.vatRateTotals[0]?.rate).toBe(18);
+
+    const ambiguous = parseSupplierInvoiceQr(
+      "A:123456789*B:999999990*C:PT*D:NC*E:N*F:20210702*G:NC AC/3*H:ABC-7*I1:PT-AC*I7:1.00*I8:0.17*N:0.17*O:1.17*Q:abcd*R:9999"
+    );
+    expect(ambiguous.vatRateTotals[0]?.rate).toBe(16);
   });
 
   it("usa a taxa reduzida da Madeira conforme a data da fatura", () => {

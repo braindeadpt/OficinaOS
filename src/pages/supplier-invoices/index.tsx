@@ -207,6 +207,7 @@ export default function SupplierInvoicesPage() {
   >([]);
   const [partSearch, setPartSearch] = useState("");
   const issuerTaxIdRef = useRef("");
+  const documentNumberRef = useRef("");
   const [header, setHeader] = useState<HeaderState>(blankHeader);
   const [vatRows, setVatRows] = useState<VatRow[]>([blankVatRow()]);
   const [lines, setLines] = useState<LineRow[]>([blankLine()]);
@@ -246,6 +247,10 @@ export default function SupplierInvoicesPage() {
   }, [header.issuerTaxId]);
 
   useEffect(() => {
+    documentNumberRef.current = header.documentNumber;
+  }, [header.documentNumber]);
+
+  useEffect(() => {
     const timer = setTimeout(() => {
       fetchParts(partSearch.trim())
         .then(setParts)
@@ -275,14 +280,18 @@ export default function SupplierInvoicesPage() {
     }
     try {
       const requestedTaxId = header.issuerTaxId;
+      const requestedDocumentNumber = header.documentNumber;
       const { data } = await api.post("/supplier-invoices/validate-header", {
         buyerTaxId: header.buyerTaxId || null,
-        documentNumber: header.documentNumber,
+        documentNumber: requestedDocumentNumber,
         documentStatus: header.documentStatus,
         documentType: header.documentType,
         supplierTaxId: requestedTaxId,
       });
-      if (requestedTaxId !== issuerTaxIdRef.current) {
+      if (
+        requestedTaxId !== issuerTaxIdRef.current ||
+        requestedDocumentNumber !== documentNumberRef.current
+      ) {
         return;
       }
       setValidation(data.data);

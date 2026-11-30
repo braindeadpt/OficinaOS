@@ -141,9 +141,10 @@ function inferredRate(
     if (base > 0) {
       // Uma NC pode corrigir uma fatura anterior à mudança de taxa. Compara os
       // cêntimos arredondados do imposto; se ambas couberem, ganha a taxa da data.
+      const taxCents = Math.round(tax * 100);
       const matches = candidates.filter(
         (rate) =>
-          Math.abs(Math.round(((base * rate) / 100) * 100) / 100 - tax) <= 0.01
+          Math.abs(Math.round(((base * rate) / 100) * 100) - taxCents) <= 1
       );
       if (matches.length === 1) {
         return matches[0];
