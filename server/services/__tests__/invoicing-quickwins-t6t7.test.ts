@@ -267,6 +267,7 @@ describe("emissão em curso bloqueia mutações (revisão — race das linhas)",
           technicianId: null,
         })),
         update: vi.fn(async () => ({})),
+        updateMany: vi.fn(async () => ({ count: 1 })),
       },
       jobPart: { findMany: vi.fn(async () => []) },
       shopSettings: {
