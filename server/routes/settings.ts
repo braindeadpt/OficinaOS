@@ -589,7 +589,24 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
       ) {
         throw new AppError("DEMO_DISABLED");
       }
+      // O fuso efetivo deriva de timezone/countryCode — se algum mudou, a
+      // configuração do ponto na Cloud tem de o refletir já, senão a Cloud
+      // continua a validar picagens com os limites de dia do fuso anterior.
+      const affectsTimezone =
+        parsed.data.timezone !== undefined ||
+        parsed.data.countryCode !== undefined;
+      const previous =
+        affectsTimezone && (await getOrCreateShopSettings(app.prisma));
       const updated = await upsertShopSettings(app.prisma, parsed.data);
+      if (
+        previous &&
+        (previous.timezone !== updated.timezone ||
+          previous.countryCode !== updated.countryCode)
+      ) {
+        pushPontoCloudConfig(app.prisma, app.log).catch((err) =>
+          req.log.warn({ err }, "ponto config resync failed")
+        );
+      }
       // The widget CSP caches embedAllowedOrigins for 60s — drop it so a
       // save takes effect on the next request instead of up to a minute late.
       app.resetEmbedOriginsCache();
