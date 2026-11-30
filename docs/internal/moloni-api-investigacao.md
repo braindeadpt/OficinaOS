@@ -425,13 +425,22 @@ documentos têm `our_reference` e `your_reference` livres no insert, e
 
 Mitigação possível, não garantia absoluta:
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:fdbc29cd116d336a41f11c2714936f0c2da00c29acd719d7376238717652a976 -->
+
 1. Antes de emitir, procurar `documents/getAll` por
    `our_reference="ofx:<entidade>:<id>"` e pelo tipo/série pretendidos.
 2. Emitir com esse `our_reference`.
-3. Se o pedido falhar com timeout/erro de rede, **não repetir cegamente**:
-   procurar primeiro pela referência e só emitir se não existir.
+3. Se o pedido falhar com timeout/erro de rede, procurar pela referência.
+   Se encontrar o documento correspondente, associá-lo à emissão local.
+   Uma pesquisa sem resultados deixa o estado da emissão **indeterminado**.
+   Reconciliar a emissão com o Moloni e só repetir o pedido se a
+   reconciliação confirmar que o pedido original não foi aceite.
 4. Serializar a emissão por reparação/venda na OficinaOS para evitar duas
    emissões concorrentes.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 A documentação não garante unicidade de `our_reference`, correspondência exata
 do filtro nem consistência imediata após o insert — tudo **não documentado**.
@@ -715,6 +724,10 @@ interface InvoicingProvider {
 
 Notas de desenho:
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:e707c619aa69bbb2ad3cff66b6f2b3bb0e62a4faa7f29e704785832dd34eda0a -->
+
 - `CreateInvoiceInput` deve transportar linhas canónicas com `productExternalId`,
   descrição, quantidade, preço, desconto, taxa externa ou motivo de isenção,
   desconto global, série, tipo (`invoice_receipt`/`simplified_invoice`/`invoice`),
@@ -722,14 +735,19 @@ Notas de desenho:
 - `ExternalDocument` deve guardar sempre `externalId`, tipo, série, número,
   estado, totais, referência, URL/PDF quando existir, e campos fiscais crus
   (`atcud`, hash) quando o fornecedor os expuser.
-- `nativeIdempotency=true` no InvoiceXpress (`proprietary_uid`/`Idempotency-Key`),
-  `false` no Moloni. O outbox da OficinaOS usa `reference` em ambos, mas só como
-  mitigação no Moloni.
+- `nativeIdempotency=true` no InvoiceXpress: a chave documentada para criar
+  documentos é [`proprietary_uid`](https://docs.invoicexpress.com/v2/invoices).
+  O header [`Idempotency-Key`](https://docs.invoicexpress.com/v3/invoices/createv3documentpartialpayment)
+  aplica-se a pagamentos parciais na v3, não à criação de faturas.
+  No Moloni, `nativeIdempotency=false`. O outbox da OficinaOS usa `reference`
+  em ambos, mas só como mitigação no Moloni.
 - `stock` e `supplierInvoices` são capacidades do Moloni; o adaptador
   InvoiceXpress pode implementar catálogo básico de itens mas deve declarar
   `stock:false`.
 - Autenticação/configuração fica fora da interface: API key no InvoiceXpress;
   OAuth + `company_id` no Moloni.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ### Mapeamento método → endpoints
 
