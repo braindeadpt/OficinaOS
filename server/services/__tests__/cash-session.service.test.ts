@@ -226,11 +226,73 @@ describe("transição de fuso a meio do dia", () => {
     );
     // os totais do fecho cobrem o dia no fuso em que a sessão foi aberta,
     // não no fuso novo — pagamentos entre as duas meias-noites contam certos
+    // cobrindo o dia da sessão no fuso em que foi aberta: 29 set em Lisboa
+    // = [28 set 23:00 UTC, 29 set 23:00 UTC) — mesmo fechando com o relógio
+    // noutro instante/dia.
     expect(spy).toHaveBeenCalledWith(
       expect.anything(),
       expect.anything(),
       "Europe/Lisbon",
-      expect.anything()
+      expect.anything(),
+      {
+        start: new Date("2026-09-28T23:00:00.000Z"),
+        end: new Date("2026-09-29T23:00:00.000Z"),
+      }
+    );
+    spy.mockRestore();
+  });
+
+  it("sessão nova após mudança de fuso não reconta o que o fecho anterior já cobriu", async () => {
+    // Cenário do overlap: a sessão UTC de 29 set fechou às 23:30 UTC
+    // (cobre [29 set 00:00, 30 set 00:00) UTC). A loja mudou para Lisboa —
+    // lá já é 30 set — e a sessão nova cobre [29 set 23:00, 30 set 23:00).
+    // Sem o corte, os pagamentos das 23:00–24:00 UTC contavam nos dois
+    // fechos. O início do relatório é truncado no fim da sessão fechada.
+    const lisbonScope = { role: "OWNER", shopTz: "Europe/Lisbon", userId: "u1" } as any;
+    const lisbonSession = makeRow({
+      day: new Date("2026-09-29T23:00:00.000Z"),
+      id: "cs-lisbon30",
+      timezone: "Europe/Lisbon",
+    });
+    const utcClosed = makeRow({
+      closedAt: new Date("2026-09-29T23:30:00.000Z"),
+      day: new Date("2026-09-29T00:00:00.000Z"),
+      id: "cs-utc29",
+      status: CashSessionStatus.CLOSED,
+      timezone: "UTC",
+    });
+    const prisma = makePrisma(lisbonSession);
+    (prisma.cashSession.findMany as ReturnType<typeof vi.fn>).mockResolvedValue([utcClosed]);
+    const spy = vi
+      .spyOn(await import("../cash-report.service.js"), "computeCashReport")
+      .mockResolvedValue({
+        byMethod: [],
+        byUser: [],
+        date: NOW.toISOString(),
+        largestPayment: null,
+        summary: {
+          cashTotal: 10,
+          paymentCount: 1,
+          totalCollected: 10,
+          transferTotal: 0,
+          userCount: 1,
+        },
+      } as never);
+    await closeCashSession(
+      prisma as unknown as PrismaClient,
+      lisbonScope,
+      { countedCash: 10 },
+      new Date("2026-09-29T23:45:00.000Z")
+    );
+    expect(spy).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      "Europe/Lisbon",
+      expect.anything(),
+      {
+        start: new Date("2026-09-30T00:00:00.000Z"),
+        end: new Date("2026-09-30T23:00:00.000Z"),
+      }
     );
     spy.mockRestore();
   });

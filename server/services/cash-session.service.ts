@@ -177,6 +177,39 @@ export async function getSessionForDay(
   }
 }
 
+
+/**
+ * Report interval for a session: the civil day it was opened under, in its
+ * own timezone — never "today at closing time", which after midnight in
+ * that zone is already the next (empty) day. The start is clipped to the
+ * end of the most recently closed overlapping session: when the timezone
+ * changes mid-stream, the new session's civil day can reach back before
+ * the previous session ended, and without the clip payments in the
+ * overlap would be counted in both frozen reports.
+ */
+async function sessionReportRange(
+  db: Db,
+  session: CashSessionDTO
+): Promise<{ start: Date; end: Date }> {
+  const range = todayRange(session.timezone, new Date(session.day));
+  const recentClosed = await db.cashSession.findMany({
+    orderBy: { day: "desc" },
+    take: 5,
+    where: {
+      day: { lt: range.end },
+      id: { not: session.id },
+      status: CashSessionStatus.CLOSED,
+    },
+  });
+  for (const row of recentClosed) {
+    const end = todayRange(row.timezone, row.day).end;
+    if (end > range.start && end < range.end) {
+      range.start = end;
+    }
+  }
+  return range;
+}
+
 export interface CloseCashSessionData {
   countedCash: number;
   countedNonCash?: number;
@@ -203,14 +236,17 @@ export async function closeCashSession(
     throw new AppError("CASH_SESSION_ALREADY_CLOSED");
   }
 
-  // Os totais são os do dia operacional da sessão — numa transição de
-  // fuso a sessão mantém os limites do fuso em que foi aberta, e o fecho
-  // tem de cobrir exatamente esse intervalo; calculá-los no fuso novo
-  // deixava pagamentos entre as duas meias-noites no dia errado.
-  const report = await computeCashReport(prisma, scope, session.timezone, now);
+  const db = prisma as unknown as Db;
+  const reportRange = await sessionReportRange(db, session);
+  const report = await computeCashReport(
+    prisma,
+    scope,
+    session.timezone,
+    now,
+    reportRange
+  );
   const cashDivergence = toMoney(data.countedCash - report.summary.cashTotal);
 
-  const db = prisma as unknown as Db;
   const updated = await db.cashSession.update({
     // Pelo id, não pela chave (dia, fuso): numa transição de fuso a sessão
     // do dia pode ter sido aberta com o fuso anterior.
@@ -285,14 +321,15 @@ export async function getSessionWithReport(
   now: Date = new Date()
 ): Promise<CashSessionDTO & { liveReport: CashReportDTO }> {
   const session = await getSessionForDay(prisma, scope, now);
-  // Mesmo fuso da sessão — o relatório ao vivo e o fecho têm de cobrir o
-  // mesmo intervalo (ver closeCashSession), senão o utilizador vê uns
-  // totais e grava outros.
+  // Mesmo intervalo do fecho — senão o utilizador vê uns totais ao vivo
+  // e grava outros.
+  const dbLive = prisma as unknown as Db;
   const liveReport = await computeCashReport(
     prisma,
     scope,
     session.timezone,
-    now
+    now,
+    await sessionReportRange(dbLive, session)
   );
   // session.report is the frozen snapshot once CLOSED and empty-ish while
   // OPEN; the UI compares it against liveReport to show live vs frozen.

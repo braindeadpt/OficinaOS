@@ -33,9 +33,10 @@ export async function computeCashReport(
   prisma: PrismaClient,
   scope: Scope,
   shopTz: string,
-  now: Date = new Date()
+  now: Date = new Date(),
+  rangeOverride?: { start: Date; end: Date }
 ): Promise<CashReportDTO> {
-  const range = todayRange(shopTz, now);
+  const range = rangeOverride ?? todayRange(shopTz, now);
   const db = prisma as unknown as DbClient;
   const rangeFilter = { gte: range.start, lt: range.end };
   const isTechnician = scope.role === Role.TECHNICIAN;
