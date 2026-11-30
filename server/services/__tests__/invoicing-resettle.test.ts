@@ -49,6 +49,7 @@ function fakePrisma(jobRow: object | null = LOCKED_JOB) {
     job: {
       findUnique: vi.fn(async () => jobRow),
       update: vi.fn(async () => ({})),
+      updateMany: vi.fn(async () => ({ count: 1 })),
     },
     jobPart: { findMany: vi.fn(async () => [{ totalCost: 30 }]) },
     jobRepair: { findMany: vi.fn(async () => [{ price: 99 }]) },
@@ -138,15 +139,18 @@ describe("resettleJobIssuanceLock — janela de ambiguidade sem expiração", ()
       invoiceIssuingAt: new Date(),
     });
     expect(result).toBe("mutable");
-    const updates = (prisma.job.update as ReturnType<typeof vi.fn>).mock.calls;
-    const clear = updates.find(
+    const clear = (
+      prisma.job.updateMany as ReturnType<typeof vi.fn>
+    ).mock.calls.find(
       (c) =>
         (c[0] as { data: { invoiceIssuingAt?: unknown } }).data
           .invoiceIssuingAt === null
     );
     expect(clear).toBeTruthy();
     // e NENHUMA adoção aconteceu
-    const adoption = updates.find(
+    const adoption = (
+      prisma.job.update as ReturnType<typeof vi.fn>
+    ).mock.calls.find(
       (c) => (c[0] as { data: { invoiceDocId?: unknown } }).data.invoiceDocId
     );
     expect(adoption).toBeUndefined();

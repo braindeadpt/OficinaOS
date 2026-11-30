@@ -1174,10 +1174,15 @@ export async function resettleJobIssuanceLock(
   }
   if (!found?.id) {
     // A emissão morreu antes de criar o documento — limpar o encalhe.
-    await prisma.job.update({
+    // Condicional à marca lida: se entretanto começou uma NOVA emissão,
+    // apagar a marca dela desbloqueava linhas a meio da emissão.
+    const cleared = await prisma.job.updateMany({
       data: { invoiceIssuingAt: null },
-      where: { id: job.id },
+      where: { id: job.id, invoiceIssuingAt: full.invoiceIssuingAt },
     });
+    if (cleared.count === 0) {
+      return "unknown";
+    }
     return "mutable";
   }
   // O documento existe — adotá-lo com o mesmo mecanismo da recuperação.

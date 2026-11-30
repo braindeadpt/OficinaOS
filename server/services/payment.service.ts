@@ -224,6 +224,21 @@ export async function setPaymentOnDelivery(
   method: PaymentOnDeliveryMethodType,
   userId: string
 ) {
+  // A confirmação fiscal faz chamadas HTTP ao provider — resolve-se FORA
+  // da transação para não a manter aberta durante a rede.
+  const preJob = await prisma.job.findUnique({
+    select: { id: true, invoiceDocId: true, invoiceIssuingAt: true },
+    where: { id: jobId },
+  });
+  if (preJob && isJobInvoiceLocked(preJob)) {
+    const resettled = await resettleJobIssuanceLock(prisma, preJob);
+    if (resettled !== "mutable") {
+      if (resettled === "unknown") {
+        throw new AppError("INVOICE_CONFIRMING");
+      }
+      return { error: "JOB_INVOICED" as const };
+    }
+  }
   return await prisma.$transaction(async (tx) => {
     // Lock the row and revalidate inside the tx — the prechecks (status,
     // already-marked, balance) race with a concurrent mark/deliver.
@@ -236,13 +251,7 @@ export async function setPaymentOnDelivery(
       return { error: "JOB_IN_TERMINAL_STATUS" as const };
     }
     if (isJobInvoiceLocked(job)) {
-      const resettled = await resettleJobIssuanceLock(tx, job);
-      if (resettled !== "mutable") {
-        if (resettled === "unknown") {
-          throw new AppError("INVOICE_CONFIRMING");
-        }
-        return { error: "JOB_INVOICED" as const };
-      }
+      return { error: "JOB_INVOICED" as const };
     }
     if (job.paymentOnDeliveryMethod) {
       return { error: "PAYMENT_ON_DELIVERY_ALREADY_MARKED" as const };

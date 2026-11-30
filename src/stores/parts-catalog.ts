@@ -93,6 +93,7 @@ export const usePartsCatalogStore = create<PartsCatalogState>((set) => ({
       });
       // Uma pesquisa nova entretanto invalida a página pedida ao filtro antigo.
       if (mySeq !== fetchSeq) {
+        set({ isLoadingMore: false });
         return;
       }
       set((state) => ({
@@ -102,6 +103,7 @@ export const usePartsCatalogStore = create<PartsCatalogState>((set) => ({
       }));
     } catch (err: unknown) {
       if (mySeq !== fetchSeq) {
+        set({ isLoadingMore: false });
         return;
       }
       const message = getErrorMessage(err, i18n.t("errors.fetch_parts"));
