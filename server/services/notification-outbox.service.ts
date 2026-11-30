@@ -1,5 +1,6 @@
 import { OutboxStatus } from "@generated/client";
 import { AppError } from "@shared/errors/app-error.js";
+import { resolveShopTimezone } from "../../shared/timezones";
 import { decryptSecret } from "../lib/crypto.js";
 import { findCustomerByPhone } from "../repositories/customer.repository.js";
 import {
@@ -146,7 +147,12 @@ export async function queueNotification(
     templateBody: string;
   }
 ): Promise<void> {
-  const renderedBody = renderTemplate(data.templateBody, data.templateVars);
+  const renderedBody = renderTemplate(
+    data.templateBody,
+    data.templateVars,
+    "en",
+    resolveShopTimezone(await findShopSettingsUnique(prisma))
+  );
   await createOutboxEntry(prisma, {
     channel: data.channel,
     deliverBy: data.deliverBy ?? null,

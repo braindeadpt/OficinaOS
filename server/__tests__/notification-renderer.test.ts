@@ -118,3 +118,30 @@ describe("renderTemplate locale formatting", () => {
     expect(result).toBe("Code: REP-2025-001");
   });
 });
+
+describe("datas das mensagens no fuso da loja", () => {
+  it("data com hora às 23:30 UTC de verão numa loja PT cai no dia seguinte", () => {
+    // 15 jul 2026, 23:30 UTC = 16 jul 00:30 em Lisboa (WEST). Sem o fuso,
+    // a mensagem diria 15 jul.
+    const result = renderTemplate(
+      "Pronto a {{readyAt}}",
+      { readyAt: "2026-07-15T23:30:00.000Z" },
+      "en",
+      "Europe/Lisbon"
+    );
+    expect(result).toBe("Pronto a Jul 16, 2026");
+  });
+
+  it("data só de dia não se converte — nos Açores fica no mesmo dia", () => {
+    // "2026-12-01" é uma data civil: 1 de dezembro em qualquer fuso. Antes,
+    // era lida como instante UTC e nos Açores (UTC-1 no inverno) impressa
+    // como 30 de novembro.
+    const result = renderTemplate(
+      "Entrega {{deliveryDate}}",
+      { deliveryDate: "2026-12-01" },
+      "en",
+      "Atlantic/Azores"
+    );
+    expect(result).toBe("Entrega Dec 1, 2026");
+  });
+});

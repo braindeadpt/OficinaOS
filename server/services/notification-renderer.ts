@@ -1,23 +1,40 @@
 const TEMPLATE_VAR_RE = /\{\{(\w+)\}\}/g;
 const CONDITIONAL_RE = /\{\{if\s+(\w+)\}\}([\s\S]*?)\{\{endif\}\}/g;
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}/;
+const ISO_DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 function formatNumber(value: number, locale: string): string {
   return new Intl.NumberFormat(locale).format(value);
 }
 
-function formatDate(value: string, locale: string): string {
+function formatDate(value: string, locale: string, timeZone?: string): string {
+  // Datas só de dia ("2026-12-01") são civis: formatam-se como estão, sem
+  // conversão — 1 de dezembro é 1 de dezembro em qualquer fuso. Tratá-las
+  // como instante UTC empurrava o dia para trás nos fusos atrás de UTC
+  // (Açores). Datas com hora são instantes e convertem-se para o fuso da
+  // loja.
+  if (ISO_DATE_ONLY_RE.test(value)) {
+    const [y, m, d] = value.split("-").map(Number);
+    return new Intl.DateTimeFormat(locale, {
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+      timeZone: "UTC",
+    }).format(new Date(Date.UTC(y, m - 1, d)));
+  }
   return new Intl.DateTimeFormat(locale, {
     year: "numeric",
     month: "short",
     day: "numeric",
+    ...(timeZone ? { timeZone } : {}),
   }).format(new Date(value));
 }
 
 export function renderTemplate(
   body: string,
   vars: Record<string, string | number>,
-  locale = "en"
+  locale = "en",
+  timeZone?: string
 ): string {
   let result = body;
 
@@ -41,7 +58,7 @@ export function renderTemplate(
       ISO_DATE_RE.test(value) &&
       !Number.isNaN(Date.parse(value))
     ) {
-      processedVars[key] = formatDate(value, locale);
+      processedVars[key] = formatDate(value, locale, timeZone);
     } else {
       processedVars[key] = String(value ?? "");
     }

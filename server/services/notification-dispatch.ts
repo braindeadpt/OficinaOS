@@ -1,5 +1,6 @@
 import type { NotifyChannel } from "@generated/client";
 import type { RoleType } from "@shared/constants/roles.js";
+import { resolveShopTimezone } from "../../shared/timezones";
 import { findCustomerByPhone } from "../repositories/customer.repository.js";
 import {
   createManyAndReturnInAppNotifications,
@@ -86,7 +87,12 @@ const inAppHandler: ChannelHandler = {
       return;
     }
 
-    const message = renderTemplate(context.templateBody, context.templateVars);
+    const message = renderTemplate(
+      context.templateBody,
+      context.templateVars,
+      "en",
+      resolveShopTimezone(await findShopSettingsUnique(prisma))
+    );
 
     const notifications = await createManyAndReturnInAppNotifications(
       prisma,
