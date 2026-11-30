@@ -622,7 +622,9 @@ export default function ProfilePage() {
             />
           </div>
 
-          {activeTab === "personal" && <LaborCostCard userId={userId} />}
+          {activeTab === "personal" && (
+            <LaborCostCard key={userId} userId={userId} />
+          )}
 
           {isDirty && (
             <div
