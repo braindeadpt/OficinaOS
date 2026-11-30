@@ -666,6 +666,7 @@
     "product_code_locked": "O código do artigo não pode ser alterado após vendas faturadas.",
     "duplicate_product_code": "Este código de artigo já está em utilização.",
     "invoicing_region_tax_missing": "Crie o imposto {{taxName}} no InvoiceXpress antes de emitir documentos.",
+    "invoicing_region_tax_missing_zero": "Crie um imposto de 0 % (Isento) no InvoiceXpress antes de emitir documentos.",
     "supplier_invoice_duplicate": "Esta fatura de fornecedor já foi importada.",
     "supplier_invoice_total_mismatch": "As linhas da fatura não batem com os totais do QR.",
     "supplier_invoice_unsupported_document": "Este tipo de documento não pode ser importado como compra a fornecedor.",

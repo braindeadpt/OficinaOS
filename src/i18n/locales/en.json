@@ -666,6 +666,7 @@
     "product_code_locked": "The article code cannot be changed after invoiced sales.",
     "duplicate_product_code": "This article code is already in use.",
     "invoicing_region_tax_missing": "Create the tax {{taxName}} in InvoiceXpress before issuing documents.",
+    "invoicing_region_tax_missing_zero": "Create a 0 % tax (Isento) in InvoiceXpress before issuing documents.",
     "supplier_invoice_duplicate": "This supplier invoice has already been imported.",
     "supplier_invoice_total_mismatch": "The invoice lines do not match the QR totals.",
     "supplier_invoice_unsupported_document": "This document type cannot be imported as a supplier purchase.",

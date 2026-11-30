@@ -666,6 +666,7 @@
     "product_code_locked": "Le code article ne peut pas être modifié après les ventes facturées.",
     "duplicate_product_code": "Ce code article est déjà utilisé.",
     "invoicing_region_tax_missing": "Créez la taxe {{taxName}} dans InvoiceXpress avant d'émettre des documents.",
+    "invoicing_region_tax_missing_zero": "Créez une taxe de 0 % (Isento) dans InvoiceXpress avant d'émettre des documents.",
     "supplier_invoice_duplicate": "Cette facture fournisseur a déjà été importée.",
     "supplier_invoice_total_mismatch": "Les lignes de facture ne correspondent pas aux totaux QR.",
     "supplier_invoice_unsupported_document": "Ce type de document ne peut pas être importé en tant qu'achat fournisseur.",
