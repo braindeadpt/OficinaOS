@@ -229,6 +229,9 @@ describe("FX3 — desconto persistido na reparação", () => {
         // cliente INEXISTENTE no provider — criado antes de emitir
         return jsonRes(404, null);
       }
+      if (u.includes("/clients/") && init?.method === "PUT") {
+        return jsonRes(200, { client: { id: 88 } });
+      }
       if (u.includes("/clients.json") && init?.method === "POST") {
         return jsonRes(200, { client: { id: 77, code: "C77" } });
       }
@@ -267,6 +270,62 @@ describe("FX3 — desconto persistido na reparação", () => {
     ).toBeUndefined();
     expect(issued.emailRefused).toBe(true);
     expect(issued.number).toBe("FR 2026/9");
+  });
+});
+
+describe("FX3 — email recusado na criação da ficha", () => {
+  it("create do cliente com 422 de email → repete sem email e emite na mesma", async () => {
+    // o base code tem outro NIF → criação explícita de código sufixado; o
+    // provider recusa o email na criação da ficha — repete sem ele (T13).
+    let clientPosts = 0;
+    const clientBodies: Record<string, unknown>[] = [];
+    fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
+      const u = String(url);
+      if (u.includes("find-by-code") && u.includes("OFX-c1-2")) {
+        return jsonRes(404, null);
+      }
+      if (u.includes("find-by-code")) {
+        // base code ocupado por um NIF real diferente → força o sufixo
+        return jsonRes(200, {
+          client: {
+            id: 88,
+            name: "Outro",
+            email: null,
+            fiscal_id: "111222333",
+          },
+        });
+      }
+      if (u.includes("/clients.json") && init?.method === "POST") {
+        clientPosts += 1;
+        clientBodies.push(bodyOf([url, init] as unknown[]));
+        if (clientPosts === 1) {
+          return jsonRes(422, { errors: { email: ["is invalid"] } });
+        }
+        return jsonRes(200, { client: { id: 90, code: "OFX-c1-2" } });
+      }
+      if (u.includes("change-state")) {
+        return jsonRes(200, {
+          invoice_receipt: { inverted_sequence_number: "FR 2026/11" },
+        });
+      }
+      if (u.includes("invoice_receipts.json") && init?.method === "POST") {
+        return jsonRes(200, {
+          invoice_receipt: { id: 999, inverted_sequence_number: "FR 2026/11" },
+        });
+      }
+      return jsonRes(500, null);
+    });
+    const prisma = fakePrisma({
+      job: jobComNif(),
+      jobRepair: {
+        findMany: vi.fn(async () => [{ repairName: "Ecrã", price: 129 }]),
+      },
+    });
+    const issued = await issueInvoiceForJob(prisma, "j1", log, {});
+    expect(clientPosts).toBe(2);
+    const retryClient = clientBodies[1]?.client as { email?: string };
+    expect(retryClient.email).toBeUndefined();
+    expect(issued.emailRefused).toBe(true);
   });
 });
 

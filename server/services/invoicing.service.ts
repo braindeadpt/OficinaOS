@@ -371,7 +371,14 @@ async function probeCandidate(
     // Não existe neste código. Um código sufixado é criado explicitamente
     // com os dados completos (o base fica para a criação automática).
     if (code !== baseCode) {
-      await createIxClient(account, apiKey, code, customer, localNif);
+      const createdClient = await createIxClient(
+        account,
+        apiKey,
+        code,
+        customer,
+        localNif
+      );
+      return { action: "use", code, emailRefused: createdClient.emailRefused };
     }
     return { action: "use", code };
   }
@@ -487,23 +494,47 @@ async function createIxClient(
   code: string,
   customer: InvoiceCustomer,
   localNif: string
-): Promise<void> {
-  const created = await ixRaw(account, apiKey, "/clients.json", {
-    body: {
-      client: {
-        code,
-        email: norm(customer.email),
-        fiscal_id: localNif,
-        name: customer.name,
-      },
+): Promise<{ emailRefused: boolean }> {
+  const payload = (includeEmail: boolean) => ({
+    client: {
+      code,
+      email: includeEmail ? norm(customer.email) : undefined,
+      fiscal_id: localNif,
+      name: customer.name,
     },
+  });
+  const created = await ixRaw(account, apiKey, "/clients.json", {
+    body: payload(true),
     method: "POST",
   });
-  if (created.status !== 200 && created.status !== 201) {
+  if (created.status === 200 || created.status === 201) {
+    return { emailRefused: false };
+  }
+  // T13: o email recusado na criação da ficha não pode impedir a emissão —
+  // repete sem email e avisa o operador para corrigir a ficha.
+  const ixErrors = parseIxErrors(created.body);
+  if (
+    created.status === 422 &&
+    ixErrors.length > 0 &&
+    isOnlyEmailError(ixErrors) &&
+    norm(customer.email)
+  ) {
+    const retried = await ixRaw(account, apiKey, "/clients.json", {
+      body: payload(false),
+      method: "POST",
+    });
+    if (retried.status === 200 || retried.status === 201) {
+      return { emailRefused: true };
+    }
     throw new AppError("INVOICING_PROVIDER_FAILED", {
-      providerStatus: created.status,
+      ixErrors: parseIxErrors(retried.body),
+      providerStatus: retried.status,
     });
   }
+  throw new AppError("INVOICING_PROVIDER_FAILED", {
+    ixErrors,
+    providerStatus: created.status,
+  });
 }
 
 /** Guarda o código em uso no cliente da app — ou limpa-o ao voltar ao base. */
