@@ -271,6 +271,77 @@ describe("FX3 — desconto persistido na reparação", () => {
   });
 });
 
+describe("FX3 — desconto do documento adotado", () => {
+  it("recuperação com desconto diferente no retry → persiste o desconto do documento, não o do pedido", async () => {
+    // a 1ª tentativa (10 %) criou o documento mas falhou ambiguamente; o
+    // retry pede 20 % — a fatura adotada tem 10 % e é esse que se grava.
+    fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
+      const u = String(url);
+      if (u.includes("find-by-code")) {
+        return jsonRes(200, {
+          client: {
+            id: 77,
+            name: "Ana",
+            email: "ana@example.com",
+            fiscal_id: "123456789",
+          },
+        });
+      }
+      if (u.includes("change-state")) {
+        return jsonRes(200, {
+          invoice_receipt: { inverted_sequence_number: "FR 2026/5" },
+        });
+      }
+      if (init?.method === "POST" && u.includes("invoice_receipts.json")) {
+        return Promise.reject(new Error("network timeout"));
+      }
+      if (
+        u.includes("invoice_receipts.json") &&
+        (init?.method ?? "GET") === "GET"
+      ) {
+        // listagem da recuperação devolve o documento já criado
+        return jsonRes(200, {
+          invoice_receipts: [
+            {
+              id: 555,
+              proprietary_uid: "job:j1",
+              inverted_sequence_number: "FR 2026/5",
+            },
+          ],
+        });
+      }
+      if (/invoice_receipts\/555\.json/.test(u)) {
+        // releitura do documento adotado: desconto real de 10 %
+        return jsonRes(200, {
+          invoice_receipt: {
+            id: 555,
+            global_discount: { value: 10, value_type: "percentage" },
+          },
+        });
+      }
+      return jsonRes(200, {});
+    });
+    const update = vi.fn(async () => ({}));
+    const prisma = fakePrisma({
+      job: {
+        ...jobComNif([{ amount: 116.1, method: "CARD" }]),
+        update,
+      },
+      jobRepair: {
+        findMany: vi.fn(async () => [{ repairName: "Ecrã", price: 129 }]),
+      },
+    });
+    await issueInvoiceForJob(prisma, "j1", log, {
+      discount: { valueType: "percentage", value: 20 },
+    });
+    const fullWrite = update.mock.calls
+      .map((c) => (c as unknown as [{ data: Record<string, unknown> }])[0])
+      .find((c) => c.data.invoiceNumber !== undefined);
+    // 10 % do documento (12,90 €) — NUNCA os 20 % do retry (25,80 €)
+    expect(fullWrite?.data.invoiceDiscountCents).toBe(1290);
+  });
+});
+
 describe("FX3 — método de pagamento nas observações", () => {
   it("dois pagamentos (cartão + dinheiro) → observações com os dois métodos", async () => {
     const order = mockHappyChain();

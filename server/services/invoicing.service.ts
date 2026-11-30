@@ -25,6 +25,14 @@ const TAX_RATE_RE = /IVA(\d+)/i;
 const ACCOUNT_RE = /^[a-z0-9-]+$/i;
 
 export interface IssuedInvoice {
+  /** Desconto lido do documento quando este foi ADOTADO pela recuperação:
+   * `undefined` — emissão normal (vale o desconto do pedido); `null` —
+   * adotado mas sem leitura possível (não gravar o desconto do pedido novo);
+   * objeto — o desconto efetivo do documento no provider. */
+  adoptedDiscount?: {
+    value: number;
+    valueType: "percentage" | "absolute";
+  } | null;
   docId: string;
   docType: "FS" | "FR";
   /** T13: o provider recusou o email do cliente e a emissão prosseguiu sem
@@ -751,7 +759,41 @@ async function issueDocument(
         "recovered invoice finalize attempt failed — likely already finalized"
       );
     }
+    // O documento adotado pode ter sido criado por uma tentativa com um
+    // desconto diferente do pedido atual — gravar o desconto do pedido novo
+    // deixava a contabilidade local diferente da fatura. Relê o documento
+    // e usa o desconto que ele realmente tem; se a leitura falhar, null
+    // proíbe gravar o desconto do pedido novo como se fosse do documento.
+    let adoptedDiscount: IssuedInvoice["adoptedDiscount"] = null;
+    try {
+      const reread = await ixFetch(
+        account,
+        apiKey,
+        `/${docPath}/${found.id}.json`
+      );
+      const gd = (
+        reread as {
+          global_discount?: { value?: unknown; value_type?: unknown };
+        }
+      ).global_discount;
+      if (
+        gd &&
+        (gd.value_type === "percentage" || gd.value_type === "absolute") &&
+        typeof gd.value === "number"
+      ) {
+        adoptedDiscount = { value: gd.value, valueType: gd.value_type };
+      } else if (!gd) {
+        // documento sem desconto — o valor correto é zero, não o do pedido
+        adoptedDiscount = { value: 0, valueType: "absolute" };
+      }
+    } catch (rereadErr) {
+      log.warn(
+        { docId: found.id, err: rereadErr },
+        "adopted invoice re-read failed — discount unknown"
+      );
+    }
     return {
+      adoptedDiscount,
       docId: String(found.id),
       docType: hasTaxId ? "FR" : "FS",
       emailRefused: synced.emailRefused || createEmailRefused,
@@ -1288,9 +1330,6 @@ export async function issueInvoiceForJob(
         (sum, pt) => sum + Math.round(Number(pt.totalCost) * 100),
         0
       );
-    const discountCents =
-      linesTotalCents - discountedTotalCents(linesTotalCents, options.discount);
-
     const issued = await issueDocument(prisma, log, {
       customer: lockedJob?.customer ?? null,
       lines,
@@ -1301,6 +1340,16 @@ export async function issueInvoiceForJob(
         (lockedJob?.payments ?? []).map((pay) => pay.method)
       ),
     });
+
+    // Documento adotado pela recuperação: o desconto persistido é o do
+    // documento, nunca o de uma tentativa nova que não o criou.
+    const effectiveDiscount =
+      issued.adoptedDiscount === undefined
+        ? options.discount
+        : (issued.adoptedDiscount ?? undefined);
+    const discountCents =
+      linesTotalCents -
+      discountedTotalCents(linesTotalCents, effectiveDiscount);
 
     await persistIssuedInvoice({
       docId: issued.docId,
