@@ -40,7 +40,7 @@ async function checkUniqueFields(
 ): Promise<string | null> {
   for (const { field, value } of checks) {
     const where: Record<string, unknown> = {
-      [field]: value,
+      [field]: value.toLowerCase(),
       NOT: { id: excludeId },
     };
     const existing = await userFindFirst(prisma, where);
@@ -182,10 +182,6 @@ function pontoUpdateData(fields: PontoUserFields): Record<string, unknown> {
 
 export async function createUser(
   prisma: DbClient,
-  authApi: {
-    createUser: (args: unknown) => Promise<{ user?: { id: string } }>;
-  },
-  headers: unknown,
   data: {
     username: string;
     email: string;
@@ -203,39 +199,55 @@ export async function createUser(
     throw new AppError("FORBIDDEN");
   }
 
+  const normalizedEmail = email.toLowerCase();
+  const normalizedUsername = username.toLowerCase();
   const existing = await userFindFirst(prisma, {
-    OR: [{ username }, { email }],
+    OR: [{ username: normalizedUsername }, { email: normalizedEmail }],
   });
   if (existing) {
     const errorCode =
-      existing.username === username ? "USERNAME_EXISTS" : "EMAIL_EXISTS";
+      existing.username.toLowerCase() === normalizedUsername
+        ? "USERNAME_EXISTS"
+        : "EMAIL_EXISTS";
     throw new AppError(errorCode);
   }
 
-  const created = await authApi.createUser({
-    headers,
-    body: {
-      email,
-      password,
-      name: username,
-      role: role as RoleType,
-      data: {
-        username,
-        mustChangePassword: true,
-        ...pontoUpdateData(pontoFields),
-      },
-    },
-  });
-
-  if (!created?.user?.id) {
-    throw new AppError("INTERNAL_ERROR");
+  const passwordHash = await hashPassword(password);
+  const staffData = pontoUpdateData(pontoFields);
+  let user: Awaited<ReturnType<typeof userFindUniqueById>> = null;
+  try {
+    user = await prisma.$transaction(async (tx) => {
+      const created = await tx.user.create({
+        data: {
+          ...staffData,
+          displayUsername: username,
+          email: normalizedEmail,
+          emailVerified: false,
+          isActive: true,
+          mustChangePassword: true,
+          name: username,
+          role: role as RoleType,
+          username: normalizedUsername,
+        },
+        select: USER_SELECT_NO_IMAGE,
+      });
+      await tx.account.create({
+        data: {
+          accountId: created.id,
+          password: passwordHash,
+          providerId: "credential",
+          userId: created.id,
+        },
+      });
+      return created;
+    });
+  } catch (err) {
+    const conflictMsg = isUniqueViolation(err);
+    if (conflictMsg) {
+      throw new AppError("CONFLICT", { message: conflictMsg });
+    }
+    throw err;
   }
-
-  const user = await userFindUniqueById(
-    prisma,
-    created.user.id,
-    USER_SELECT_NO_IMAGE
-  );
 
   await auditCreate(prisma, {
     action: "USER_CREATED" as Parameters<typeof auditCreate>[1]["action"],
@@ -322,33 +334,44 @@ export async function updateUserProfileService(
     username?: string;
   } & PontoUserFields
 ) {
-  const { email, username } = data;
+  const rawUsername = data.username;
+  const email = data.email?.toLowerCase();
+  const username = data.username?.toLowerCase();
   let { name } = data;
+  let current: { name: string | null; username: string | null } | null = null;
 
   // A name that was only ever a copy of the login (the seeded owner is
   // name "Admin", username "admin") follows a username change, so the
   // greeting and job history never keep showing the old placeholder.
   if (username) {
-    const current = await userFindUniqueById(prisma, id, {
+    current = await userFindUniqueById(prisma, id, {
       name: true,
       username: true,
     });
     const placeholder =
       current?.name &&
-      current.username &&
+      current?.username &&
       current.name.trim().toLowerCase() === current.username.toLowerCase();
     const nameUntouched = name === undefined || name === current?.name;
     if (
       placeholder &&
       nameUntouched &&
-      username.toLowerCase() !== current.username?.toLowerCase()
+      username.toLowerCase() !== current?.username?.toLowerCase()
     ) {
-      name = username;
+      name = rawUsername;
     }
   }
 
+  // O formulário pode reenviar o username normalizado sem o utilizador o
+  // ter editado. Só atualizamos displayUsername quando a grafia recebida
+  // difere do identificador atual; caso contrário preservaríamos mal as
+  // maiúsculas originais.
+  const shouldUpdateDisplayUsername = Boolean(
+    username && rawUsername && rawUsername !== current?.username
+  );
   const updateData = {
     ...buildUpdateData({ name, email, username }),
+    ...(shouldUpdateDisplayUsername ? { displayUsername: rawUsername } : {}),
     ...pontoUpdateData(data),
   };
 

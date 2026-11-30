@@ -214,13 +214,6 @@ export const usersRoutes: FastifyPluginAsync = async (app) => {
       await assertCanWriteLaborCost(request, parsed.data);
       const user = await createUserSvc(
         app.prisma,
-        {
-          createUser: (args: unknown) =>
-            app.auth.api.createUser(
-              args as Parameters<typeof app.auth.api.createUser>[0]
-            ),
-        },
-        request.headers as unknown as Headers,
         parsed.data,
         getUserId(request),
         getRole(request)
