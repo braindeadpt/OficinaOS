@@ -13,6 +13,7 @@ import { resolveShopTimezone } from "../../shared/timezones";
 import { resolveDocumentLocale } from "../lib/document-locale.js";
 import { findShopSettingsUnique } from "../repositories/settings.repository.js";
 import type { DbClient } from "../repositories/types.js";
+import { addCalendarDays } from "../utils/time-range.js";
 import { bundledIntakeTermsText } from "./intake-terms.service.js";
 
 export async function generateTrackingQr(
@@ -489,8 +490,10 @@ function warrantySectionHtml(
       const expiry = deliveredAt
         ? ` (${s.warrantyUntil.replace(
             "{date}",
-            new Date(
-              deliveredAt.getTime() + days * 86_400_000
+            addCalendarDays(
+              s.timeZone ?? "UTC",
+              deliveredAt,
+              days
             ).toLocaleDateString(s.dateLocale, { timeZone: s.timeZone })
           )})`
         : "";
@@ -889,8 +892,10 @@ ${
             const expiry = ctx.deliveredAt
               ? ` · ${s.warrantyUntil.replace(
                   "{date}",
-                  new Date(
-                    ctx.deliveredAt.getTime() + days * 86_400_000
+                  addCalendarDays(
+                    s.timeZone ?? "UTC",
+                    ctx.deliveredAt,
+                    days
                   ).toLocaleDateString(s.dateLocale, { timeZone: s.timeZone })
                 )}`
               : "";
@@ -1087,6 +1092,30 @@ function signedAgreementLocale(job: {
   return locale && LOANER_AGREEMENT_STRINGS[locale] ? locale : null;
 }
 
+/** A assinatura digital só se apresenta quando o conteúdo impresso é
+ * exatamente o que o cliente assinou — mesma língua congelada e snapshot
+ * equivalente; caso contrário cai para a linha de assinatura em papel. */
+function agreementSignatureApplies(
+  job: Parameters<typeof renderLoanerAgreementHtml>[1],
+  signedLocale: string | null,
+  locale: string
+): boolean {
+  return (
+    typeof job.loanerAgreementSignatureDataUrl === "string" &&
+    job.loanerAgreementSignatureDataUrl.startsWith("data:image/") &&
+    signedLocale === locale &&
+    loanerAgreementMatches(job.loanerAgreementSnapshot, job)
+  );
+}
+
+/** Fuso congelado no snapshot assinado — a reimpressão mostra sempre a data
+ * que o cliente viu ao assinar, mesmo que a loja mude de fuso entretanto.
+ * Snapshots antigos sem fuso (ou sem assinatura aplicável) caem no fuso
+ * atual, como sempre. */
+function frozenAgreementTz(snapshot: unknown): string | null {
+  return (snapshot as { timeZone?: string } | null)?.timeZone ?? null;
+}
+
 export async function renderLoanerAgreementHtml(
   prisma: DbClient,
   job: {
@@ -1127,24 +1156,14 @@ export async function renderLoanerAgreementHtml(
     LOANER_AGREEMENT_STRINGS[locale] ?? LOANER_AGREEMENT_STRINGS.pt;
   let s = { ...baseStrings, timeZone: resolveShopTimezone(settings) };
   const text = loanerAgreementText(locale);
-  const signatureApplies =
-    typeof job.loanerAgreementSignatureDataUrl === "string" &&
-    job.loanerAgreementSignatureDataUrl.startsWith("data:image/") &&
-    signedLocale === locale &&
-    loanerAgreementMatches(job.loanerAgreementSnapshot, job);
-  // Reimpressão assinada: o fuso congelado no snapshot manda na impressão —
-  // a data ao lado da assinatura é sempre exatamente a que o cliente viu ao
-  // assinar, mesmo que a loja tenha mudado de fuso entretanto. Sem
-  // assinatura aplicável (ou snapshots antigos sem fuso) imprime no fuso
-  // atual, como antes.
-  if (signatureApplies) {
-    const frozenTz = (
-      job.loanerAgreementSnapshot as { timeZone?: string } | null
-    )?.timeZone;
-    if (frozenTz) {
-      s = { ...s, timeZone: frozenTz };
-    }
-  }
+  const signatureApplies = agreementSignatureApplies(job, signedLocale, locale);
+  s = {
+    ...s,
+    timeZone:
+      frozenAgreementTz(
+        signatureApplies ? job.loanerAgreementSnapshot : null
+      ) ?? s.timeZone,
+  };
 
   const date = new Date(job.createdAt).toLocaleString(s.dateLocale, {
     timeZone: s.timeZone,

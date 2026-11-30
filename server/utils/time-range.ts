@@ -179,6 +179,21 @@ export function localDayRange(tz: string, ymd: string): DateRange {
   return { start, end };
 }
 
+/** Calendar-date addition in the shop's zone: the civil date of `at` in
+ * `tz` plus `days` days, resolved back to the midnight-in-`tz` instant of
+ * the target date. Adding 24h periods to the instant instead drifts the
+ * printed date across DST transitions (spring forward eats an hour). */
+export function addCalendarDays(tz: string, at: Date, days: number): Date {
+  const { year, month, day } = zonedParts(tz, at);
+  const target = new Date(Date.UTC(year, month - 1, day + days));
+  return utcFromZonedYmd(
+    tz,
+    target.getUTCFullYear(),
+    target.getUTCMonth() + 1,
+    target.getUTCDate()
+  );
+}
+
 /** UTC instant of the shop-local midnight of January 1st of the year containing `now`. */
 export function yearStart(tz: string, now: Date = new Date()): Date {
   const { year } = zonedParts(tz, now);

@@ -133,6 +133,31 @@ describe("syncShopMetrics", () => {
     expect(days[0].date).toMatch(DATE_RE);
   });
 
+  it("ontem é o dia civil anterior mesmo em fusos UTC+14 (Kiritimati)", async () => {
+    // 2026-03-02 10:00 UTC = 2026-03-03 00:00 em Kiritimati. «Hoje» é
+    // 2026-03-03; «ontem» tem de ser 2026-03-02 — com o meio-dia UTC antigo,
+    // o instante caía já em 03-03 e «ontem» duplicava hoje.
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-03-02T10:00:00.000Z"));
+    try {
+      const prisma = fakePrisma({
+        shopSettings: {
+          findUnique: vi.fn(async () => ({ timezone: "Pacific/Kiritimati" })),
+        },
+      });
+      await syncShopMetrics(prisma, "https://cloud", "tok", log);
+      const days = (
+        mocks.cloudFetch.mock.calls[0][2] as {
+          body: { days: { date: string }[] };
+        }
+      ).body.days;
+      expect(days[0].date).toBe("2026-03-02");
+      expect(days[1].date).toBe("2026-03-03");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("warns and continues when the cloud is unreachable", async () => {
     mocks.cloudFetch.mockRejectedValue(new Error("conn refused"));
     const prisma = fakePrisma();

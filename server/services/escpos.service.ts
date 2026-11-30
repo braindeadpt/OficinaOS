@@ -5,6 +5,7 @@ import iconv from "iconv-lite";
 import { resolveShopTimezone } from "../../shared/timezones";
 import { assertNotDemoMode } from "../lib/demo.js";
 import { resolveDocumentLocale } from "../lib/document-locale.js";
+import { addCalendarDays } from "../utils/time-range.js";
 import {
   fmtMoneyPlain,
   phone4Of,
@@ -146,8 +147,7 @@ function warrantyLines(
     const days = r.repair?.warrantyDays ?? defaultDays;
     let line = `${r.repairName} — ${s.warrantyDays.replace("{days}", String(days))}`;
     if (deliveredAt) {
-      const expiry = new Date(deliveredAt);
-      expiry.setDate(expiry.getDate() + days);
+      const expiry = addCalendarDays(s.timeZone ?? "UTC", deliveredAt, days);
       line += ` ${s.warrantyUntil.replace("{date}", expiry.toLocaleDateString(s.dateLocale, { timeZone: s.timeZone }))}`;
     }
     t.wrap(line);

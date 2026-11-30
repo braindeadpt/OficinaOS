@@ -398,6 +398,54 @@ describe("renderLoanerAgreementHtml signature integrity", () => {
     expect(html).not.toMatch(DOC_REF_RE);
   });
 
+  it("validade da garantia soma dias de calendário no fuso da loja, sem deslizar no DST", async () => {
+    // Entregue a 27 fev 2026 23:30 UTC (ainda 27 fev em Lisboa, inverno UTC+0)
+    // com 30 dias de garantia: validade civil = 29 mar 2026. Somar 30×24h ao
+    // instante atravessa a mudança de hora de 29 mar e imprimiria 30/03.
+    const original = process.env.TZ;
+    process.env.TZ = "UTC";
+    try {
+      const prisma = {
+        auditLog: {
+          findFirst: vi.fn().mockResolvedValue({
+            createdAt: new Date("2026-02-27T23:30:00.000Z"),
+          }),
+        },
+        shopSettings: {
+          findUnique: vi.fn().mockResolvedValue({
+            ...FULL_SETTINGS,
+            countryCode: "PT",
+            timezone: null,
+          }),
+        },
+      } as unknown as PrismaClient;
+      const html = await renderReceiptHtml(
+        prisma,
+        {
+          ...BASE_JOB,
+          createdAt: new Date("2026-02-27T23:30:00.000Z"),
+          repairs: [
+            {
+              price: 70,
+              repair: { warrantyDays: 30 },
+              repairName: "Screen replacement",
+            },
+          ],
+        },
+        "",
+        {}
+      );
+      expect(html).toContain("29/03/2026");
+      expect(html).not.toContain("30/03/2026");
+    } finally {
+      if (original === undefined) {
+        delete process.env.TZ;
+      } else {
+        process.env.TZ = original;
+      }
+    }
+  });
+
   it("reimpressão assinada usa o fuso congelado no snapshot, não o fuso atual", async () => {
     // Assinado nos Açores a 15 jan 00:30 UTC (= 14 jan 23:30 nos Açores).
     // A loja entretanto mudou para Lisboa — sem o congelamento, a reimpressão
