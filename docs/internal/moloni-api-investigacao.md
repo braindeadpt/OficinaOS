@@ -563,25 +563,42 @@ Passos exatos para o dono, sem partilhar credenciais com ninguém:
    3. O browser deve falhar ao abrir `localhost:4000`, porque ainda não há
       servidor nessa rota. Mesmo assim, copiar o URL completo da barra de
       endereço e extrair o parâmetro `code`.
-   4. Num terminal local da loja, trocar o código por tokens, substituindo os
-      valores entre `<>` pelos valores reais da conta de testes:
+   4. Num terminal local da loja, trocar o código por tokens com este script
+      completo (pede os valores interativamente; não é preciso editar nada):
 
       ```bash
-      printf 'Chave secreta: '; read -rs CLIENT_SECRET; printf '\n'
-      printf 'Código de autorização: '; read -r AUTH_CODE; printf '\n'
-      curl -G 'https://api.moloni.pt/v1/grant/' --config - <<EOF
-      data-urlencode = "grant_type=authorization_code"
-      data-urlencode = "client_id=<developer-id>"
-      data-urlencode = "client_secret=${CLIENT_SECRET}"
-      data-urlencode = "redirect_uri=http://localhost:4000/api/invoicing/moloni/callback"
-      data-urlencode = "code=${AUTH_CODE}"
-      EOF
-      unset CLIENT_SECRET AUTH_CODE
+      python3 - <<'PY'
+      import getpass
+      import os
+      import pathlib
+      import urllib.parse
+      import urllib.request
+
+      client_id = input("Developer ID: ")
+      client_secret = getpass.getpass("Chave secreta: ")
+      code = input("Código de autorização: ")
+      params = {
+          "grant_type": "authorization_code",
+          "client_id": client_id,
+          "client_secret": client_secret,
+          "redirect_uri": "http://localhost:4000/api/invoicing/moloni/callback",
+          "code": code,
+      }
+      url = "https://api.moloni.pt/v1/grant/?" + urllib.parse.urlencode(params)
+      response = urllib.request.urlopen(url, timeout=30).read().decode("utf-8")
+      out = pathlib.Path.home() / ".moloni-test-tokens.json"
+      fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+      with os.fdopen(fd, "w", encoding="utf-8") as f:
+          f.write(response)
+      print(f"Tokens guardados em {out}")
+      PY
       ```
 
-      O `--config -` passa os segredos por stdin em vez de os pôr na linha de
-      comando; o `read -s` evita eco e histórico com o valor real. Substituir só
-      `<developer-id>` antes de executar.
+      O `getpass` evita eco e histórico com a Chave Secreta; ao contrário de uma
+      linha `curl` com valores substituídos, os segredos não aparecem nos
+      argumentos do processo e caracteres como aspas ou barras não precisam de
+      escape manual. A resposta fica em `~/.moloni-test-tokens.json` com modo
+      `600`, fora do repositório.
 
    5. Guardar `access_token` e `refresh_token` apenas num ficheiro local fora do
       repositório. Não copiar comandos com valores reais para tickets, PRs ou
@@ -591,16 +608,32 @@ Passos exatos para o dono, sem partilhar credenciais com ninguém:
    final, porque expõe a password da conta à aplicação/terminal:
 
    ```bash
-   printf 'Chave secreta: '; read -rs CLIENT_SECRET; printf '\n'
-   printf 'Password da conta de testes: '; read -rs MOLONI_PASSWORD; printf '\n'
-   curl -G 'https://api.moloni.pt/v1/grant/' --config - <<EOF
-   data-urlencode = "grant_type=password"
-   data-urlencode = "client_id=<developer-id>"
-   data-urlencode = "client_secret=${CLIENT_SECRET}"
-   data-urlencode = "username=<email-da-conta-de-testes>"
-   data-urlencode = "password=${MOLONI_PASSWORD}"
-   EOF
-   unset CLIENT_SECRET MOLONI_PASSWORD
+   python3 - <<'PY'
+   import getpass
+   import os
+   import pathlib
+   import urllib.parse
+   import urllib.request
+
+   client_id = input("Developer ID: ")
+   client_secret = getpass.getpass("Chave secreta: ")
+   username = input("Email da conta de testes: ")
+   password = getpass.getpass("Password da conta de testes: ")
+   params = {
+       "grant_type": "password",
+       "client_id": client_id,
+       "client_secret": client_secret,
+       "username": username,
+       "password": password,
+   }
+   url = "https://api.moloni.pt/v1/grant/?" + urllib.parse.urlencode(params)
+   response = urllib.request.urlopen(url, timeout=30).read().decode("utf-8")
+   out = pathlib.Path.home() / ".moloni-test-tokens.json"
+   fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+   with os.fdopen(fd, "w", encoding="utf-8") as f:
+       f.write(response)
+   print(f"Tokens guardados em {out}")
+   PY
    ```
 
 10. Com o access token, chamar `companies/getAll`, escolher a empresa de testes
