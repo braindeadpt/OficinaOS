@@ -126,7 +126,7 @@ interface SettingsState {
   dismissWhatsAppCloudMigrationNotice: () => Promise<void>;
   error: string | null;
   fetchAiSettings: () => Promise<void>;
-  fetchInvoicingSettings: () => Promise<void>;
+  fetchInvoicingSettings: () => Promise<boolean>;
   fetchNotificationTemplates: () => Promise<void>;
   fetchOutboxLogs: () => Promise<void>;
   fetchSettings: () => Promise<void>;
@@ -392,15 +392,17 @@ export const useSettingsStore = create<SettingsState>((set) => ({
     try {
       const res = await api.get("/settings/invoicing");
       if (requestId !== invoicingSettingsRequestId) {
-        return;
+        return false;
       }
       set({ invoicingSettings: res.data, isLoading: false });
+      return true;
     } catch (err: unknown) {
       if (requestId !== invoicingSettingsRequestId) {
-        return;
+        return false;
       }
       const message = getErrorMessage(err, i18n.t("errors.fetch_settings"));
       set({ isLoading: false, error: message });
+      return false;
     }
   },
 

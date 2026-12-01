@@ -1,7 +1,13 @@
 // @vitest-environment jsdom
 
-import { fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("react-i18next", () => ({
   initReactI18next: { type: "3rdParty", init: () => undefined },
@@ -19,7 +25,7 @@ vi.mock("@/hooks/use-modal-effects", () => ({
 }));
 
 const mocks = vi.hoisted(() => ({
-  fetchInvoicingSettings: vi.fn().mockResolvedValue({}),
+  fetchInvoicingSettings: vi.fn().mockResolvedValue(true),
   fetchParts: vi.fn().mockResolvedValue({}),
   fetchPayments: vi.fn().mockResolvedValue({ payments: [] }),
 }));
@@ -58,6 +64,14 @@ vi.mock("@/lib/api-invoicing", () => ({
   sendInvoiceEmail: vi.fn(),
 }));
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
 import FaturarDialog from "../faturar-dialog";
 
 const job = {
@@ -79,6 +93,11 @@ const job = {
   ],
   status: "DONE",
 };
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.fetchInvoicingSettings.mockResolvedValue(true);
+});
 
 describe("FaturarDialog — teto do desconto absoluto", () => {
   it("mostra o aviso e pré-visualiza o desconto truncado ao total sem IVA", async () => {
@@ -118,5 +137,47 @@ describe("FaturarDialog — teto do desconto absoluto", () => {
     expect(
       await screen.findByText("faturar.discount_rate_unavailable")
     ).toBeInTheDocument();
+  });
+
+  it("ignora um refresh ultrapassado e bloqueia pagamentos com taxa por confirmar", async () => {
+    const first = deferred<boolean>();
+    const second = deferred<boolean>();
+    mocks.fetchInvoicingSettings
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    render(
+      <FaturarDialog job={job} onChanged={vi.fn()} onClose={vi.fn()} open />
+    );
+
+    fireEvent.change(screen.getByLabelText("faturar.discount_title"), {
+      target: { value: "absolute" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("5,00"), {
+      target: { value: "110" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("23,00"), {
+      target: { value: "20" },
+    });
+    expect(
+      await screen.findByText("faturar.discount_rate_unavailable")
+    ).toBeInTheDocument();
+    expect(screen.getByText("faturar.payment_register")).toBeDisabled();
+
+    fireEvent.click(screen.getByText("retry"));
+    await act(async () => first.resolve(false));
+    // A resposta ultrapassada não marca esta abertura como válida enquanto
+    // o segundo refresh ainda está pendente.
+    expect(
+      screen.getByText("faturar.discount_rate_unavailable")
+    ).toBeInTheDocument();
+    expect(screen.getByText("faturar.payment_register")).toBeDisabled();
+
+    await act(async () => second.resolve(true));
+    await waitFor(() =>
+      expect(
+        screen.queryByText("faturar.discount_rate_unavailable")
+      ).not.toBeInTheDocument()
+    );
+    expect(screen.getByText("faturar.payment_register")).toBeEnabled();
   });
 });

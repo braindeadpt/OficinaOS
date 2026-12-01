@@ -279,6 +279,7 @@ interface PaymentSectionProps {
   payError: string | null;
   payMethod: string;
   payments: { amount: number; id: string; method: string }[];
+  rateBlocked: boolean;
 }
 
 function PaymentSection({
@@ -292,6 +293,7 @@ function PaymentSection({
   payError,
   payMethod,
   payments,
+  rateBlocked,
 }: PaymentSectionProps) {
   const { t } = useTranslation();
   return (
@@ -348,7 +350,7 @@ function PaymentSection({
           </Select>
           <button
             className="min-h-[44px] rounded-lg bg-primary px-3 font-bold text-on-primary text-xs disabled:opacity-50"
-            disabled={payBusy || !payAmount}
+            disabled={payBusy || !payAmount || rateBlocked}
             onClick={onAddPayment}
             type="button"
           >
@@ -462,18 +464,26 @@ function DiscountSection({
  * e a emissão ficam bloqueados no dialog. */
 function useInvoicingRateRefresh(
   open: boolean,
-  fetchInvoicingSettings: () => Promise<void>
+  fetchInvoicingSettings: () => Promise<boolean>
 ) {
   const [rateRefresh, setRateRefresh] = useState<"error" | "ok" | "pending">(
     "pending"
   );
+  const refreshSeq = useRef(0);
   const refreshRate = useCallback(() => {
+    const seq = ++refreshSeq.current;
     setRateRefresh("pending");
     fetchInvoicingSettings()
-      .then(() => {
-        setRateRefresh(useSettingsStore.getState().error ? "error" : "ok");
+      .then((applied) => {
+        if (seq === refreshSeq.current) {
+          setRateRefresh(applied ? "ok" : "error");
+        }
       })
-      .catch(() => setRateRefresh("error"));
+      .catch(() => {
+        if (seq === refreshSeq.current) {
+          setRateRefresh("error");
+        }
+      });
   }, [fetchInvoicingSettings]);
   useEffect(() => {
     if (open) {
@@ -934,6 +944,7 @@ export default function FaturarDialog({
             payError={payError}
             payMethod={payMethod}
             payments={payments}
+            rateBlocked={discountKind === "absolute" && rateRefresh !== "ok"}
           />
         )}
 
