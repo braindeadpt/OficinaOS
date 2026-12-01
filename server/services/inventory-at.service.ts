@@ -28,37 +28,44 @@ function normalizeTaxRegistrationNumber(value: string | null | undefined) {
     : null;
 }
 
-/** Custo médio reconstruído pelos movimentos até à data, repetindo a regra
- * de atualização do FX1: entradas sem custo não mudam uma média conhecida;
- * sem média anterior ou com stock não positivo, a próxima entrada com custo
- * define o custo corrente. Saídas não mudam o custo médio unitário. */
+/** Custo médio reconstruído pelos movimentos até à data. Entradas sem custo
+ * tornam a valorização desconhecida enquanto esse stock puder continuar em
+ * armazém: sem elas o valor é a média ponderada das compras; depois de stock
+ * não positivo, a próxima entrada com custo recomeça a média nessa entrada. */
 export function weightedCostFromMovements(
   movements: MovementLike[]
 ): number | null {
   let quantity = 0;
   let cost: number | null = null;
+  let unknownCost = false;
   for (const movement of movements) {
     const delta = movement.quantity;
     if (delta > 0) {
-      // Mesma regra do FX1 em recordPurchase/updateStockAndCost: compras com
-      // custo atualizam a média ponderada; sem stock prévio (ou stock negativo)
-      // o custo da entrada passa a ser o custo corrente. Entradas sem custo
-      // não alteram uma média já conhecida.
-      if (movement.unitCost !== null) {
-        cost =
-          cost === null || quantity <= 0
-            ? round2(movement.unitCost)
-            : round2(
-                (quantity * cost + delta * movement.unitCost) /
-                  (quantity + delta)
-              );
+      if (movement.unitCost === null) {
+        if (quantity + delta > 0) {
+          unknownCost = true;
+        }
+      } else if (quantity <= 0) {
+        // O défice já saiu de stock; só o excedente desta entrada fica em
+        // armazém, por isso o custo recomeça no custo da entrada.
+        cost = round2(movement.unitCost);
+        unknownCost = false;
+      } else if (cost === null) {
+        cost = round2(movement.unitCost);
+      } else {
+        cost = round2(
+          (quantity * cost + delta * movement.unitCost) / (quantity + delta)
+        );
       }
       quantity += delta;
       continue;
     }
     quantity += delta;
+    if (quantity <= 0) {
+      unknownCost = false;
+    }
   }
-  return quantity > 0 ? cost : null;
+  return quantity > 0 && !unknownCost ? cost : null;
 }
 
 function xmlSafeText(value: string): string {

@@ -133,6 +133,15 @@ describe("inventory-at", () => {
     ).toBe(10);
   });
 
+  it("mantém custo desconhecido depois de uma entrada sem custo", () => {
+    expect(
+      weightedCostFromMovements([
+        { quantity: 10, unitCost: 8 },
+        { quantity: 10, unitCost: null },
+      ])
+    ).toBeNull();
+  });
+
   it("usa o custo da entrada quando stock negativo é coberto por uma compra", () => {
     expect(
       weightedCostFromMovements([
