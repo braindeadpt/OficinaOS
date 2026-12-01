@@ -289,6 +289,10 @@ export const ERRORS = {
     status: 400,
     message: "errors.trade_in_id_document_required",
   },
+  TRADE_IN_RESALE_PRICE_REQUIRED: {
+    status: 409,
+    message: "errors.trade_in_resale_price_required",
+  },
   TRADE_IN_DOCUMENT_NOT_FOUND: {
     status: 404,
     message: "errors.trade_in_document_not_found",

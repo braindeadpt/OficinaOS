@@ -660,6 +660,7 @@
     "invoice_confirming": "Checking the invoice with InvoiceXpress — try again shortly",
     "invoice_draft_pending": "There is a draft invoice in InvoiceXpress — a user with invoicing permission must complete it",
     "trade_in_id_document_required": "Verify the seller ID document or attach a digital copy before completing the purchase.",
+    "trade_in_resale_price_required": "Set the resale price on the trade-in before selling (or ask a manager)",
     "trade_in_document_not_found": "Trade-in document not found.",
     "trade_in_document_unreadable": "Attachment unreadable or corrupted",
     "encrypted_payload_invalid": "Encrypted payload invalid or corrupted",
@@ -2238,6 +2239,7 @@
     "condition_fair": "Fair",
     "condition_poor": "Poor",
     "price": "Purchase price",
+    "resale_price": "Resale price",
     "payment": "Payment method",
     "pay_cash": "Cash",
     "pay_transfer": "Bank transfer",
@@ -2260,6 +2262,7 @@
     "col_device": "Device",
     "col_condition": "Condition",
     "col_price": "Price",
+    "col_resale_price": "Resale",
     "col_status": "Status",
     "action_purchase": "Register purchase",
     "action_sell": "Mark as sold",
@@ -2289,7 +2292,10 @@
     "margin_report_total": "Total for the period",
     "seller_data": "Seller details",
     "seller_id": "ID",
-    "seller_data_no_permission": "Seller details — no permission"
+    "seller_data_no_permission": "Seller details — no permission",
+    "edit_resale_price": "Edit resale price",
+    "resale_price_updated": "Resale price updated",
+    "resale_price_update_failed": "Could not update the resale price"
   },
   "validations": {
     "required": "This field is required",

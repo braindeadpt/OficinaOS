@@ -140,6 +140,7 @@ const TRADE_IN_ROW = vi.hoisted(() => ({
   deviceBrand: "Apple",
   deviceModel: "iPhone 12",
   purchasePrice: 100,
+  resalePrice: 220,
   status: "PURCHASED",
 }));
 
@@ -598,6 +599,28 @@ describe("RBAC Matrix", () => {
   describe("Sales POS Routes", () => {
     it("TECHNICIAN vende uma retoma no POS sem permissão de editar retomas", async () => {
       const app = buildApp("user-1", Role.TECHNICIAN);
+      const res = await app.inject({
+        method: "POST",
+        payload: {
+          items: [
+            {
+              category: "OTHER",
+              name: "iPhone 12 usado",
+              quantity: 1,
+              tradeInId: "ti-1",
+              unitPrice: 223,
+            },
+          ],
+          payments: [{ amount: 223, method: "CASH" }],
+        },
+        url: "/api/sales",
+      });
+
+      expect(res.statusCode).toBe(201);
+    });
+
+    it("FRONT_DESK vende uma retoma no POS só com a permissão de vendas", async () => {
+      const app = buildApp("user-1", Role.FRONT_DESK);
       const res = await app.inject({
         method: "POST",
         payload: {
@@ -1121,6 +1144,7 @@ describe("RBAC Matrix", () => {
         const item = res.json().items[0];
         expect(item.sellerIdNumber).toBe("12345678");
         expect(item.purchasePrice).toBeUndefined();
+        expect(item.resalePrice).toBe(220);
       });
     });
 

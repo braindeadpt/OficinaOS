@@ -12,6 +12,7 @@ import {
   findMany,
   findUnique,
   updateIfOffered,
+  updateIfStatusIn,
 } from "../repositories/trade-in.repository.js";
 import { localDayRange } from "../utils/time-range.js";
 import { generateTradeInCode } from "../utils/trade-in-code.js";
@@ -98,6 +99,7 @@ export async function createTradeIn(
     notes: input.notes,
     paymentMethod: input.paymentMethod,
     purchasePrice: input.purchasePrice,
+    resalePrice: input.resalePrice,
     sellerAddress: input.sellerAddress,
     sellerIdNumber: input.sellerIdNumber,
     sellerIdType: input.sellerIdType,
@@ -253,13 +255,24 @@ export async function updateTradeIn(
   input: UpdateTradeInInput
 ) {
   const tradeIn = await getTradeIn(prisma, id);
-  if (tradeIn.status !== "OFFERED") {
+  const changedKeys = Object.entries(input)
+    .filter(([, value]) => value !== undefined)
+    .map(([key]) => key);
+  const resalePriceOnly =
+    changedKeys.length > 0 && changedKeys.every((key) => key === "resalePrice");
+  if (
+    tradeIn.status !== "OFFERED" &&
+    !(tradeIn.status === "PURCHASED" && resalePriceOnly)
+  ) {
     throw new AppError("TRADE_IN_INVALID_STATE");
   }
-  const updatedCount = await updateIfOffered(prisma, id, {
+  const data = {
     ...input,
     functionalChecklist: checklistForDb(input.functionalChecklist),
-  } as Prisma.TradeInUpdateManyMutationInput);
+  } as Prisma.TradeInUpdateManyMutationInput;
+  const updatedCount = resalePriceOnly
+    ? await updateIfStatusIn(prisma, id, ["OFFERED", "PURCHASED"], data)
+    : await updateIfOffered(prisma, id, data);
   if (updatedCount === 0) {
     throw new AppError("TRADE_IN_INVALID_STATE");
   }

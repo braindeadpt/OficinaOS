@@ -660,6 +660,7 @@
     "invoice_confirming": "Vérification de la facture sur InvoiceXpress — réessayez dans un instant",
     "invoice_draft_pending": "Une facture en brouillon existe dans InvoiceXpress — un utilisateur avec la permission de facturation doit la terminer",
     "trade_in_id_document_required": "Vérifiez le document d'identification du vendeur ou joignez une copie numérique avant de finaliser l'achat.",
+    "trade_in_resale_price_required": "Fixez le prix de revente de la reprise avant de vendre (ou demandez à un gestionnaire)",
     "trade_in_document_not_found": "Document d'échange introuvable.",
     "trade_in_document_unreadable": "Pièce jointe illisible ou corrompue",
     "encrypted_payload_invalid": "Charge utile chiffrée invalide ou corrompue",
@@ -2238,6 +2239,7 @@
     "condition_fair": "Correct",
     "condition_poor": "Pauvre",
     "price": "Prix ​​d'achat",
+    "resale_price": "Prix ​​de revente",
     "payment": "Mode de paiement",
     "pay_cash": "Espèces",
     "pay_transfer": "Virement bancaire",
@@ -2260,6 +2262,7 @@
     "col_device": "Appareil",
     "col_condition": "Condition",
     "col_price": "Prix",
+    "col_resale_price": "Revente",
     "col_status": "Statut",
     "action_purchase": "Enregistrer l'achat",
     "action_sell": "Marquer comme vendu",
@@ -2289,7 +2292,10 @@
     "margin_report_total": "Total pour la période",
     "seller_data": "Détails du vendeur",
     "seller_id": "IDENTIFIANT",
-    "seller_data_no_permission": "Détails du vendeur — aucune autorisation"
+    "seller_data_no_permission": "Détails du vendeur — aucune autorisation",
+    "edit_resale_price": "Modifier le prix de revente",
+    "resale_price_updated": "Prix ​​de revente mis à jour",
+    "resale_price_update_failed": "Impossible de mettre à jour le prix de revente"
   },
   "validations": {
     "required": "Ce champ est obligatoire",

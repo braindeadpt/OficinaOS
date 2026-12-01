@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { RecordWorkflow } from "@/components/modules/tasks/record-workflow";
 import TradeInDocumentsModal from "@/components/modules/trade-ins/trade-in-documents-modal";
 import TradeInModal from "@/components/modules/trade-ins/trade-in-modal";
+import TradeInResalePriceModal from "@/components/modules/trade-ins/trade-in-resale-price-modal";
 import ConfirmDiscardDialog from "@/components/ui/confirm-discard-dialog";
 import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
@@ -51,6 +52,7 @@ export default function TradeInsPage() {
   const [error, setError] = useState<string | null>(null);
   const [showModal, setShowModal] = useState(false);
   const [documentsFor, setDocumentsFor] = useState<TradeIn | null>(null);
+  const [resalePriceFor, setResalePriceFor] = useState<TradeIn | null>(null);
   const [margins, setMargins] = useState<TradeInMarginReport | null>(null);
   const [marginFrom, setMarginFrom] = useState("");
   const [marginTo, setMarginTo] = useState("");
@@ -210,6 +212,9 @@ export default function TradeInsPage() {
                     {t("tradeins.col_price")}
                   </th>
                 )}
+                <th className="px-5 py-3 text-right">
+                  {t("tradeins.col_resale_price")}
+                </th>
                 <th className="px-5 py-3">{t("tradeins.col_status")}</th>
                 <th className="px-5 py-3 text-right">{t("actions")}</th>
               </tr>
@@ -264,6 +269,11 @@ export default function TradeInsPage() {
                         {fmt(Number(item.purchasePrice))}
                       </td>
                     )}
+                    <td className="px-5 py-4 text-right font-bold text-on-surface">
+                      {item.resalePrice === null
+                        ? "—"
+                        : fmt(Number(item.resalePrice))}
+                    </td>
                     <td className="px-5 py-4">
                       <span
                         className={`inline-flex items-center whitespace-nowrap rounded-full px-2.5 py-0.5 font-extrabold text-xs uppercase tracking-wider ${STATUS_BADGE[item.status]}`}
@@ -273,6 +283,18 @@ export default function TradeInsPage() {
                     </td>
                     <td className="px-5 py-4">
                       <div className="flex justify-end gap-1">
+                        {(item.status === "OFFERED" ||
+                          item.status === "PURCHASED") &&
+                          canEdit && (
+                            <button
+                              className="rounded-lg p-2 text-on-surface-variant transition-colors hover:bg-surface-container"
+                              onClick={() => setResalePriceFor(item)}
+                              title={t("tradeins.edit_resale_price")}
+                              type="button"
+                            >
+                              <Icon name="edit" size="sm" />
+                            </button>
+                          )}
                         {item.status === "OFFERED" && canEdit && (
                           <button
                             className="rounded-lg p-2 text-primary transition-colors hover:bg-surface-container disabled:opacity-50"
@@ -452,6 +474,17 @@ export default function TradeInsPage() {
         <TradeInDocumentsModal
           onClose={() => setDocumentsFor(null)}
           tradeIn={documentsFor}
+        />
+      )}
+
+      {resalePriceFor && (
+        <TradeInResalePriceModal
+          onClose={() => setResalePriceFor(null)}
+          onSaved={() => {
+            setResalePriceFor(null);
+            load();
+          }}
+          tradeIn={resalePriceFor}
         />
       )}
 

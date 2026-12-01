@@ -1669,6 +1669,7 @@ model TradeIn {
   functionalChecklist Json?
   notes               String?              @db.Text
   purchasePrice       Decimal              @db.Decimal(10, 2)
+  resalePrice         Decimal?             @db.Decimal(10, 2)
   paymentMethod       TradeInPaymentMethod
   status              TradeInStatus        @default(OFFERED)
   signatureDataUrl    String?              @db.Text

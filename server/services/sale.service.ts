@@ -107,6 +107,23 @@ async function claimTradeInsForSale(
   }
 }
 
+function assertTradeInPriceAllowed(
+  tradeIn: { resalePrice?: unknown } | undefined,
+  unitPrice: number,
+  canOverridePrice: boolean
+): void {
+  if (canOverridePrice) {
+    return;
+  }
+  const resalePrice = tradeIn?.resalePrice;
+  if (resalePrice === null || resalePrice === undefined) {
+    throw new AppError("TRADE_IN_RESALE_PRICE_REQUIRED");
+  }
+  if (Math.round(unitPrice * 100) !== Math.round(Number(resalePrice) * 100)) {
+    throw new AppError("FORBIDDEN");
+  }
+}
+
 /**
  * Counter sale (POS): items may be catalog parts (stock-decremented,
  * snapshotted) or ad-hoc accessories. Payments must sum to the total.
@@ -169,8 +186,15 @@ export async function create(
     if (item.partId && !part) {
       throw new AppError("PART_NOT_FOUND");
     }
-    if (item.tradeInId && !options?.canOverridePrice) {
-      throw new AppError("FORBIDDEN");
+    const tradeInForPricing = item.tradeInId
+      ? tradeInById.get(item.tradeInId)
+      : undefined;
+    if (item.tradeInId) {
+      assertTradeInPriceAllowed(
+        tradeInForPricing,
+        item.unitPrice,
+        Boolean(options?.canOverridePrice)
+      );
     }
     // Catalog lines bill at the catalog price unless the caller holds
     // parts:overridePrice; ad-hoc lines (no partId) keep the entered price.

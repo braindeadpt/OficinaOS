@@ -660,6 +660,7 @@
     "invoice_confirming": "Confirmando la factura en InvoiceXpress — inténtelo en unos minutos",
     "invoice_draft_pending": "Hay una factura en borrador en InvoiceXpress — un usuario con permiso de facturación debe completarla",
     "trade_in_id_document_required": "Verifique el documento de identificación del vendedor o adjunte una copia digital antes de completar la compra.",
+    "trade_in_resale_price_required": "Establezca el precio de reventa en el intercambio antes de vender (o pregúntele a un gerente)",
     "trade_in_document_not_found": "No se encontró el documento de canje.",
     "trade_in_document_unreadable": "Adjunto ilegible o corrupto",
     "encrypted_payload_invalid": "Carga útil cifrada no válida o dañada",
@@ -2238,6 +2239,7 @@
     "condition_fair": "Justo",
     "condition_poor": "Pobre",
     "price": "Precio de compra",
+    "resale_price": "Precio de reventa",
     "payment": "Método de pago",
     "pay_cash": "Efectivo",
     "pay_transfer": "transferencia bancaria",
@@ -2260,6 +2262,7 @@
     "col_device": "Dispositivo",
     "col_condition": "Condición",
     "col_price": "Precio",
+    "col_resale_price": "Reventa",
     "col_status": "Estado",
     "action_purchase": "Registrar compra",
     "action_sell": "Marcar como vendido",
@@ -2289,7 +2292,10 @@
     "margin_report_total": "Total del periodo",
     "seller_data": "Detalles del vendedor",
     "seller_id": "IDENTIFICACIÓN",
-    "seller_data_no_permission": "Detalles del vendedor: sin permiso"
+    "seller_data_no_permission": "Detalles del vendedor: sin permiso",
+    "edit_resale_price": "Editar precio de reventa",
+    "resale_price_updated": "Precio de reventa actualizado",
+    "resale_price_update_failed": "No se pudo actualizar el precio de reventa"
   },
   "validations": {
     "required": "Este campo es obligatorio",

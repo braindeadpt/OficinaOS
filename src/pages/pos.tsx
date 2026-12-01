@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { CardSkeleton } from "@/components/ui/skeleton";
+import { useCan } from "@/hooks/use-can";
 import { useDebounce } from "@/hooks/use-debounce";
 import { useFormatCurrency } from "@/hooks/use-format-currency";
 import { useModalEffects } from "@/hooks/use-modal-effects";
@@ -173,6 +174,7 @@ export default function PosPage() {
   } = useSalesStore();
 
   const { parts, isLoading, fetchParts } = usePartsCatalogStore();
+  const canOverridePrice = useCan({ parts: ["overridePrice"] });
 
   const [search, setSearch] = useState("");
   const debounced = useDebounce(search, 300);
@@ -423,11 +425,13 @@ export default function PosPage() {
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 {tradeIns.map((ti) => {
                   const inCart = cart.some((line) => line.tradeInId === ti.id);
-                  const price = Number(
-                    (tradeInPrices[ti.id] ?? "").replace(",", ".")
-                  );
+                  const priceText =
+                    tradeInPrices[ti.id] ?? ti.resalePrice ?? "";
+                  const price = Number(priceText.replace(",", "."));
+                  const missingResalePrice =
+                    ti.resalePrice === null || ti.resalePrice === undefined;
                   const validPrice =
-                    (tradeInPrices[ti.id] ?? "").trim() !== "" &&
+                    priceText.trim() !== "" &&
                     Number.isFinite(price) &&
                     price > 0;
                   return (
@@ -447,7 +451,7 @@ export default function PosPage() {
                             device: `${ti.deviceBrand} ${ti.deviceModel}`,
                           })}
                           className="min-h-10 w-0 flex-1 rounded-lg bg-surface-container-lowest px-2 text-on-surface text-sm"
-                          disabled={inCart}
+                          disabled={inCart || !canOverridePrice}
                           inputMode="decimal"
                           onChange={(e) =>
                             setTradeInPrices((prev) => ({
@@ -456,7 +460,7 @@ export default function PosPage() {
                             }))
                           }
                           placeholder="0,00"
-                          value={tradeInPrices[ti.id] ?? ""}
+                          value={priceText}
                         />
                         <button
                           className="min-h-10 rounded-lg bg-primary px-3 font-bold text-on-primary text-xs disabled:opacity-40"
@@ -473,6 +477,11 @@ export default function PosPage() {
                           {t("pos.add_to_cart")}
                         </button>
                       </div>
+                      {missingResalePrice && (
+                        <p className="mt-2 text-error text-xs">
+                          {t("errors.trade_in_resale_price_required")}
+                        </p>
+                      )}
                     </div>
                   );
                 })}
