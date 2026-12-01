@@ -211,7 +211,7 @@ export function inventoryAtPreview(
           jobParts: {
             select: {
               createdAt: true,
-              job: { select: { status: true } },
+              job: { select: { cancelledAt: true } },
             },
           },
         },
@@ -260,8 +260,9 @@ export function inventoryAtPreview(
             ) &&
             tradeIn.jobParts.every(
               (item) =>
-                item.job.status === "CANCELLED" ||
-                item.createdAt >= endExclusive
+                item.createdAt >= endExclusive ||
+                (item.job.cancelledAt !== null &&
+                  item.job.cancelledAt < endExclusive)
             )
         )
         .map((tradeIn) => {

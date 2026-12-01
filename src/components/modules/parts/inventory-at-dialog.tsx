@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Icon } from "@/components/ui/icon";
 import { useCan } from "@/hooks/use-can";
@@ -84,8 +84,11 @@ export default function InventoryAtDialog({
   const [serverExcludedRows, setServerExcludedRows] = useState<
     InventoryAtRow[]
   >([]);
+  const exportRequestSeq = useRef(0);
 
   useEffect(() => {
+    exportRequestSeq.current += 1;
+    setIsExporting(false);
     setConfirmingExcluded(false);
     setServerExcludedRows([]);
     if (!date) {
@@ -136,6 +139,9 @@ export default function InventoryAtDialog({
       setConfirmingExcluded(true);
       return;
     }
+    const requestSeq = exportRequestSeq.current + 1;
+    exportRequestSeq.current = requestSeq;
+    const isCurrentRequest = () => exportRequestSeq.current === requestSeq;
     setExportFailed(false);
     setConfirmingExcluded(false);
     setIsExporting(true);
@@ -144,9 +150,14 @@ export default function InventoryAtDialog({
         params: { date, ...(acceptExcluded ? { acceptExcluded: "true" } : {}) },
         responseType: "blob",
       });
-      saveXml(res.data as Blob, date);
+      if (isCurrentRequest()) {
+        saveXml(res.data as Blob, date);
+      }
     } catch (err) {
       const rows = await excludedRowsFrom409(err);
+      if (!isCurrentRequest()) {
+        return;
+      }
       if (rows && rows.length > 0) {
         setServerExcludedRows(rows);
         setConfirmingExcluded(true);
@@ -154,7 +165,9 @@ export default function InventoryAtDialog({
         setExportFailed(true);
       }
     } finally {
-      setIsExporting(false);
+      if (isCurrentRequest()) {
+        setIsExporting(false);
+      }
     }
   };
 

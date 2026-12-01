@@ -1414,6 +1414,10 @@ function buildTransitionUpdateData(
     updatedBy: { connect: { id: userId } },
   };
 
+  if (newStatus === JobStatus.CANCELLED) {
+    updateData.cancelledAt = new Date();
+  }
+
   if (newStatus === JobStatus.ON_HOLD && options?.reason) {
     updateData.holdReason = options.reason;
   } else if (job.status === JobStatus.ON_HOLD) {

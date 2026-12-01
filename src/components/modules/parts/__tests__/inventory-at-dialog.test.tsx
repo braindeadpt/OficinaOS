@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import api from "@/lib/api";
 import InventoryAtDialog from "../inventory-at-dialog";
@@ -25,6 +31,7 @@ vi.mock("@/hooks/use-format-currency", () => ({
 }));
 
 const EXCLUDED_DESCRIPTION_RE = /Peça sem código/;
+const STALE_EXCLUDED_DESCRIPTION_RE = /Linha da data antiga/;
 const LATE_EXCLUDED_DESCRIPTION_RE =
   /Peça bloqueada depois da pré-visualização/;
 
@@ -137,5 +144,58 @@ describe("InventoryAtDialog", () => {
     ).toBeInTheDocument();
     expect(screen.getByText(LATE_EXCLUDED_DESCRIPTION_RE)).toBeInTheDocument();
     expect(screen.queryByText("inventory_at.export_error")).toBeNull();
+  });
+
+  it("ignora um 409 de uma data que já foi alterada", async () => {
+    let finishDecode: (value: string) => void = () => undefined;
+    const decodePromise = new Promise<string>((resolve) => {
+      finishDecode = resolve;
+    });
+    const errorBody = new Blob(["pending"], { type: "application/json" });
+    vi.spyOn(errorBody, "text").mockReturnValue(decodePromise);
+    vi.mocked(api.get).mockImplementation((url: string) => {
+      if (url === "/parts/inventory-at/preview") {
+        return Promise.resolve({
+          data: { endDate: "2025-12-31", rows: [], warnings: [] },
+        });
+      }
+      return Promise.reject({
+        response: { data: errorBody, status: 409 },
+      });
+    });
+
+    render(<InventoryAtDialog onClose={vi.fn()} />);
+    await screen.findByText("inventory_at.empty");
+    fireEvent.click(
+      screen.getByRole("button", { name: "inventory_at.export_xml" })
+    );
+    fireEvent.change(screen.getByLabelText("inventory_at.reference_date"), {
+      target: { value: "2024-12-31" },
+    });
+
+    await act(async () => {
+      finishDecode(
+        JSON.stringify({
+          code: "INVENTORY_AT_ROWS_EXCLUDED",
+          details: {
+            excludedRows: [
+              {
+                code: "",
+                description: "Linha da data antiga",
+                partId: "old",
+                quantity: 1,
+                totalValue: 10,
+                unitCost: 10,
+                warnings: ["missing_code"],
+              },
+            ],
+          },
+        })
+      );
+      await decodePromise;
+    });
+
+    expect(screen.queryByText("inventory_at.incomplete_confirm")).toBeNull();
+    expect(screen.queryByText(STALE_EXCLUDED_DESCRIPTION_RE)).toBeNull();
   });
 });

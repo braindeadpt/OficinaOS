@@ -23,7 +23,7 @@ function makePrisma(input: {
     purchasedAt: Date;
     jobParts?: Array<{
       createdAt: Date;
-      job: { status: string };
+      job: { cancelledAt: Date | null };
     }>;
     saleItems: Array<{ sale: { createdAt: Date } }>;
   }>;
@@ -228,7 +228,7 @@ describe("inventory-at", () => {
           jobParts: [
             {
               createdAt: new Date("2025-12-30T10:00:00Z"),
-              job: { status: "IN_REPAIR" },
+              job: { cancelledAt: null },
             },
           ],
           purchasePrice: 120,
@@ -252,7 +252,7 @@ describe("inventory-at", () => {
           jobParts: [
             {
               createdAt: new Date("2025-12-30T10:00:00Z"),
-              job: { status: "CANCELLED" },
+              job: { cancelledAt: new Date("2025-12-30T12:00:00Z") },
             },
           ],
           purchasePrice: 120,
@@ -263,6 +263,30 @@ describe("inventory-at", () => {
     });
     const preview = await inventoryAtPreview(prisma as never, "2025-12-31");
     expect(preview.rows).toHaveLength(1);
+  });
+
+  it("não inclui uma retoma cuja reparação só foi cancelada depois da data", async () => {
+    const prisma = makePrisma({
+      tradeIns: [
+        {
+          code: "RET-000001",
+          deviceBrand: "Apple",
+          deviceModel: "iPhone 12",
+          id: "ti-1",
+          jobParts: [
+            {
+              createdAt: new Date("2025-12-30T10:00:00Z"),
+              job: { cancelledAt: new Date("2026-01-02T10:00:00Z") },
+            },
+          ],
+          purchasePrice: 120,
+          purchasedAt: new Date("2025-12-20T10:00:00Z"),
+          saleItems: [],
+        },
+      ],
+    });
+    const preview = await inventoryAtPreview(prisma as never, "2025-12-31");
+    expect(preview.rows).toHaveLength(0);
   });
 
   it("inclui uma retoma consumida numa reparação só depois da data", async () => {
@@ -276,7 +300,7 @@ describe("inventory-at", () => {
           jobParts: [
             {
               createdAt: new Date("2026-01-02T10:00:00Z"),
-              job: { status: "IN_REPAIR" },
+              job: { cancelledAt: null },
             },
           ],
           purchasePrice: 120,
