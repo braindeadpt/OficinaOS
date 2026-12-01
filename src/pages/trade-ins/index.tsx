@@ -43,6 +43,7 @@ export default function TradeInsPage() {
   const canEdit = useCan({ tradeins: ["edit"] });
   const canCancel = useCan({ tradeins: ["cancel"] });
   const canViewCost = useCan({ parts: ["viewCost"] });
+  const canViewPersonal = useCan({ tradeins: ["viewPersonal"] });
   const [status, setStatus] = useState<TradeInStatus | "">("");
   const [page, setPage] = useState(1);
   const [data, setData] = useState<TradeInListResponse | null>(null);
@@ -204,9 +205,11 @@ export default function TradeInsPage() {
                 <th className="px-5 py-3">{t("tradeins.col_customer")}</th>
                 <th className="px-5 py-3">{t("tradeins.col_device")}</th>
                 <th className="px-5 py-3">{t("tradeins.col_condition")}</th>
-                <th className="px-5 py-3 text-right">
-                  {t("tradeins.col_price")}
-                </th>
+                {canViewCost && (
+                  <th className="px-5 py-3 text-right">
+                    {t("tradeins.col_price")}
+                  </th>
+                )}
                 <th className="px-5 py-3">{t("tradeins.col_status")}</th>
                 <th className="px-5 py-3 text-right">{t("actions")}</th>
               </tr>
@@ -256,9 +259,11 @@ export default function TradeInsPage() {
                     <td className="px-5 py-4 text-on-surface-variant">
                       {t(`tradeins.condition_${item.condition.toLowerCase()}`)}
                     </td>
-                    <td className="px-5 py-4 text-right font-bold text-on-surface">
-                      {fmt(Number(item.purchasePrice))}
-                    </td>
+                    {canViewCost && (
+                      <td className="px-5 py-4 text-right font-bold text-on-surface">
+                        {fmt(Number(item.purchasePrice))}
+                      </td>
+                    )}
                     <td className="px-5 py-4">
                       <span
                         className={`inline-flex items-center whitespace-nowrap rounded-full px-2.5 py-0.5 font-extrabold text-xs uppercase tracking-wider ${STATUS_BADGE[item.status]}`}
@@ -304,39 +309,43 @@ export default function TradeInsPage() {
                         >
                           <Icon name="attach_file" size="sm" />
                         </button>
-                        <button
-                          className="rounded-lg p-2 text-on-surface-variant transition-colors hover:bg-surface-container"
-                          onClick={() => {
-                            const w = window.open(
-                              `/api/trade-ins/${item.id}/declaration.pdf`,
-                              "_blank"
-                            );
-                            if (!w) {
-                              toast.error(t("errors.generic"));
-                            }
-                          }}
-                          title={t("tradeins.action_declaration")}
-                          type="button"
-                        >
-                          <Icon name="picture_as_pdf" size="sm" />
-                        </button>
-                        <button
-                          className="rounded-lg p-2 text-on-surface-variant transition-colors hover:bg-surface-container"
-                          onClick={() => {
-                            const w = window.open(
-                              `/api/trade-ins/${item.id}/receipt`,
-                              "_blank"
-                            );
-                            // Popup blocked → no silent dead click.
-                            if (!w) {
-                              toast.error(t("errors.generic"));
-                            }
-                          }}
-                          title={t("tradeins.action_receipt")}
-                          type="button"
-                        >
-                          <Icon name="receipt_long" size="sm" />
-                        </button>
+                        {canViewPersonal && (
+                          <>
+                            <button
+                              className="rounded-lg p-2 text-on-surface-variant transition-colors hover:bg-surface-container"
+                              onClick={() => {
+                                const w = window.open(
+                                  `/api/trade-ins/${item.id}/declaration.pdf`,
+                                  "_blank"
+                                );
+                                if (!w) {
+                                  toast.error(t("errors.generic"));
+                                }
+                              }}
+                              title={t("tradeins.action_declaration")}
+                              type="button"
+                            >
+                              <Icon name="picture_as_pdf" size="sm" />
+                            </button>
+                            <button
+                              className="rounded-lg p-2 text-on-surface-variant transition-colors hover:bg-surface-container"
+                              onClick={() => {
+                                const w = window.open(
+                                  `/api/trade-ins/${item.id}/receipt`,
+                                  "_blank"
+                                );
+                                // Popup blocked → no silent dead click.
+                                if (!w) {
+                                  toast.error(t("errors.generic"));
+                                }
+                              }}
+                              title={t("tradeins.action_receipt")}
+                              type="button"
+                            >
+                              <Icon name="receipt_long" size="sm" />
+                            </button>
+                          </>
+                        )}
                       </div>
                     </td>
                   </tr>

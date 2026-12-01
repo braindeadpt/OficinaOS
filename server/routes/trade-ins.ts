@@ -4,7 +4,11 @@ import {
   tradeInStatusSchema,
   updateTradeInSchema,
 } from "@shared/schemas/trade-in.schema";
-import type { FastifyPluginAsync } from "fastify";
+import type {
+  FastifyInstance,
+  FastifyPluginAsync,
+  FastifyRequest,
+} from "fastify";
 import {
   documentLocaleQuerystringSchema,
   parseDocumentLocaleQuery,
@@ -16,6 +20,7 @@ import {
   getTradeIn,
   getTradeInMarginReport,
   listTradeIns,
+  projectTradeIn,
   transitionTradeIn,
   updateTradeIn,
 } from "../services/trade-in.service.js";
@@ -27,8 +32,32 @@ import {
   readTradeInDocument,
   saveTradeInDocument,
 } from "../services/trade-in-documents.service.js";
-import { getUserId } from "../utils/request.js";
+import { getRole, getUserId } from "../utils/request.js";
 import { resolveZodErrors } from "../utils/resolve-validation-messages.js";
+
+async function tradeInAccess(
+  app: FastifyInstance,
+  req: FastifyRequest
+): Promise<{ canViewCost: boolean; canViewPersonal: boolean }> {
+  const [personal, cost] = await Promise.all([
+    app.auth.api.userHasPermission({
+      body: {
+        role: getRole(req),
+        permissions: { tradeins: ["viewPersonal"] },
+      },
+    }),
+    app.auth.api.userHasPermission({
+      body: {
+        role: getRole(req),
+        permissions: { parts: ["viewCost"] },
+      },
+    }),
+  ]);
+  return {
+    canViewCost: Boolean(cost.success),
+    canViewPersonal: Boolean(personal.success),
+  };
+}
 
 // biome-ignore lint/suspicious/useAwait: FastifyPluginAsync requires async
 export const tradeInsRoutes: FastifyPluginAsync = async (app) => {
@@ -68,7 +97,11 @@ export const tradeInsRoutes: FastifyPluginAsync = async (app) => {
         page,
         status: q.status,
       });
-      return reply.send(result);
+      const access = await tradeInAccess(app, req);
+      return reply.send({
+        ...result,
+        items: result.items.map((item) => projectTradeIn(item, access)),
+      });
     }
   );
 
@@ -97,7 +130,9 @@ export const tradeInsRoutes: FastifyPluginAsync = async (app) => {
         parsed.data,
         getUserId(req)
       );
-      return reply.status(201).send(tradeIn);
+      return reply
+        .status(201)
+        .send(projectTradeIn(tradeIn, await tradeInAccess(app, req)));
     }
   );
 
@@ -142,7 +177,7 @@ export const tradeInsRoutes: FastifyPluginAsync = async (app) => {
     async (req, reply) => {
       const { id } = req.params as { id: string };
       const tradeIn = await getTradeIn(app.prisma, id);
-      return reply.send(tradeIn);
+      return reply.send(projectTradeIn(tradeIn, await tradeInAccess(app, req)));
     }
   );
 
@@ -173,7 +208,7 @@ export const tradeInsRoutes: FastifyPluginAsync = async (app) => {
         });
       }
       const tradeIn = await updateTradeIn(app.prisma, id, parsed.data);
-      return reply.send(tradeIn);
+      return reply.send(projectTradeIn(tradeIn, await tradeInAccess(app, req)));
     }
   );
 
@@ -205,7 +240,7 @@ export const tradeInsRoutes: FastifyPluginAsync = async (app) => {
         throw new AppError("VALIDATION_ERROR");
       }
       const tradeIn = await transitionTradeIn(app.prisma, id, parsed.data);
-      return reply.send(tradeIn);
+      return reply.send(projectTradeIn(tradeIn, await tradeInAccess(app, req)));
     }
   );
 
@@ -356,7 +391,9 @@ export const tradeInsRoutes: FastifyPluginAsync = async (app) => {
   app.get(
     "/:id/declaration.pdf",
     {
-      preHandler: [requirePermission({ tradeins: ["view"] })],
+      // A declaração leva a morada e o nº do documento do vendedor —
+      // sem este gate, a projeção dos campos pessoais era contornável.
+      preHandler: [requirePermission({ tradeins: ["viewPersonal"] })],
       schema: {
         params: {
           properties: { id: { type: "string" } },
@@ -391,7 +428,7 @@ export const tradeInsRoutes: FastifyPluginAsync = async (app) => {
   app.get(
     "/:id/receipt",
     {
-      preHandler: [requirePermission({ tradeins: ["view"] })],
+      preHandler: [requirePermission({ tradeins: ["viewPersonal"] })],
       schema: {
         params: {
           properties: { id: { type: "string" } },

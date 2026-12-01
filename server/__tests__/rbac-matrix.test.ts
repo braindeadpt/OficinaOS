@@ -11,6 +11,7 @@ import { receiptRoutes } from "../routes/receipts.js";
 import { repairCatalogRoutes } from "../routes/repairs.js";
 import { returnClaimsRoutes } from "../routes/return-claims.js";
 import { settingsRoutes } from "../routes/settings.js";
+import { tradeInsRoutes } from "../routes/trade-ins.js";
 import { usersRoutes } from "../routes/users.js";
 
 /**
@@ -119,6 +120,54 @@ vi.mock("../services/settings.service.js", () => ({
 
 vi.mock("../services/receipt.service.js", () => ({
   generateReceiptHtml: vi.fn().mockReturnValue("<html></html>"),
+  renderTradeInReceiptHtml: vi.fn().mockResolvedValue("<html></html>"),
+}));
+
+const TRADE_IN_ROW = vi.hoisted(() => ({
+  id: "ti-1",
+  code: "RET-2026-000001",
+  customerId: "c-1",
+  sellerIdType: "CC",
+  sellerIdNumber: "12345678",
+  sellerAddress: "Rua X, 1",
+  deviceBrand: "Apple",
+  deviceModel: "iPhone 12",
+  purchasePrice: 100,
+  status: "PURCHASED",
+}));
+
+// projectTradeIn fica real — é a lógica sob teste; só o acesso a dados é mock.
+vi.mock("../services/trade-in.service.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../services/trade-in.service.js")>();
+  return {
+    ...actual,
+    createTradeIn: vi.fn().mockResolvedValue(TRADE_IN_ROW),
+    getTradeIn: vi.fn().mockResolvedValue({ ...TRADE_IN_ROW }),
+    getTradeInMarginReport: vi
+      .fn()
+      .mockResolvedValue({ items: [], totals: {} }),
+    listTradeIns: vi.fn().mockResolvedValue({
+      items: [{ ...TRADE_IN_ROW }],
+      limit: 20,
+      page: 1,
+      total: 1,
+    }),
+    transitionTradeIn: vi.fn().mockResolvedValue({ ...TRADE_IN_ROW }),
+    updateTradeIn: vi.fn().mockResolvedValue({ ...TRADE_IN_ROW }),
+  };
+});
+
+vi.mock("../services/trade-in-declaration.service.js", () => ({
+  renderTradeInDeclarationPdf: vi.fn().mockResolvedValue(Buffer.from("%PDF")),
+}));
+
+vi.mock("../services/trade-in-documents.service.js", () => ({
+  MAX_DOCUMENT_BYTES: 1024,
+  deleteTradeInDocument: vi.fn().mockResolvedValue({ deleted: true }),
+  listTradeInDocuments: vi.fn().mockResolvedValue([]),
+  readTradeInDocument: vi.fn(),
+  saveTradeInDocument: vi.fn().mockResolvedValue({ id: "doc-1" }),
 }));
 
 vi.mock("../services/avatar.service.js", () => ({
@@ -216,6 +265,14 @@ const rolePermissions: Record<RoleType, Record<string, string[]>> = {
       "viewSelf",
       "viewShop",
     ],
+    tradeins: [
+      "view",
+      "create",
+      "edit",
+      "cancel",
+      "viewDocuments",
+      "viewPersonal",
+    ],
     user: [
       "list",
       "get",
@@ -255,6 +312,7 @@ const rolePermissions: Record<RoleType, Record<string, string[]>> = {
     notifications: ["read", "send"],
     dashboard: ["viewTechnician"],
     returns: ["create", "edit", "triage", "resolveRework", "viewSelf"],
+    tradeins: ["view"],
     user: ["list", "get"],
   },
   FRONT_DESK: {
@@ -266,6 +324,7 @@ const rolePermissions: Record<RoleType, Record<string, string[]>> = {
     notifications: ["read", "send"],
     dashboard: ["viewFrontDesk"],
     returns: ["create", "edit", "viewSelf"],
+    tradeins: ["view", "create", "edit", "cancel", "viewPersonal"],
     user: ["list", "get"],
   },
 };
@@ -373,6 +432,7 @@ function buildApp(userId: string | null, role: RoleType | null = null) {
   app.register(receiptRoutes, { prefix: "/api/receipts" });
   app.register(returnClaimsRoutes, { prefix: "/api/return-claims" });
   app.register(aiRoutes, { prefix: "/api/ai" });
+  app.register(tradeInsRoutes, { prefix: "/api/trade-ins" });
 
   return app;
 }
@@ -994,6 +1054,113 @@ describe("RBAC Matrix", () => {
           method: "PATCH",
           url: "/api/return-claims/rc-1/triage",
           payload: { faultCategory: "WORKMANSHIP" },
+        });
+        expect(res.statusCode).toBe(403);
+      });
+    });
+  });
+  describe("Trade-in Routes", () => {
+    describe("GET /api/trade-ins (projeção de dados pessoais e custo)", () => {
+      it("OWNER vê dados pessoais do vendedor e preço de compra", async () => {
+        const app = buildApp("user-1", Role.OWNER);
+        const res = await app.inject({ method: "GET", url: "/api/trade-ins" });
+        expect(res.statusCode).toBe(200);
+        const item = res.json().items[0];
+        expect(item.sellerIdNumber).toBe("12345678");
+        expect(item.sellerAddress).toBe("Rua X, 1");
+        expect(item.purchasePrice).toBe(100);
+      });
+
+      it("TECHNICIAN não vê dados pessoais mas vê o preço de compra (parts:viewCost)", async () => {
+        const app = buildApp("user-1", Role.TECHNICIAN);
+        const res = await app.inject({ method: "GET", url: "/api/trade-ins" });
+        expect(res.statusCode).toBe(200);
+        const item = res.json().items[0];
+        expect(item.sellerIdNumber).toBeUndefined();
+        expect(item.sellerAddress).toBeUndefined();
+        expect(item.sellerIdType).toBeUndefined();
+        expect(item.purchasePrice).toBe(100);
+      });
+
+      it("FRONT_DESK vê dados pessoais (conclui a compra) mas não o preço de compra", async () => {
+        const app = buildApp("user-1", Role.FRONT_DESK);
+        const res = await app.inject({ method: "GET", url: "/api/trade-ins" });
+        expect(res.statusCode).toBe(200);
+        const item = res.json().items[0];
+        expect(item.sellerIdNumber).toBe("12345678");
+        expect(item.purchasePrice).toBeUndefined();
+      });
+    });
+
+    describe("GET /api/trade-ins/:id", () => {
+      it("TECHNICIAN recebe a retoma sem dados pessoais do vendedor", async () => {
+        const app = buildApp("user-1", Role.TECHNICIAN);
+        const res = await app.inject({
+          method: "GET",
+          url: "/api/trade-ins/ti-1",
+        });
+        expect(res.statusCode).toBe(200);
+        expect(res.json().sellerIdNumber).toBeUndefined();
+        expect(res.json().sellerAddress).toBeUndefined();
+      });
+    });
+
+    describe("GET /api/trade-ins/:id/declaration.pdf", () => {
+      it("TECHNICIAN não descarrega a declaração (leva dados pessoais)", async () => {
+        const app = buildApp("user-1", Role.TECHNICIAN);
+        const res = await app.inject({
+          method: "GET",
+          url: "/api/trade-ins/ti-1/declaration.pdf",
+        });
+        expect(res.statusCode).toBe(403);
+      });
+
+      it("FRONT_DESK descarrega a declaração para impressão e assinatura", async () => {
+        const app = buildApp("user-1", Role.FRONT_DESK);
+        const res = await app.inject({
+          method: "GET",
+          url: "/api/trade-ins/ti-1/declaration.pdf",
+        });
+        expect(res.statusCode).toBe(200);
+      });
+
+      it("OWNER descarrega a declaração", async () => {
+        const app = buildApp("user-1", Role.OWNER);
+        const res = await app.inject({
+          method: "GET",
+          url: "/api/trade-ins/ti-1/declaration.pdf",
+        });
+        expect(res.statusCode).toBe(200);
+      });
+    });
+
+    describe("GET /api/trade-ins/:id/receipt", () => {
+      it("TECHNICIAN não acede ao recibo (leva dados pessoais)", async () => {
+        const app = buildApp("user-1", Role.TECHNICIAN);
+        const res = await app.inject({
+          method: "GET",
+          url: "/api/trade-ins/ti-1/receipt",
+        });
+        expect(res.statusCode).toBe(403);
+      });
+
+      it("FRONT_DESK acede ao recibo", async () => {
+        const app = buildApp("user-1", Role.FRONT_DESK);
+        const res = await app.inject({
+          method: "GET",
+          url: "/api/trade-ins/ti-1/receipt",
+        });
+        expect(res.statusCode).toBe(200);
+      });
+    });
+
+    describe("POST /api/trade-ins (create)", () => {
+      it("TECHNICIAN não cria retomas", async () => {
+        const app = buildApp("user-1", Role.TECHNICIAN);
+        const res = await app.inject({
+          method: "POST",
+          payload: {},
+          url: "/api/trade-ins",
         });
         expect(res.statusCode).toBe(403);
       });
