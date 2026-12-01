@@ -20,6 +20,7 @@ import {
   assertServiceCodeEditable,
   generateUniqueServiceCode,
   normalizeItemCode,
+  retryGeneratedCodeCollision,
 } from "../utils/item-code.js";
 import {
   keysetOrderBy,
@@ -75,18 +76,23 @@ export async function getById(prisma: PrismaClient, id: string) {
 }
 
 export async function create(prisma: PrismaClient, input: CreateRepairInput) {
-  const code = input.code
-    ? normalizeItemCode(input.code)
-    : await generateUniqueServiceCode(prisma);
+  const createWithCode = async (code: string) =>
+    await createRepair(prisma, {
+      code,
+      category: input.category,
+      defaultPrice: input.defaultPrice,
+      name: input.name,
+    });
+  let repair: Awaited<ReturnType<typeof createWithCode>>;
   if (input.code) {
+    const code = normalizeItemCode(input.code);
     await assertServiceCodeAvailable(prisma, code);
+    repair = await createWithCode(code);
+  } else {
+    repair = await retryGeneratedCodeCollision(async () =>
+      createWithCode(await generateUniqueServiceCode(prisma))
+    );
   }
-  const repair = await createRepair(prisma, {
-    code,
-    category: input.category,
-    defaultPrice: input.defaultPrice,
-    name: input.name,
-  });
   await markPricesDirty(prisma).catch(() => null);
   return repair;
 }

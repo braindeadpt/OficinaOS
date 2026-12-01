@@ -2286,7 +2286,10 @@
     "document_uploaded": "Documento subido",
     "document_upload_failed": "No se pudo cargar el documento",
     "margin_report": "IVA de margen",
-    "margin_report_total": "Total del periodo"
+    "margin_report_total": "Total del periodo",
+    "seller_data": "Detalles del vendedor",
+    "seller_id": "IDENTIFICACIÓN",
+    "seller_data_no_permission": "Detalles del vendedor: sin permiso"
   },
   "validations": {
     "required": "Este campo es obligatorio",

@@ -2286,7 +2286,10 @@
     "document_uploaded": "Document uploaded",
     "document_upload_failed": "Could not upload the document",
     "margin_report": "Margin VAT",
-    "margin_report_total": "Total for the period"
+    "margin_report_total": "Total for the period",
+    "seller_data": "Seller details",
+    "seller_id": "ID",
+    "seller_data_no_permission": "Seller details — no permission"
   },
   "validations": {
     "required": "This field is required",

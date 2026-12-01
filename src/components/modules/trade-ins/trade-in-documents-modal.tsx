@@ -24,6 +24,7 @@ export default function TradeInDocumentsModal({
 }) {
   const { t } = useTranslation();
   const canView = useCan({ tradeins: ["viewDocuments"] });
+  const canViewPersonal = useCan({ tradeins: ["viewPersonal"] });
   const ref = useRef<HTMLDivElement>(null);
   const idFileRef = useRef<HTMLInputElement>(null);
   const invoiceFileRef = useRef<HTMLInputElement>(null);
@@ -88,6 +89,24 @@ export default function TradeInDocumentsModal({
         <h2 className="font-bold font-headline text-lg text-on-surface">
           {t("tradeins.documents")} — {tradeIn.code}
         </h2>
+        <section className="mt-4 rounded-xl bg-surface-container-low p-3">
+          <h3 className="font-medium text-on-surface text-sm">
+            {t("tradeins.seller_data")}
+          </h3>
+          {canViewPersonal ? (
+            <dl className="mt-2 space-y-1 text-on-surface-variant text-sm">
+              <div>
+                {t("tradeins.seller_id")}: {tradeIn.sellerIdType ?? "-"}{" "}
+                {tradeIn.sellerIdNumber ?? ""}
+              </div>
+              <div>{tradeIn.sellerAddress ?? "-"}</div>
+            </dl>
+          ) : (
+            <p className="mt-2 text-on-surface-variant text-sm">
+              {t("tradeins.seller_data_no_permission")}
+            </p>
+          )}
+        </section>
         <div className="mt-4 flex flex-wrap gap-2">
           <Button
             disabled={busy}

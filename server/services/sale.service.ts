@@ -169,6 +169,9 @@ export async function create(
     if (item.partId && !part) {
       throw new AppError("PART_NOT_FOUND");
     }
+    if (item.tradeInId && !options?.canOverridePrice) {
+      throw new AppError("FORBIDDEN");
+    }
     // Catalog lines bill at the catalog price unless the caller holds
     // parts:overridePrice; ad-hoc lines (no partId) keep the entered price.
     if (

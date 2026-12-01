@@ -159,7 +159,9 @@ describe("create sale", () => {
       payments: [{ amount: 22_300, method: "CASH" as const }],
     };
 
-    await create(prisma, makeApp(), input, "user-1");
+    await create(prisma, makeApp(), input, "user-1", {
+      canOverridePrice: true,
+    });
 
     expect(prisma.tradeIn.updateMany).toHaveBeenCalledWith({
       data: { status: "SOLD" },
@@ -180,6 +182,35 @@ describe("create sale", () => {
         }),
       })
     );
+  });
+
+  it("rejects a trade-in resale price without parts:overridePrice", async () => {
+    const prisma = makePrisma([]);
+    prisma.tradeIn.findMany.mockResolvedValue([
+      {
+        code: "RET-2026-000001",
+        id: "ti-1",
+        purchasePrice: 10_000,
+        status: "PURCHASED",
+      },
+    ]);
+    const input = {
+      items: [
+        {
+          category: "OTHER" as const,
+          name: "iPhone 12 usado",
+          quantity: 1,
+          tradeInId: "ti-1",
+          unitPrice: 22_300,
+        },
+      ],
+      payments: [{ amount: 22_300, method: "CASH" as const }],
+    };
+
+    await expect(create(prisma, makeApp(), input, "user-1")).rejects.toThrow(
+      AppError
+    );
+    expect(prisma.sale.create).not.toHaveBeenCalled();
   });
 
   it("fires the low-stock hook inside the transaction", async () => {

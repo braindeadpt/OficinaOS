@@ -2286,7 +2286,10 @@
     "document_uploaded": "Document téléchargé",
     "document_upload_failed": "Impossible de télécharger le document",
     "margin_report": "TVA sur marge",
-    "margin_report_total": "Total pour la période"
+    "margin_report_total": "Total pour la période",
+    "seller_data": "Détails du vendeur",
+    "seller_id": "IDENTIFIANT",
+    "seller_data_no_permission": "Détails du vendeur — aucune autorisation"
   },
   "validations": {
     "required": "Ce champ est obligatoire",
