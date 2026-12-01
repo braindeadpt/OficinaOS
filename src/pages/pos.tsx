@@ -216,13 +216,19 @@ export default function PosPage() {
   const customFormRef = useRef<HTMLDivElement>(null);
   const checkoutRef = useRef<HTMLDivElement>(null);
   const latestCheckout = useRef(0);
+  const checkoutPendingRef = useRef(false);
+  const [checkoutPending, setCheckoutPending] = useState(false);
   const cartRef = useRef<HTMLDivElement>(null);
+  const closeCheckout = useCallback(() => {
+    latestCheckout.current += 1;
+    setShowCheckout(false);
+  }, []);
   useModalEffects(
     showCustomForm,
     () => setShowCustomForm(false),
     customFormRef
   );
-  useModalEffects(showCheckout, () => setShowCheckout(false), checkoutRef);
+  useModalEffects(showCheckout, closeCheckout, checkoutRef);
 
   const loadTradeIns = useCallback(async (): Promise<TradeIn[] | null> => {
     try {
@@ -302,18 +308,20 @@ export default function PosPage() {
     setShowCheckout(true);
   }, [cartTotal]);
 
-  const handleCheckout = useCallback(async () => {
-    const checkoutId = ++latestCheckout.current;
-    // window.open after `await` is popup-blocked — reserve the tab now.
-    // With a configured ESC/POS printer the server prints directly, no tab.
-    const thermal = usesThermalPrinter();
-    const receiptTab = thermal ? null : window.open("", "_blank");
-    try {
+  const validateTradeInPrices = useCallback(
+    async (receiptTab: Window | null, checkoutId: number): Promise<boolean> => {
+      if (!cart.some((line) => line.tradeInId)) {
+        return true;
+      }
       const latestTradeIns = await loadTradeIns();
+      if (checkoutId !== latestCheckout.current) {
+        receiptTab?.close();
+        return false;
+      }
       if (!latestTradeIns) {
         receiptTab?.close();
         toast.error(t("pos.checkout_failed"));
-        return;
+        return false;
       }
       const latestTradeInById = new Map(
         latestTradeIns.map((tradeIn) => [tradeIn.id, tradeIn])
@@ -327,9 +335,29 @@ export default function PosPage() {
           priceCents(line.seenResalePrice) !== priceCents(latest?.resalePrice)
         );
       });
-      if (priceChanged) {
-        receiptTab?.close();
-        toast.error(t("errors.trade_in_resale_price_changed"));
+      if (!priceChanged) {
+        return true;
+      }
+      receiptTab?.close();
+      toast.error(t("errors.trade_in_resale_price_changed"));
+      return false;
+    },
+    [cart, loadTradeIns, t]
+  );
+
+  const handleCheckout = useCallback(async () => {
+    if (checkoutPendingRef.current) {
+      return;
+    }
+    checkoutPendingRef.current = true;
+    setCheckoutPending(true);
+    const checkoutId = ++latestCheckout.current;
+    // window.open after `await` is popup-blocked — reserve the tab now.
+    // With a configured ESC/POS printer the server prints directly, no tab.
+    const thermal = usesThermalPrinter();
+    const receiptTab = thermal ? null : window.open("", "_blank");
+    try {
+      if (!(await validateTradeInPrices(receiptTab, checkoutId))) {
         return;
       }
       const paymentsToSend = applyCashChange(payments, changeDue);
@@ -371,8 +399,19 @@ export default function PosPage() {
       } else {
         toast.error(apiErr?.message ?? t("pos.checkout_failed"));
       }
+    } finally {
+      checkoutPendingRef.current = false;
+      setCheckoutPending(false);
     }
-  }, [cart, checkout, payments, changeDue, invoicingReady, loadTradeIns, t]);
+  }, [
+    checkout,
+    payments,
+    changeDue,
+    invoicingReady,
+    loadTradeIns,
+    validateTradeInPrices,
+    t,
+  ]);
 
   return (
     <div className="mx-auto max-w-6xl px-4 py-6 pb-28 sm:px-6 lg:pb-6">
@@ -767,7 +806,7 @@ export default function PosPage() {
           <button
             aria-label={t("close_modal")}
             className="absolute inset-0 bg-overlay"
-            onClick={() => setShowCheckout(false)}
+            onClick={closeCheckout}
             type="button"
           />
           <div
@@ -877,16 +916,12 @@ export default function PosPage() {
             </div>
 
             <div className="flex justify-end gap-3 border-outline-variant border-t px-6 py-4">
-              <Button
-                onClick={() => setShowCheckout(false)}
-                type="button"
-                variant="secondary"
-              >
+              <Button onClick={closeCheckout} type="button" variant="secondary">
                 {t("cancel")}
               </Button>
               <Button
-                disabled={!canComplete}
-                loading={isCheckingOut}
+                disabled={!canComplete || checkoutPending || isCheckingOut}
+                loading={checkoutPending || isCheckingOut}
                 onClick={handleCheckout}
                 type="button"
               >

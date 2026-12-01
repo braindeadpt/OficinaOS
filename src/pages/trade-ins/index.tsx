@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { RecordWorkflow } from "@/components/modules/tasks/record-workflow";
@@ -73,6 +73,11 @@ export default function TradeInsPage() {
       setLoading(false);
     }
   }, [page, status, t]);
+
+  const loadRef = useRef(load);
+  useEffect(() => {
+    loadRef.current = load;
+  }, [load]);
 
   useEffect(() => {
     load();
@@ -488,7 +493,7 @@ export default function TradeInsPage() {
             setResalePriceFor((current) =>
               current?.id === tradeInId ? null : current
             );
-            load();
+            loadRef.current();
           }}
           tradeIn={resalePriceFor}
         />

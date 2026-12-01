@@ -81,6 +81,7 @@ vi.mock("react-i18next", async (importOriginal) => ({
 
 function translate(key: string, options?: Record<string, unknown>) {
   const translations: Record<string, string> = {
+    cancel: "Cancelar",
     "errors.trade_in_resale_price_changed":
       "O preço desta retoma foi alterado — confirme o novo preço",
     "pos.add_payment_line": "Adicionar pagamento",
@@ -140,6 +141,80 @@ describe("POS trade-in price refresh", () => {
       );
     });
     expect(mocks.fetchTradeIns).toHaveBeenCalledTimes(2);
+    expect(mocks.post).not.toHaveBeenCalled();
+  });
+
+  it("does not re-read trade-ins before checkout without trade-in lines", async () => {
+    mocks.fetchTradeIns.mockResolvedValue([]);
+    let tradeInCallsAtPost = -1;
+    mocks.post.mockImplementation(() => {
+      tradeInCallsAtPost = mocks.fetchTradeIns.mock.calls.length;
+      return Promise.resolve({
+        data: { id: "sale-1", saleCode: "SALE-2026-000001" },
+      });
+    });
+    mocks.get.mockResolvedValue({
+      data: { id: "sale-1", saleCode: "SALE-2026-000001" },
+    });
+    act(() => {
+      useSalesStore.getState().addCustomItem({
+        name: "Capa",
+        quantity: 1,
+        unitPrice: 10,
+      });
+    });
+
+    render(<PosPage />);
+    await waitFor(() => {
+      expect(mocks.fetchTradeIns).toHaveBeenCalledTimes(1);
+    });
+    mocks.fetchTradeIns.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Finalizar" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Adicionar pagamento" })
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Concluir venda" }));
+
+    await waitFor(() => {
+      expect(mocks.post).toHaveBeenCalled();
+    });
+    expect(tradeInCallsAtPost).toBe(0);
+  });
+
+  it("does not submit a sale canceled while prices are being re-read", async () => {
+    mocks.fetchTradeIns.mockResolvedValueOnce([tradeIn("220.00")]);
+    let resolveRefresh: ((items: TradeIn[]) => void) | undefined;
+    mocks.fetchTradeIns.mockImplementationOnce(
+      () =>
+        new Promise<TradeIn[]>((resolve) => {
+          resolveRefresh = resolve;
+        })
+    );
+    act(() => {
+      useSalesStore.getState().addTradeInItem({
+        name: "Apple iPhone 12 (RET-2026-000001)",
+        seenResalePrice: 220,
+        tradeInId: "ti-1",
+        unitPrice: 220,
+      });
+    });
+
+    render(<PosPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Finalizar" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Adicionar pagamento" })
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Concluir venda" }));
+    await waitFor(() => {
+      expect(mocks.fetchTradeIns).toHaveBeenCalledTimes(2);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Cancelar" }));
+
+    await act(async () => {
+      resolveRefresh?.([tradeIn("220.00")]);
+      await Promise.resolve();
+    });
+
     expect(mocks.post).not.toHaveBeenCalled();
   });
 });
