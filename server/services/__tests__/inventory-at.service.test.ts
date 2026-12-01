@@ -21,6 +21,10 @@ function makePrisma(input: {
     id: string;
     purchasePrice: number;
     purchasedAt: Date;
+    jobParts?: Array<{
+      createdAt: Date;
+      job: { status: string };
+    }>;
     saleItems: Array<{ sale: { createdAt: Date } }>;
   }>;
   parts?: Array<{
@@ -48,11 +52,13 @@ function makePrisma(input: {
         .fn()
         .mockImplementation(({ where }: never) =>
           Promise.resolve(
-            (input.tradeIns ?? []).filter(
-              (tradeIn) =>
-                tradeIn.purchasedAt <
-                (where as { purchasedAt: { lt: Date } }).purchasedAt.lt
-            )
+            (input.tradeIns ?? [])
+              .filter(
+                (tradeIn) =>
+                  tradeIn.purchasedAt <
+                  (where as { purchasedAt: { lt: Date } }).purchasedAt.lt
+              )
+              .map((tradeIn) => ({ jobParts: [], ...tradeIn }))
           )
         ),
     },
@@ -209,6 +215,78 @@ describe("inventory-at", () => {
     });
     const preview = await inventoryAtPreview(prisma as never, "2025-12-31");
     expect(preview.rows).toHaveLength(0);
+  });
+
+  it("não inclui uma retoma consumida numa reparação antes da data", async () => {
+    const prisma = makePrisma({
+      tradeIns: [
+        {
+          code: "RET-000001",
+          deviceBrand: "Apple",
+          deviceModel: "iPhone 12",
+          id: "ti-1",
+          jobParts: [
+            {
+              createdAt: new Date("2025-12-30T10:00:00Z"),
+              job: { status: "IN_REPAIR" },
+            },
+          ],
+          purchasePrice: 120,
+          purchasedAt: new Date("2025-12-20T10:00:00Z"),
+          saleItems: [],
+        },
+      ],
+    });
+    const preview = await inventoryAtPreview(prisma as never, "2025-12-31");
+    expect(preview.rows).toHaveLength(0);
+  });
+
+  it("inclui uma retoma cuja reparação anterior foi cancelada", async () => {
+    const prisma = makePrisma({
+      tradeIns: [
+        {
+          code: "RET-000001",
+          deviceBrand: "Apple",
+          deviceModel: "iPhone 12",
+          id: "ti-1",
+          jobParts: [
+            {
+              createdAt: new Date("2025-12-30T10:00:00Z"),
+              job: { status: "CANCELLED" },
+            },
+          ],
+          purchasePrice: 120,
+          purchasedAt: new Date("2025-12-20T10:00:00Z"),
+          saleItems: [],
+        },
+      ],
+    });
+    const preview = await inventoryAtPreview(prisma as never, "2025-12-31");
+    expect(preview.rows).toHaveLength(1);
+  });
+
+  it("inclui uma retoma consumida numa reparação só depois da data", async () => {
+    const prisma = makePrisma({
+      tradeIns: [
+        {
+          code: "RET-000001",
+          deviceBrand: "Apple",
+          deviceModel: "iPhone 12",
+          id: "ti-1",
+          jobParts: [
+            {
+              createdAt: new Date("2026-01-02T10:00:00Z"),
+              job: { status: "IN_REPAIR" },
+            },
+          ],
+          purchasePrice: 120,
+          purchasedAt: new Date("2025-12-20T10:00:00Z"),
+          saleItems: [],
+        },
+      ],
+    });
+    const preview = await inventoryAtPreview(prisma as never, "2025-12-31");
+    expect(preview.rows).toHaveLength(1);
   });
 
   it("calcula o custo médio na data pelas compras anteriores", () => {

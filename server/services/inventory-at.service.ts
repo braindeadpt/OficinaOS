@@ -208,6 +208,12 @@ export function inventoryAtPreview(
           saleItems: {
             select: { sale: { select: { createdAt: true } } },
           },
+          jobParts: {
+            select: {
+              createdAt: true,
+              job: { select: { status: true } },
+            },
+          },
         },
         where: {
           purchasedAt: { lt: endExclusive },
@@ -247,8 +253,16 @@ export function inventoryAtPreview(
         ];
       });
       const tradeInRows = tradeIns
-        .filter((tradeIn) =>
-          tradeIn.saleItems.every((item) => item.sale.createdAt >= endExclusive)
+        .filter(
+          (tradeIn) =>
+            tradeIn.saleItems.every(
+              (item) => item.sale.createdAt >= endExclusive
+            ) &&
+            tradeIn.jobParts.every(
+              (item) =>
+                item.job.status === "CANCELLED" ||
+                item.createdAt >= endExclusive
+            )
         )
         .map((tradeIn) => {
           const purchasePrice = round2(Number(tradeIn.purchasePrice));
