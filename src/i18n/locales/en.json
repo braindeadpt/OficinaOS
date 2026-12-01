@@ -3457,5 +3457,18 @@
     "stamp_tax": "Stamp tax (M)",
     "withholding_tax": "Withholding tax (P)",
     "total_tax_mismatch": "Tax total does not match the fiscal rows plus stamp tax (expected {{expected}})."
+  },
+  "inventory_at": {
+    "title": "Inventory for the Tax Authority",
+    "description": "Stock on the reference date, calculated from stock movements.",
+    "reference_date": "Reference date",
+    "export_xml": "Export XML",
+    "value": "Value",
+    "warnings": "Warnings",
+    "empty": "No stock on that date.",
+    "warning_missing_code": "Product without a code",
+    "warning_missing_cost": "Product without known average cost on that date",
+    "warning_negative_stock": "Negative stock on that date",
+    "warning_missing_tax_id": "The shop tax ID is missing in settings"
   }
 }

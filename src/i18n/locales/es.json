@@ -3457,5 +3457,18 @@
     "stamp_tax": "Impuesto de timbre (M)",
     "withholding_tax": "Retención en la fuente (P)",
     "total_tax_mismatch": "El total del impuesto no coincide con las filas fiscales más el impuesto de timbre (esperado {{expected}})."
+  },
+  "inventory_at": {
+    "title": "Inventario para AT",
+    "description": "Stock na data de referencia, calculado pelos movimentos de stock.",
+    "reference_date": "Datos de referencia",
+    "export_xml": "Exportar XML",
+    "value": "Valor",
+    "warnings": "Avisos",
+    "empty": "Sin existencias sin datos.",
+    "warning_missing_code": "Producto sin código",
+    "warning_missing_cost": "Produto sem custo médio conhecido nessa data",
+    "warning_negative_stock": "Datos de acciones negativas de nessa",
+    "warning_missing_tax_id": "Falta configurar el NIF de la caja según las definiciones"
   }
 }

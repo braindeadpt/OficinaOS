@@ -3457,5 +3457,18 @@
     "stamp_tax": "Imposto do selo (M)",
     "withholding_tax": "Retenção na fonte (P)",
     "total_tax_mismatch": "O total do imposto não corresponde às linhas fiscais acrescidas do imposto de selo (esperado {{expected}})."
+  },
+  "inventory_at": {
+    "title": "Inventário para a AT",
+    "description": "Stock na data de referência, calculado pelos movimentos de stock.",
+    "reference_date": "Data de referência",
+    "export_xml": "Exportar XML",
+    "value": "Valor",
+    "warnings": "Avisos",
+    "empty": "Sem existências nessa data.",
+    "warning_missing_code": "Produto sem código",
+    "warning_missing_cost": "Produto sem custo médio conhecido nessa data",
+    "warning_negative_stock": "Stock negativo nessa data",
+    "warning_missing_tax_id": "Falta configurar o NIF da loja nas definições"
   }
 }

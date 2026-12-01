@@ -9,6 +9,10 @@ import {
 import type { FastifyPluginAsync, FastifyRequest } from "fastify";
 import { requirePermission } from "../middlewares/rbac.js";
 import {
+  inventoryAtPreview,
+  inventoryAtXml,
+} from "../services/inventory-at.service.js";
+import {
   create as createPart,
   remove as deletePart,
   getById as getPartById,
@@ -27,6 +31,8 @@ import {
 } from "../services/stock-movement.service.js";
 import { getRole, getUserId } from "../utils/request.js";
 import { resolveZodErrors } from "../utils/resolve-validation-messages.js";
+
+const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
 function stripCost<T extends Record<string, unknown>>(
   part: T,
@@ -89,6 +95,74 @@ export const partsRoutes: FastifyPluginAsync = async (app) => {
           ? { stockValuation: await stockValuation(app.prisma) }
           : {}),
       });
+    }
+  );
+
+  app.get(
+    "/inventory-at/preview",
+    {
+      preHandler: [requirePermission({ parts: ["manageCatalog"] })],
+    },
+    async (req) => {
+      const q = req.query as { date?: string };
+      const now = new Date();
+      const date = q.date || `${now.getFullYear() - 1}-12-31`;
+      if (!DATE_PATTERN.test(date)) {
+        throw new AppError("VALIDATION_ERROR");
+      }
+      const preview = await inventoryAtPreview(app.prisma, date);
+      if (await canViewCost(req)) {
+        return preview;
+      }
+      return {
+        ...preview,
+        rows: preview.rows.map((row) => ({
+          ...row,
+          totalValue: null,
+          unitCost: null,
+        })),
+      };
+    }
+  );
+
+  app.get(
+    "/inventory-at/export",
+    {
+      preHandler: [requirePermission({ parts: ["manageCatalog"] })],
+    },
+    async (req, reply) => {
+      const q = req.query as { date?: string };
+      const now = new Date();
+      const date = q.date || `${now.getFullYear() - 1}-12-31`;
+      if (!DATE_PATTERN.test(date)) {
+        throw new AppError("VALIDATION_ERROR");
+      }
+      if (!(await canViewCost(req))) {
+        throw new AppError("FORBIDDEN");
+      }
+      const preview = await inventoryAtPreview(app.prisma, date);
+      if (!preview.taxRegistrationNumber) {
+        throw new AppError("VALIDATION_ERROR", {
+          errors: { shopTaxId: ["validations.required"] },
+        });
+      }
+      const rows = preview.rows.filter(
+        (row) => row.quantity > 0 && row.code && row.totalValue !== null
+      );
+      return reply
+        .header(
+          "content-disposition",
+          `attachment; filename="inventario-at-${date}.xml"`
+        )
+        .type("application/xml; charset=utf-8")
+        .send(
+          inventoryAtXml({
+            endDate: preview.endDate,
+            fiscalYear: preview.fiscalYear,
+            rows,
+            taxRegistrationNumber: preview.taxRegistrationNumber,
+          })
+        );
     }
   );
 

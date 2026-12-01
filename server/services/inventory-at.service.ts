@@ -1,0 +1,205 @@
+import type { PrismaClient } from "@generated/client";
+import { resolveShopTimezone } from "../../shared/timezones";
+import { localDayRange } from "../utils/time-range.js";
+
+export interface InventoryAtRow {
+  category: string;
+  code: string;
+  description: string;
+  partId: string;
+  quantity: number;
+  totalValue: number | null;
+  unitCost: number | null;
+  warnings: string[];
+}
+
+interface MovementLike {
+  quantity: number;
+  unitCost: number | null;
+}
+
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
+/** Custo médio ponderado reconstruído pelos movimentos de compra até à data.
+ * Entradas sem custo tornam o valor desconhecido: misturar unidades sem custo
+ * com o custo das entradas seguintes inventaria um valor que não é fiscalmente
+ * defensável. Saídas reduzem quantidade e valor à média então conhecida. */
+export function weightedCostFromMovements(
+  movements: MovementLike[]
+): number | null {
+  let quantity = 0;
+  let value = 0;
+  let unknown = false;
+  for (const movement of movements) {
+    const delta = movement.quantity;
+    if (delta > 0) {
+      if (movement.unitCost === null) {
+        unknown = true;
+      } else {
+        value += delta * movement.unitCost;
+      }
+      quantity += delta;
+      continue;
+    }
+    if (quantity > 0) {
+      const average = value / quantity;
+      quantity += delta;
+      value = average * Math.max(0, quantity);
+    } else {
+      quantity += delta;
+    }
+  }
+  if (unknown || quantity <= 0) {
+    return null;
+  }
+  return round2(value / quantity);
+}
+
+function xmlEscape(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function xmlDecimal(value: number): string {
+  return value.toFixed(2);
+}
+
+/** XML 2_01 do inventário valorizado, na estrutura do exemplo oficial da AT. */
+export function inventoryAtXml(input: {
+  endDate: string;
+  fiscalYear: number;
+  rows: InventoryAtRow[];
+  taxRegistrationNumber: string;
+}): string {
+  const rows = input.rows
+    .filter((row) => row.quantity > 0)
+    .map(
+      (row) => `  <ns:Stock>
+    <ns:ProductCategory>M</ns:ProductCategory>
+    <ns:ProductCode>${xmlEscape(row.code)}</ns:ProductCode>
+    <ns:ProductDescription>${xmlEscape(row.description)}</ns:ProductDescription>
+    <ns:ProductNumberCode>${xmlEscape(row.code)}</ns:ProductNumberCode>
+    <ns:ClosingStockQuantity>${row.quantity}</ns:ClosingStockQuantity>
+    <ns:UnitOfMeasure>Un</ns:UnitOfMeasure>
+    <ns:ClosingStockValue>${xmlDecimal(row.totalValue ?? 0)}</ns:ClosingStockValue>
+  </ns:Stock>`
+    )
+    .join("\n");
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<ns:StockFile xmlns:ns="urn:StockFile:PT_2_01">
+  <ns:StockHeader>
+    <ns:FileVersion>2_01</ns:FileVersion>
+    <ns:TaxRegistrationNumber>${xmlEscape(input.taxRegistrationNumber)}</ns:TaxRegistrationNumber>
+    <ns:FiscalYear>${input.fiscalYear}</ns:FiscalYear>
+    <ns:EndDate>${input.endDate}</ns:EndDate>
+    <ns:NoStock>${input.rows.length === 0}</ns:NoStock>
+  </ns:StockHeader>
+${rows}
+</ns:StockFile>
+`;
+}
+
+export async function inventoryAtPreview(
+  prisma: PrismaClient,
+  referenceDate: string
+): Promise<{
+  endDate: string;
+  fiscalYear: number;
+  rows: InventoryAtRow[];
+  taxRegistrationNumber: string | null;
+  warnings: string[];
+}> {
+  const settings = await prisma.shopSettings.findUnique({
+    select: { shopTaxId: true, timezone: true, countryCode: true },
+    where: { id: "default" },
+  });
+  const tz = resolveShopTimezone(settings);
+  const endExclusive = localDayRange(tz, referenceDate).end;
+  const parts = await prisma.partsCatalog.findMany({
+    orderBy: { name: "asc" },
+    select: {
+      category: true,
+      code: true,
+      id: true,
+      name: true,
+      stockQuantity: true,
+    },
+  });
+  const latestBefore = await prisma.$queryRaw<
+    Array<{ balanceAfter: number; partId: string }>
+  >`
+    SELECT DISTINCT ON ("partId") "partId", "balanceAfter"
+    FROM "stock_movements"
+    WHERE "createdAt" < ${endExclusive}
+    ORDER BY "partId", "createdAt" DESC, "id" DESC
+  `;
+  const beforeByPart = new Map(
+    latestBefore.map((row) => [row.partId, Number(row.balanceAfter)])
+  );
+  const afterGroups = await prisma.stockMovement.groupBy({
+    by: ["partId"],
+    where: { createdAt: { gte: endExclusive } },
+    _sum: { quantity: true },
+  });
+  const afterByPart = new Map(
+    afterGroups.map((row) => [row.partId, Number(row._sum.quantity ?? 0)])
+  );
+  const movements = await prisma.stockMovement.findMany({
+    orderBy: [{ partId: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+    select: { partId: true, quantity: true, unitCost: true },
+    where: { createdAt: { lt: endExclusive } },
+  });
+  const movementsByPart = new Map<string, MovementLike[]>();
+  for (const movement of movements) {
+    const list = movementsByPart.get(movement.partId) ?? [];
+    list.push({
+      quantity: movement.quantity,
+      unitCost:
+        movement.unitCost === null || movement.unitCost === undefined
+          ? null
+          : Number(movement.unitCost),
+    });
+    movementsByPart.set(movement.partId, list);
+  }
+
+  const rows = parts.flatMap((part) => {
+    const quantity =
+      beforeByPart.get(part.id) ??
+      part.stockQuantity - (afterByPart.get(part.id) ?? 0);
+    if (quantity === 0) {
+      return [];
+    }
+    const unitCost = weightedCostFromMovements(
+      movementsByPart.get(part.id) ?? []
+    );
+    const warnings = [
+      part.code.trim() ? null : "missing_code",
+      unitCost === null && quantity > 0 ? "missing_cost" : null,
+      quantity < 0 ? "negative_stock" : null,
+    ].filter((warning): warning is string => Boolean(warning));
+    return [
+      {
+        category: part.category,
+        code: part.code.trim(),
+        description: part.name,
+        partId: part.id,
+        quantity,
+        totalValue:
+          unitCost === null ? null : round2(unitCost * Math.max(0, quantity)),
+        unitCost,
+        warnings,
+      },
+    ];
+  });
+  const warnings = settings?.shopTaxId?.trim() ? [] : ["missing_tax_id"];
+  return {
+    endDate: referenceDate,
+    fiscalYear: Number(referenceDate.slice(0, 4)),
+    rows,
+    taxRegistrationNumber: settings?.shopTaxId?.replace(/\D/g, "") || null,
+    warnings,
+  };
+}
