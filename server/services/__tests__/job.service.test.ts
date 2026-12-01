@@ -1810,6 +1810,11 @@ describe("transitionStatus", () => {
       data: { status: "PURCHASED" },
       where: { id: { in: ["ti-1"] }, status: "SOLD" },
     });
+    expect(prisma.job.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ cancelledAt: expect.any(Date) }),
+      })
+    );
   });
 
   it("bloqueia cancelamento de uma reparação já faturada", async () => {

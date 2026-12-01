@@ -672,7 +672,8 @@
     "supplier_invoice_duplicate": "Cette facture fournisseur a déjà été importée.",
     "supplier_invoice_total_mismatch": "Les lignes de facture ne correspondent pas aux totaux QR.",
     "supplier_invoice_unsupported_document": "Ce type de document ne peut pas être importé en tant qu'achat fournisseur.",
-    "supplier_invoice_cancelled_document": "Les documents annulés ne peuvent pas être importés."
+    "supplier_invoice_cancelled_document": "Les documents annulés ne peuvent pas être importés.",
+    "inventory_at_rows_excluded": "Le fichier d'inventaire serait incomplet sans les lignes exclues."
   },
   "failed_to_create_part": "Échec de la création de la pièce",
   "failed_to_delete_part": "Échec de la suppression de la pièce",
@@ -3492,6 +3493,9 @@
     "no_cost_permission": "Les valeurs et l’export XML exigent la permission de voir les coûts.",
     "load_error": "Impossible de charger l’aperçu de l’inventaire.",
     "export_error": "Impossible d’exporter le XML. Résolvez les avertissements et réessayez.",
-    "warning_invalid_tax_id": "NIF du magasin invalide pour le XML d’inventaire"
+    "warning_invalid_tax_id": "NIF du magasin invalide pour le XML d’inventaire",
+    "incomplete_confirm": "L'inventaire sera incomplet",
+    "excluded_count": "{{count}} lignes seront exclues du fichier d'inventaire.",
+    "confirm_export_anyway": "Exporter quand même"
   }
 }

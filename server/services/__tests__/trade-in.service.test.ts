@@ -203,7 +203,9 @@ describe("transitionTradeIn", () => {
     const prisma = prismaWith("OFFERED", "data:image/png;base64,x");
     await transitionTradeIn(prisma, "ti-1", "PURCHASED");
     expect(prisma.tradeIn.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({ data: { status: "PURCHASED" } })
+      expect.objectContaining({
+        data: { purchasedAt: expect.any(Date), status: "PURCHASED" },
+      })
     );
   });
 

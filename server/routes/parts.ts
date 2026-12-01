@@ -145,7 +145,7 @@ export const partsRoutes: FastifyPluginAsync = async (app) => {
       preHandler: [requirePermission({ parts: ["manageCatalog"] })],
     },
     async (req, reply) => {
-      const q = req.query as { date?: string };
+      const q = req.query as { acceptExcluded?: string; date?: string };
       const now = new Date();
       const date = q.date || `${now.getFullYear() - 1}-12-31`;
       if (!isCalendarDate(date)) {
@@ -164,6 +164,17 @@ export const partsRoutes: FastifyPluginAsync = async (app) => {
                 : "validations.required",
             ],
           },
+        });
+      }
+      const excludedRows = preview.rows.filter(
+        (row) =>
+          row.quantity < 0 ||
+          (row.quantity > 0 && (!row.code || row.totalValue === null))
+      );
+      if (excludedRows.length > 0 && q.acceptExcluded !== "true") {
+        throw new AppError("INVENTORY_AT_ROWS_EXCLUDED", {
+          excludedCount: excludedRows.length,
+          excludedRows,
         });
       }
       const rows = preview.rows.filter(

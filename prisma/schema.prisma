@@ -555,6 +555,7 @@ model Job {
   // Urgent flag — customer waiting / priority queue. Surfaced as a badge.
   isUrgent               Boolean   @default(false)
   status                 JobStatus @default(INTAKE)
+  cancelledAt            DateTime? @db.Timestamptz
 
   estimatedCost Decimal? @db.Decimal(10, 2)
   depositAmount Decimal? @db.Decimal(10, 2)
@@ -1670,6 +1671,7 @@ model TradeIn {
   notes               String?              @db.Text
   purchasePrice       Decimal              @db.Decimal(10, 2)
   resalePrice         Decimal?             @db.Decimal(10, 2)
+  purchasedAt         DateTime?            @db.Timestamptz
   paymentMethod       TradeInPaymentMethod
   status              TradeInStatus        @default(OFFERED)
   signatureDataUrl    String?              @db.Text

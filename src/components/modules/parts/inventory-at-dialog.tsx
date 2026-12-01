@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Icon } from "@/components/ui/icon";
 import { useCan } from "@/hooks/use-can";
@@ -8,6 +8,7 @@ import api from "@/lib/api";
 interface InventoryAtRow {
   code: string;
   description: string;
+  partId?: string;
   quantity: number;
   totalValue: number | null;
   unitCost: number | null;
@@ -35,6 +36,36 @@ function saveXml(blob: Blob, date: string) {
   URL.revokeObjectURL(url);
 }
 
+async function excludedRowsFrom409(
+  err: unknown
+): Promise<InventoryAtRow[] | null> {
+  const error = err as {
+    code?: unknown;
+    details?: { excludedRows?: unknown };
+    response?: { data?: unknown; status?: number };
+  };
+  const is409 =
+    error.response?.status === 409 ||
+    error.code === "INVENTORY_AT_ROWS_EXCLUDED";
+  if (!is409) {
+    return null;
+  }
+  let data = error.response?.data;
+  if (data instanceof Blob) {
+    try {
+      data = JSON.parse(await data.text());
+    } catch {
+      return [];
+    }
+  }
+  const responseDetails =
+    data && typeof data === "object"
+      ? (data as { details?: { excludedRows?: unknown } }).details
+      : undefined;
+  const rows = (error.details ?? responseDetails)?.excludedRows;
+  return Array.isArray(rows) ? (rows as InventoryAtRow[]) : [];
+}
+
 export default function InventoryAtDialog({
   onClose,
 }: {
@@ -49,8 +80,17 @@ export default function InventoryAtDialog({
   const [isExporting, setIsExporting] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
   const [exportFailed, setExportFailed] = useState(false);
+  const [confirmingExcluded, setConfirmingExcluded] = useState(false);
+  const [serverExcludedRows, setServerExcludedRows] = useState<
+    InventoryAtRow[]
+  >([]);
+  const exportRequestSeq = useRef(0);
 
   useEffect(() => {
+    exportRequestSeq.current += 1;
+    setIsExporting(false);
+    setConfirmingExcluded(false);
+    setServerExcludedRows([]);
     if (!date) {
       setPreview(null);
       setIsLoading(false);
@@ -89,19 +129,45 @@ export default function InventoryAtDialog({
   const exportDisabled =
     !(date && canViewCost) || isExporting || missingTaxId || isLoading;
 
-  const handleExport = async () => {
+  const previewExcludedRows =
+    preview?.rows.filter((row) => row.warnings.length > 0) ?? [];
+  const excludedRows =
+    serverExcludedRows.length > 0 ? serverExcludedRows : previewExcludedRows;
+
+  const handleExport = async (acceptExcluded = false) => {
+    if (excludedRows.length > 0 && !acceptExcluded) {
+      setConfirmingExcluded(true);
+      return;
+    }
+    const requestSeq = exportRequestSeq.current + 1;
+    exportRequestSeq.current = requestSeq;
+    const isCurrentRequest = () => exportRequestSeq.current === requestSeq;
     setExportFailed(false);
+    setConfirmingExcluded(false);
     setIsExporting(true);
     try {
       const res = await api.get("/parts/inventory-at/export", {
-        params: { date },
+        params: { date, ...(acceptExcluded ? { acceptExcluded: "true" } : {}) },
         responseType: "blob",
       });
-      saveXml(res.data as Blob, date);
-    } catch {
-      setExportFailed(true);
+      if (isCurrentRequest()) {
+        saveXml(res.data as Blob, date);
+      }
+    } catch (err) {
+      const rows = await excludedRowsFrom409(err);
+      if (!isCurrentRequest()) {
+        return;
+      }
+      if (rows && rows.length > 0) {
+        setServerExcludedRows(rows);
+        setConfirmingExcluded(true);
+      } else {
+        setExportFailed(true);
+      }
     } finally {
-      setIsExporting(false);
+      if (isCurrentRequest()) {
+        setIsExporting(false);
+      }
     }
   };
 
@@ -150,7 +216,9 @@ export default function InventoryAtDialog({
           <button
             className="flex min-h-11 items-center justify-center gap-2 rounded-xl bg-primary px-4 font-bold text-on-primary text-sm disabled:cursor-not-allowed disabled:opacity-50"
             disabled={exportDisabled}
-            onClick={handleExport}
+            onClick={() => {
+              handleExport();
+            }}
             type="button"
           >
             <Icon name="download" size="sm" />
@@ -174,6 +242,45 @@ export default function InventoryAtDialog({
           {loadFailed && (
             <div className="mb-3 rounded-xl bg-error-container px-4 py-3 text-on-error-container text-sm">
               {t("inventory_at.load_error")}
+            </div>
+          )}
+          {confirmingExcluded && excludedRows.length > 0 && (
+            <div className="mb-3 rounded-xl bg-warning/10 px-4 py-3 text-on-surface text-sm">
+              <p className="font-semibold">
+                {t("inventory_at.incomplete_confirm")}
+              </p>
+              <p>
+                {t("inventory_at.excluded_count", {
+                  count: excludedRows.length,
+                })}
+              </p>
+              <ul className="my-2 max-h-32 list-disc space-y-1 overflow-y-auto pl-5">
+                {excludedRows.map((row) => (
+                  <li key={row.partId ?? `${row.code}-${row.description}`}>
+                    {row.code || "—"} — {row.description} (
+                    {row.warnings.map(warningLabel).join(", ")})
+                  </li>
+                ))}
+              </ul>
+              <div className="flex gap-2">
+                <button
+                  className="rounded-xl bg-error px-3 py-2 font-bold text-on-error text-xs"
+                  disabled={isExporting}
+                  onClick={() => {
+                    handleExport(true);
+                  }}
+                  type="button"
+                >
+                  {t("inventory_at.confirm_export_anyway")}
+                </button>
+                <button
+                  className="rounded-xl border border-outline-variant px-3 py-2 font-bold text-xs"
+                  onClick={() => setConfirmingExcluded(false)}
+                  type="button"
+                >
+                  {t("cancel")}
+                </button>
+              </div>
             </div>
           )}
           {exportFailed && (
@@ -206,7 +313,7 @@ export default function InventoryAtDialog({
                 {preview.rows.map((row) => (
                   <tr
                     className="border-outline-variant border-t"
-                    key={`${row.code}-${row.description}`}
+                    key={row.partId ?? `${row.code}-${row.description}`}
                   >
                     <td className="py-2 font-mono">{row.code || "—"}</td>
                     <td className="py-2">{row.description}</td>

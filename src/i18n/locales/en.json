@@ -672,7 +672,8 @@
     "supplier_invoice_duplicate": "This supplier invoice has already been imported.",
     "supplier_invoice_total_mismatch": "The invoice lines do not match the QR totals.",
     "supplier_invoice_unsupported_document": "This document type cannot be imported as a supplier purchase.",
-    "supplier_invoice_cancelled_document": "Cancelled documents cannot be imported."
+    "supplier_invoice_cancelled_document": "Cancelled documents cannot be imported.",
+    "inventory_at_rows_excluded": "The inventory file would be incomplete without the excluded rows."
   },
   "failed_to_create_part": "Failed to create part",
   "failed_to_delete_part": "Failed to delete part",
@@ -3492,6 +3493,9 @@
     "no_cost_permission": "Values and XML export require permission to view costs.",
     "load_error": "Could not load the inventory preview.",
     "export_error": "Could not export the XML. Resolve the warnings and try again.",
-    "warning_invalid_tax_id": "Invalid shop tax ID for the inventory XML"
+    "warning_invalid_tax_id": "Invalid shop tax ID for the inventory XML",
+    "incomplete_confirm": "The inventory will be incomplete",
+    "excluded_count": "{{count}} rows will be left out of the inventory file.",
+    "confirm_export_anyway": "Export anyway"
   }
 }

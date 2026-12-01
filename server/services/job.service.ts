@@ -1341,6 +1341,9 @@ async function applyTransition(
         }
       }
 
+      if (args.newStatus === JobStatus.CANCELLED) {
+        args.updateData.cancelledAt = new Date();
+      }
       const updatedJob = await jobUpdate(tx, id, args.updateData, JOB_INCLUDE);
 
       await createAuditLog(tx, {

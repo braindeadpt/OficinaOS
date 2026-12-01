@@ -266,7 +266,9 @@ async function isMissingActiveFile(
   prisma: PrismaClient,
   row: ReconciliationRow
 ): Promise<boolean> {
-  const fileStat = await statIfExists(row.encryptedPath);
+  const fileStat = await statIfExists(
+    path.join(documentsDir(), `${row.id}.bin`)
+  );
   if (fileStat) {
     return false;
   }
@@ -289,9 +291,35 @@ async function isMissingActiveFile(
  *   foi externo à aplicação; o registo fica para investigação, não se apaga
  *   em silêncio).
  */
+
+async function findOrphanCandidates(
+  binEntries: string[],
+  rowsById: Map<string, ReconciliationRow>,
+  now: Date
+): Promise<string[]> {
+  const candidates: string[] = [];
+  for (const entry of binEntries) {
+    const attachmentId = entry.slice(0, -".bin".length);
+    const row = rowsById.get(attachmentId);
+    if (row && !row.deletedAt) {
+      continue;
+    }
+    const filePath = path.join(documentsDir(), entry);
+    const fileStat = await statIfExists(filePath);
+    if (!fileStat || now.getTime() - fileStat.mtimeMs < ORPHAN_GRACE_MS) {
+      continue;
+    }
+    candidates.push(filePath);
+  }
+  return candidates;
+}
+
 export async function reconcileTradeInDocuments(
   prisma: PrismaClient,
-  log: { warn: (obj: object, msg: string) => void },
+  log: {
+    error: (obj: object, msg: string) => void;
+    warn: (obj: object, msg: string) => void;
+  },
   now = new Date()
 ): Promise<{ missingFiles: number; orphansRemoved: number }> {
   const rows = await prisma.tradeInDocumentAttachment.findMany({
@@ -303,11 +331,9 @@ export async function reconcileTradeInDocuments(
       tradeInId: true,
     },
   });
-  const activePaths = new Set(
-    rows.filter((row) => !row.deletedAt).map((row) => row.encryptedPath)
-  );
+  const rowsById = new Map(rows.map((row) => [row.id, row]));
+  const activeRows = rows.filter((row) => !row.deletedAt);
 
-  let orphansRemoved = 0;
   let entries: string[] = [];
   try {
     entries = await readdir(documentsDir());
@@ -319,30 +345,39 @@ export async function reconcileTradeInDocuments(
       throw error;
     }
   }
-  for (const entry of entries) {
-    if (!entry.endsWith(".bin")) {
-      continue;
+  const binEntries = entries.filter((entry) => entry.endsWith(".bin"));
+  const fileIds = new Set(
+    binEntries.map((entry) => entry.slice(0, -".bin".length))
+  );
+  const activeFilesFound = activeRows.filter((row) => fileIds.has(row.id));
+
+  const candidates = await findOrphanCandidates(binEntries, rowsById, now);
+
+  const deletesExceedSafetyShare =
+    binEntries.length > 0 && candidates.length / binEntries.length > 0.2;
+  const noActiveFileFound =
+    activeRows.length > 0 && activeFilesFound.length === 0;
+  if (deletesExceedSafetyShare || noActiveFileFound) {
+    log.error(
+      {
+        activeAttachments: activeRows.length,
+        activeFilesFound: activeFilesFound.length,
+        binFiles: binEntries.length,
+        orphanCandidates: candidates.length,
+      },
+      "trade-in document reconciliation safety brake — no files removed"
+    );
+  }
+  let orphansRemoved = 0;
+  if (!(deletesExceedSafetyShare || noActiveFileFound)) {
+    for (const filePath of candidates) {
+      await rm(filePath, { force: true });
+      orphansRemoved += 1;
     }
-    const filePath = path.join(documentsDir(), entry);
-    if (activePaths.has(filePath)) {
-      continue;
-    }
-    const fileStat = await statIfExists(filePath);
-    if (!fileStat) {
-      continue;
-    }
-    if (now.getTime() - fileStat.mtimeMs < ORPHAN_GRACE_MS) {
-      continue;
-    }
-    await rm(filePath, { force: true });
-    orphansRemoved += 1;
   }
 
   let missingFiles = 0;
-  for (const row of rows) {
-    if (row.deletedAt) {
-      continue;
-    }
+  for (const row of activeRows) {
     if (!(await isMissingActiveFile(prisma, row))) {
       continue;
     }
