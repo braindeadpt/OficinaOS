@@ -672,7 +672,8 @@
     "supplier_invoice_duplicate": "Esta fatura de fornecedor já foi importada.",
     "supplier_invoice_total_mismatch": "As linhas da fatura não batem com os totais do QR.",
     "supplier_invoice_unsupported_document": "Este tipo de documento não pode ser importado como compra a fornecedor.",
-    "supplier_invoice_cancelled_document": "Documentos anulados não podem ser importados."
+    "supplier_invoice_cancelled_document": "Documentos anulados não podem ser importados.",
+    "inventory_at_rows_excluded": "O ficheiro de inventário fica incompleto sem as linhas excluídas."
   },
   "failed_to_create_part": "Falha ao criar peça",
   "failed_to_delete_part": "Falha ao eliminar peça",
@@ -3486,12 +3487,15 @@
     "warning_missing_tax_id": "Falta configurar o NIF da loja nas definições",
     "code": "Código",
     "description_label": "Descrição",
-    "warning_rows_excluded": "As linhas com avisos são excluídas da exportação XML",
+    "warning_rows_excluded": "As linhas com avisos são eliminadas da exportação XML",
     "exporting": "A exportar…",
     "date_required": "Escolha uma data de referência.",
     "no_cost_permission": "Os valores e a exportação XML exigem permissão para ver custos.",
     "load_error": "Não foi possível carregar a pré-visualização do inventário.",
     "export_error": "Não foi possível exportar o XML. Resolva os avisos e tente novamente.",
-    "warning_invalid_tax_id": "NIF da loja inválido para o XML do inventário"
+    "warning_invalid_tax_id": "NIF da loja inválido para o XML do inventário",
+    "incomplete_confirm": "O inventário vai ficar incompleto",
+    "excluded_count": "{{count}} linhas ficam de fora do ficheiro de inventário.",
+    "confirm_export_anyway": "Exportar mesmo assim"
   }
 }

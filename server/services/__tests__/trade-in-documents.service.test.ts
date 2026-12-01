@@ -292,10 +292,15 @@ describe("anexos digitais da retoma cifrados em disco", () => {
     writtenPaths.push(old_orphan, young_orphan);
     await writeFile(old_orphan, encryptBuffer(Buffer.from("x")));
     await writeFile(young_orphan, encryptBuffer(Buffer.from("x")));
+    for (const name of ["f1.bin", "f2.bin", "f3.bin", "f4.bin", "f5.bin"]) {
+      const filler = path.join(dir, name);
+      writtenPaths.push(filler);
+      await writeFile(filler, encryptBuffer(Buffer.from("x")));
+    }
     const twoDaysAgo = new Date(Date.now() - 48 * 60 * 60 * 1000);
     await utimes(old_orphan, twoDaysAgo, twoDaysAgo);
 
-    const log = { warn: vi.fn() };
+    const log = { error: vi.fn(), warn: vi.fn() };
     const result = await reconcileTradeInDocuments(prisma, log as never);
 
     expect(result.orphansRemoved).toBe(1);
@@ -321,7 +326,7 @@ describe("anexos digitais da retoma cifrados em disco", () => {
       }
     ).tradeInDocumentAttachment.findMany.mockResolvedValue([missingRow]);
 
-    const log = { warn: vi.fn() };
+    const log = { error: vi.fn(), warn: vi.fn() };
     const result = await reconcileTradeInDocuments(prisma, log as never);
 
     expect(result.missingFiles).toBe(1);
@@ -351,7 +356,7 @@ describe("anexos digitais da retoma cifrados em disco", () => {
     attachment.findMany.mockResolvedValue([purgedRow]);
     attachment.findUnique.mockResolvedValue({ deletedAt: new Date() });
 
-    const log = { warn: vi.fn() };
+    const log = { error: vi.fn(), warn: vi.fn() };
     const result = await reconcileTradeInDocuments(prisma, log as never);
 
     expect(result.missingFiles).toBe(0);
@@ -362,7 +367,7 @@ describe("anexos digitais da retoma cifrados em disco", () => {
     const prisma = prismaMock();
     const dir = path.join(currentUploadDir(), "trade-in-documents");
     await mkdir(dir, { recursive: true });
-    const linked = path.join(dir, "linked-test.bin");
+    const linked = path.join(dir, "att-1.bin");
     writtenPaths.push(linked);
     await writeFile(linked, encryptBuffer(Buffer.from("x")));
     const twoDaysAgo = new Date(Date.now() - 48 * 60 * 60 * 1000);
@@ -383,12 +388,81 @@ describe("anexos digitais da retoma cifrados em disco", () => {
       },
     ]);
 
-    const log = { warn: vi.fn() };
+    const log = { error: vi.fn(), warn: vi.fn() };
     const result = await reconcileTradeInDocuments(prisma, log as never);
 
     expect(result.orphansRemoved).toBe(0);
     expect(result.missingFiles).toBe(0);
     await expect(readFile(linked)).resolves.toBeInstanceOf(Buffer);
+  });
+
+  it("com UPLOAD_DIR mudado mantém o ficheiro ativo identificado pelo nome", async () => {
+    const prisma = prismaMock();
+    const dir = path.join(currentUploadDir(), "trade-in-documents");
+    await mkdir(dir, { recursive: true });
+    const linked = path.join(dir, "att-moved.bin");
+    writtenPaths.push(linked);
+    await writeFile(linked, encryptBuffer(Buffer.from("x")));
+    const twoDaysAgo = new Date(Date.now() - 48 * 60 * 60 * 1000);
+    await utimes(linked, twoDaysAgo, twoDaysAgo);
+    (
+      prisma as {
+        tradeInDocumentAttachment: {
+          findMany: ReturnType<typeof vi.fn>;
+        };
+      }
+    ).tradeInDocumentAttachment.findMany.mockResolvedValue([
+      {
+        deletedAt: null,
+        encryptedPath: "/uploads-antigos/trade-in-documents/att-moved.bin",
+        fileName: "cc.pdf",
+        id: "att-moved",
+        tradeInId: "ti-1",
+      },
+    ]);
+
+    const log = { error: vi.fn(), warn: vi.fn() };
+    const result = await reconcileTradeInDocuments(prisma, log as never);
+
+    expect(result.orphansRemoved).toBe(0);
+    expect(log.error).not.toHaveBeenCalled();
+    await expect(readFile(linked)).resolves.toBeInstanceOf(Buffer);
+  });
+
+  it("a trava de segurança não apaga nada quando nenhuma linha ativa tem ficheiro", async () => {
+    const prisma = prismaMock();
+    const dir = path.join(currentUploadDir(), "trade-in-documents");
+    await mkdir(dir, { recursive: true });
+    const orphan = path.join(dir, "orphan-brake.bin");
+    writtenPaths.push(orphan);
+    await writeFile(orphan, encryptBuffer(Buffer.from("x")));
+    const twoDaysAgo = new Date(Date.now() - 48 * 60 * 60 * 1000);
+    await utimes(orphan, twoDaysAgo, twoDaysAgo);
+    (
+      prisma as {
+        tradeInDocumentAttachment: {
+          findMany: ReturnType<typeof vi.fn>;
+        };
+      }
+    ).tradeInDocumentAttachment.findMany.mockResolvedValue([
+      {
+        deletedAt: null,
+        encryptedPath: "/inexistente/att-missing.bin",
+        fileName: "cc.pdf",
+        id: "att-missing",
+        tradeInId: "ti-1",
+      },
+    ]);
+
+    const log = { error: vi.fn(), warn: vi.fn() };
+    const result = await reconcileTradeInDocuments(prisma, log as never);
+
+    expect(result.orphansRemoved).toBe(0);
+    expect(log.error).toHaveBeenCalledWith(
+      expect.objectContaining({ orphanCandidates: 1 }),
+      expect.stringContaining("safety brake")
+    );
+    await expect(readFile(orphan)).resolves.toBeInstanceOf(Buffer);
   });
 
   it("purga automática só procura expirados quando está ligada", async () => {

@@ -198,7 +198,24 @@ export function inventoryAtPreview(
         movementsByPart.set(movement.partId, list);
       }
 
-      const rows = parts.flatMap((part) => {
+      const tradeIns = await tx.tradeIn.findMany({
+        select: {
+          code: true,
+          deviceBrand: true,
+          deviceModel: true,
+          id: true,
+          purchasePrice: true,
+          saleItems: {
+            select: { sale: { select: { createdAt: true } } },
+          },
+        },
+        where: {
+          purchasedAt: { lt: endExclusive },
+          status: { in: ["PURCHASED", "SOLD"] },
+        },
+      });
+
+      const partRows = parts.flatMap((part) => {
         const quantity =
           beforeByPart.get(part.id) ??
           part.stockQuantity - (afterByPart.get(part.id) ?? 0);
@@ -229,6 +246,24 @@ export function inventoryAtPreview(
           },
         ];
       });
+      const tradeInRows = tradeIns
+        .filter((tradeIn) =>
+          tradeIn.saleItems.every((item) => item.sale.createdAt >= endExclusive)
+        )
+        .map((tradeIn) => {
+          const purchasePrice = round2(Number(tradeIn.purchasePrice));
+          return {
+            category: "M",
+            code: tradeIn.code,
+            description: `${tradeIn.deviceBrand} ${tradeIn.deviceModel}`.trim(),
+            partId: tradeIn.id,
+            quantity: 1,
+            totalValue: purchasePrice,
+            unitCost: purchasePrice,
+            warnings: [],
+          };
+        });
+      const rows = [...partRows, ...tradeInRows];
       const taxRegistrationNumber = normalizeTaxRegistrationNumber(
         settings?.shopTaxId
       );

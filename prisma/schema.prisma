@@ -1670,6 +1670,7 @@ model TradeIn {
   notes               String?              @db.Text
   purchasePrice       Decimal              @db.Decimal(10, 2)
   resalePrice         Decimal?             @db.Decimal(10, 2)
+  purchasedAt         DateTime?            @db.Timestamptz
   paymentMethod       TradeInPaymentMethod
   status              TradeInStatus        @default(OFFERED)
   signatureDataUrl    String?              @db.Text

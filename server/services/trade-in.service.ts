@@ -337,7 +337,10 @@ export async function transitionTradeIn(
     // Conditional claim: two concurrent transitions must not both pass the
     // status check — the loser gets count 0 instead of a second transition.
     const claimed = await tx.tradeIn.updateMany({
-      data: { status: target as never },
+      data: {
+        status: target as never,
+        ...(target === "PURCHASED" ? { purchasedAt: new Date() } : {}),
+      },
       where:
         target === "PURCHASED"
           ? {

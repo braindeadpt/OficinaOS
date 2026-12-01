@@ -14,6 +14,15 @@ function makePrisma(input: {
     quantity: number;
     unitCost: number | null;
   }>;
+  tradeIns?: Array<{
+    code: string;
+    deviceBrand: string;
+    deviceModel: string;
+    id: string;
+    purchasePrice: number;
+    purchasedAt: Date;
+    saleItems: Array<{ sale: { createdAt: Date } }>;
+  }>;
   parts?: Array<{
     category: string;
     code: string;
@@ -33,6 +42,19 @@ function makePrisma(input: {
         shopTaxId: "500123456",
         timezone: "Europe/Lisbon",
       }),
+    },
+    tradeIn: {
+      findMany: vi
+        .fn()
+        .mockImplementation(({ where }: never) =>
+          Promise.resolve(
+            (input.tradeIns ?? []).filter(
+              (tradeIn) =>
+                tradeIn.purchasedAt <
+                (where as { purchasedAt: { lt: Date } }).purchasedAt.lt
+            )
+          )
+        ),
     },
     stockMovement: {
       findMany: vi.fn().mockResolvedValue(input.movements ?? []),
@@ -121,6 +143,72 @@ describe("inventory-at", () => {
     });
     const preview = await inventoryAtPreview(prisma as never, "2025-12-31");
     expect(preview.rows[0]?.warnings).toContain("missing_code");
+  });
+
+  it("inclui uma retoma comprada antes da data e vendida depois", async () => {
+    const prisma = makePrisma({
+      tradeIns: [
+        {
+          code: "RET-000001",
+          deviceBrand: "Apple",
+          deviceModel: "iPhone 12",
+          id: "ti-1",
+          purchasePrice: 120,
+          purchasedAt: new Date("2025-12-20T10:00:00Z"),
+          saleItems: [
+            { sale: { createdAt: new Date("2026-01-02T10:00:00Z") } },
+          ],
+        },
+      ],
+    });
+    const preview = await inventoryAtPreview(prisma as never, "2025-12-31");
+    expect(preview.rows).toHaveLength(1);
+    expect(preview.rows[0]).toMatchObject({
+      category: "M",
+      code: "RET-000001",
+      description: "Apple iPhone 12",
+      quantity: 1,
+      totalValue: 120,
+      unitCost: 120,
+    });
+  });
+
+  it("não inclui uma retoma vendida antes da data", async () => {
+    const prisma = makePrisma({
+      tradeIns: [
+        {
+          code: "RET-000001",
+          deviceBrand: "Apple",
+          deviceModel: "iPhone 12",
+          id: "ti-1",
+          purchasePrice: 120,
+          purchasedAt: new Date("2025-12-20T10:00:00Z"),
+          saleItems: [
+            { sale: { createdAt: new Date("2025-12-30T10:00:00Z") } },
+          ],
+        },
+      ],
+    });
+    const preview = await inventoryAtPreview(prisma as never, "2025-12-31");
+    expect(preview.rows).toHaveLength(0);
+  });
+
+  it("não inclui uma retoma comprada depois da data", async () => {
+    const prisma = makePrisma({
+      tradeIns: [
+        {
+          code: "RET-000001",
+          deviceBrand: "Apple",
+          deviceModel: "iPhone 12",
+          id: "ti-1",
+          purchasePrice: 120,
+          purchasedAt: new Date("2026-01-02T10:00:00Z"),
+          saleItems: [],
+        },
+      ],
+    });
+    const preview = await inventoryAtPreview(prisma as never, "2025-12-31");
+    expect(preview.rows).toHaveLength(0);
   });
 
   it("calcula o custo médio na data pelas compras anteriores", () => {

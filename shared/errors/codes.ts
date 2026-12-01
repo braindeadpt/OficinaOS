@@ -293,6 +293,10 @@ export const ERRORS = {
     status: 409,
     message: "errors.trade_in_resale_price_required",
   },
+  INVENTORY_AT_ROWS_EXCLUDED: {
+    status: 409,
+    message: "errors.inventory_at_rows_excluded",
+  },
   TRADE_IN_RESALE_PRICE_CHANGED: {
     status: 409,
     message: "errors.trade_in_resale_price_changed",
