@@ -36,6 +36,36 @@ function saveXml(blob: Blob, date: string) {
   URL.revokeObjectURL(url);
 }
 
+async function excludedRowsFrom409(
+  err: unknown
+): Promise<InventoryAtRow[] | null> {
+  const error = err as {
+    code?: unknown;
+    details?: { excludedRows?: unknown };
+    response?: { data?: unknown; status?: number };
+  };
+  const is409 =
+    error.response?.status === 409 ||
+    error.code === "INVENTORY_AT_ROWS_EXCLUDED";
+  if (!is409) {
+    return null;
+  }
+  let data = error.response?.data;
+  if (data instanceof Blob) {
+    try {
+      data = JSON.parse(await data.text());
+    } catch {
+      return [];
+    }
+  }
+  const responseDetails =
+    data && typeof data === "object"
+      ? (data as { details?: { excludedRows?: unknown } }).details
+      : undefined;
+  const rows = (error.details ?? responseDetails)?.excludedRows;
+  return Array.isArray(rows) ? (rows as InventoryAtRow[]) : [];
+}
+
 export default function InventoryAtDialog({
   onClose,
 }: {
@@ -116,19 +146,9 @@ export default function InventoryAtDialog({
       });
       saveXml(res.data as Blob, date);
     } catch (err) {
-      const status = (err as { response?: { status?: number } }).response
-        ?.status;
-      if (status === 409) {
-        const rows = (
-          err as {
-            response?: {
-              data?: { details?: { excludedRows?: InventoryAtRow[] } };
-            };
-          }
-        ).response?.data?.details?.excludedRows;
-        if (rows && rows.length > 0) {
-          setServerExcludedRows(rows);
-        }
+      const rows = await excludedRowsFrom409(err);
+      if (rows && rows.length > 0) {
+        setServerExcludedRows(rows);
         setConfirmingExcluded(true);
       } else {
         setExportFailed(true);
