@@ -106,6 +106,39 @@ describe("inventory-at", () => {
     ).toBe(10);
   });
 
+  it("usa o custo da entrada quando stock negativo é coberto por uma compra", () => {
+    expect(
+      weightedCostFromMovements([
+        { quantity: -2, unitCost: null },
+        { quantity: 5, unitCost: 10 },
+      ])
+    ).toBe(10);
+  });
+
+  it("remove caracteres de controlo proibidos em XML 1.0", () => {
+    const xml = inventoryAtXml({
+      endDate: "2025-12-31",
+      fiscalYear: 2025,
+      rows: [
+        {
+          category: "PART",
+          code: "P000001",
+          description: "Ecrã\u0001 reutilizável",
+          partId: "p1",
+          quantity: 5,
+          totalValue: 50,
+          unitCost: 10,
+          warnings: [],
+        },
+      ],
+      taxRegistrationNumber: "500123456",
+    });
+    expect(xml).toContain(
+      "<ns:ProductDescription>Ecrã reutilizável</ns:ProductDescription>"
+    );
+    expect(xml).not.toContain("\u0001");
+  });
+
   it("gera XML 2_01 com a sequência de campos do exemplo oficial", () => {
     const xml = inventoryAtXml({
       endDate: "2025-12-31",

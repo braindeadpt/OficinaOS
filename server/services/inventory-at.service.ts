@@ -28,39 +28,51 @@ export function weightedCostFromMovements(
   movements: MovementLike[]
 ): number | null {
   let quantity = 0;
-  let value = 0;
-  let unknown = false;
+  let cost: number | null = null;
   for (const movement of movements) {
     const delta = movement.quantity;
     if (delta > 0) {
-      if (movement.unitCost === null) {
-        unknown = true;
-      } else {
-        value += delta * movement.unitCost;
+      // Mesma regra do FX1 em recordPurchase/updateStockAndCost: compras com
+      // custo atualizam a média ponderada; sem stock prévio (ou stock negativo)
+      // o custo da entrada passa a ser o custo corrente. Entradas sem custo
+      // não alteram uma média já conhecida.
+      if (movement.unitCost !== null) {
+        cost =
+          cost === null || quantity <= 0
+            ? round2(movement.unitCost)
+            : round2(
+                (quantity * cost + delta * movement.unitCost) /
+                  (quantity + delta)
+              );
       }
       quantity += delta;
       continue;
     }
-    if (quantity > 0) {
-      const average = value / quantity;
-      quantity += delta;
-      value = average * Math.max(0, quantity);
-    } else {
-      quantity += delta;
-    }
-    if (quantity <= 0) {
-      value = 0;
-      unknown = false;
+    quantity += delta;
+  }
+  return quantity > 0 ? cost : null;
+}
+
+function xmlSafeText(value: string): string {
+  let result = "";
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0;
+    if (
+      code === 0x09 ||
+      code === 0x0a ||
+      code === 0x0d ||
+      (code >= 32 && code <= 55_295) ||
+      (code >= 57_344 && code <= 65_533) ||
+      (code >= 65_536 && code <= 1_114_111)
+    ) {
+      result += char;
     }
   }
-  if (unknown || quantity <= 0) {
-    return null;
-  }
-  return round2(value / quantity);
+  return result;
 }
 
 function xmlEscape(value: string): string {
-  return value
+  return xmlSafeText(value)
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")

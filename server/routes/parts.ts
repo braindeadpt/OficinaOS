@@ -34,6 +34,19 @@ import { resolveZodErrors } from "../utils/resolve-validation-messages.js";
 
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
+function isCalendarDate(date: string): boolean {
+  if (!DATE_PATTERN.test(date)) {
+    return false;
+  }
+  const [year, month, day] = date.split("-").map(Number);
+  const parsed = new Date(Date.UTC(year, month - 1, day));
+  return (
+    parsed.getUTCFullYear() === year &&
+    parsed.getUTCMonth() === month - 1 &&
+    parsed.getUTCDate() === day
+  );
+}
+
 function stripCost<T extends Record<string, unknown>>(
   part: T,
   allowed: boolean
@@ -107,7 +120,7 @@ export const partsRoutes: FastifyPluginAsync = async (app) => {
       const q = req.query as { date?: string };
       const now = new Date();
       const date = q.date || `${now.getFullYear() - 1}-12-31`;
-      if (!DATE_PATTERN.test(date)) {
+      if (!isCalendarDate(date)) {
         throw new AppError("VALIDATION_ERROR");
       }
       const preview = await inventoryAtPreview(app.prisma, date);
@@ -134,7 +147,7 @@ export const partsRoutes: FastifyPluginAsync = async (app) => {
       const q = req.query as { date?: string };
       const now = new Date();
       const date = q.date || `${now.getFullYear() - 1}-12-31`;
-      if (!DATE_PATTERN.test(date)) {
+      if (!isCalendarDate(date)) {
         throw new AppError("VALIDATION_ERROR");
       }
       if (!(await canViewCost(req))) {
@@ -149,7 +162,7 @@ export const partsRoutes: FastifyPluginAsync = async (app) => {
       const rows = preview.rows.filter(
         (row) => row.quantity > 0 && row.code && row.totalValue !== null
       );
-      if (rows.length === 0 && preview.rows.some((row) => row.quantity > 0)) {
+      if (rows.length === 0 && preview.rows.length > 0) {
         throw new AppError("VALIDATION_ERROR", {
           errors: { inventory: ["validations.inventory_at_rows_invalid"] },
         });

@@ -2360,7 +2360,8 @@
     "part_required": "Choisissez une pièce de catalogue ou créez-en une nouvelle.",
     "default_price_required": "Saisissez le prix de vente par défaut pour la nouvelle pièce.",
     "supplier_tax_id_mismatch": "Le fournisseur sélectionné ne possède pas ce numéro fiscal.",
-    "total_tax_mismatch": "Le total des taxes ne correspond pas aux lignes fiscales plus le droit de timbre"
+    "total_tax_mismatch": "Le total des taxes ne correspond pas aux lignes fiscales plus le droit de timbre",
+    "inventory_at_rows_invalid": "Des lignes de stock existent, mais aucune ne peut être exportée. Résolvez d’abord les avertissements."
   },
   "view_all_critical": "Voir tous les en retard",
   "warranty_returns": "Retours garantie",
@@ -3459,19 +3460,24 @@
     "total_tax_mismatch": "Le total des taxes ne correspond pas aux lignes fiscales plus le droit de timbre (attendu {{expected}})."
   },
   "inventory_at": {
-    "title": "Inventaire pour AT",
-    "description": "Stock avec données de référence, calculé pour les mouvements de stock.",
-    "reference_date": "Données de référence",
+    "title": "Inventaire pour l’AT",
+    "description": "Stock à la date de référence, calculé à partir des mouvements de stock.",
+    "reference_date": "Date de référence",
     "export_xml": "Exporter XML",
     "value": "Valeur",
     "warnings": "Avis",
-    "empty": "Il existe peu de données.",
+    "empty": "Aucune existence à cette date.",
     "warning_missing_code": "Produit sans code",
-    "warning_missing_cost": "Produto sem custo médio conhecido nessa data",
-    "warning_negative_stock": "Données négatives sur les actions",
-    "warning_missing_tax_id": "Il est possible de configurer le NIF à partir de la pièce selon les définitions",
+    "warning_missing_cost": "Produit sans coût moyen connu à cette date",
+    "warning_negative_stock": "Stock négatif à cette date",
+    "warning_missing_tax_id": "Le NIF du magasin n’est pas configuré dans les paramètres",
     "code": "Code",
     "description_label": "Description",
-    "warning_rows_excluded": "Les lignes avec avertissements sont exclues de l’export XML"
+    "warning_rows_excluded": "Les lignes avec avertissements sont exclues de l’export XML",
+    "exporting": "Exportation…",
+    "date_required": "Choisissez une date de référence.",
+    "no_cost_permission": "Les valeurs et l’export XML exigent la permission de voir les coûts.",
+    "load_error": "Impossible de charger l’aperçu de l’inventaire.",
+    "export_error": "Impossible d’exporter le XML. Résolvez les avertissements et réessayez."
   }
 }

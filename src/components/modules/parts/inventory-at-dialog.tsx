@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Icon } from "@/components/ui/icon";
+import { useCan } from "@/hooks/use-can";
 import { useFormatCurrency } from "@/hooks/use-format-currency";
 import api from "@/lib/api";
 
@@ -23,6 +24,17 @@ function defaultReferenceDate(): string {
   return `${new Date().getFullYear() - 1}-12-31`;
 }
 
+function saveXml(blob: Blob, date: string) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `inventario-at-${date}.xml`;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
+
 export default function InventoryAtDialog({
   onClose,
 }: {
@@ -30,28 +42,68 @@ export default function InventoryAtDialog({
 }) {
   const { t } = useTranslation();
   const fmt = useFormatCurrency();
+  const canViewCost = useCan({ parts: ["viewCost"] });
   const [date, setDate] = useState(defaultReferenceDate());
   const [preview, setPreview] = useState<InventoryAtPreview | null>(null);
   const [isLoading, setIsLoading] = useState(false);
-
-  const load = useCallback(async (referenceDate: string) => {
-    setIsLoading(true);
-    try {
-      const res = await api.get("/parts/inventory-at/preview", {
-        params: { date: referenceDate },
-      });
-      setPreview(res.data as InventoryAtPreview);
-    } finally {
-      setIsLoading(false);
-    }
-  }, []);
+  const [isExporting, setIsExporting] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [exportFailed, setExportFailed] = useState(false);
 
   useEffect(() => {
-    load(date).catch(() => setPreview(null));
-  }, [date, load]);
+    if (!date) {
+      setPreview(null);
+      setIsLoading(false);
+      setLoadFailed(false);
+      return;
+    }
+    let cancelled = false;
+    setIsLoading(true);
+    setLoadFailed(false);
+    api
+      .get("/parts/inventory-at/preview", { params: { date } })
+      .then((res) => {
+        if (!cancelled) {
+          setPreview(res.data as InventoryAtPreview);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setPreview(null);
+          setLoadFailed(true);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setIsLoading(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [date]);
 
   const warningLabel = (warning: string) =>
     t(`inventory_at.warning_${warning}`);
+  const missingTaxId = preview?.warnings.includes("missing_tax_id") === true;
+  const exportDisabled =
+    !(date && canViewCost) || isExporting || missingTaxId || isLoading;
+
+  const handleExport = async () => {
+    setExportFailed(false);
+    setIsExporting(true);
+    try {
+      const res = await api.get("/parts/inventory-at/export", {
+        params: { date },
+        responseType: "blob",
+      });
+      saveXml(res.data as Blob, date);
+    } catch {
+      setExportFailed(true);
+    } finally {
+      setIsExporting(false);
+    }
+  };
 
   return (
     <div
@@ -95,16 +147,40 @@ export default function InventoryAtDialog({
               value={date}
             />
           </label>
-          <a
-            className="flex min-h-11 items-center justify-center gap-2 rounded-xl bg-primary px-4 font-bold text-on-primary text-sm"
-            href={`/api/parts/inventory-at/export?date=${encodeURIComponent(date)}`}
+          <button
+            className="flex min-h-11 items-center justify-center gap-2 rounded-xl bg-primary px-4 font-bold text-on-primary text-sm disabled:cursor-not-allowed disabled:opacity-50"
+            disabled={exportDisabled}
+            onClick={handleExport}
+            type="button"
           >
             <Icon name="download" size="sm" />
-            {t("inventory_at.export_xml")}
-          </a>
+            {isExporting
+              ? t("inventory_at.exporting")
+              : t("inventory_at.export_xml")}
+          </button>
         </div>
 
         <div className="overflow-auto px-6 py-4">
+          {!date && (
+            <div className="mb-3 rounded-xl bg-warning/10 px-4 py-3 text-on-surface text-sm">
+              {t("inventory_at.date_required")}
+            </div>
+          )}
+          {!canViewCost && (
+            <div className="mb-3 rounded-xl bg-warning/10 px-4 py-3 text-on-surface text-sm">
+              {t("inventory_at.no_cost_permission")}
+            </div>
+          )}
+          {loadFailed && (
+            <div className="mb-3 rounded-xl bg-error-container px-4 py-3 text-on-error-container text-sm">
+              {t("inventory_at.load_error")}
+            </div>
+          )}
+          {exportFailed && (
+            <div className="mb-3 rounded-xl bg-error-container px-4 py-3 text-on-error-container text-sm">
+              {t("inventory_at.export_error")}
+            </div>
+          )}
           {isLoading && <p>{t("loading")}</p>}
           {!isLoading && preview?.warnings.length ? (
             <div className="mb-3 rounded-xl bg-error-container px-4 py-3 text-on-error-container text-sm">
