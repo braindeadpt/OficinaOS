@@ -201,6 +201,7 @@ describe("create sale", () => {
           category: "OTHER" as const,
           name: "iPhone 12 usado",
           quantity: 1,
+          seenResalePrice: 22_300,
           tradeInId: "ti-1",
           unitPrice: 22_300,
         },
@@ -212,6 +213,43 @@ describe("create sale", () => {
 
     expect(result.saleCode).toBe("SALE-2026-000001");
     expect(prisma.sale.create).toHaveBeenCalled();
+  });
+
+  it("rejects with 409 when the resale price changes before sale commit", async () => {
+    const prisma = makePrisma([]);
+    const before = {
+      code: "RET-2026-000001",
+      id: "ti-1",
+      purchasePrice: 10_000,
+      resalePrice: 22_300,
+      status: "PURCHASED",
+    };
+    const after = { ...before, resalePrice: 24_900 };
+    prisma.tradeIn.findMany
+      .mockResolvedValueOnce([before])
+      .mockResolvedValueOnce([after]);
+    const input = {
+      items: [
+        {
+          category: "OTHER" as const,
+          name: "iPhone 12 usado",
+          quantity: 1,
+          seenResalePrice: 22_300,
+          tradeInId: "ti-1",
+          unitPrice: 22_300,
+        },
+      ],
+      payments: [{ amount: 22_300, method: "CASH" as const }],
+    };
+
+    await expect(
+      create(prisma, makeApp(), input, "user-1")
+    ).rejects.toMatchObject({
+      code: "TRADE_IN_RESALE_PRICE_CHANGED",
+      message: "errors.trade_in_resale_price_changed",
+    });
+    expect(prisma.tradeIn.findMany).toHaveBeenCalledTimes(2);
+    expect(prisma.sale.create).not.toHaveBeenCalled();
   });
 
   it("rejects changing a trade-in resale price without parts:overridePrice", async () => {
@@ -242,6 +280,38 @@ describe("create sale", () => {
       create(prisma, makeApp(), input, "user-1")
     ).rejects.toMatchObject({
       code: "FORBIDDEN",
+    });
+    expect(prisma.sale.create).not.toHaveBeenCalled();
+  });
+
+  it("treats a zero resale price as missing when override is missing", async () => {
+    const prisma = makePrisma([]);
+    prisma.tradeIn.findMany.mockResolvedValue([
+      {
+        code: "RET-2026-000001",
+        id: "ti-1",
+        purchasePrice: 10_000,
+        resalePrice: 0,
+        status: "PURCHASED",
+      },
+    ]);
+    const input = {
+      items: [
+        {
+          category: "OTHER" as const,
+          name: "iPhone 12 usado",
+          quantity: 1,
+          tradeInId: "ti-1",
+          unitPrice: 22_300,
+        },
+      ],
+      payments: [{ amount: 22_300, method: "CASH" as const }],
+    };
+
+    await expect(
+      create(prisma, makeApp(), input, "user-1")
+    ).rejects.toMatchObject({
+      code: "TRADE_IN_RESALE_PRICE_REQUIRED",
     });
     expect(prisma.sale.create).not.toHaveBeenCalled();
   });

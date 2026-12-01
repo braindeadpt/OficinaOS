@@ -1,6 +1,6 @@
 import {
   CashSessionStatus,
-  Prisma,
+  type Prisma,
   type PrismaClient,
 } from "@generated/client";
 import { AppError } from "@shared/errors/app-error.js";
@@ -11,6 +11,7 @@ import type {
   CashSessionDTO,
 } from "@shared/types/reports";
 import type { DbClient } from "../repositories/types.js";
+import { isUniqueViolation } from "../utils/prisma-errors.js";
 import { todayRange, toMoney } from "../utils/time-range.js";
 import {
   computeCashReport,
@@ -146,10 +147,7 @@ export async function getSessionForDay(
     return toSessionDTO(created);
   } catch (err) {
     // Two owners opening the day at once: the unique key arbitrated.
-    if (
-      err instanceof Prisma.PrismaClientKnownRequestError &&
-      err.code === "P2002"
-    ) {
+    if (isUniqueViolation(err)) {
       const winner = await findForDay(db, range.start, scope.shopTz);
       if (winner) {
         return toSessionDTO(winner);

@@ -99,7 +99,7 @@ export default function TradeInModal({ onClose, onCreated }: Props) {
   const price = Number(purchasePrice.replace(",", "."));
   const resale = Number(resalePrice.replace(",", "."));
   const validResale =
-    resalePrice.trim() === "" || (Number.isFinite(resale) && resale >= 0);
+    resalePrice.trim() === "" || (Number.isFinite(resale) && resale > 0);
   const valid =
     customerId &&
     sellerIdNumber.trim().length >= 4 &&

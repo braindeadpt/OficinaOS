@@ -107,6 +107,14 @@ async function claimTradeInsForSale(
   }
 }
 
+function resalePriceCents(value: unknown): number | null {
+  const price = Number(value);
+  if (!Number.isFinite(price) || price <= 0) {
+    return null;
+  }
+  return Math.round(price * 100);
+}
+
 function assertTradeInPriceAllowed(
   tradeIn: { resalePrice?: unknown } | undefined,
   unitPrice: number,
@@ -115,12 +123,50 @@ function assertTradeInPriceAllowed(
   if (canOverridePrice) {
     return;
   }
-  const resalePrice = tradeIn?.resalePrice;
-  if (resalePrice === null || resalePrice === undefined) {
+  const resaleCents = resalePriceCents(tradeIn?.resalePrice);
+  if (resaleCents === null) {
     throw new AppError("TRADE_IN_RESALE_PRICE_REQUIRED");
   }
-  if (Math.round(unitPrice * 100) !== Math.round(Number(resalePrice) * 100)) {
+  if (Math.round(unitPrice * 100) !== resaleCents) {
     throw new AppError("FORBIDDEN");
+  }
+}
+
+function assertTradeInPriceMatchesSeen(
+  item: { seenResalePrice?: number | null },
+  tradeIn: { resalePrice?: unknown } | undefined
+): void {
+  if (item.seenResalePrice === undefined) {
+    return;
+  }
+  const seenCents = resalePriceCents(item.seenResalePrice);
+  if (seenCents !== resalePriceCents(tradeIn?.resalePrice)) {
+    throw new AppError("TRADE_IN_RESALE_PRICE_CHANGED");
+  }
+}
+
+async function assertTradeInPricesInsideTransaction(
+  tx: Parameters<Parameters<PrismaClient["$transaction"]>[0]>[0],
+  input: CreateSaleInput,
+  canOverridePrice: boolean
+): Promise<void> {
+  const tradeInIds = input.items
+    .map((item) => item.tradeInId)
+    .filter((id): id is string => Boolean(id));
+  if (tradeInIds.length === 0) {
+    return;
+  }
+  const tradeIns = await tx.tradeIn.findMany({
+    where: { id: { in: tradeInIds } },
+  });
+  const tradeInById = new Map(tradeIns.map((tradeIn) => [tradeIn.id, tradeIn]));
+  for (const item of input.items) {
+    if (!item.tradeInId) {
+      continue;
+    }
+    const tradeIn = tradeInById.get(item.tradeInId);
+    assertTradeInPriceMatchesSeen(item, tradeIn);
+    assertTradeInPriceAllowed(tradeIn, item.unitPrice, canOverridePrice);
   }
 }
 
@@ -190,6 +236,7 @@ export async function create(
       ? tradeInById.get(item.tradeInId)
       : undefined;
     if (item.tradeInId) {
+      assertTradeInPriceMatchesSeen(item, tradeInForPricing);
       assertTradeInPriceAllowed(
         tradeInForPricing,
         item.unitPrice,
@@ -250,6 +297,14 @@ export async function create(
       // Vender uma retoma é atómico com a venda: se a emissão/escrita local
       // falhar e a transação revertar, o equipamento volta a PURCHASED.
       await claimTradeInsForSale(tx, tradeInIds);
+      // A atualização para SOLD bloqueia a linha até ao commit. Reler aqui
+      // serializa contra a edição do preço de revenda: se ela ganhar a corrida,
+      // esta leitura vê o preço novo e a venda inteira reverte com 409.
+      await assertTradeInPricesInsideTransaction(
+        tx,
+        input,
+        Boolean(options?.canOverridePrice)
+      );
 
       const created = await createSale(tx, {
         saleCode,

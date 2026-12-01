@@ -661,6 +661,7 @@
     "invoice_draft_pending": "Há uma fatura em rascunho no InvoiceXpress — um utilizador com permissão de faturação tem de a concluir",
     "trade_in_id_document_required": "Verifique o documento de identificação do vendedor ou anexe uma cópia digital antes de finalizar a compra.",
     "trade_in_resale_price_required": "Defina o preço de revenda na retoma antes de vender (ou peça a um responsável)",
+    "trade_in_resale_price_changed": "O preço desta retoma foi alterado — confirme o novo preço",
     "trade_in_document_not_found": "Documento da retoma não encontrado.",
     "trade_in_document_unreadable": "Anexo ilegível ou corrompido",
     "encrypted_payload_invalid": "Carga encriptada inválida ou corrompida",

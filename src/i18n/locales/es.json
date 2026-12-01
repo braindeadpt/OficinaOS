@@ -661,6 +661,7 @@
     "invoice_draft_pending": "Hay una factura en borrador en InvoiceXpress — un usuario con permiso de facturación debe completarla",
     "trade_in_id_document_required": "Verifique el documento de identificación del vendedor o adjunte una copia digital antes de completar la compra.",
     "trade_in_resale_price_required": "Establezca el precio de reventa en el intercambio antes de vender (o pregúntele a un gerente)",
+    "trade_in_resale_price_changed": "El precio de este intercambio ha cambiado: confirma el nuevo precio.",
     "trade_in_document_not_found": "No se encontró el documento de canje.",
     "trade_in_document_unreadable": "Adjunto ilegible o corrupto",
     "encrypted_payload_invalid": "Carga útil cifrada no válida o dañada",

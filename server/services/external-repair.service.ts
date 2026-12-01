@@ -4,6 +4,7 @@ import type {
   ExternalRepairCreateInput,
   ExternalRepairReturnInput,
 } from "@shared/schemas/external-repair.schema.js";
+import { isUniqueViolation } from "../utils/prisma-errors.js";
 
 const repairInclude = {
   supplier: { select: { id: true, name: true } },
@@ -13,15 +14,6 @@ const repairInclude = {
 const OPEN_REPAIR_ERROR = {
   errors: { externalRepair: ["validations.invalid_option"] },
 } as const;
-
-function isUniqueViolation(e: unknown): boolean {
-  return (
-    typeof e === "object" &&
-    e !== null &&
-    "code" in e &&
-    (e as { code?: string }).code === "P2002"
-  );
-}
 
 // Date-only input ("YYYY-MM-DD") coerces to UTC midnight; store at noon UTC so
 // every realistic shop timezone renders the same calendar day.

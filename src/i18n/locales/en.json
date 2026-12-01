@@ -661,6 +661,7 @@
     "invoice_draft_pending": "There is a draft invoice in InvoiceXpress — a user with invoicing permission must complete it",
     "trade_in_id_document_required": "Verify the seller ID document or attach a digital copy before completing the purchase.",
     "trade_in_resale_price_required": "Set the resale price on the trade-in before selling (or ask a manager)",
+    "trade_in_resale_price_changed": "The price of this trade-in has changed — confirm the new price",
     "trade_in_document_not_found": "Trade-in document not found.",
     "trade_in_document_unreadable": "Attachment unreadable or corrupted",
     "encrypted_payload_invalid": "Encrypted payload invalid or corrupted",

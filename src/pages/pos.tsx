@@ -46,6 +46,18 @@ function applyCashChange<T extends { amount: number; method: string }>(
   return paymentsToSend;
 }
 
+function positiveResalePrice(value: string | null | undefined): number | null {
+  const price = Number(value);
+  return Number.isFinite(price) && price > 0 ? price : null;
+}
+
+function priceCents(value: number | string | null | undefined): number | null {
+  const price = positiveResalePrice(
+    value === null || value === undefined ? null : String(value)
+  );
+  return price === null ? null : Math.round(price * 100);
+}
+
 interface CompletedSaleSummary {
   margin?: MarginDetails;
   saleCode: string;
@@ -212,10 +224,15 @@ export default function PosPage() {
   );
   useModalEffects(showCheckout, () => setShowCheckout(false), checkoutRef);
 
-  const loadTradeIns = useCallback(() => {
-    fetchAllPurchasedTradeIns()
-      .then(setTradeIns)
-      .catch(() => setTradeIns([]));
+  const loadTradeIns = useCallback(async (): Promise<TradeIn[] | null> => {
+    try {
+      const items = await fetchAllPurchasedTradeIns();
+      setTradeIns(items);
+      return items;
+    } catch {
+      setTradeIns([]);
+      return null;
+    }
   }, []);
 
   useEffect(() => {
@@ -292,6 +309,29 @@ export default function PosPage() {
     const thermal = usesThermalPrinter();
     const receiptTab = thermal ? null : window.open("", "_blank");
     try {
+      const latestTradeIns = await loadTradeIns();
+      if (!latestTradeIns) {
+        receiptTab?.close();
+        toast.error(t("pos.checkout_failed"));
+        return;
+      }
+      const latestTradeInById = new Map(
+        latestTradeIns.map((tradeIn) => [tradeIn.id, tradeIn])
+      );
+      const priceChanged = cart.some((line) => {
+        if (!line.tradeInId) {
+          return false;
+        }
+        const latest = latestTradeInById.get(line.tradeInId);
+        return (
+          priceCents(line.seenResalePrice) !== priceCents(latest?.resalePrice)
+        );
+      });
+      if (priceChanged) {
+        receiptTab?.close();
+        toast.error(t("errors.trade_in_resale_price_changed"));
+        return;
+      }
       const paymentsToSend = applyCashChange(payments, changeDue);
       const sale = await checkout(paymentsToSend.filter((p) => p.amount > 0));
       toast.success(t("pos.sale_completed", { code: sale.saleCode }), {
@@ -332,7 +372,7 @@ export default function PosPage() {
         toast.error(apiErr?.message ?? t("pos.checkout_failed"));
       }
     }
-  }, [checkout, payments, changeDue, invoicingReady, loadTradeIns, t]);
+  }, [cart, checkout, payments, changeDue, invoicingReady, loadTradeIns, t]);
 
   return (
     <div className="mx-auto max-w-6xl px-4 py-6 pb-28 sm:px-6 lg:pb-6">
@@ -425,11 +465,12 @@ export default function PosPage() {
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 {tradeIns.map((ti) => {
                   const inCart = cart.some((line) => line.tradeInId === ti.id);
+                  const resalePrice = positiveResalePrice(ti.resalePrice);
                   const priceText =
-                    tradeInPrices[ti.id] ?? ti.resalePrice ?? "";
+                    tradeInPrices[ti.id] ??
+                    (resalePrice === null ? "" : (ti.resalePrice ?? ""));
                   const price = Number(priceText.replace(",", "."));
-                  const missingResalePrice =
-                    ti.resalePrice === null || ti.resalePrice === undefined;
+                  const missingResalePrice = resalePrice === null;
                   const validPrice =
                     priceText.trim() !== "" &&
                     Number.isFinite(price) &&
@@ -468,6 +509,7 @@ export default function PosPage() {
                           onClick={() =>
                             addTradeInItem({
                               name: `${ti.deviceBrand} ${ti.deviceModel} (${ti.code})`,
+                              seenResalePrice: resalePrice,
                               tradeInId: ti.id,
                               unitPrice: price,
                             })

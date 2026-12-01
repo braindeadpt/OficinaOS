@@ -661,6 +661,7 @@
     "invoice_draft_pending": "Une facture en brouillon existe dans InvoiceXpress — un utilisateur avec la permission de facturation doit la terminer",
     "trade_in_id_document_required": "Vérifiez le document d'identification du vendeur ou joignez une copie numérique avant de finaliser l'achat.",
     "trade_in_resale_price_required": "Fixez le prix de revente de la reprise avant de vendre (ou demandez à un gestionnaire)",
+    "trade_in_resale_price_changed": "Le prix de cet échange a changé — confirmez le nouveau prix",
     "trade_in_document_not_found": "Document d'échange introuvable.",
     "trade_in_document_unreadable": "Pièce jointe illisible ou corrompue",
     "encrypted_payload_invalid": "Charge utile chiffrée invalide ou corrompue",

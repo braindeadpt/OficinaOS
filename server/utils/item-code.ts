@@ -1,5 +1,6 @@
 import type { Prisma, PrismaClient } from "@generated/client";
 import { AppError } from "@shared/errors/app-error.js";
+import { isUniqueViolation } from "./prisma-errors.js";
 
 const CODE_RE = /^[A-Z0-9][A-Z0-9-]{1,59}$/;
 
@@ -27,22 +28,6 @@ const GENERATED_CODE_ATTEMPTS = 3;
 
 type ItemCodeDb = PrismaClient | Prisma.TransactionClient;
 
-function isUniqueConstraintError(error: unknown): boolean {
-  if (
-    typeof error !== "object" ||
-    error === null ||
-    !("code" in error) ||
-    error.code !== "P2002"
-  ) {
-    return false;
-  }
-  const target = (error as { meta?: { target?: unknown } }).meta?.target;
-  const targets = Array.isArray(target) ? target : [target];
-  return targets.some(
-    (field) => typeof field === "string" && field.toLowerCase().includes("code")
-  );
-}
-
 /** Repete a operação completa quando a corrida entre o precheck e o insert
  * rebenta no índice único. A operação tem de gerar um código novo em cada
  * tentativa; código manual nunca passa por aqui. */
@@ -53,7 +38,7 @@ export async function retryGeneratedCodeCollision<T>(
     try {
       return await operation();
     } catch (error) {
-      if (!isUniqueConstraintError(error)) {
+      if (!isUniqueViolation(error, "code")) {
         throw error;
       }
     }

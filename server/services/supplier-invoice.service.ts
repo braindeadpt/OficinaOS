@@ -1,4 +1,4 @@
-import { Prisma, type PrismaClient } from "@generated/client";
+import type { Prisma, PrismaClient } from "@generated/client";
 import { AppError } from "@shared/errors/app-error.js";
 import type { ConfirmSupplierInvoiceInput } from "@shared/schemas/supplier-invoice.schema";
 import {
@@ -11,6 +11,7 @@ import {
   retryGeneratedCodeCollision,
 } from "../utils/item-code.js";
 import { isModuleEnabled } from "../utils/modules.js";
+import { isUniqueViolation } from "../utils/prisma-errors.js";
 import { markStoreDirtyIfListed } from "./storefront.service.js";
 
 const MODULE = "invoicing";
@@ -470,10 +471,7 @@ export async function confirmSupplierInvoice(
     );
     return invoice;
   } catch (error) {
-    if (
-      error instanceof Prisma.PrismaClientKnownRequestError &&
-      error.code === "P2002"
-    ) {
+    if (isUniqueViolation(error)) {
       const raced = await findDuplicateSupplierInvoice(
         prisma,
         supplierTaxId,

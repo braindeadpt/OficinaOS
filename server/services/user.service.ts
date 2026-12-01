@@ -1,4 +1,4 @@
-import { Prisma, type PrismaClient } from "@generated/client";
+import type { Prisma, PrismaClient } from "@generated/client";
 import { Role, type RoleType } from "@shared/constants/roles";
 import { AppError } from "@shared/errors/app-error.js";
 import type {
@@ -31,6 +31,7 @@ import {
   updateUserProfile as userUpdateProfile,
   updateStatus as userUpdateStatus,
 } from "../repositories/user.repository.js";
+import { isUniqueViolation } from "../utils/prisma-errors.js";
 import { resolveTechnicianNames } from "./technician-names.js";
 
 async function checkUniqueFields(
@@ -52,18 +53,17 @@ async function checkUniqueFields(
   return null;
 }
 
-function isUniqueViolation(err: unknown): string | null {
-  if (
-    !(err instanceof Prisma.PrismaClientKnownRequestError) ||
-    err.code !== "P2002"
-  ) {
+function uniqueUserFieldMessage(err: unknown): string | null {
+  if (!isUniqueViolation(err)) {
     return null;
   }
-  const target = (err.meta as { target: string[] })?.target?.[0];
-  const label = target
-    ? target.charAt(0).toUpperCase() + target.slice(1)
-    : "Field";
-  return `${label} already in use`;
+  for (const target of ["email", "username", "phoneE164"]) {
+    if (isUniqueViolation(err, target)) {
+      const label = target.charAt(0).toUpperCase() + target.slice(1);
+      return `${label} already in use`;
+    }
+  }
+  return "Field already in use";
 }
 
 function buildUpdateData(
@@ -242,7 +242,7 @@ export async function createUser(
       return created;
     });
   } catch (err) {
-    const conflictMsg = isUniqueViolation(err);
+    const conflictMsg = uniqueUserFieldMessage(err);
     if (conflictMsg) {
       throw new AppError("CONFLICT", { message: conflictMsg });
     }
@@ -402,7 +402,7 @@ export async function updateUserProfileService(
     );
     return updated;
   } catch (err) {
-    const conflictMsg = isUniqueViolation(err);
+    const conflictMsg = uniqueUserFieldMessage(err);
     if (conflictMsg) {
       throw new AppError("CONFLICT", { message: conflictMsg });
     }

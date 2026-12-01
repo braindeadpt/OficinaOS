@@ -479,9 +479,15 @@ export default function TradeInsPage() {
 
       {resalePriceFor && (
         <TradeInResalePriceModal
-          onClose={() => setResalePriceFor(null)}
-          onSaved={() => {
-            setResalePriceFor(null);
+          onClose={(tradeInId) =>
+            setResalePriceFor((current) =>
+              current?.id === tradeInId ? null : current
+            )
+          }
+          onSaved={(tradeInId) => {
+            setResalePriceFor((current) =>
+              current?.id === tradeInId ? null : current
+            );
             load();
           }}
           tradeIn={resalePriceFor}

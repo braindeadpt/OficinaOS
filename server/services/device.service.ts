@@ -1,5 +1,4 @@
 import type { PrismaClient } from "@generated/client";
-import { Prisma } from "@generated/client";
 import { AppError } from "@shared/errors/app-error.js";
 import type {
   BrandSearchQueryInput,
@@ -16,6 +15,7 @@ import {
   findDeviceFirst as findDeviceFirstRepo,
   findDevices as findDevicesRepo,
 } from "../repositories/device.repository.js";
+import { isUniqueViolation } from "../utils/prisma-errors.js";
 
 export async function searchBrands(
   prisma: PrismaClient,
@@ -74,10 +74,7 @@ export async function createBrand(
   try {
     return await createBrandRepo(prisma, { name: input.name });
   } catch (err) {
-    if (
-      err instanceof Prisma.PrismaClientKnownRequestError &&
-      err.code === "P2002"
-    ) {
+    if (isUniqueViolation(err)) {
       return await findBrandFirstRepo(prisma, {
         name: { equals: input.name, mode: "insensitive" },
       });
@@ -109,10 +106,7 @@ export async function createModel(
       category: input.category ?? null,
     });
   } catch (err) {
-    if (
-      err instanceof Prisma.PrismaClientKnownRequestError &&
-      err.code === "P2002"
-    ) {
+    if (isUniqueViolation(err)) {
       return await findDeviceFirstRepo(prisma, {
         brandId,
         model: { equals: input.model, mode: "insensitive" },

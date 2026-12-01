@@ -28,6 +28,7 @@ import {
   CappedBackoffStore,
   isRateLimitExempt,
 } from "../lib/rate-limit.js";
+import { isUniqueViolation } from "../utils/prisma-errors.js";
 
 const HTTP_SCHEME_REPLACE = /^http/;
 
@@ -137,7 +138,7 @@ export function createSecurityErrorHandler(isProd: boolean) {
     // Prisma constraint violations surface as localized conflicts instead
     // of a generic 500 — P2002 unique, P2003 foreign-key restrict.
     const prismaCode = (error as { code?: string }).code;
-    if (prismaCode === "P2002" || prismaCode === "P2003") {
+    if (isUniqueViolation(error) || prismaCode === "P2003") {
       reply.status(409).send({
         code: "CONFLICT",
         message: "errors.conflict",

@@ -27,7 +27,7 @@ export const createTradeInSchema = z
     functionalChecklist: tradeInFunctionalChecklistSchema.optional(),
     notes: z.string().max(2000).optional(),
     purchasePrice: z.number().min(0).max(99_999_999),
-    resalePrice: z.number().min(0).max(99_999_999).optional(),
+    resalePrice: z.number().positive().max(99_999_999).optional(),
     paymentMethod: z.enum(PAYMENT_METHODS),
     signatureDataUrl: z
       .string()
@@ -52,7 +52,7 @@ export const updateTradeInSchema = z
     functionalChecklist: tradeInFunctionalChecklistSchema.nullable().optional(),
     notes: z.string().max(2000).nullable().optional(),
     purchasePrice: z.number().min(0).max(99_999_999).optional(),
-    resalePrice: z.number().min(0).max(99_999_999).nullable().optional(),
+    resalePrice: z.number().positive().max(99_999_999).nullable().optional(),
     paymentMethod: z.enum(PAYMENT_METHODS).optional(),
     signatureDataUrl: z
       .string()

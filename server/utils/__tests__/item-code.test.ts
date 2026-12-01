@@ -61,6 +61,32 @@ describe("generated item codes", () => {
     expect(codes).toEqual(["P-100000000", "P-200000000"]);
   });
 
+  it("recognizes the driver-adapter constraint index shape", async () => {
+    let attempts = 0;
+
+    await expect(
+      retryGeneratedCodeCollision(() => {
+        attempts += 1;
+        if (attempts === 1) {
+          return Promise.reject(
+            Object.assign(new Error("unique race"), {
+              code: "P2002",
+              meta: {
+                driverAdapterError: {
+                  cause: {
+                    constraint: { index: "parts_catalog_code_key" },
+                  },
+                },
+              },
+            })
+          );
+        }
+        return Promise.resolve("retried");
+      })
+    ).resolves.toBe("retried");
+    expect(attempts).toBe(2);
+  });
+
   it("does not retry unique violations outside the generated code", async () => {
     let attempts = 0;
 
