@@ -3469,6 +3469,8 @@
     "warning_missing_code": "Produit sans code",
     "warning_missing_cost": "Produto sem custo médio conhecido nessa data",
     "warning_negative_stock": "Données négatives sur les actions",
-    "warning_missing_tax_id": "Il est possible de configurer le NIF à partir de la pièce selon les définitions"
+    "warning_missing_tax_id": "Il est possible de configurer le NIF à partir de la pièce selon les définitions",
+    "code": "Code",
+    "description_label": "Description"
   }
 }

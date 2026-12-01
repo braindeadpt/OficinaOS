@@ -117,8 +117,10 @@ export default function InventoryAtDialog({
             <table className="w-full text-left text-sm">
               <thead>
                 <tr className="text-on-surface-variant text-xs uppercase">
-                  <th className="py-2">{t("code")}</th>
-                  <th className="py-2">{t("description")}</th>
+                  <th className="py-2">{t("inventory_at.code")}</th>
+                  <th className="py-2">
+                    {t("inventory_at.description_label")}
+                  </th>
                   <th className="py-2 text-right">{t("quantity")}</th>
                   <th className="py-2 text-right">{t("inventory_at.value")}</th>
                   <th className="py-2">{t("inventory_at.warnings")}</th>

@@ -3469,6 +3469,8 @@
     "warning_missing_code": "Produto sem código",
     "warning_missing_cost": "Produto sem custo médio conhecido nessa data",
     "warning_negative_stock": "Stock negativo nessa data",
-    "warning_missing_tax_id": "Falta configurar o NIF da loja nas definições"
+    "warning_missing_tax_id": "Falta configurar o NIF da loja nas definições",
+    "code": "Código",
+    "description_label": "Descrição"
   }
 }

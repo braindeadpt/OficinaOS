@@ -3469,6 +3469,8 @@
     "warning_missing_code": "Product without a code",
     "warning_missing_cost": "Product without known average cost on that date",
     "warning_negative_stock": "Negative stock on that date",
-    "warning_missing_tax_id": "The shop tax ID is missing in settings"
+    "warning_missing_tax_id": "The shop tax ID is missing in settings",
+    "code": "Code",
+    "description_label": "Description"
   }
 }
