@@ -18,10 +18,12 @@ export interface TradeIn {
   imei: string | null;
   notes: string | null;
   paymentMethod: string;
-  purchasePrice: string;
-  sellerAddress: string | null;
-  sellerIdNumber: string;
-  sellerIdType: string;
+  // Projeção por permissão: o preço de compra só vem com parts:viewCost e
+  // os dados pessoais do vendedor só com tradeins:viewPersonal.
+  purchasePrice?: string;
+  sellerAddress?: string | null;
+  sellerIdNumber?: string;
+  sellerIdType?: string;
   signatureDataUrl: string | null;
   status: TradeInStatus;
   storage: string | null;

@@ -36,6 +36,30 @@ export async function listTradeIns(
   return { items, limit, page, total };
 }
 
+/** Campos pessoais do vendedor (morada e nº do documento de identificação)
+ * e o preço de compra não saem da API sem a permissão respetiva — o que
+ * não é devolvido não pode ser lido por clientes, XSS ou utilizadores
+ * curiosos com acesso só operacional às retomas. */
+export function projectTradeIn<T extends Record<string, unknown>>(
+  tradeIn: T,
+  options: { canViewCost: boolean; canViewPersonal: boolean }
+): T {
+  const {
+    purchasePrice,
+    sellerAddress,
+    sellerIdNumber,
+    sellerIdType,
+    ...base
+  } = tradeIn;
+  return {
+    ...base,
+    ...(options.canViewPersonal
+      ? { sellerAddress, sellerIdNumber, sellerIdType }
+      : {}),
+    ...(options.canViewCost ? { purchasePrice } : {}),
+  } as T;
+}
+
 export async function getTradeIn(prisma: PrismaClient, id: string) {
   const tradeIn = await findUnique(prisma, id);
   if (!tradeIn) {

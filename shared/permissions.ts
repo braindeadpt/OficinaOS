@@ -78,7 +78,14 @@ export const statement = {
     "viewShop",
   ] as const,
 
-  tradeins: ["view", "create", "edit", "cancel", "viewDocuments"] as const,
+  tradeins: [
+    "view",
+    "create",
+    "edit",
+    "cancel",
+    "viewDocuments",
+    "viewPersonal",
+  ] as const,
 
   // Shop loaner fleet — "return" records a unit physically coming back.
   loaners: ["view", "manage", "return"] as const,
@@ -151,7 +158,14 @@ export const ownerRole = ac.newRole({
     "viewSelf",
     "viewShop",
   ],
-  tradeins: ["view", "create", "edit", "cancel", "viewDocuments"],
+  tradeins: [
+    "view",
+    "create",
+    "edit",
+    "cancel",
+    "viewDocuments",
+    "viewPersonal",
+  ],
   loaners: ["view", "manage", "return"],
 });
 
@@ -212,7 +226,7 @@ export const frontDeskRole = ac.newRole({
   // No ai
   dashboard: ["viewFrontDesk"],
   returns: ["create", "edit", "viewSelf"],
-  tradeins: ["view", "create", "edit", "cancel"],
+  tradeins: ["view", "create", "edit", "cancel", "viewPersonal"],
   loaners: ["view", "manage", "return"],
 });
 
