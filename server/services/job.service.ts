@@ -1341,6 +1341,9 @@ async function applyTransition(
         }
       }
 
+      if (args.newStatus === JobStatus.CANCELLED) {
+        args.updateData.cancelledAt = new Date();
+      }
       const updatedJob = await jobUpdate(tx, id, args.updateData, JOB_INCLUDE);
 
       await createAuditLog(tx, {
@@ -1413,10 +1416,6 @@ function buildTransitionUpdateData(
     status: newStatus,
     updatedBy: { connect: { id: userId } },
   };
-
-  if (newStatus === JobStatus.CANCELLED) {
-    updateData.cancelledAt = new Date();
-  }
 
   if (newStatus === JobStatus.ON_HOLD && options?.reason) {
     updateData.holdReason = options.reason;
