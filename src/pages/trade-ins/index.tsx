@@ -405,7 +405,7 @@ export default function TradeInsPage() {
         <section className="mt-6 rounded-2xl bg-surface-container-low p-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h3 className="font-bold font-headline text-on-surface text-sm">
-              {t("tradeins.margin_report")} — IVA {margins.ratePercent}%
+              {t("tradeins.margin_report")}
             </h3>
             <div className="flex gap-2">
               <Input

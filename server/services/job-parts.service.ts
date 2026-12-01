@@ -1,6 +1,7 @@
 import type { PrismaClient } from "@generated/client";
 import { AuditAction } from "@generated/client";
 import { AppError } from "@shared/errors/app-error.js";
+import { normalVatRatePercent } from "@shared/fiscal.js";
 import type { AddJobPartInput } from "@shared/schemas/job.schema";
 import { getAppInstance } from "../jobs/app-registry.js";
 import {
@@ -9,6 +10,7 @@ import {
   findJobById,
   findPartWithJob,
 } from "../repositories/job-part.repository.js";
+import { getOrCreateShopSettings } from "../repositories/settings.repository.js";
 import { createStockMovement } from "../repositories/stock-movement.repository.js";
 import {
   assertJobFinanciallyMutable,
@@ -128,6 +130,9 @@ async function createJobPartAfterLock(
   } else if (input.partId) {
     unitCostAtUse = stockResult.costPrice;
   }
+  const normalRatePercent = input.tradeInId
+    ? normalVatRatePercent((await getOrCreateShopSettings(tx)).fiscalRegion)
+    : null;
   const created = await createPartRepo(tx, {
     category: input.category,
     isAccessory: input.isAccessory === true,
@@ -138,7 +143,7 @@ async function createJobPartAfterLock(
     quantity: input.quantity,
     supplier: input.supplier ?? null,
     taxExemptionReason: input.tradeInId ? "M13" : null,
-    taxRatePercent: input.tradeInId ? 0 : null,
+    taxRatePercent: normalRatePercent,
     totalCost,
     unitCostAtUse,
     tradeIn: input.tradeInId ? { connect: { id: input.tradeInId } } : undefined,

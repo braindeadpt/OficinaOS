@@ -98,6 +98,7 @@ describe("data-io RBAC — settings:edit (OWNER only)", () => {
       partsCatalog: { findMany: vi.fn(async () => []) },
       repairCatalog: {
         findMany: vi.fn(async () => []),
+        findUnique: vi.fn(async () => null),
         create: vi.fn(async () => ({})),
       },
       job: { findMany: vi.fn(async () => []) },
@@ -228,6 +229,7 @@ describe("parts import", () => {
   ) {
     const tx = {
       partsCatalog: {
+        findUnique: vi.fn(async () => null),
         update: vi.fn(async (_a: { data: Record<string, unknown> }) => ({})),
         create: vi.fn(async () => ({ id: "p-new" })),
       },

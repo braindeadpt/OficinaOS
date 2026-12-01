@@ -1,5 +1,6 @@
 import type { PrismaClient } from "@generated/client";
 import { AppError } from "@shared/errors/app-error.js";
+import { normalVatRatePercent } from "@shared/fiscal.js";
 import type { CreateSaleInput } from "@shared/schemas/sale.schema";
 import type { FastifyInstance } from "fastify";
 import {
@@ -8,6 +9,7 @@ import {
   findCatalogPartsByIds,
   findSaleSortKey,
 } from "../repositories/sale.repository.js";
+import { getOrCreateShopSettings } from "../repositories/settings.repository.js";
 import { createStockMovement } from "../repositories/stock-movement.repository.js";
 import {
   keysetOrderBy,
@@ -154,6 +156,13 @@ export async function create(
     }
   }
 
+  // Só vale a pena ler as definições quando há uma revenda M13 na venda.
+  const settings = tradeInIds.length
+    ? await getOrCreateShopSettings(prisma)
+    : null;
+  const normalRatePercent = settings
+    ? normalVatRatePercent(settings.fiscalRegion)
+    : null;
   const toCents = (n: number) => Math.round(n * 100);
   const items = input.items.map((item) => {
     const part = item.partId ? catalogById.get(item.partId) : undefined;
@@ -227,7 +236,7 @@ export async function create(
             quantity: item.quantity,
             unitCostAtUse: item.unitCostAtUse,
             taxExemptionReason: item.marginScheme ? "M13" : null,
-            taxRatePercent: item.marginScheme ? 0 : null,
+            taxRatePercent: item.marginScheme ? normalRatePercent : null,
             tradeIn: item.tradeInId
               ? { connect: { id: item.tradeInId } }
               : undefined,

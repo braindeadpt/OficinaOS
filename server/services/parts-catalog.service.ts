@@ -23,7 +23,7 @@ import {
 import {
   assertPartCodeAvailable,
   assertPartCodeEditable,
-  generatePartCode,
+  generateUniquePartCode,
   normalizeItemCode,
 } from "../utils/item-code.js";
 import {
@@ -134,7 +134,7 @@ export async function create(
   const initialStock = input.stockQuantity ?? 0;
   const code = input.code
     ? normalizeItemCode(input.code)
-    : await generatePartCode(prisma);
+    : await generateUniquePartCode(prisma);
   if (input.code) {
     await assertPartCodeAvailable(prisma, code);
   }

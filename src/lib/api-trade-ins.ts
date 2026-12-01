@@ -122,6 +122,7 @@ export interface TradeInMarginReport {
     device: string;
     marginCents: number;
     purchasePriceCents: number;
+    ratePercent: number;
     salePriceCents: number;
     source: "SALE" | "JOB";
     tradeInCode: string;

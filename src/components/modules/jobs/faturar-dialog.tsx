@@ -16,13 +16,16 @@ import {
 } from "@/lib/api-invoicing";
 import { useJobsStore } from "@/stores/jobs";
 import { usePartsCatalogStore } from "@/stores/parts-catalog";
+import { useSettingsStore } from "@/stores/settings";
 
 interface InvoiceLine {
   isAccessory?: boolean;
   kind: "repair" | "part";
+  marginScheme?: boolean;
   name: string;
   quantity: number;
   total: number;
+  unitPrice?: number;
 }
 
 type DiscountKind = "none" | "percentage" | "absolute";
@@ -358,6 +361,34 @@ function PaymentSection({
   );
 }
 
+function resolveDiscountCents(input: {
+  discountKind: DiscountKind;
+  discountValue: string;
+  linesTotal: number;
+  netTotalCents: number;
+}) {
+  const { discountKind, discountValue, linesTotal, netTotalCents } = input;
+  let requestedDiscountCents = 0;
+  if (discountKind !== "none" && discountValue) {
+    const v = Number.parseFloat(discountValue.replace(",", "."));
+    if (!Number.isNaN(v) && v > 0) {
+      const totalCents = Math.round(linesTotal * 100);
+      requestedDiscountCents =
+        discountKind === "percentage"
+          ? Math.round((totalCents * v) / 100)
+          : Math.round(v * 100);
+    }
+  }
+  const discountCapCents =
+    discountKind === "absolute" ? netTotalCents : Math.round(linesTotal * 100);
+  return {
+    discountCappedByNet:
+      discountKind === "absolute" && requestedDiscountCents > netTotalCents,
+    discountCents: Math.min(requestedDiscountCents, discountCapCents),
+    requestedDiscountCents,
+  };
+}
+
 /**
  * Ecrã «Faturar» — o momento de fecho da reparação num só diálogo:
  * linhas → acessórios → desconto → pagamento → emissão. O botão Emitir só
@@ -385,6 +416,10 @@ export default function FaturarDialog({
   const [accError, setAccError] = useState<string | null>(null);
   const { parts: catalogItems, fetchParts: fetchCatalogParts } =
     usePartsCatalogStore();
+  const invoicingSettings = useSettingsStore((s) => s.invoicingSettings);
+  const fetchInvoicingSettings = useSettingsStore(
+    (s) => s.fetchInvoicingSettings
+  );
 
   // ── desconto ──
   const [discountKind, setDiscountKind] = useState<DiscountKind>("none");
@@ -420,20 +455,31 @@ export default function FaturarDialog({
     [job.lines]
   );
 
-  const discountCents = useMemo(() => {
-    if (discountKind === "none" || !discountValue) {
-      return 0;
-    }
-    const v = Number.parseFloat(discountValue.replace(",", "."));
-    if (Number.isNaN(v) || v <= 0) {
-      return 0;
-    }
-    const totalCents = Math.round(linesTotal * 100);
-    if (discountKind === "percentage") {
-      return Math.min(totalCents, Math.round((totalCents * v) / 100));
-    }
-    return Math.min(totalCents, Math.round(v * 100));
-  }, [discountKind, discountValue, linesTotal]);
+  const normalRatePercent = invoicingSettings?.normalRatePercent ?? 23;
+  const netTotalCents = useMemo(() => {
+    // Mesma conversão usada no payload da API v2: preço unitário bruto →
+    // líquido com 4 casas, multiplicado pela quantidade. Linhas M13 ficam
+    // a 0 %, por isso o valor bruto já é o líquido.
+    const euros = job.lines.reduce((sum, line) => {
+      const rate = line.marginScheme ? 0 : normalRatePercent;
+      const unitGross = line.unitPrice ?? line.total / line.quantity;
+      const netUnit =
+        Math.round((unitGross / (1 + rate / 100)) * 10_000) / 10_000;
+      return sum + netUnit * line.quantity;
+    }, 0);
+    return Math.max(0, Math.floor(euros * 100 + 0.000_001));
+  }, [job.lines, normalRatePercent]);
+
+  const { discountCappedByNet, discountCents } = useMemo(
+    () =>
+      resolveDiscountCents({
+        discountKind,
+        discountValue,
+        linesTotal,
+        netTotalCents,
+      }),
+    [discountKind, discountValue, linesTotal, netTotalCents]
+  );
 
   const effectiveTotal = linesTotal - discountCents / 100;
 
@@ -471,6 +517,12 @@ export default function FaturarDialog({
       document.body.style.overflow = "";
     };
   }, [open, refreshPayments]);
+
+  useEffect(() => {
+    if (open && !invoicingSettings) {
+      fetchInvoicingSettings().catch(() => null);
+    }
+  }, [open, invoicingSettings, fetchInvoicingSettings]);
 
   // pesquisa no servidor com debounce — o catálogo pode ter mais do que a
   // primeira página e o nome exato de um artigo tem de o encontrar.
@@ -755,6 +807,13 @@ export default function FaturarDialog({
                 </span>
               )}
             </div>
+            {discountCappedByNet && (
+              <p className="mt-2 rounded-lg bg-warning/10 px-3 py-2 text-on-surface text-xs">
+                {t("faturar.discount_capped_net", {
+                  max: fmt(netTotalCents / 100),
+                })}
+              </p>
+            )}
           </section>
         )}
 

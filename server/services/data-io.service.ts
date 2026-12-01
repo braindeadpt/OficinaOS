@@ -15,7 +15,10 @@ import {
   repairImportRowSchema,
 } from "@shared/schemas/data-io.schema";
 import type { z } from "zod";
-import { generatePartCode, generateServiceCode } from "../utils/item-code.js";
+import {
+  generateUniquePartCode,
+  generateUniqueServiceCode,
+} from "../utils/item-code.js";
 import { resolveValidationMessage } from "../utils/resolve-validation-messages.js";
 import { createImportedJob } from "./job.service.js";
 
@@ -417,7 +420,7 @@ export async function importParts(
         await prisma.$transaction(async (tx) => {
           const part = await tx.partsCatalog.create({
             data: {
-              code: await generatePartCode(prisma),
+              code: await generateUniquePartCode(tx),
               name: row.name.trim(),
               category: (row.category ?? "OTHER") as PartCategoryType,
               defaultPrice: row.price ?? 0,
@@ -516,7 +519,7 @@ export async function importRepairs(
       } else {
         await prisma.repairCatalog.create({
           data: {
-            code: await generateServiceCode(prisma),
+            code: await generateUniqueServiceCode(prisma),
             name: row.name.trim(),
             category: (row.category ?? "OTHER") as RepairCategoryType,
             defaultPrice: row.price ?? 0,

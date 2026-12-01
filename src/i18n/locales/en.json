@@ -3364,6 +3364,7 @@
     "discount_none": "No discount",
     "discount_percentage": "Percentage %",
     "discount_absolute": "Amount €",
+    "discount_capped_net": "InvoiceXpress only accepts an absolute discount up to the net total ({{max}}). The discount was capped at that amount.",
     "payment_title": "Payment",
     "payment_method": "Payment method",
     "payment_register": "Register",

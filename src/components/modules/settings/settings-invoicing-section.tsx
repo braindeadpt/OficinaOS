@@ -181,22 +181,20 @@ export default function SettingsInvoicingSection({
         </Select>
       </Field>
 
-      <Field label={t("invoicing.tradein_auto_purge")}>
-        <div>
-          <Input
-            inputMode="numeric"
-            onChange={(e) => {
-              setAutoPurgeYears(e.target.value);
-              onDirtyChange?.(true);
-            }}
-            placeholder="—"
-            type="number"
-            value={autoPurgeYears}
-          />
-          <p className="mt-1 text-on-surface-variant text-xs">
-            {t("invoicing.tradein_auto_purge_hint")}
-          </p>
-        </div>
+      <Field
+        hint={t("invoicing.tradein_auto_purge_hint")}
+        label={t("invoicing.tradein_auto_purge")}
+      >
+        <Input
+          inputMode="numeric"
+          onChange={(e) => {
+            setAutoPurgeYears(e.target.value);
+            onDirtyChange?.(true);
+          }}
+          placeholder="—"
+          type="number"
+          value={autoPurgeYears}
+        />
       </Field>
 
       <div className="flex items-center justify-between">

@@ -3364,6 +3364,7 @@
     "discount_none": "Pas de réduction",
     "discount_percentage": "Pourcentage %",
     "discount_absolute": "Montant €",
+    "discount_capped_net": "InvoiceXpress n'accepte une remise absolue que jusqu'au total net ({{max}}). La remise a été plafonnée à ce montant.",
     "payment_title": "Paiement",
     "payment_method": "Mode de paiement",
     "payment_register": "Registre",

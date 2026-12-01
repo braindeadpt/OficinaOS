@@ -17,8 +17,49 @@ export function generatePartCode(
   return `P-${String(Math.floor(Math.random() * 1_000_000_000)).padStart(9, "0")}`;
 }
 
-export function generateServiceCode(_prisma: PrismaClient): string {
+export function generateServiceCode(
+  _prisma: PrismaClient | Prisma.TransactionClient
+): string {
   return `SRV-${String(Math.floor(Math.random() * 1_000_000_000)).padStart(9, "0")}`;
+}
+
+const GENERATED_CODE_ATTEMPTS = 3;
+
+type ItemCodeDb = PrismaClient | Prisma.TransactionClient;
+
+/** Código gerado com nova tentativa limitada quando o aleatório colide com
+ * um código já existente. Códigos manuais continuam sem retry — aí a
+ * colisão é erro do utilizador, não do gerador. */
+export async function generateUniquePartCode(
+  prisma: ItemCodeDb
+): Promise<string> {
+  for (let attempt = 0; attempt < GENERATED_CODE_ATTEMPTS; attempt += 1) {
+    const code = generatePartCode(prisma);
+    const existing = await prisma.partsCatalog.findUnique({
+      select: { id: true },
+      where: { code },
+    });
+    if (!existing) {
+      return code;
+    }
+  }
+  throw new AppError("DUPLICATE_PRODUCT_CODE");
+}
+
+export async function generateUniqueServiceCode(
+  prisma: ItemCodeDb
+): Promise<string> {
+  for (let attempt = 0; attempt < GENERATED_CODE_ATTEMPTS; attempt += 1) {
+    const code = generateServiceCode(prisma);
+    const existing = await prisma.repairCatalog.findUnique({
+      select: { id: true },
+      where: { code },
+    });
+    if (!existing) {
+      return code;
+    }
+  }
+  throw new AppError("DUPLICATE_PRODUCT_CODE");
 }
 
 export async function assertPartCodeAvailable(

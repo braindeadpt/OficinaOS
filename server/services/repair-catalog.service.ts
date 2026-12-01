@@ -18,7 +18,7 @@ import {
 import {
   assertServiceCodeAvailable,
   assertServiceCodeEditable,
-  generateServiceCode,
+  generateUniqueServiceCode,
   normalizeItemCode,
 } from "../utils/item-code.js";
 import {
@@ -77,7 +77,7 @@ export async function getById(prisma: PrismaClient, id: string) {
 export async function create(prisma: PrismaClient, input: CreateRepairInput) {
   const code = input.code
     ? normalizeItemCode(input.code)
-    : await generateServiceCode(prisma);
+    : await generateUniqueServiceCode(prisma);
   if (input.code) {
     await assertServiceCodeAvailable(prisma, code);
   }

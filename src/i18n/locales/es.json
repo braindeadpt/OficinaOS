@@ -3364,6 +3364,7 @@
     "discount_none": "Sin descuento",
     "discount_percentage": "Porcentaje %",
     "discount_absolute": "Importe €",
+    "discount_capped_net": "InvoiceXpress solo acepta un descuento absoluto hasta el total neto ({{max}}). El descuento se limitó a ese importe.",
     "payment_title": "Pago",
     "payment_method": "Método de pago",
     "payment_register": "Registro",

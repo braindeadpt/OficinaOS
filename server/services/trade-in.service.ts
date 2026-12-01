@@ -5,6 +5,7 @@ import type {
   CreateTradeInInput,
   UpdateTradeInInput,
 } from "@shared/schemas/trade-in.schema.js";
+import { resolveShopTimezone } from "../../shared/timezones";
 import {
   count,
   create,
@@ -12,6 +13,7 @@ import {
   findUnique,
   updateIfOffered,
 } from "../repositories/trade-in.repository.js";
+import { localDayRange } from "../utils/time-range.js";
 import { generateTradeInCode } from "../utils/trade-in-code.js";
 
 const PAGE_SIZE_MAX = 100;
@@ -109,44 +111,39 @@ export async function getTradeInMarginReport(
   prisma: PrismaClient,
   params: { from?: string; to?: string }
 ) {
+  const settings = await prisma.shopSettings.findUnique({
+    select: { countryCode: true, fiscalRegion: true, timezone: true },
+    where: { id: "default" },
+  });
+  const shopTz = resolveShopTimezone(settings);
+  // Datas escolhidas na UI são dias civis da loja, não dias UTC: o filtro
+  // cobre [from 00:00, to+1 00:00) no fuso resolvido das definições.
   const from = params.from
-    ? new Date(`${params.from}T00:00:00.000Z`)
+    ? localDayRange(shopTz, params.from).start
     : undefined;
-  const to = params.to ? new Date(`${params.to}T23:59:59.999Z`) : undefined;
+  const toExclusive = params.to
+    ? localDayRange(shopTz, params.to).end
+    : undefined;
+  const invoicedAt = {
+    not: null,
+    ...(from ? { gte: from } : {}),
+    ...(toExclusive ? { lt: toExclusive } : {}),
+  };
   const saleWhere = {
     tradeInId: { not: null },
-    sale:
-      from || to
-        ? {
-            createdAt: {
-              ...(from ? { gte: from } : {}),
-              ...(to ? { lte: to } : {}),
-            },
-          }
-        : {},
+    sale: { invoicedAt },
   };
   const jobWhere = {
     tradeInId: { not: null },
-    ...(from || to
-      ? {
-          createdAt: {
-            ...(from ? { gte: from } : {}),
-            ...(to ? { lte: to } : {}),
-          },
-        }
-      : {}),
     job: {
+      invoicedAt,
       status: { not: "CANCELLED" as never },
     },
   };
-  const [settings, saleLines, jobLines] = await Promise.all([
-    prisma.shopSettings.findUnique({
-      select: { fiscalRegion: true },
-      where: { id: "default" },
-    }),
+  const [saleLines, jobLines] = await Promise.all([
     prisma.saleItem.findMany({
       include: {
-        sale: { select: { createdAt: true } },
+        sale: { select: { createdAt: true, invoicedAt: true } },
         tradeIn: {
           select: {
             code: true,
@@ -161,7 +158,7 @@ export async function getTradeInMarginReport(
     }),
     prisma.jobPart.findMany({
       include: {
-        job: { select: { createdAt: true } },
+        job: { select: { createdAt: true, invoicedAt: true } },
         tradeIn: {
           select: {
             code: true,
@@ -175,10 +172,12 @@ export async function getTradeInMarginReport(
       where: jobWhere,
     }),
   ]);
-  const ratePercent = normalVatRatePercent(settings?.fiscalRegion);
+  const fallbackRatePercent = normalVatRatePercent(settings?.fiscalRegion);
   const items = [
     ...saleLines.map((line) => ({
-      date: line.sale.createdAt,
+      // O IVA da margem pertence ao período da emissão fiscal, não ao dia
+      // em que a venda/linha foi registada.
+      date: line.sale.invoicedAt ?? line.sale.createdAt,
       device:
         `${line.tradeIn?.deviceBrand ?? ""} ${line.tradeIn?.deviceModel ?? ""}`.trim(),
       marginCents: Math.max(
@@ -193,13 +192,14 @@ export async function getTradeInMarginReport(
         line.unitCostAtUse,
         line.tradeIn?.purchasePrice
       ),
+      ratePercent: line.taxRatePercent ?? fallbackRatePercent,
       salePriceCents: Math.round(Number(line.lineTotal) * 100),
       source: "SALE" as const,
       tradeInCode: line.tradeIn?.code ?? "",
       tradeInId: line.tradeIn?.id ?? "",
     })),
     ...jobLines.map((line) => ({
-      date: line.createdAt,
+      date: line.job.invoicedAt ?? line.job.createdAt,
       device:
         `${line.tradeIn?.deviceBrand ?? ""} ${line.tradeIn?.deviceModel ?? ""}`.trim(),
       marginCents: Math.max(
@@ -214,6 +214,7 @@ export async function getTradeInMarginReport(
         line.unitCostAtUse,
         line.tradeIn?.purchasePrice
       ),
+      ratePercent: line.taxRatePercent ?? fallbackRatePercent,
       salePriceCents: Math.round(Number(line.unitPrice) * 100),
       source: "JOB" as const,
       tradeInCode: line.tradeIn?.code ?? "",
@@ -223,11 +224,11 @@ export async function getTradeInMarginReport(
     .filter((item) => item.tradeInId)
     .map((item) => ({
       ...item,
-      vatOnMarginCents: marginVatCents(item.marginCents, ratePercent),
+      vatOnMarginCents: marginVatCents(item.marginCents, item.ratePercent),
     }));
   return {
     items,
-    ratePercent,
+    ratePercent: fallbackRatePercent,
     totals: {
       marginCents: items.reduce((sum, item) => sum + item.marginCents, 0),
       vatOnMarginCents: items.reduce(

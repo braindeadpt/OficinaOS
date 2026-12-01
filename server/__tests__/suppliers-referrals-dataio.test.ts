@@ -177,7 +177,7 @@ describe("parts ↔ supplier link", () => {
     );
     const prisma = {
       supplier: { findUnique: supplierFindUnique },
-      partsCatalog: { create },
+      partsCatalog: { create, findUnique: vi.fn(async () => null) },
       stockMovement: { create: vi.fn(async () => ({})) },
     };
     const app = buildApp(prisma, [
@@ -677,7 +677,11 @@ describe("data-io routes", () => {
     );
     const create = vi.fn(async (_args: { data: { category: string } }) => ({}));
     const tx = {
-      partsCatalog: { update, create },
+      partsCatalog: {
+        create,
+        findUnique: vi.fn(async () => null),
+        update,
+      },
       stockMovement: {
         create: vi.fn(async (_a: { data: Record<string, unknown> }) => ({})),
       },

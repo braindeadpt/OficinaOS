@@ -27,8 +27,10 @@ interface OutboxLog {
 interface InvoicingSettings {
   account: string | null;
   enabled: boolean;
+  fiscalRegion?: "ACORES" | "CONTINENTE" | "MADEIRA";
   hasApiKey: boolean;
   module: boolean;
+  normalRatePercent?: number;
   taxName: string;
 }
 
