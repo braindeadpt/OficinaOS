@@ -183,7 +183,11 @@ export async function deleteTradeInDocument(
   if (!row || row.deletedAt || (tradeInId && row.tradeInId !== tradeInId)) {
     throw new AppError("TRADE_IN_DOCUMENT_NOT_FOUND");
   }
-  await rm(row.encryptedPath, { force: true });
+  // O soft-delete commita antes de mexer no disco: uma conclusão de compra
+  // que trancou esta linha com SELECT … FOR UPDATE não pode ficar sem a
+  // prova enquanto a remoção do ficheiro espera pela transação. Se o rm
+  // falhar depois do commit, a reconciliação diária trata o ficheiro como
+  // órfão fora da janela de proteção.
   await prisma.$transaction(async (tx) => {
     await tx.tradeInDocumentAttachment.update({
       data: { deletedAt: new Date(), deletedById: userId },
@@ -193,6 +197,7 @@ export async function deleteTradeInDocument(
       data: { action: "DELETE", attachmentId, userId },
     });
   });
+  await rm(row.encryptedPath, { force: true }).catch(() => undefined);
   return { deleted: true };
 }
 
@@ -220,21 +225,48 @@ export async function purgeExpiredTradeInDocuments(
   let removed = 0;
   for (const row of rows) {
     try {
-      await rm(row.encryptedPath, { force: true });
+      // A mesma ordenação do apagamento manual: a linha fica inativa antes
+      // de o ficheiro sair, fechando a corrida com a conclusão da compra.
+      // Se a remoção física falhar, a reconciliação limpa o órfão depois.
       await prisma.tradeInDocumentAttachment.update({
         data: { deletedAt: now },
         where: { id: row.id },
       });
+      await rm(row.encryptedPath, { force: true }).catch(() => undefined);
       removed += 1;
     } catch {
-      // Um ficheiro que não saiu do disco continua ativo e volta a ser
-      // tentado na próxima purga — nunca fica só escondido da aplicação.
+      // Se o update falhar o registo continua ativo e volta a ser tentado
+      // na próxima purga — nunca fica só escondido da aplicação.
     }
   }
   return removed;
 }
 
 const ORPHAN_GRACE_MS = 24 * 60 * 60 * 1000;
+
+interface ReconciliationRow {
+  deletedAt: Date | null;
+  encryptedPath: string;
+  id: string;
+}
+
+async function isMissingActiveFile(
+  prisma: PrismaClient,
+  row: ReconciliationRow
+): Promise<boolean> {
+  const fileStat = await stat(row.encryptedPath).catch(() => null);
+  if (fileStat) {
+    return false;
+  }
+  // Uma purga/apagamento concorrente marca primeiro a linha como apagada
+  // e só depois remove o ficheiro. A verificação fresca depois do stat
+  // evita um falso aviso de investigação para uma remoção intencional.
+  const fresh = await prisma.tradeInDocumentAttachment.findUnique({
+    select: { deletedAt: true },
+    where: { id: row.id },
+  });
+  return Boolean(fresh && !fresh.deletedAt);
+}
 
 /**
  * Reconciliação diária dos anexos cifrados:
@@ -267,9 +299,13 @@ export async function reconcileTradeInDocuments(
   let entries: string[] = [];
   try {
     entries = await readdir(documentsDir());
-  } catch {
-    // Diretoria ainda não existe — nunca houve uploads, nada a reconciliar.
-    entries = [];
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      // Diretoria ainda não existe — nunca houve uploads, nada a reconciliar.
+      entries = [];
+    } else {
+      throw error;
+    }
   }
   for (const entry of entries) {
     if (!entry.endsWith(".bin")) {
@@ -295,8 +331,7 @@ export async function reconcileTradeInDocuments(
     if (row.deletedAt) {
       continue;
     }
-    const fileStat = await stat(row.encryptedPath).catch(() => null);
-    if (fileStat) {
+    if (!(await isMissingActiveFile(prisma, row))) {
       continue;
     }
     missingFiles += 1;
