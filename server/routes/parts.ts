@@ -41,6 +41,7 @@ function isCalendarDate(date: string): boolean {
   const [year, month, day] = date.split("-").map(Number);
   const parsed = new Date(Date.UTC(year, month - 1, day));
   return (
+    year >= 2000 &&
     parsed.getUTCFullYear() === year &&
     parsed.getUTCMonth() === month - 1 &&
     parsed.getUTCDate() === day
@@ -156,7 +157,13 @@ export const partsRoutes: FastifyPluginAsync = async (app) => {
       const preview = await inventoryAtPreview(app.prisma, date);
       if (!preview.taxRegistrationNumber) {
         throw new AppError("VALIDATION_ERROR", {
-          errors: { shopTaxId: ["validations.required"] },
+          errors: {
+            shopTaxId: [
+              preview.warnings.includes("invalid_tax_id")
+                ? "validations.invalid_shop_tax_id"
+                : "validations.required",
+            ],
+          },
         });
       }
       const rows = preview.rows.filter(

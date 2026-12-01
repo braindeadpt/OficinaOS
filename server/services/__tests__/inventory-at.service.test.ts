@@ -79,6 +79,29 @@ describe("inventory-at", () => {
     expect(preview.rows[0]?.quantity).toBe(7);
   });
 
+  it("assinala NIF inválido em vez de gerar XML fora do XSD", async () => {
+    const prisma = makePrisma({
+      latest: [{ balanceAfter: 3, partId: "p1" }],
+      parts: [
+        {
+          category: "PART",
+          code: "P000001",
+          id: "p1",
+          name: "Ecrã",
+          stockQuantity: 3,
+        },
+      ],
+    });
+    prisma.shopSettings.findUnique.mockResolvedValue({
+      countryCode: "PT",
+      shopTaxId: "123",
+      timezone: "Europe/Lisbon",
+    });
+    const preview = await inventoryAtPreview(prisma as never, "2025-12-31");
+    expect(preview.taxRegistrationNumber).toBeNull();
+    expect(preview.warnings).toContain("invalid_tax_id");
+  });
+
   it("assinala produto sem código", async () => {
     const prisma = makePrisma({
       latest: [{ balanceAfter: 3, partId: "p1" }],

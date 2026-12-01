@@ -2361,7 +2361,8 @@
     "default_price_required": "Introduza o preço de venda padrão para a nova peça.",
     "supplier_tax_id_mismatch": "O fornecedor selecionado não possui este ID fiscal.",
     "total_tax_mismatch": "O total do imposto não corresponde às linhas fiscais acrescidas do imposto de selo",
-    "inventory_at_rows_invalid": "Existem linhas de stock, mas nenhuma pode ser exportada. Resolva primeiro os avisos."
+    "inventory_at_rows_invalid": "Existem linhas de stock, mas nenhuma pode ser exportada. Resolva primeiro os avisos.",
+    "invalid_shop_tax_id": "O NIF da loja tem de ter 9 dígitos válidos"
   },
   "view_all_critical": "Ver todos os atrasos",
   "warranty_returns": "Devoluções de garantia",
@@ -3478,6 +3479,7 @@
     "date_required": "Escolha uma data de referência.",
     "no_cost_permission": "Os valores e a exportação XML exigem permissão para ver custos.",
     "load_error": "Não foi possível carregar a pré-visualização do inventário.",
-    "export_error": "Não foi possível exportar o XML. Resolva os avisos e tente novamente."
+    "export_error": "Não foi possível exportar o XML. Resolva os avisos e tente novamente.",
+    "warning_invalid_tax_id": "NIF da loja inválido para o XML do inventário"
   }
 }

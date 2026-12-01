@@ -20,10 +20,18 @@ interface MovementLike {
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
-/** Custo médio ponderado reconstruído pelos movimentos de compra até à data.
- * Entradas sem custo tornam o valor desconhecido: misturar unidades sem custo
- * com o custo das entradas seguintes inventaria um valor que não é fiscalmente
- * defensável. Saídas reduzem quantidade e valor à média então conhecida. */
+function normalizeTaxRegistrationNumber(value: string | null | undefined) {
+  const digits = value?.replace(/\D/g, "") ?? "";
+  const nif = Number(digits);
+  return digits.length === 9 && nif >= 100_000_000 && nif <= 999_999_999
+    ? digits
+    : null;
+}
+
+/** Custo médio reconstruído pelos movimentos até à data, repetindo a regra
+ * de atualização do FX1: entradas sem custo não mudam uma média conhecida;
+ * sem média anterior ou com stock não positivo, a próxima entrada com custo
+ * define o custo corrente. Saídas não mudam o custo médio unitário. */
 export function weightedCostFromMovements(
   movements: MovementLike[]
 ): number | null {
@@ -210,7 +218,15 @@ export async function inventoryAtPreview(
       },
     ];
   });
-  const warnings = settings?.shopTaxId?.trim() ? [] : ["missing_tax_id"];
+  const taxRegistrationNumber = normalizeTaxRegistrationNumber(
+    settings?.shopTaxId
+  );
+  const warnings: string[] = [];
+  if (!settings?.shopTaxId?.trim()) {
+    warnings.push("missing_tax_id");
+  } else if (!taxRegistrationNumber) {
+    warnings.push("invalid_tax_id");
+  }
   if (
     rows.some(
       (row) =>
@@ -224,7 +240,7 @@ export async function inventoryAtPreview(
     endDate: referenceDate,
     fiscalYear: Number(referenceDate.slice(0, 4)),
     rows,
-    taxRegistrationNumber: settings?.shopTaxId?.replace(/\D/g, "") || null,
+    taxRegistrationNumber,
     warnings,
   };
 }

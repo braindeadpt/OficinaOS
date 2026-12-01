@@ -2361,7 +2361,8 @@
     "default_price_required": "Enter the default sale price for the new part.",
     "supplier_tax_id_mismatch": "The selected supplier does not have this tax ID.",
     "total_tax_mismatch": "Tax total does not match the fiscal rows plus stamp tax",
-    "inventory_at_rows_invalid": "Stock rows exist, but none can be exported. Resolve the warnings first."
+    "inventory_at_rows_invalid": "Stock rows exist, but none can be exported. Resolve the warnings first.",
+    "invalid_shop_tax_id": "The shop tax ID must have 9 valid digits"
   },
   "view_all_critical": "View All Overdue",
   "warranty_returns": "Warranty Returns",
@@ -3478,6 +3479,7 @@
     "date_required": "Choose a reference date.",
     "no_cost_permission": "Values and XML export require permission to view costs.",
     "load_error": "Could not load the inventory preview.",
-    "export_error": "Could not export the XML. Resolve the warnings and try again."
+    "export_error": "Could not export the XML. Resolve the warnings and try again.",
+    "warning_invalid_tax_id": "Invalid shop tax ID for the inventory XML"
   }
 }
