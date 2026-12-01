@@ -1,6 +1,10 @@
 import type { Scope } from "@shared/types/dashboard";
 import { describe, expect, it, vi } from "vitest";
-import { operationsReport, returnsReport } from "../reports.service.js";
+import {
+  operationsReport,
+  resolveRange,
+  returnsReport,
+} from "../reports.service.js";
 
 const ownerScope: Scope = {
   role: "OWNER",
@@ -49,6 +53,23 @@ function makePrisma(overrides: Record<string, unknown> = {}) {
     ...overrides,
   } as any;
 }
+
+describe("resolveRange — fuso da loja", () => {
+  it("os limites do mês civil seguem o fuso da loja, não a meia-noite UTC", () => {
+    const range = resolveRange(
+      "month",
+      undefined,
+      undefined,
+      "Europe/Lisbon",
+      new Date("2026-06-15T12:00:00.000Z")
+    );
+
+    expect(range).toEqual({
+      start: new Date("2026-05-31T23:00:00.000Z"),
+      end: new Date("2026-06-30T23:00:00.000Z"),
+    });
+  });
+});
 
 describe("operationsReport — warrantyReturnRate", () => {
   it("computes rate from return_claims opened in range, not isWarrantyReturn jobs", async () => {

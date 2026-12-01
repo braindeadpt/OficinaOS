@@ -467,9 +467,13 @@ model SaleItem {
   // quando não havia custo registado (nunca assume zero).
   unitCostAtUse Decimal? @db.Decimal(10, 2)
   // Código fiscal do artigo congelado no momento da venda.
-  itemCode           String?
+  itemCode String?
+  // Taxa de IVA da linha no documento (0 % nas linhas M13 do regime da margem).
   taxRatePercent     Int?
-  taxExemptionReason String?
+  // Taxa normal de IVA congelada para o cálculo do IVA da margem — só nas
+  // linhas M13; nula fora do regime da margem.
+  marginVatRatePercent Int?
+  taxExemptionReason   String?
 
   @@index([saleId])
   @@index([partId])
@@ -879,9 +883,13 @@ model JobPart {
   // vazio quando não havia custo registado (nunca assume zero).
   unitCostAtUse Decimal? @db.Decimal(10, 2)
   // Código fiscal congelado no momento da cobrança.
-  itemCode           String?
+  itemCode String?
+  // Taxa de IVA da linha no documento (0 % nas linhas M13 do regime da margem).
   taxRatePercent     Int?
-  taxExemptionReason String?
+  // Taxa normal de IVA congelada para o cálculo do IVA da margem — só nas
+  // linhas M13; nula fora do regime da margem.
+  marginVatRatePercent Int?
+  taxExemptionReason   String?
 
   createdById String
   createdBy   User     @relation(fields: [createdById], references: [id], onDelete: Restrict)

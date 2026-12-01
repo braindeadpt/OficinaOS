@@ -1,0 +1,183 @@
+// @vitest-environment jsdom
+
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("react-i18next", () => ({
+  initReactI18next: { type: "3rdParty", init: () => undefined },
+  useTranslation: () => ({
+    t: (key: string) => key,
+  }),
+}));
+vi.mock("@/i18n", () => ({ default: { t: (key: string) => key } }));
+
+vi.mock("@/hooks/use-format-currency", () => ({
+  useFormatCurrency: () => (value: number) => `€${value.toFixed(2)}`,
+}));
+vi.mock("@/hooks/use-modal-effects", () => ({
+  useModalEffects: () => undefined,
+}));
+
+const mocks = vi.hoisted(() => ({
+  fetchInvoicingSettings: vi.fn().mockResolvedValue(true),
+  fetchParts: vi.fn().mockResolvedValue({}),
+  fetchPayments: vi.fn().mockResolvedValue({ payments: [] }),
+}));
+
+vi.mock("@/stores/settings", () => ({
+  useSettingsStore: Object.assign(
+    (selector: (state: Record<string, unknown>) => unknown) =>
+      selector({
+        fetchInvoicingSettings: mocks.fetchInvoicingSettings,
+        invoicingSettings: { normalRatePercent: 23 },
+      }),
+    {
+      getState: () => ({ error: null }),
+    }
+  ),
+}));
+vi.mock("@/stores/parts-catalog", () => ({
+  usePartsCatalogStore: () => ({
+    fetchParts: mocks.fetchParts,
+    parts: [],
+  }),
+}));
+vi.mock("@/stores/jobs", () => ({
+  useJobsStore: Object.assign(
+    (selector: (state: Record<string, unknown>) => unknown) => selector({}),
+    {
+      getState: () => ({
+        fetchPayments: mocks.fetchPayments,
+      }),
+    }
+  ),
+}));
+vi.mock("@/lib/api-invoicing", () => ({
+  downloadInvoicePdf: vi.fn(),
+  issueJobInvoice: vi.fn(),
+  sendInvoiceEmail: vi.fn(),
+}));
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
+import FaturarDialog from "../faturar-dialog";
+
+const job = {
+  balanceDue: 123,
+  customerEmail: null,
+  customerName: "Cliente",
+  depositAmount: 0,
+  deviceModel: "iPhone 12",
+  id: "job-1",
+  jobCode: "R-1",
+  lines: [
+    {
+      kind: "repair" as const,
+      name: "Ecrã",
+      quantity: 1,
+      total: 123,
+      unitPrice: 123,
+    },
+  ],
+  status: "DONE",
+};
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.fetchInvoicingSettings.mockResolvedValue(true);
+});
+
+describe("FaturarDialog — teto do desconto absoluto", () => {
+  it("mostra o aviso e pré-visualiza o desconto truncado ao total sem IVA", async () => {
+    render(
+      <FaturarDialog job={job} onChanged={vi.fn()} onClose={vi.fn()} open />
+    );
+
+    fireEvent.change(screen.getByLabelText("faturar.discount_title"), {
+      target: { value: "absolute" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("5,00"), {
+      target: { value: "110" },
+    });
+
+    // o aviso só aparece depois do refresh das definições desta abertura
+    // concluir — enquanto está pendente, o desconto absoluto fica bloqueado
+    expect(
+      await screen.findByText("faturar.discount_capped_net")
+    ).toBeInTheDocument();
+    expect(screen.getByText("−€100.00")).toBeInTheDocument();
+    // 123 € brutos − 100 € de desconto → saldo de 23 €.
+    expect(screen.getByText("€23.00")).toBeInTheDocument();
+  });
+
+  it("bloqueia o desconto absoluto enquanto o refresh da taxa não conclui", async () => {
+    mocks.fetchInvoicingSettings.mockReturnValueOnce(new Promise(() => null));
+    render(
+      <FaturarDialog job={job} onChanged={vi.fn()} onClose={vi.fn()} open />
+    );
+
+    fireEvent.change(screen.getByLabelText("faturar.discount_title"), {
+      target: { value: "absolute" },
+    });
+
+    // mesmo com taxa em cache na store, o refresh pendente desta abertura
+    // bloqueia o desconto absoluto — a taxa em cache não é prova de frescura
+    expect(
+      await screen.findByText("faturar.discount_rate_unavailable")
+    ).toBeInTheDocument();
+  });
+
+  it("ignora um refresh ultrapassado e bloqueia pagamentos com taxa por confirmar", async () => {
+    const first = deferred<boolean>();
+    const second = deferred<boolean>();
+    mocks.fetchInvoicingSettings
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    render(
+      <FaturarDialog job={job} onChanged={vi.fn()} onClose={vi.fn()} open />
+    );
+
+    fireEvent.change(screen.getByLabelText("faturar.discount_title"), {
+      target: { value: "absolute" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("5,00"), {
+      target: { value: "110" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("23,00"), {
+      target: { value: "20" },
+    });
+    expect(
+      await screen.findByText("faturar.discount_rate_unavailable")
+    ).toBeInTheDocument();
+    expect(screen.getByText("faturar.payment_register")).toBeDisabled();
+
+    fireEvent.click(screen.getByText("retry"));
+    await act(async () => first.resolve(false));
+    // A resposta ultrapassada não marca esta abertura como válida enquanto
+    // o segundo refresh ainda está pendente.
+    expect(
+      screen.getByText("faturar.discount_rate_unavailable")
+    ).toBeInTheDocument();
+    expect(screen.getByText("faturar.payment_register")).toBeDisabled();
+
+    await act(async () => second.resolve(true));
+    await waitFor(() =>
+      expect(
+        screen.queryByText("faturar.discount_rate_unavailable")
+      ).not.toBeInTheDocument()
+    );
+    expect(screen.getByText("faturar.payment_register")).toBeEnabled();
+  });
+});

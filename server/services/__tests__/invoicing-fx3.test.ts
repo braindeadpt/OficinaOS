@@ -195,6 +195,67 @@ describe("FX3 — desconto no documento", () => {
     ).toEqual({ value: 10, value_type: "absolute" });
   });
 
+  it("valor absoluto acima do total sem IVA é truncado no teto do provider", async () => {
+    mockHappyChain();
+    const update = vi.fn(async () => ({}));
+    const prisma = fakePrisma({
+      job: {
+        ...jobComNif([{ amount: 23, method: "CASH" }]),
+        update,
+      },
+      jobRepair: {
+        findMany: vi.fn(async () => [{ repairName: "Ecrã", price: 123 }]),
+      },
+    });
+
+    await issueInvoiceForJob(prisma, "j1", log, {
+      discount: { valueType: "absolute", value: 110 },
+    });
+
+    const payload = bodyOf(
+      createDocCall(fetchSpy.mock.calls as unknown[][]) as unknown[]
+    );
+    // 123 € brutos a IVA23 → 100 € sem IVA; 110 € pedidos passam a 100 €.
+    expect(
+      (payload.invoice as Record<string, unknown>).global_discount
+    ).toEqual({ value: 100, value_type: "absolute" });
+    const fullWrite = update.mock.calls
+      .map((c) => (c as unknown as [{ data: Record<string, unknown> }])[0])
+      .find((c) => c.data.invoiceNumber !== undefined);
+    expect(fullWrite?.data.invoiceDiscountCents).toBe(10_000);
+  });
+
+  it("falha a ler /taxes.json antes do create não é emissão ambígua", async () => {
+    fetchSpy.mockImplementation((url: string) => {
+      if (String(url).includes("/taxes.json")) {
+        return Promise.reject(new TypeError("network down")) as never;
+      }
+      return jsonRes(200, {});
+    });
+    const prisma = fakePrisma({
+      job: jobComNif([{ amount: 129, method: "CARD" }]),
+      jobRepair: {
+        findMany: vi.fn(async () => [{ repairName: "Ecrã", price: 129 }]),
+      },
+    });
+
+    const failure = await issueInvoiceForJob(prisma, "j1", log).catch(
+      (err: unknown) => err
+    );
+
+    expect(failure).toMatchObject({ code: "INVOICING_PROVIDER_FAILED" });
+    expect(
+      (failure as { details?: { ambiguous?: boolean } }).details?.ambiguous
+    ).toBeUndefined();
+    expect(
+      fetchSpy.mock.calls.some(
+        ([url, init]) =>
+          DOC_POST_URL.test(String(url)) &&
+          (init as RequestInit | undefined)?.method === "POST"
+      )
+    ).toBe(false);
+  });
+
   it("sem desconto o saldo continua a medir-se contra o total cheio", async () => {
     mockHappyChain();
     const prisma = fakePrisma({

@@ -315,4 +315,77 @@ describe("getTradeInMarginReport", () => {
       vatOnMarginCents: 2300,
     });
   });
+
+  it("usa a data de emissão e a taxa normal congelada na linha", async () => {
+    const issuedAt = new Date("2026-01-10T12:00:00.000Z");
+    const prisma = {
+      shopSettings: {
+        findUnique: vi.fn().mockResolvedValue({
+          fiscalRegion: "CONTINENTE",
+          timezone: "Europe/Lisbon",
+        }),
+      },
+      saleItem: {
+        findMany: vi.fn().mockResolvedValue([
+          {
+            lineTotal: 216,
+            sale: {
+              createdAt: new Date("2025-12-20T12:00:00.000Z"),
+              invoicedAt: issuedAt,
+            },
+            marginVatRatePercent: 16,
+            tradeIn: {
+              code: "RET-2026-000001",
+              deviceBrand: "Apple",
+              deviceModel: "iPhone 12",
+              id: "ti-1",
+              purchasePrice: 100,
+            },
+          },
+        ]),
+      },
+      jobPart: { findMany: vi.fn().mockResolvedValue([]) },
+    } as never;
+
+    const report = await getTradeInMarginReport(prisma, {});
+
+    expect(report.items[0]).toMatchObject({
+      date: issuedAt,
+      marginCents: 11_600,
+      ratePercent: 16,
+      // 116 € com IVA16 incluído → 16 €; a taxa atual 23 % não reescreve o passado.
+      vatOnMarginCents: 1600,
+    });
+  });
+
+  it("filtra por emissão nos limites do dia civil no fuso da loja", async () => {
+    const saleFindMany = vi.fn().mockResolvedValue([]);
+    const jobFindMany = vi.fn().mockResolvedValue([]);
+    const prisma = {
+      shopSettings: {
+        findUnique: vi.fn().mockResolvedValue({
+          fiscalRegion: "CONTINENTE",
+          timezone: "Europe/Lisbon",
+        }),
+      },
+      saleItem: { findMany: saleFindMany },
+      jobPart: { findMany: jobFindMany },
+    } as never;
+
+    await getTradeInMarginReport(prisma, {
+      from: "2026-06-10",
+      to: "2026-06-10",
+    });
+
+    const saleWhere = saleFindMany.mock.calls[0][0].where;
+    expect(saleWhere.sale.invoicedAt).toEqual({
+      not: null,
+      gte: new Date("2026-06-09T23:00:00.000Z"),
+      lt: new Date("2026-06-10T23:00:00.000Z"),
+    });
+    expect(saleWhere.sale.createdAt).toBeUndefined();
+    const jobWhere = jobFindMany.mock.calls[0][0].where;
+    expect(jobWhere.createdAt).toBeUndefined();
+    expect(jobWhere.job.invoicedAt).toEqual(saleWhere.sale.invoicedAt);
+  });
 });

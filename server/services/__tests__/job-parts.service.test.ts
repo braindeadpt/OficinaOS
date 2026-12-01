@@ -21,6 +21,9 @@ function mockPrisma() {
       update: vi.fn().mockResolvedValue({ stockQuantity: 9 }),
       updateMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
+    shopSettings: {
+      findUnique: vi.fn().mockResolvedValue({ fiscalRegion: "MADEIRA" }),
+    },
     stockMovement: {
       create: vi.fn().mockResolvedValue({}),
     },
@@ -95,6 +98,49 @@ describe("add", () => {
       .calls[0][0] as { data: Record<string, unknown> };
     expect(createCall.data.isAccessory).toBe(true);
     expect((result as { id?: string }).id).toBe("jp-1");
+  });
+
+  it("congela a taxa normal da loja numa revenda M13", async () => {
+    (prisma.job.findUnique as ReturnType<typeof vi.fn>).mockResolvedValue({
+      id: "job-1",
+      status: "IN_PROGRESS",
+    });
+    (prisma.tradeIn.findUnique as ReturnType<typeof vi.fn>).mockResolvedValue({
+      code: "RET-2026-000001",
+      id: "ti-1",
+      purchasePrice: 100,
+      status: "PURCHASED",
+    });
+    (prisma.tradeIn.updateMany as ReturnType<typeof vi.fn>).mockResolvedValue({
+      count: 1,
+    });
+    (prisma.jobPart.create as ReturnType<typeof vi.fn>).mockImplementation(
+      async ({ data }) => ({ id: "jp-margin", ...data })
+    );
+
+    await add(
+      prisma,
+      "job-1",
+      {
+        category: "OTHER",
+        partId: undefined,
+        partName: "iPhone 12 usado",
+        quantity: 1,
+        supplier: undefined,
+        tradeInId: "ti-1",
+        unitPrice: 200,
+      },
+      "user-1"
+    );
+
+    const createCall = (prisma.jobPart.create as ReturnType<typeof vi.fn>).mock
+      .calls[0][0] as { data: Record<string, unknown> };
+    expect(createCall.data).toMatchObject({
+      itemCode: "RET-2026-000001",
+      taxExemptionReason: "M13",
+      marginVatRatePercent: 22,
+      unitCostAtUse: 100,
+    });
   });
 
   it("regular part (no flag) persists isAccessory false", async () => {

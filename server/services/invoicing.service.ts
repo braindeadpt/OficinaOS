@@ -68,6 +68,53 @@ interface InvoiceLine {
   unitPriceGrossCents: number;
 }
 
+/** Preço unitário sem IVA exatamente como é serializado para a API v2. */
+function netUnitPriceEuros(
+  unitPriceGrossCents: number,
+  ratePercent: number
+): number {
+  return (
+    Math.round((unitPriceGrossCents / 100 / (1 + ratePercent / 100)) * 10_000) /
+    10_000
+  );
+}
+
+/** Total sem IVA do documento em cêntimos, truncado — o teto que o
+ * InvoiceXpress impõe a um desconto absoluto global. */
+function invoiceNetTotalCents(
+  lines: InvoiceLine[],
+  normalRatePercent: number
+): number {
+  const euros = lines.reduce((sum, line) => {
+    const rate = line.marginScheme ? 0 : normalRatePercent;
+    return (
+      sum + netUnitPriceEuros(line.unitPriceGrossCents, rate) * line.quantity
+    );
+  }, 0);
+  return Math.max(0, Math.floor(euros * 100 + 0.000_001));
+}
+
+/** O desconto absoluto nunca pode exceder o total sem IVA. O valor truncado
+ * é o mesmo na pré-visualização, no saldo, no payload e no valor persistido. */
+function capDiscountToNetTotal(
+  lines: InvoiceLine[],
+  discount: IssueInvoiceOptions["discount"],
+  normalRatePercent: number
+): IssueInvoiceOptions["discount"] {
+  if (!discount || discount.valueType !== "absolute") {
+    return discount;
+  }
+  const requestedCents = Math.round(discount.value * 100);
+  const cappedCents = Math.min(
+    requestedCents,
+    invoiceNetTotalCents(lines, normalRatePercent)
+  );
+  if (cappedCents <= 0) {
+    return;
+  }
+  return { ...discount, value: cappedCents / 100 };
+}
+
 interface InvoiceCustomer {
   email?: string | null;
   id?: string;
@@ -345,7 +392,21 @@ async function fetchAccountTaxes(
   account: string,
   apiKey: string
 ): Promise<IxTax[]> {
-  const res = await ixRaw(account, apiKey, "/taxes.json");
+  let res: { status: number; body: Record<string, unknown> | null };
+  try {
+    res = await ixRaw(account, apiKey, "/taxes.json");
+  } catch (err) {
+    // Esta leitura acontece antes de criar qualquer rascunho: mesmo um
+    // timeout é uma falha normal, nunca uma «emissão ambígua».
+    if (isAppError(err) && err.code === "INVOICING_PROVIDER_FAILED") {
+      throw new AppError("INVOICING_PROVIDER_FAILED", {
+        ixErrors: err.details?.ixErrors,
+        providerStatus: err.details?.providerStatus,
+        upstream: err.details?.upstream,
+      });
+    }
+    throw err;
+  }
   if (res.status !== 200) {
     throw new AppError("INVOICING_PROVIDER_FAILED", {
       providerStatus: res.status,
@@ -1059,6 +1120,12 @@ async function issueDocument(
   const date = toDateString(new Date(), resolveShopTimezone(settings));
 
   const hasMarginLines = input.lines.some((line) => line.marginScheme);
+  // O cap do desconto absoluto é calculado UMA vez no caminho de emissão
+  // (venda/reparação) com o mesmo snapshot de configuração usado no saldo,
+  // na comparação de rascunhos e na persistência. Recalcular aqui com uma
+  // segunda leitura da região podia divergir o valor do documento do valor
+  // validado/persistido se a região mudasse a meio da emissão.
+  const discount = input.discount;
   const zeroRatedTaxName = await assertRegionalTaxExists(
     account,
     apiKey,
@@ -1127,11 +1194,11 @@ async function issueDocument(
           reference: input.reference,
           // https://invoicexpress.com/api-v2/invoices/create/ — desconto
           // global sobre o documento (percentagem ou valor absoluto).
-          ...(input.discount
+          ...(discount
             ? {
                 global_discount: {
-                  value: input.discount.value,
-                  value_type: input.discount.valueType,
+                  value: discount.value,
+                  value_type: discount.valueType,
                 },
               }
             : {}),
@@ -1689,6 +1756,19 @@ export async function issueInvoiceForSale(
     if (sale.items.length === 0) {
       throw new AppError("VALIDATION_ERROR");
     }
+    const lines: InvoiceLine[] = sale.items.map((i) => ({
+      itemCode: i.itemCode,
+      marginScheme: i.taxExemptionReason === "M13" || Boolean(i.tradeInId),
+      name: i.name,
+      quantity: i.quantity,
+      unitPriceGrossCents: Math.round(Number(i.unitPrice) * 100),
+    }));
+    const settings = await getOrCreateShopSettings(prisma);
+    const discount = capDiscountToNetTotal(
+      lines,
+      options.discount,
+      normalVatRatePercent(settings.fiscalRegion)
+    );
 
     // Mesma regra da reparação: a FS/FR certifica o total — venda por
     // receber não se fatura como liquidada.
@@ -1698,7 +1778,7 @@ export async function issueInvoiceForSale(
           (sum, i) => sum + Math.round(Number(i.lineTotal) * 100),
           0
         ),
-        options.discount
+        discount
       ),
       0,
       sale.payments.reduce(
@@ -1709,16 +1789,10 @@ export async function issueInvoiceForSale(
 
     const issued = await issueDocument(prisma, log, {
       customer: sale.customer,
-      lines: sale.items.map((i) => ({
-        itemCode: i.itemCode,
-        marginScheme: i.taxExemptionReason === "M13" || Boolean(i.tradeInId),
-        name: i.name,
-        quantity: i.quantity,
-        unitPriceGrossCents: Math.round(Number(i.unitPrice) * 100),
-      })),
+      lines,
       proprietaryUid: claimKey,
       reference: sale.saleCode,
-      discount: options.discount,
+      discount,
       observations: paymentMethodsObservation(
         sale.payments.map((pay) => pay.method)
       ),
@@ -2135,6 +2209,12 @@ export async function issueInvoiceForJob(
     if (lines.length === 0) {
       throw new AppError("VALIDATION_ERROR");
     }
+    const settings = await getOrCreateShopSettings(prisma);
+    const discount = capDiscountToNetTotal(
+      lines,
+      options.discount,
+      normalVatRatePercent(settings.fiscalRegion)
+    );
 
     // Cobrança antes de faturar: a FR/FS certifica o valor TOTAL do
     // documento — emitir com saldo em falta declarava ao fisco dinheiro
@@ -2153,7 +2233,7 @@ export async function issueInvoiceForJob(
             (sum, pt) => sum + Math.round(Number(pt.totalCost) * 100),
             0
           ),
-        options.discount
+        discount
       ),
       Math.round(Number(lockedJob?.depositAmount ?? 0) * 100),
       (lockedJob?.payments ?? []).reduce(
@@ -2170,7 +2250,7 @@ export async function issueInvoiceForJob(
       );
     const preflight = await discardStaleDraftIfLinesChanged(log, {
       claimKey,
-      discount: options.discount ?? null,
+      discount: discount ?? null,
       jobCode: job.jobCode,
       jobId,
       lines,
@@ -2183,7 +2263,7 @@ export async function issueInvoiceForJob(
       lines,
       proprietaryUid: claimKey,
       reference: job.jobCode,
-      discount: options.discount,
+      discount,
       observations: paymentMethodsObservation(
         (lockedJob?.payments ?? []).map((pay) => pay.method)
       ),
@@ -2194,7 +2274,7 @@ export async function issueInvoiceForJob(
     // documento, nunca o de uma tentativa nova que não o criou.
     const effectiveDiscount =
       issued.adoptedDiscount === undefined
-        ? options.discount
+        ? discount
         : (issued.adoptedDiscount ?? undefined);
     const discountCents =
       linesTotalCents -
