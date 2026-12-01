@@ -389,6 +389,40 @@ function resolveDiscountCents(input: {
   };
 }
 
+function DiscountWarnings({
+  cappedByNet,
+  fmt,
+  maxCents,
+  missingRate,
+  onRetry,
+}: {
+  cappedByNet: boolean;
+  fmt: (n: number) => string;
+  maxCents: number;
+  missingRate: boolean;
+  onRetry: () => void;
+}) {
+  const { t } = useTranslation();
+  if (missingRate) {
+    return (
+      <p className="mt-2 flex items-center gap-2 rounded-lg bg-error-container px-3 py-2 text-on-error-container text-xs">
+        {t("faturar.discount_rate_unavailable")}
+        <button className="font-bold underline" onClick={onRetry} type="button">
+          {t("retry")}
+        </button>
+      </p>
+    );
+  }
+  if (cappedByNet) {
+    return (
+      <p className="mt-2 rounded-lg bg-warning/10 px-3 py-2 text-on-surface text-xs">
+        {t("faturar.discount_capped_net", { max: fmt(maxCents / 100) })}
+      </p>
+    );
+  }
+  return null;
+}
+
 /**
  * Ecrã «Faturar» — o momento de fecho da reparação num só diálogo:
  * linhas → acessórios → desconto → pagamento → emissão. O botão Emitir só
@@ -455,13 +489,16 @@ export default function FaturarDialog({
     [job.lines]
   );
 
-  const normalRatePercent = invoicingSettings?.normalRatePercent ?? 23;
+  // Sem fallback silencioso para 23 %: se as definições não carregarem,
+  // uma loja a 22/16 % teria o teto do desconto calculado com a taxa errada.
+  // O desconto absoluto e a emissão ficam bloqueados até a taxa existir.
+  const normalRatePercent = invoicingSettings?.normalRatePercent ?? null;
   const netTotalCents = useMemo(() => {
     // Mesma conversão usada no payload da API v2: preço unitário bruto →
     // líquido com 4 casas, multiplicado pela quantidade. Linhas M13 ficam
     // a 0 %, por isso o valor bruto já é o líquido.
     const euros = job.lines.reduce((sum, line) => {
-      const rate = line.marginScheme ? 0 : normalRatePercent;
+      const rate = line.marginScheme ? 0 : (normalRatePercent ?? 23);
       const unitGross = line.unitPrice ?? line.total / line.quantity;
       const netUnit =
         Math.round((unitGross / (1 + rate / 100)) * 10_000) / 10_000;
@@ -690,7 +727,13 @@ export default function FaturarDialog({
     return null;
   }
 
-  const canEmit = balanceCents <= 0 && linesTotal > 0 && !issued;
+  const absoluteDiscountWithoutRate =
+    discountKind === "absolute" && normalRatePercent === null;
+  const canEmit =
+    balanceCents <= 0 &&
+    linesTotal > 0 &&
+    !issued &&
+    !absoluteDiscountWithoutRate;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
@@ -807,13 +850,13 @@ export default function FaturarDialog({
                 </span>
               )}
             </div>
-            {discountCappedByNet && (
-              <p className="mt-2 rounded-lg bg-warning/10 px-3 py-2 text-on-surface text-xs">
-                {t("faturar.discount_capped_net", {
-                  max: fmt(netTotalCents / 100),
-                })}
-              </p>
-            )}
+            <DiscountWarnings
+              cappedByNet={discountCappedByNet}
+              fmt={fmt}
+              maxCents={netTotalCents}
+              missingRate={absoluteDiscountWithoutRate}
+              onRetry={() => fetchInvoicingSettings().catch(() => null)}
+            />
           </section>
         )}
 

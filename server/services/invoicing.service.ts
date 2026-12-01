@@ -1120,11 +1120,12 @@ async function issueDocument(
   const date = toDateString(new Date(), resolveShopTimezone(settings));
 
   const hasMarginLines = input.lines.some((line) => line.marginScheme);
-  const discount = capDiscountToNetTotal(
-    input.lines,
-    input.discount,
-    ratePercent
-  );
+  // O cap do desconto absoluto é calculado UMA vez no caminho de emissão
+  // (venda/reparação) com o mesmo snapshot de configuração usado no saldo,
+  // na comparação de rascunhos e na persistência. Recalcular aqui com uma
+  // segunda leitura da região podia divergir o valor do documento do valor
+  // validado/persistido se a região mudasse a meio da emissão.
+  const discount = input.discount;
   const zeroRatedTaxName = await assertRegionalTaxExists(
     account,
     apiKey,
