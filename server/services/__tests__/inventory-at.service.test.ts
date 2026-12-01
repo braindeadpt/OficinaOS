@@ -1,0 +1,217 @@
+import { describe, expect, it, vi } from "vitest";
+import {
+  inventoryAtPreview,
+  inventoryAtXml,
+  weightedCostFromMovements,
+} from "../inventory-at.service.js";
+
+function makePrisma(input: {
+  after?: Array<{ partId: string; _sum: { quantity: number | null } }>;
+  latest?: Array<{ balanceAfter: number; partId: string }>;
+  movements?: Array<{
+    createdAt?: Date;
+    partId: string;
+    quantity: number;
+    unitCost: number | null;
+  }>;
+  parts?: Array<{
+    category: string;
+    code: string;
+    id: string;
+    name: string;
+    stockQuantity: number;
+  }>;
+}) {
+  const client = {
+    $queryRaw: vi.fn().mockResolvedValue(input.latest ?? []),
+    partsCatalog: {
+      findMany: vi.fn().mockResolvedValue(input.parts ?? []),
+    },
+    shopSettings: {
+      findUnique: vi.fn().mockResolvedValue({
+        countryCode: "PT",
+        shopTaxId: "500123456",
+        timezone: "Europe/Lisbon",
+      }),
+    },
+    stockMovement: {
+      findMany: vi.fn().mockResolvedValue(input.movements ?? []),
+      groupBy: vi.fn().mockResolvedValue(input.after ?? []),
+    },
+  };
+  return {
+    ...client,
+    $transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn(client)),
+  };
+}
+
+describe("inventory-at", () => {
+  it("calcula o stock numa data passada pelo último movimento anterior", async () => {
+    const prisma = makePrisma({
+      latest: [{ balanceAfter: 7, partId: "p1" }],
+      parts: [
+        {
+          category: "PART",
+          code: "P000001",
+          id: "p1",
+          name: "Ecrã",
+          stockQuantity: 2,
+        },
+      ],
+    });
+    const preview = await inventoryAtPreview(prisma as never, "2025-12-31");
+    expect(preview.rows[0]).toMatchObject({
+      partId: "p1",
+      quantity: 7,
+    });
+  });
+
+  it("reconstrói stock sem movimento anterior a partir dos movimentos posteriores", async () => {
+    const prisma = makePrisma({
+      after: [{ _sum: { quantity: -5 }, partId: "p1" }],
+      parts: [
+        {
+          category: "PART",
+          code: "P000001",
+          id: "p1",
+          name: "Ecrã",
+          stockQuantity: 2,
+        },
+      ],
+    });
+    const preview = await inventoryAtPreview(prisma as never, "2025-12-31");
+    expect(preview.rows[0]?.quantity).toBe(7);
+  });
+
+  it("assinala NIF inválido em vez de gerar XML fora do XSD", async () => {
+    const prisma = makePrisma({
+      latest: [{ balanceAfter: 3, partId: "p1" }],
+      parts: [
+        {
+          category: "PART",
+          code: "P000001",
+          id: "p1",
+          name: "Ecrã",
+          stockQuantity: 3,
+        },
+      ],
+    });
+    prisma.shopSettings.findUnique.mockResolvedValue({
+      countryCode: "PT",
+      shopTaxId: "123",
+      timezone: "Europe/Lisbon",
+    });
+    const preview = await inventoryAtPreview(prisma as never, "2025-12-31");
+    expect(preview.taxRegistrationNumber).toBeNull();
+    expect(preview.warnings).toContain("invalid_tax_id");
+  });
+
+  it("assinala produto sem código", async () => {
+    const prisma = makePrisma({
+      latest: [{ balanceAfter: 3, partId: "p1" }],
+      parts: [
+        {
+          category: "PART",
+          code: " ",
+          id: "p1",
+          name: "Ecrã",
+          stockQuantity: 3,
+        },
+      ],
+    });
+    const preview = await inventoryAtPreview(prisma as never, "2025-12-31");
+    expect(preview.rows[0]?.warnings).toContain("missing_code");
+  });
+
+  it("calcula o custo médio na data pelas compras anteriores", () => {
+    expect(
+      weightedCostFromMovements([
+        { quantity: 10, unitCost: 8 },
+        { quantity: 10, unitCost: 12 },
+        { quantity: -5, unitCost: null },
+      ])
+    ).toBe(10);
+  });
+
+  it("mantém custo desconhecido depois de uma entrada sem custo", () => {
+    expect(
+      weightedCostFromMovements([
+        { quantity: 10, unitCost: 8 },
+        { quantity: 10, unitCost: null },
+      ])
+    ).toBeNull();
+  });
+
+  it("usa o custo da entrada quando stock negativo é coberto por uma compra", () => {
+    expect(
+      weightedCostFromMovements([
+        { quantity: -2, unitCost: null },
+        { quantity: 5, unitCost: 10 },
+      ])
+    ).toBe(10);
+  });
+
+  it("remove caracteres de controlo proibidos em XML 1.0", () => {
+    const xml = inventoryAtXml({
+      endDate: "2025-12-31",
+      fiscalYear: 2025,
+      rows: [
+        {
+          category: "PART",
+          code: "P000001",
+          description: "Ecrã\u0001 reutilizável",
+          partId: "p1",
+          quantity: 5,
+          totalValue: 50,
+          unitCost: 10,
+          warnings: [],
+        },
+      ],
+      taxRegistrationNumber: "500123456",
+    });
+    expect(xml).toContain(
+      "<ns:ProductDescription>Ecrã reutilizável</ns:ProductDescription>"
+    );
+    expect(xml).not.toContain("\u0001");
+  });
+
+  it("gera XML 2_01 com a sequência de campos do exemplo oficial", () => {
+    const xml = inventoryAtXml({
+      endDate: "2025-12-31",
+      fiscalYear: 2025,
+      rows: [
+        {
+          category: "PART",
+          code: "P000001",
+          description: "Ecrã reutilizável",
+          partId: "p1",
+          quantity: 5,
+          totalValue: 50,
+          unitCost: 10,
+          warnings: [],
+        },
+      ],
+      taxRegistrationNumber: "500123456",
+    });
+    expect(xml).toContain("<ns:FileVersion>2_01</ns:FileVersion>");
+    expect(xml).toContain(
+      "<ns:TaxRegistrationNumber>500123456</ns:TaxRegistrationNumber>"
+    );
+    const itemFields = [
+      "ProductCategory",
+      "ProductCode",
+      "ProductDescription",
+      "ProductNumberCode",
+      "ClosingStockQuantity",
+      "UnitOfMeasure",
+      "ClosingStockValue",
+    ];
+    const positions = itemFields.map((field) => xml.indexOf(`<ns:${field}>`));
+    expect(positions.every((position) => position >= 0)).toBe(true);
+    expect(positions).toEqual([...positions].sort((a, b) => a - b));
+    expect(xml).toContain("<ns:ClosingStockValue>50.00</ns:ClosingStockValue>");
+    expect(xml).toContain(
+      "<ns:ProductDescription>Ecrã reutilizável</ns:ProductDescription>"
+    );
+  });
+});

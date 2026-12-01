@@ -2360,7 +2360,9 @@
     "part_required": "Elija una parte del catálogo o cree una nueva.",
     "default_price_required": "Introduzca el precio de venta predeterminado para la pieza nueva.",
     "supplier_tax_id_mismatch": "El proveedor seleccionado no tiene este número de identificación fiscal.",
-    "total_tax_mismatch": "El total del impuesto no coincide con las filas fiscales más el impuesto de timbre"
+    "total_tax_mismatch": "El total del impuesto no coincide con las filas fiscales más el impuesto de timbre",
+    "inventory_at_rows_invalid": "Hay líneas de stock, pero ninguna puede exportarse. Resuelve primero los avisos.",
+    "invalid_shop_tax_id": "El NIF de la tienda debe tener 9 dígitos válidos"
   },
   "view_all_critical": "Ver todos los atrasados",
   "warranty_returns": "Devoluciones en garantía",
@@ -3457,5 +3459,27 @@
     "stamp_tax": "Impuesto de timbre (M)",
     "withholding_tax": "Retención en la fuente (P)",
     "total_tax_mismatch": "El total del impuesto no coincide con las filas fiscales más el impuesto de timbre (esperado {{expected}})."
+  },
+  "inventory_at": {
+    "title": "Inventario para la AT",
+    "description": "Stock en la fecha de referencia, calculado a partir de los movimientos de stock.",
+    "reference_date": "Fecha de referencia",
+    "export_xml": "Exportar XML",
+    "value": "Valor",
+    "warnings": "Avisos",
+    "empty": "Sin existencias en esa fecha.",
+    "warning_missing_code": "Producto sin código",
+    "warning_missing_cost": "Producto sin coste medio conocido en esa fecha",
+    "warning_negative_stock": "Stock negativo en esa fecha",
+    "warning_missing_tax_id": "Falta configurar el NIF de la tienda en la configuración",
+    "code": "Código",
+    "description_label": "Descripción",
+    "warning_rows_excluded": "Las líneas con avisos se excluyen de la exportación XML",
+    "exporting": "Exportando…",
+    "date_required": "Elige una fecha de referencia.",
+    "no_cost_permission": "Los valores y la exportación XML requieren permiso para ver costes.",
+    "load_error": "No se pudo cargar la vista previa del inventario.",
+    "export_error": "No se pudo exportar el XML. Resuelve los avisos e inténtalo de nuevo.",
+    "warning_invalid_tax_id": "NIF de la tienda inválido para el XML del inventario"
   }
 }

@@ -8,6 +8,7 @@ import { Can } from "@/components/modules/can";
 import AddPartModal, {
   type AddPartSubmitData,
 } from "@/components/modules/parts/add-part-modal";
+import InventoryAtDialog from "@/components/modules/parts/inventory-at-dialog";
 import RecordPurchaseDialog from "@/components/modules/parts/record-purchase-dialog";
 import RestockForecastDialog from "@/components/modules/parts/restock-forecast-dialog";
 import StockMovementsDialog from "@/components/modules/parts/stock-movements-dialog";
@@ -529,6 +530,8 @@ function PartsExtraDialogs({
   setPurchasePart,
   setShowForecast,
   showForecast,
+  setShowInventoryAt,
+  showInventoryAt,
 }: {
   movementsPart: PartsCatalog | null;
   purchasePart: PartsCatalog | null;
@@ -536,6 +539,8 @@ function PartsExtraDialogs({
   setPurchasePart: (part: PartsCatalog | null) => void;
   setShowForecast: (show: boolean) => void;
   showForecast: boolean;
+  setShowInventoryAt: (show: boolean) => void;
+  showInventoryAt: boolean;
 }) {
   return (
     <>
@@ -557,6 +562,9 @@ function PartsExtraDialogs({
           onClose={() => setShowForecast(false)}
           setPurchasePart={setPurchasePart}
         />
+      )}
+      {showInventoryAt && (
+        <InventoryAtDialog onClose={() => setShowInventoryAt(false)} />
       )}
     </>
   );
@@ -946,6 +954,20 @@ function SupplierInvoicesLink() {
   );
 }
 
+function InventoryAtButton({ onOpen }: { onOpen: () => void }) {
+  const { t } = useTranslation();
+  return (
+    <button
+      className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl bg-secondary px-4 py-3 font-bold text-on-secondary text-sm shadow-md transition-all hover:bg-secondary/90 active:scale-[0.98] sm:flex-none md:px-8"
+      onClick={onOpen}
+      type="button"
+    >
+      <Icon name="download" size="sm" />
+      <span className="whitespace-nowrap">{t("inventory_at.title")}</span>
+    </button>
+  );
+}
+
 export default function PartsCatalogPage() {
   const { t } = useTranslation();
   const fmt = useFormatCurrency();
@@ -1004,6 +1026,7 @@ export default function PartsCatalogPage() {
   const [movementsPart, setMovementsPart] = useState<PartsCatalog | null>(null);
   const [purchasePart, setPurchasePart] = useState<PartsCatalog | null>(null);
   const [showForecast, setShowForecast] = useState(false);
+  const [showInventoryAt, setShowInventoryAt] = useState(false);
   const [toast, setToast] = useState<{
     isError: boolean;
     message: string;
@@ -1204,6 +1227,7 @@ export default function PartsCatalogPage() {
         <div className="flex flex-col gap-2 sm:flex-row">
           <SupplierInvoicesLink />
           <Can perm={{ parts: ["manageCatalog"] }}>
+            <InventoryAtButton onOpen={() => setShowInventoryAt(true)} />
             <button
               className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl bg-primary px-4 py-3 font-bold text-on-primary text-sm shadow-md shadow-primary/10 transition-all hover:bg-primary/90 active:scale-[0.98] sm:flex-none md:px-8"
               onClick={() => setShowAddModal(true)}
@@ -1453,7 +1477,9 @@ export default function PartsCatalogPage() {
         setMovementsPart={setMovementsPart}
         setPurchasePart={setPurchasePart}
         setShowForecast={setShowForecast}
+        setShowInventoryAt={setShowInventoryAt}
         showForecast={showForecast}
+        showInventoryAt={showInventoryAt}
       />
 
       {toast && (

@@ -2360,7 +2360,9 @@
     "part_required": "Choose a catalogue part or create a new one.",
     "default_price_required": "Enter the default sale price for the new part.",
     "supplier_tax_id_mismatch": "The selected supplier does not have this tax ID.",
-    "total_tax_mismatch": "Tax total does not match the fiscal rows plus stamp tax"
+    "total_tax_mismatch": "Tax total does not match the fiscal rows plus stamp tax",
+    "inventory_at_rows_invalid": "Stock rows exist, but none can be exported. Resolve the warnings first.",
+    "invalid_shop_tax_id": "The shop tax ID must have 9 valid digits"
   },
   "view_all_critical": "View All Overdue",
   "warranty_returns": "Warranty Returns",
@@ -3457,5 +3459,27 @@
     "stamp_tax": "Stamp tax (M)",
     "withholding_tax": "Withholding tax (P)",
     "total_tax_mismatch": "Tax total does not match the fiscal rows plus stamp tax (expected {{expected}})."
+  },
+  "inventory_at": {
+    "title": "Inventory for the Tax Authority",
+    "description": "Stock on the reference date, calculated from stock movements.",
+    "reference_date": "Reference date",
+    "export_xml": "Export XML",
+    "value": "Value",
+    "warnings": "Warnings",
+    "empty": "No stock on that date.",
+    "warning_missing_code": "Product without a code",
+    "warning_missing_cost": "Product without known average cost on that date",
+    "warning_negative_stock": "Negative stock on that date",
+    "warning_missing_tax_id": "The shop tax ID is missing in settings",
+    "code": "Code",
+    "description_label": "Description",
+    "warning_rows_excluded": "Some rows with warnings are excluded from the XML export",
+    "exporting": "Exporting…",
+    "date_required": "Choose a reference date.",
+    "no_cost_permission": "Values and XML export require permission to view costs.",
+    "load_error": "Could not load the inventory preview.",
+    "export_error": "Could not export the XML. Resolve the warnings and try again.",
+    "warning_invalid_tax_id": "Invalid shop tax ID for the inventory XML"
   }
 }
