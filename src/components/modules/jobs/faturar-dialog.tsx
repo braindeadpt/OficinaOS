@@ -389,6 +389,100 @@ function resolveDiscountCents(input: {
   };
 }
 
+function DiscountSection({
+  cappedByNet,
+  discountCents,
+  discountKind,
+  discountValue,
+  fmt,
+  maxCents,
+  missingRate,
+  onKindChange,
+  onRetry,
+  onValueChange,
+}: {
+  cappedByNet: boolean;
+  discountCents: number;
+  discountKind: DiscountKind;
+  discountValue: string;
+  fmt: (n: number) => string;
+  maxCents: number;
+  missingRate: boolean;
+  onKindChange: (kind: DiscountKind) => void;
+  onRetry: () => void;
+  onValueChange: (value: string) => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <section className="mt-5">
+      <h3 className="font-bold font-label text-on-surface-variant text-xs uppercase tracking-wide">
+        {t("faturar.discount_title")}
+      </h3>
+      <div className="mt-2 flex items-center gap-2">
+        <Select
+          aria-label={t("faturar.discount_title")}
+          className="min-h-[44px] rounded-lg border border-outline-variant bg-surface-container px-2 text-sm"
+          onChange={(e) => onKindChange(e.target.value as DiscountKind)}
+          value={discountKind}
+        >
+          <option value="none">{t("faturar.discount_none")}</option>
+          <option value="percentage">{t("faturar.discount_percentage")}</option>
+          <option value="absolute">{t("faturar.discount_absolute")}</option>
+        </Select>
+        {discountKind !== "none" && (
+          <Input
+            className="min-h-[44px] w-28 rounded-lg border border-outline-variant bg-surface-container px-3 text-sm"
+            inputMode="decimal"
+            onChange={(e) => onValueChange(e.target.value)}
+            placeholder={discountKind === "percentage" ? "10" : "5,00"}
+            value={discountValue}
+          />
+        )}
+        {discountCents > 0 && (
+          <span className="font-semibold text-error text-sm">
+            −{fmt(discountCents / 100)}
+          </span>
+        )}
+      </div>
+      <DiscountWarnings
+        cappedByNet={cappedByNet}
+        fmt={fmt}
+        maxCents={maxCents}
+        missingRate={missingRate}
+        onRetry={onRetry}
+      />
+    </section>
+  );
+}
+
+/** Refresca as definições de faturação em cada abertura do dialog: a
+ * região fiscal pode ter mudado noutra sessão/separador e a taxa em cache
+ * ficaria obsoleta. Enquanto o refresh DESTA abertura não concluir com
+ * sucesso, a taxa em cache não é prova de frescura — o desconto absoluto
+ * e a emissão ficam bloqueados no dialog. */
+function useInvoicingRateRefresh(
+  open: boolean,
+  fetchInvoicingSettings: () => Promise<void>
+) {
+  const [rateRefresh, setRateRefresh] = useState<"error" | "ok" | "pending">(
+    "pending"
+  );
+  const refreshRate = useCallback(() => {
+    setRateRefresh("pending");
+    fetchInvoicingSettings()
+      .then(() => {
+        setRateRefresh(useSettingsStore.getState().error ? "error" : "ok");
+      })
+      .catch(() => setRateRefresh("error"));
+  }, [fetchInvoicingSettings]);
+  useEffect(() => {
+    if (open) {
+      refreshRate();
+    }
+  }, [open, refreshRate]);
+  return { rateRefresh, refreshRate };
+}
+
 function DiscountWarnings({
   cappedByNet,
   fmt,
@@ -555,14 +649,10 @@ export default function FaturarDialog({
     };
   }, [open, refreshPayments]);
 
-  // Refrescar em cada abertura: a região fiscal pode ter mudado noutra
-  // sessão/separador e a taxa em cache ficaria obsoleta — o teto do
-  // desconto absoluto tem de usar sempre a taxa mais recente.
-  useEffect(() => {
-    if (open) {
-      fetchInvoicingSettings().catch(() => null);
-    }
-  }, [open, fetchInvoicingSettings]);
+  const { rateRefresh, refreshRate } = useInvoicingRateRefresh(
+    open,
+    fetchInvoicingSettings
+  );
 
   // pesquisa no servidor com debounce — o catálogo pode ter mais do que a
   // primeira página e o nome exato de um artigo tem de o encontrar.
@@ -731,7 +821,8 @@ export default function FaturarDialog({
   }
 
   const absoluteDiscountWithoutRate =
-    discountKind === "absolute" && normalRatePercent === null;
+    discountKind === "absolute" &&
+    (normalRatePercent === null || rateRefresh !== "ok");
   const canEmit =
     balanceCents <= 0 &&
     linesTotal > 0 &&
@@ -817,50 +908,18 @@ export default function FaturarDialog({
 
         {/* ── 3. Desconto ── */}
         {!issued && (
-          <section className="mt-5">
-            <h3 className="font-bold font-label text-on-surface-variant text-xs uppercase tracking-wide">
-              {t("faturar.discount_title")}
-            </h3>
-            <div className="mt-2 flex items-center gap-2">
-              <Select
-                aria-label={t("faturar.discount_title")}
-                className="min-h-[44px] rounded-lg border border-outline-variant bg-surface-container px-2 text-sm"
-                onChange={(e) =>
-                  setDiscountKind(e.target.value as DiscountKind)
-                }
-                value={discountKind}
-              >
-                <option value="none">{t("faturar.discount_none")}</option>
-                <option value="percentage">
-                  {t("faturar.discount_percentage")}
-                </option>
-                <option value="absolute">
-                  {t("faturar.discount_absolute")}
-                </option>
-              </Select>
-              {discountKind !== "none" && (
-                <Input
-                  className="min-h-[44px] w-28 rounded-lg border border-outline-variant bg-surface-container px-3 text-sm"
-                  inputMode="decimal"
-                  onChange={(e) => setDiscountValue(e.target.value)}
-                  placeholder={discountKind === "percentage" ? "10" : "5,00"}
-                  value={discountValue}
-                />
-              )}
-              {discountCents > 0 && (
-                <span className="font-semibold text-error text-sm">
-                  −{fmt(discountCents / 100)}
-                </span>
-              )}
-            </div>
-            <DiscountWarnings
-              cappedByNet={discountCappedByNet}
-              fmt={fmt}
-              maxCents={netTotalCents}
-              missingRate={absoluteDiscountWithoutRate}
-              onRetry={() => fetchInvoicingSettings().catch(() => null)}
-            />
-          </section>
+          <DiscountSection
+            cappedByNet={discountCappedByNet}
+            discountCents={discountCents}
+            discountKind={discountKind}
+            discountValue={discountValue}
+            fmt={fmt}
+            maxCents={netTotalCents}
+            missingRate={absoluteDiscountWithoutRate}
+            onKindChange={setDiscountKind}
+            onRetry={refreshRate}
+            onValueChange={setDiscountValue}
+          />
         )}
 
         {!issued && (

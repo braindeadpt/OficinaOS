@@ -25,11 +25,16 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@/stores/settings", () => ({
-  useSettingsStore: (selector: (state: Record<string, unknown>) => unknown) =>
-    selector({
-      fetchInvoicingSettings: mocks.fetchInvoicingSettings,
-      invoicingSettings: { normalRatePercent: 23 },
-    }),
+  useSettingsStore: Object.assign(
+    (selector: (state: Record<string, unknown>) => unknown) =>
+      selector({
+        fetchInvoicingSettings: mocks.fetchInvoicingSettings,
+        invoicingSettings: { normalRatePercent: 23 },
+      }),
+    {
+      getState: () => ({ error: null }),
+    }
+  ),
 }));
 vi.mock("@/stores/parts-catalog", () => ({
   usePartsCatalogStore: () => ({
@@ -76,7 +81,7 @@ const job = {
 };
 
 describe("FaturarDialog — teto do desconto absoluto", () => {
-  it("mostra o aviso e pré-visualiza o desconto truncado ao total sem IVA", () => {
+  it("mostra o aviso e pré-visualiza o desconto truncado ao total sem IVA", async () => {
     render(
       <FaturarDialog job={job} onChanged={vi.fn()} onClose={vi.fn()} open />
     );
@@ -88,9 +93,30 @@ describe("FaturarDialog — teto do desconto absoluto", () => {
       target: { value: "110" },
     });
 
-    expect(screen.getByText("faturar.discount_capped_net")).toBeInTheDocument();
+    // o aviso só aparece depois do refresh das definições desta abertura
+    // concluir — enquanto está pendente, o desconto absoluto fica bloqueado
+    expect(
+      await screen.findByText("faturar.discount_capped_net")
+    ).toBeInTheDocument();
     expect(screen.getByText("−€100.00")).toBeInTheDocument();
     // 123 € brutos − 100 € de desconto → saldo de 23 €.
     expect(screen.getByText("€23.00")).toBeInTheDocument();
+  });
+
+  it("bloqueia o desconto absoluto enquanto o refresh da taxa não conclui", async () => {
+    mocks.fetchInvoicingSettings.mockReturnValueOnce(new Promise(() => null));
+    render(
+      <FaturarDialog job={job} onChanged={vi.fn()} onClose={vi.fn()} open />
+    );
+
+    fireEvent.change(screen.getByLabelText("faturar.discount_title"), {
+      target: { value: "absolute" },
+    });
+
+    // mesmo com taxa em cache na store, o refresh pendente desta abertura
+    // bloqueia o desconto absoluto — a taxa em cache não é prova de frescura
+    expect(
+      await screen.findByText("faturar.discount_rate_unavailable")
+    ).toBeInTheDocument();
   });
 });

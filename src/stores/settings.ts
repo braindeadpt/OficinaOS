@@ -248,6 +248,8 @@ interface SettingsState {
   whatsAppSettings: WhatsAppSettings | null;
 }
 
+let invoicingSettingsRequestId = 0;
+
 export const useSettingsStore = create<SettingsState>((set) => ({
   aiSettings: null,
   shopSettings: null,
@@ -382,11 +384,21 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   },
 
   fetchInvoicingSettings: async () => {
+    // Aberturas seguidas do dialog «Faturar» disparam pedidos sobrepostos:
+    // só a resposta do pedido mais recente pode escrever na store, senão
+    // uma resposta antiga a chegar por último repunha a taxa obsoleta.
+    const requestId = ++invoicingSettingsRequestId;
     set({ isLoading: true, error: null });
     try {
       const res = await api.get("/settings/invoicing");
+      if (requestId !== invoicingSettingsRequestId) {
+        return;
+      }
       set({ invoicingSettings: res.data, isLoading: false });
     } catch (err: unknown) {
+      if (requestId !== invoicingSettingsRequestId) {
+        return;
+      }
       const message = getErrorMessage(err, i18n.t("errors.fetch_settings"));
       set({ isLoading: false, error: message });
     }
