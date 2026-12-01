@@ -1,4 +1,4 @@
-import type { PrismaClient } from "@generated/client";
+import { Prisma, type PrismaClient } from "@generated/client";
 import { resolveShopTimezone } from "../../shared/timezones";
 import { localDayRange } from "../utils/time-range.js";
 
@@ -126,7 +126,7 @@ ${rows}
 `;
 }
 
-export async function inventoryAtPreview(
+export function inventoryAtPreview(
   prisma: PrismaClient,
   referenceDate: string
 ): Promise<{
@@ -136,111 +136,118 @@ export async function inventoryAtPreview(
   taxRegistrationNumber: string | null;
   warnings: string[];
 }> {
-  const settings = await prisma.shopSettings.findUnique({
-    select: { shopTaxId: true, timezone: true, countryCode: true },
-    where: { id: "default" },
-  });
-  const tz = resolveShopTimezone(settings);
-  const endExclusive = localDayRange(tz, referenceDate).end;
-  const parts = await prisma.partsCatalog.findMany({
-    orderBy: { name: "asc" },
-    select: {
-      category: true,
-      code: true,
-      id: true,
-      name: true,
-      stockQuantity: true,
-    },
-  });
-  const latestBefore = await prisma.$queryRaw<
-    Array<{ balanceAfter: number; partId: string }>
-  >`
-    SELECT DISTINCT ON ("partId") "partId", "balanceAfter"
-    FROM "stock_movements"
-    WHERE "createdAt" < ${endExclusive}
-    ORDER BY "partId", "createdAt" DESC, "id" DESC
-  `;
-  const beforeByPart = new Map(
-    latestBefore.map((row) => [row.partId, Number(row.balanceAfter)])
-  );
-  const afterGroups = await prisma.stockMovement.groupBy({
-    by: ["partId"],
-    where: { createdAt: { gte: endExclusive } },
-    _sum: { quantity: true },
-  });
-  const afterByPart = new Map(
-    afterGroups.map((row) => [row.partId, Number(row._sum.quantity ?? 0)])
-  );
-  const movements = await prisma.stockMovement.findMany({
-    orderBy: [{ partId: "asc" }, { createdAt: "asc" }, { id: "asc" }],
-    select: { partId: true, quantity: true, unitCost: true },
-    where: { createdAt: { lt: endExclusive } },
-  });
-  const movementsByPart = new Map<string, MovementLike[]>();
-  for (const movement of movements) {
-    const list = movementsByPart.get(movement.partId) ?? [];
-    list.push({
-      quantity: movement.quantity,
-      unitCost:
-        movement.unitCost === null || movement.unitCost === undefined
-          ? null
-          : Number(movement.unitCost),
-    });
-    movementsByPart.set(movement.partId, list);
-  }
+  return prisma.$transaction(
+    async (tx) => {
+      const settings = await tx.shopSettings.findUnique({
+        select: { shopTaxId: true, timezone: true, countryCode: true },
+        where: { id: "default" },
+      });
+      const tz = resolveShopTimezone(settings);
+      const endExclusive = localDayRange(tz, referenceDate).end;
+      const parts = await tx.partsCatalog.findMany({
+        orderBy: { name: "asc" },
+        select: {
+          category: true,
+          code: true,
+          id: true,
+          name: true,
+          stockQuantity: true,
+        },
+      });
+      const latestBefore = await tx.$queryRaw<
+        Array<{ balanceAfter: number; partId: string }>
+      >`
+        SELECT DISTINCT ON ("partId") "partId", "balanceAfter"
+        FROM "stock_movements"
+        WHERE "createdAt" < ${endExclusive}
+        ORDER BY "partId", "createdAt" DESC, "id" DESC
+      `;
+      const beforeByPart = new Map(
+        latestBefore.map((row) => [row.partId, Number(row.balanceAfter)])
+      );
+      const afterGroups = await tx.stockMovement.groupBy({
+        by: ["partId"],
+        where: { createdAt: { gte: endExclusive } },
+        _sum: { quantity: true },
+      });
+      const afterByPart = new Map(
+        afterGroups.map((row) => [row.partId, Number(row._sum.quantity ?? 0)])
+      );
+      const movements = await tx.stockMovement.findMany({
+        orderBy: [{ partId: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+        select: { partId: true, quantity: true, unitCost: true },
+        where: { createdAt: { lt: endExclusive } },
+      });
+      const movementsByPart = new Map<string, MovementLike[]>();
+      for (const movement of movements) {
+        const list = movementsByPart.get(movement.partId) ?? [];
+        list.push({
+          quantity: movement.quantity,
+          unitCost:
+            movement.unitCost === null || movement.unitCost === undefined
+              ? null
+              : Number(movement.unitCost),
+        });
+        movementsByPart.set(movement.partId, list);
+      }
 
-  const rows = parts.flatMap((part) => {
-    const quantity =
-      beforeByPart.get(part.id) ??
-      part.stockQuantity - (afterByPart.get(part.id) ?? 0);
-    if (quantity === 0) {
-      return [];
-    }
-    const unitCost = weightedCostFromMovements(
-      movementsByPart.get(part.id) ?? []
-    );
-    const warnings = [
-      part.code.trim() ? null : "missing_code",
-      unitCost === null && quantity > 0 ? "missing_cost" : null,
-      quantity < 0 ? "negative_stock" : null,
-    ].filter((warning): warning is string => Boolean(warning));
-    return [
-      {
-        category: part.category,
-        code: part.code.trim(),
-        description: part.name,
-        partId: part.id,
-        quantity,
-        totalValue:
-          unitCost === null ? null : round2(unitCost * Math.max(0, quantity)),
-        unitCost,
+      const rows = parts.flatMap((part) => {
+        const quantity =
+          beforeByPart.get(part.id) ??
+          part.stockQuantity - (afterByPart.get(part.id) ?? 0);
+        if (quantity === 0) {
+          return [];
+        }
+        const unitCost = weightedCostFromMovements(
+          movementsByPart.get(part.id) ?? []
+        );
+        const warnings = [
+          part.code.trim() ? null : "missing_code",
+          unitCost === null && quantity > 0 ? "missing_cost" : null,
+          quantity < 0 ? "negative_stock" : null,
+        ].filter((warning): warning is string => Boolean(warning));
+        return [
+          {
+            category: part.category,
+            code: part.code.trim(),
+            description: part.name,
+            partId: part.id,
+            quantity,
+            totalValue:
+              unitCost === null
+                ? null
+                : round2(unitCost * Math.max(0, quantity)),
+            unitCost,
+            warnings,
+          },
+        ];
+      });
+      const taxRegistrationNumber = normalizeTaxRegistrationNumber(
+        settings?.shopTaxId
+      );
+      const warnings: string[] = [];
+      if (!settings?.shopTaxId?.trim()) {
+        warnings.push("missing_tax_id");
+      } else if (!taxRegistrationNumber) {
+        warnings.push("invalid_tax_id");
+      }
+      if (
+        rows.some(
+          (row) =>
+            row.quantity < 0 ||
+            (row.quantity > 0 && (!row.code || row.totalValue === null))
+        )
+      ) {
+        warnings.push("rows_excluded");
+      }
+      return {
+        endDate: referenceDate,
+        fiscalYear: Number(referenceDate.slice(0, 4)),
+        rows,
+        taxRegistrationNumber,
         warnings,
-      },
-    ];
-  });
-  const taxRegistrationNumber = normalizeTaxRegistrationNumber(
-    settings?.shopTaxId
+      };
+    },
+    { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead }
   );
-  const warnings: string[] = [];
-  if (!settings?.shopTaxId?.trim()) {
-    warnings.push("missing_tax_id");
-  } else if (!taxRegistrationNumber) {
-    warnings.push("invalid_tax_id");
-  }
-  if (
-    rows.some(
-      (row) =>
-        row.quantity < 0 ||
-        (row.quantity > 0 && (!row.code || row.totalValue === null))
-    )
-  ) {
-    warnings.push("rows_excluded");
-  }
-  return {
-    endDate: referenceDate,
-    fiscalYear: Number(referenceDate.slice(0, 4)),
-    rows,
-    taxRegistrationNumber,
-    warnings,
-  };
 }

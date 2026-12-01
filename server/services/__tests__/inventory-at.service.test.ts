@@ -22,7 +22,7 @@ function makePrisma(input: {
     stockQuantity: number;
   }>;
 }) {
-  return {
+  const client = {
     $queryRaw: vi.fn().mockResolvedValue(input.latest ?? []),
     partsCatalog: {
       findMany: vi.fn().mockResolvedValue(input.parts ?? []),
@@ -38,6 +38,10 @@ function makePrisma(input: {
       findMany: vi.fn().mockResolvedValue(input.movements ?? []),
       groupBy: vi.fn().mockResolvedValue(input.after ?? []),
     },
+  };
+  return {
+    ...client,
+    $transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn(client)),
   };
 }
 
