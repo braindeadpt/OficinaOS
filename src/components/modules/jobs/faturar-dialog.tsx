@@ -555,11 +555,14 @@ export default function FaturarDialog({
     };
   }, [open, refreshPayments]);
 
+  // Refrescar em cada abertura: a região fiscal pode ter mudado noutra
+  // sessão/separador e a taxa em cache ficaria obsoleta — o teto do
+  // desconto absoluto tem de usar sempre a taxa mais recente.
   useEffect(() => {
-    if (open && !invoicingSettings) {
+    if (open) {
       fetchInvoicingSettings().catch(() => null);
     }
-  }, [open, invoicingSettings, fetchInvoicingSettings]);
+  }, [open, fetchInvoicingSettings]);
 
   // pesquisa no servidor com debounce — o catálogo pode ter mais do que a
   // primeira página e o nome exato de um artigo tem de o encontrar.
