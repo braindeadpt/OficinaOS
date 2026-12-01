@@ -11,6 +11,10 @@ export const MARGIN_EXEMPTION_CODE = "M13";
 export const MARGIN_EXEMPTION_MENTION =
   "Regime da margem de lucro – Bens em segunda mão";
 export const ZERO_RATED_TAX_NAME = "IVA0";
+/** O imposto de 0 % escolhe-se pelo VALOR na lista da conta; estes nomes
+ * têm preferência porque são os que as contas InvoiceXpress trazem de
+ * origem («Isento») ou os que a documentação fiscal portuguesa usa. */
+export const ZERO_RATED_TAX_PREFERRED_NAMES = ["Isento", "IVA0"] as const;
 
 const REGION_VALUES = new Set<string>(Object.keys(FISCAL_REGIONS));
 const SIMPLE_IVA_NAME_RE = /^IVA\d+$/i;

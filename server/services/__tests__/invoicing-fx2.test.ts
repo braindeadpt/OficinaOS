@@ -178,6 +178,175 @@ describe("FX2 — IVA regional e regime da margem (InvoiceXpress simulado)", () 
     expect(marginVatCents(-500, 23)).toBe(0);
   });
 
+  it("conta com «Isento» a 0 % → linha M13 emitida com esse imposto", async () => {
+    fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
+      const u = String(url);
+      if (u.includes("/taxes.json")) {
+        return jsonRes(200, {
+          taxes: [
+            { name: "IVA23", value: 23 },
+            { name: "Isento", value: 0 },
+          ],
+        });
+      }
+      if (u.includes("simplified_invoices.json") && init?.method === "POST") {
+        return jsonRes(200, {
+          simplified_invoice: { id: 10, inverted_sequence_number: "FS 2026/1" },
+        });
+      }
+      return jsonRes(200, {});
+    });
+    await issueInvoiceForSale(
+      fakePrisma("CONTINENTE", [
+        {
+          itemCode: "RET-2026-000001",
+          lineTotal: 223,
+          name: "iPhone 12 usado",
+          quantity: 1,
+          taxExemptionReason: "M13",
+          tradeInId: "ti-1",
+          unitPrice: 223,
+        },
+      ]),
+      "s1",
+      log
+    );
+    const payload = createPayload();
+    expect(payload.invoice.items[0].tax).toEqual({ name: "Isento" });
+    expect(payload.invoice.items[0].tax_exemption).toBe("M13");
+  });
+
+  it("conta com «IVA0» a 0 % → linha M13 emitida com esse imposto", async () => {
+    mockIx("CONTINENTE");
+    await issueInvoiceForSale(
+      fakePrisma("CONTINENTE", [
+        {
+          itemCode: "RET-2026-000001",
+          lineTotal: 223,
+          name: "iPhone 12 usado",
+          quantity: 1,
+          taxExemptionReason: "M13",
+          tradeInId: "ti-1",
+          unitPrice: 223,
+        },
+      ]),
+      "s1",
+      log
+    );
+    expect(createPayload().invoice.items[0].tax).toEqual({ name: "IVA0" });
+  });
+
+  it("«Isento» tem preferência sobre «IVA0» quando ambos existem", async () => {
+    fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
+      const u = String(url);
+      if (u.includes("/taxes.json")) {
+        return jsonRes(200, {
+          taxes: [
+            { name: "IVA23", value: 23 },
+            { name: "IVA0", value: 0 },
+            { name: "Isento", value: 0 },
+          ],
+        });
+      }
+      if (u.includes("simplified_invoices.json") && init?.method === "POST") {
+        return jsonRes(200, {
+          simplified_invoice: { id: 10, inverted_sequence_number: "FS 2026/1" },
+        });
+      }
+      return jsonRes(200, {});
+    });
+    await issueInvoiceForSale(
+      fakePrisma("CONTINENTE", [
+        {
+          itemCode: "RET-2026-000001",
+          lineTotal: 223,
+          name: "iPhone 12 usado",
+          quantity: 1,
+          taxExemptionReason: "M13",
+          tradeInId: "ti-1",
+          unitPrice: 223,
+        },
+      ]),
+      "s1",
+      log
+    );
+    expect(createPayload().invoice.items[0].tax).toEqual({ name: "Isento" });
+  });
+
+  it("outro imposto de 0 % com nome livre é usado quando falta «Isento»/«IVA0»", async () => {
+    fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
+      const u = String(url);
+      if (u.includes("/taxes.json")) {
+        return jsonRes(200, {
+          taxes: [
+            { name: "IVA23", value: 23 },
+            { name: "Isenção marginal", value: 0 },
+          ],
+        });
+      }
+      if (u.includes("simplified_invoices.json") && init?.method === "POST") {
+        return jsonRes(200, {
+          simplified_invoice: { id: 10, inverted_sequence_number: "FS 2026/1" },
+        });
+      }
+      return jsonRes(200, {});
+    });
+    await issueInvoiceForSale(
+      fakePrisma("CONTINENTE", [
+        {
+          itemCode: "RET-2026-000001",
+          lineTotal: 223,
+          name: "iPhone 12 usado",
+          quantity: 1,
+          taxExemptionReason: "M13",
+          tradeInId: "ti-1",
+          unitPrice: 223,
+        },
+      ]),
+      "s1",
+      log
+    );
+    expect(createPayload().invoice.items[0].tax).toEqual({
+      name: "Isenção marginal",
+    });
+  });
+
+  it("conta sem nenhum imposto a 0 % → erro claro e nada emitido", async () => {
+    fetchSpy.mockImplementation((url: string) => {
+      if (String(url).includes("/taxes.json")) {
+        return jsonRes(200, { taxes: [{ name: "IVA23", value: 23 }] });
+      }
+      return jsonRes(200, {});
+    });
+    await expect(
+      issueInvoiceForSale(
+        fakePrisma("CONTINENTE", [
+          {
+            itemCode: "RET-2026-000001",
+            lineTotal: 223,
+            name: "iPhone 12 usado",
+            quantity: 1,
+            taxExemptionReason: "M13",
+            tradeInId: "ti-1",
+            unitPrice: 223,
+          },
+        ]),
+        "s1",
+        log
+      )
+    ).rejects.toMatchObject({
+      code: "INVOICING_REGION_TAX_MISSING",
+      details: { context: "zero" },
+    });
+    expect(
+      fetchSpy.mock.calls.some(
+        ([url, init]) =>
+          String(url).includes("simplified_invoices.json") &&
+          (init as RequestInit | undefined)?.method === "POST"
+      )
+    ).toBe(false);
+  });
+
   it("imposto da região em falta no InvoiceXpress → erro claro e nada emitido", async () => {
     fetchSpy.mockImplementation((url: string) => {
       if (String(url).includes("/taxes.json")) {

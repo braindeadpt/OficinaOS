@@ -6,6 +6,7 @@ import {
   MARGIN_EXEMPTION_MENTION,
   normalVatRatePercent,
   ZERO_RATED_TAX_NAME,
+  ZERO_RATED_TAX_PREFERRED_NAMES,
 } from "@shared/fiscal.js";
 import type { FastifyBaseLogger } from "fastify";
 import { resolveShopTimezone } from "../../shared/timezones";
@@ -321,22 +322,46 @@ interface IxTax {
  * quando o nome não existia — uma fatura fiscalmente errada saía como se
  * estivesse certa. A emissão falha fechada, antes de criar qualquer rascunho.
  */
-async function assertRegionalTaxExists(
+/** O imposto de 0 % escolhe-se pelo VALOR na lista da conta — as contas
+ * InvoiceXpress de origem chamam-lhe «Isento», não «IVA0». Preferência:
+ * «Isento», depois «IVA0», depois o primeiro imposto com 0 %. */
+function pickZeroRatedTaxName(taxes: IxTax[]): string | null {
+  const zeroRated = taxes.filter((tax) => {
+    const value = Number(tax.value);
+    return Number.isFinite(value) && Math.abs(value) < 0.001;
+  });
+  for (const preferred of ZERO_RATED_TAX_PREFERRED_NAMES) {
+    const hit = zeroRated.find(
+      (tax) => norm(tax.name).toLowerCase() === preferred.toLowerCase()
+    );
+    if (hit) {
+      return norm(hit.name);
+    }
+  }
+  return zeroRated[0] ? norm(zeroRated[0].name) : null;
+}
+
+async function fetchAccountTaxes(
   account: string,
-  apiKey: string,
-  taxName: string,
-  ratePercent: number,
-  requireZeroRated = false
-): Promise<void> {
+  apiKey: string
+): Promise<IxTax[]> {
   const res = await ixRaw(account, apiKey, "/taxes.json");
   if (res.status !== 200) {
     throw new AppError("INVOICING_PROVIDER_FAILED", {
       providerStatus: res.status,
     });
   }
-  const taxes = Array.isArray(res.body?.taxes)
-    ? (res.body.taxes as IxTax[])
-    : [];
+  return Array.isArray(res.body?.taxes) ? (res.body.taxes as IxTax[]) : [];
+}
+
+async function assertRegionalTaxExists(
+  account: string,
+  apiKey: string,
+  taxName: string,
+  ratePercent: number,
+  requireZeroRated = false
+): Promise<string | null> {
+  const taxes = await fetchAccountTaxes(account, apiKey);
   const found = taxes.find(
     (tax) => norm(tax.name).toLowerCase() === taxName.toLowerCase()
   );
@@ -346,18 +371,17 @@ async function assertRegionalTaxExists(
   ) {
     throw new AppError("INVOICING_REGION_TAX_MISSING", { taxName });
   }
-  if (requireZeroRated) {
-    const zero = taxes.find(
-      (tax) =>
-        norm(tax.name).toLowerCase() === ZERO_RATED_TAX_NAME.toLowerCase()
-    );
-    const zeroValue = Number(zero?.value);
-    if (!(zero && Number.isFinite(zeroValue) && Math.abs(zeroValue) < 0.001)) {
-      throw new AppError("INVOICING_REGION_TAX_MISSING", {
-        taxName: ZERO_RATED_TAX_NAME,
-      });
-    }
+  if (!requireZeroRated) {
+    return null;
   }
+  const zeroRated = pickZeroRatedTaxName(taxes);
+  if (!zeroRated) {
+    throw new AppError("INVOICING_REGION_TAX_MISSING", {
+      context: "zero",
+      taxName: "0 % (Isento)",
+    });
+  }
+  return zeroRated;
 }
 
 /**
@@ -972,6 +996,8 @@ async function adoptFoundDocument({
   };
 }
 
+const IVA_CODE_NAME = /^IVA\d+$/i;
+
 function recoveredTaxRatePercent(doc: IxDocument): number | null {
   const beforeTaxes = Number(doc.before_taxes?.toString().trim() || Number.NaN);
   const taxes = Number(doc.taxes?.toString().trim() || Number.NaN);
@@ -983,8 +1009,18 @@ function recoveredTaxRatePercent(doc: IxDocument): number | null {
   ) {
     return (taxes / beforeTaxes) * 100;
   }
+  const itemValue = itemTaxRatePercent(doc);
+  if (itemValue !== null) {
+    return itemValue;
+  }
+  // Só se deriva a taxa do nome quando é um código IVA<n> completo — nomes
+  // livres («Isento», «Isento IVA23» ou outro imposto de 0 % da conta)
+  // caíam no fallback de 23 % de taxRatePercentFromName e marcavam uma
+  // linha da margem a 23 %.
   const taxName = doc.items?.find((item) => item.tax?.name)?.tax?.name;
-  return taxName ? taxRatePercentFromName(taxName) : null;
+  return taxName && IVA_CODE_NAME.test(taxName)
+    ? taxRatePercentFromName(taxName)
+    : null;
 }
 
 function itemTaxRatePercent(doc: IxDocument): number | null {
@@ -1023,7 +1059,7 @@ async function issueDocument(
   const date = toDateString(new Date(), resolveShopTimezone(settings));
 
   const hasMarginLines = input.lines.some((line) => line.marginScheme);
-  await assertRegionalTaxExists(
+  const zeroRatedTaxName = await assertRegionalTaxExists(
     account,
     apiKey,
     taxName,
@@ -1066,7 +1102,11 @@ async function issueDocument(
               code: itemCode,
               description,
               quantity: l.quantity,
-              tax: { name: l.marginScheme ? ZERO_RATED_TAX_NAME : taxName },
+              tax: {
+                name: l.marginScheme
+                  ? (zeroRatedTaxName ?? ZERO_RATED_TAX_NAME)
+                  : taxName,
+              },
               ...(l.marginScheme
                 ? { tax_exemption: MARGIN_EXEMPTION_CODE }
                 : {}),
@@ -1758,20 +1798,21 @@ function compareDraftLines(input: {
     | undefined;
   lines: InvoiceLine[];
   shopTaxName: string;
+  zeroRatedTaxName?: string | null;
 }): {
   draftNetTotal: number;
   jobNetTotal: number;
   sameLines: boolean;
   sameTotal: boolean;
 } {
-  const { draftEntity, lines, shopTaxName } = input;
+  const { draftEntity, lines, shopTaxName, zeroRatedTaxName } = input;
   const rate = taxRate(shopTaxName);
   // Linhas em regime da margem saem a 0 % com o imposto IVA0 — a assinatura
   // tem de usar a mesma taxa e o mesmo código de artigo da emissão, senão
   // qualquer rascunho correto era descartado como «linhas mudaram».
   const lineRate = (li: InvoiceLine) => (li.marginScheme ? 0 : rate);
   const lineTax = (li: InvoiceLine) =>
-    li.marginScheme ? ZERO_RATED_TAX_NAME : shopTaxName;
+    li.marginScheme ? (zeroRatedTaxName ?? ZERO_RATED_TAX_NAME) : shopTaxName;
   const netUnit = (grossCents: number, rateFraction: number) =>
     (
       Math.round((grossCents / 100 / (1 + rateFraction)) * 10_000) / 10_000
@@ -1888,11 +1929,35 @@ async function discardStaleDraftIfLinesChanged(
             }>;
           }
         | undefined;
+      // As linhas da margem foram escritas no rascunho com o imposto de
+      // 0 % da conta («Isento», «IVA0» ou outro) — a comparação usa o mesmo
+      // nome resolvido, senão todo o rascunho correto era descartado.
+      // Se a consulta falhar, o AppError aborta o preflight ANTES da
+      // comparação e de qualquer remoção — caso contrário um rascunho
+      // válido escrito com o «Isento» da conta divergia do fallback
+      // «IVA0» e era apagado sem razão. Sem imposto de 0 % a emissão
+      // falha sempre mais à frente, por isso falha já aqui com o mesmo erro.
+      let zeroRatedTaxName: string | null = null;
+      if (lines.some((line) => line.marginScheme)) {
+        zeroRatedTaxName = pickZeroRatedTaxName(
+          await fetchAccountTaxes(
+            preflightConfig.account,
+            preflightConfig.apiKey
+          )
+        );
+        if (!zeroRatedTaxName) {
+          throw new AppError("INVOICING_REGION_TAX_MISSING", {
+            context: "zero",
+            taxName: "0 % (Isento)",
+          });
+        }
+      }
       const { draftNetTotal, jobNetTotal, sameLines, sameTotal } =
         compareDraftLines({
           draftEntity,
           lines,
           shopTaxName: taxRateName(preflightConfig),
+          zeroRatedTaxName,
         });
 
       const sameDiscount = draftDiscountMatches(
