@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { Stats } from "node:fs";
 import {
   mkdir,
   readdir,
@@ -250,11 +251,22 @@ interface ReconciliationRow {
   id: string;
 }
 
+async function statIfExists(filePath: string): Promise<Stats | null> {
+  try {
+    return await stat(filePath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return null;
+    }
+    throw error;
+  }
+}
+
 async function isMissingActiveFile(
   prisma: PrismaClient,
   row: ReconciliationRow
 ): Promise<boolean> {
-  const fileStat = await stat(row.encryptedPath).catch(() => null);
+  const fileStat = await statIfExists(row.encryptedPath);
   if (fileStat) {
     return false;
   }
@@ -315,7 +327,7 @@ export async function reconcileTradeInDocuments(
     if (activePaths.has(filePath)) {
       continue;
     }
-    const fileStat = await stat(filePath).catch(() => null);
+    const fileStat = await statIfExists(filePath);
     if (!fileStat) {
       continue;
     }
