@@ -173,7 +173,7 @@ describe("create sale", () => {
               expect.objectContaining({
                 itemCode: "RET-2026-000001",
                 taxExemptionReason: "M13",
-                taxRatePercent: 16,
+                marginVatRatePercent: 16,
               }),
             ],
           }),

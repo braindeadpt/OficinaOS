@@ -138,7 +138,7 @@ describe("add", () => {
     expect(createCall.data).toMatchObject({
       itemCode: "RET-2026-000001",
       taxExemptionReason: "M13",
-      taxRatePercent: 22,
+      marginVatRatePercent: 22,
       unitCostAtUse: 100,
     });
   });

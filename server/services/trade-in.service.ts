@@ -192,7 +192,7 @@ export async function getTradeInMarginReport(
         line.unitCostAtUse,
         line.tradeIn?.purchasePrice
       ),
-      ratePercent: line.taxRatePercent ?? fallbackRatePercent,
+      ratePercent: line.marginVatRatePercent ?? fallbackRatePercent,
       salePriceCents: Math.round(Number(line.lineTotal) * 100),
       source: "SALE" as const,
       tradeInCode: line.tradeIn?.code ?? "",
@@ -214,7 +214,7 @@ export async function getTradeInMarginReport(
         line.unitCostAtUse,
         line.tradeIn?.purchasePrice
       ),
-      ratePercent: line.taxRatePercent ?? fallbackRatePercent,
+      ratePercent: line.marginVatRatePercent ?? fallbackRatePercent,
       salePriceCents: Math.round(Number(line.unitPrice) * 100),
       source: "JOB" as const,
       tradeInCode: line.tradeIn?.code ?? "",

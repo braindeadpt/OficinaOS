@@ -333,7 +333,7 @@ describe("getTradeInMarginReport", () => {
               createdAt: new Date("2025-12-20T12:00:00.000Z"),
               invoicedAt: issuedAt,
             },
-            taxRatePercent: 16,
+            marginVatRatePercent: 16,
             tradeIn: {
               code: "RET-2026-000001",
               deviceBrand: "Apple",

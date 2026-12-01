@@ -236,7 +236,7 @@ export async function create(
             quantity: item.quantity,
             unitCostAtUse: item.unitCostAtUse,
             taxExemptionReason: item.marginScheme ? "M13" : null,
-            taxRatePercent: item.marginScheme ? normalRatePercent : null,
+            marginVatRatePercent: item.marginScheme ? normalRatePercent : null,
             tradeIn: item.tradeInId
               ? { connect: { id: item.tradeInId } }
               : undefined,

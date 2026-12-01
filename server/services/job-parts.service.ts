@@ -143,7 +143,7 @@ async function createJobPartAfterLock(
     quantity: input.quantity,
     supplier: input.supplier ?? null,
     taxExemptionReason: input.tradeInId ? "M13" : null,
-    taxRatePercent: normalRatePercent,
+    marginVatRatePercent: normalRatePercent,
     totalCost,
     unitCostAtUse,
     tradeIn: input.tradeInId ? { connect: { id: input.tradeInId } } : undefined,
