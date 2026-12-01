@@ -1,10 +1,13 @@
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { loadEnv } from "../../config/env.js";
 import { encryptBuffer } from "../../lib/crypto.js";
 import {
   deleteTradeInDocument,
   purgeExpiredTradeInDocuments,
   readTradeInDocument,
+  reconcileTradeInDocuments,
   saveTradeInDocument,
 } from "../trade-in-documents.service.js";
 
@@ -197,6 +200,94 @@ describe("anexos digitais da retoma cifrados em disco", () => {
         }
       ).tradeInDocumentAttachment.findMany
     ).not.toHaveBeenCalled();
+  });
+
+  it("reconciliação apaga órfãos com mais de 24 h e mantém os recentes", async () => {
+    const prisma = prismaMock();
+    const dir = path.join(
+      path.resolve(loadEnv().UPLOAD_DIR),
+      "trade-in-documents"
+    );
+    await mkdir(dir, { recursive: true });
+    const old_orphan = path.join(dir, "orpha-old-test.bin");
+    const young_orphan = path.join(dir, "orpha-young-test.bin");
+    writtenPaths.push(old_orphan, young_orphan);
+    await writeFile(old_orphan, encryptBuffer(Buffer.from("x")));
+    await writeFile(young_orphan, encryptBuffer(Buffer.from("x")));
+    const twoDaysAgo = new Date(Date.now() - 48 * 60 * 60 * 1000);
+    await utimes(old_orphan, twoDaysAgo, twoDaysAgo);
+
+    const log = { warn: vi.fn() };
+    const result = await reconcileTradeInDocuments(prisma, log as never);
+
+    expect(result.orphansRemoved).toBe(1);
+    // o órfão velho saiu do disco; o recente fica (upload pode estar em curso)
+    await expect(readFile(old_orphan)).rejects.toThrow();
+    await expect(readFile(young_orphan)).resolves.toBeInstanceOf(Buffer);
+  });
+
+  it("reconciliação avisa no log quando um registo ativo não tem ficheiro", async () => {
+    const prisma = prismaMock();
+    (
+      prisma as {
+        tradeInDocumentAttachment: {
+          findMany: ReturnType<typeof vi.fn>;
+        };
+      }
+    ).tradeInDocumentAttachment.findMany.mockResolvedValue([
+      {
+        deletedAt: null,
+        encryptedPath: "/inexistente/nao-existe-test.bin",
+        fileName: "cc.pdf",
+        id: "att-1",
+        tradeInId: "ti-1",
+      },
+    ]);
+
+    const log = { warn: vi.fn() };
+    const result = await reconcileTradeInDocuments(prisma, log as never);
+
+    expect(result.missingFiles).toBe(1);
+    expect(log.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ attachmentId: "att-1", tradeInId: "ti-1" }),
+      expect.stringContaining("without file")
+    );
+  });
+
+  it("reconciliação não toca em ficheiros com registo ativo", async () => {
+    const prisma = prismaMock();
+    const dir = path.join(
+      path.resolve(loadEnv().UPLOAD_DIR),
+      "trade-in-documents"
+    );
+    await mkdir(dir, { recursive: true });
+    const linked = path.join(dir, "linked-test.bin");
+    writtenPaths.push(linked);
+    await writeFile(linked, encryptBuffer(Buffer.from("x")));
+    const twoDaysAgo = new Date(Date.now() - 48 * 60 * 60 * 1000);
+    await utimes(linked, twoDaysAgo, twoDaysAgo);
+    (
+      prisma as {
+        tradeInDocumentAttachment: {
+          findMany: ReturnType<typeof vi.fn>;
+        };
+      }
+    ).tradeInDocumentAttachment.findMany.mockResolvedValue([
+      {
+        deletedAt: null,
+        encryptedPath: linked,
+        fileName: "cc.pdf",
+        id: "att-1",
+        tradeInId: "ti-1",
+      },
+    ]);
+
+    const log = { warn: vi.fn() };
+    const result = await reconcileTradeInDocuments(prisma, log as never);
+
+    expect(result.orphansRemoved).toBe(0);
+    expect(result.missingFiles).toBe(0);
+    await expect(readFile(linked)).resolves.toBeInstanceOf(Buffer);
   });
 
   it("purga automática só procura expirados quando está ligada", async () => {

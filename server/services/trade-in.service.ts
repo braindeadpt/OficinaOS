@@ -298,35 +298,45 @@ export async function transitionTradeIn(
   if (target === "PURCHASED" && !tradeIn.signatureDataUrl) {
     throw new AppError("TRADE_IN_SIGNATURE_REQUIRED");
   }
-  if (target === "PURCHASED" && !tradeIn.idDocumentVerified) {
-    const digitalId = await prisma.tradeInDocumentAttachment.findFirst({
-      select: { id: true },
-      where: {
-        deletedAt: null,
-        kind: "ID_DOCUMENT",
-        tradeInId: id,
-      },
-    });
-    if (!digitalId) {
-      throw new AppError("TRADE_IN_ID_DOCUMENT_REQUIRED");
+  // A verificação da prova e a reclamação do estado correm na MESMA
+  // transação: com o digitalId verificado fora, um apagamento/purga entre
+  // a verificação e a conclusão completava a compra já sem a prova digital
+  // que a habilitou. O SELECT … FOR UPDATE tranca a linha do anexo — um
+  // apagamento concorrente ou espera por esta transação (e a compra
+  // conclui com a prova verificada) ou commita primeiro (e a verificação
+  // já não encontra o anexo ativo).
+  return await prisma.$transaction(async (tx) => {
+    if (target === "PURCHASED" && !tradeIn.idDocumentVerified) {
+      const digitalIdRows = await tx.$queryRaw<{ id: string }[]>`
+        SELECT id
+        FROM trade_in_document_attachments
+        WHERE "tradeInId" = ${id}
+          AND kind = 'ID_DOCUMENT'
+          AND "deletedAt" IS NULL
+        LIMIT 1
+        FOR UPDATE
+      `;
+      if (digitalIdRows.length === 0) {
+        throw new AppError("TRADE_IN_ID_DOCUMENT_REQUIRED");
+      }
     }
-  }
-  // Conditional claim: two concurrent transitions must not both pass the
-  // status check — the loser gets count 0 instead of a second transition.
-  const claimed = await prisma.tradeIn.updateMany({
-    data: { status: target as never },
-    where:
-      target === "PURCHASED"
-        ? {
-            id,
-            status: tradeIn.status,
-            idDocumentVerified: tradeIn.idDocumentVerified,
-            signatureDataUrl: tradeIn.signatureDataUrl,
-          }
-        : { id, status: tradeIn.status },
+    // Conditional claim: two concurrent transitions must not both pass the
+    // status check — the loser gets count 0 instead of a second transition.
+    const claimed = await tx.tradeIn.updateMany({
+      data: { status: target as never },
+      where:
+        target === "PURCHASED"
+          ? {
+              id,
+              status: tradeIn.status,
+              idDocumentVerified: tradeIn.idDocumentVerified,
+              signatureDataUrl: tradeIn.signatureDataUrl,
+            }
+          : { id, status: tradeIn.status },
+    });
+    if (claimed.count === 0) {
+      throw new AppError("TRADE_IN_INVALID_STATE");
+    }
+    return await tx.tradeIn.findUniqueOrThrow({ where: { id } });
   });
-  if (claimed.count === 0) {
-    throw new AppError("TRADE_IN_INVALID_STATE");
-  }
-  return await prisma.tradeIn.findUniqueOrThrow({ where: { id } });
 }

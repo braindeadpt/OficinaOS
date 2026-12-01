@@ -1,5 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import path from "node:path";
 import type { PrismaClient } from "@generated/client";
 import { AppError, isAppError } from "@shared/errors/app-error.js";
@@ -225,4 +232,83 @@ export async function purgeExpiredTradeInDocuments(
     }
   }
   return removed;
+}
+
+const ORPHAN_GRACE_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Reconciliação diária dos anexos cifrados:
+ * - ficheiro sem registo ativo há mais de 24 h → apagado do disco (resto de
+ *   um upload interrompido entre a escrita e o INSERT dos metadados; a
+ *   janela de 24 h protege um upload ainda em curso);
+ * - registo ativo cujo ficheiro já não existe → aviso no log (o apagamento
+ *   foi externo à aplicação; o registo fica para investigação, não se apaga
+ *   em silêncio).
+ */
+export async function reconcileTradeInDocuments(
+  prisma: PrismaClient,
+  log: { warn: (obj: object, msg: string) => void },
+  now = new Date()
+): Promise<{ missingFiles: number; orphansRemoved: number }> {
+  const rows = await prisma.tradeInDocumentAttachment.findMany({
+    select: {
+      deletedAt: true,
+      encryptedPath: true,
+      fileName: true,
+      id: true,
+      tradeInId: true,
+    },
+  });
+  const activePaths = new Set(
+    rows.filter((row) => !row.deletedAt).map((row) => row.encryptedPath)
+  );
+
+  let orphansRemoved = 0;
+  let entries: string[] = [];
+  try {
+    entries = await readdir(documentsDir());
+  } catch {
+    // Diretoria ainda não existe — nunca houve uploads, nada a reconciliar.
+    entries = [];
+  }
+  for (const entry of entries) {
+    if (!entry.endsWith(".bin")) {
+      continue;
+    }
+    const filePath = path.join(documentsDir(), entry);
+    if (activePaths.has(filePath)) {
+      continue;
+    }
+    const fileStat = await stat(filePath).catch(() => null);
+    if (!fileStat) {
+      continue;
+    }
+    if (now.getTime() - fileStat.mtimeMs < ORPHAN_GRACE_MS) {
+      continue;
+    }
+    await rm(filePath, { force: true });
+    orphansRemoved += 1;
+  }
+
+  let missingFiles = 0;
+  for (const row of rows) {
+    if (row.deletedAt) {
+      continue;
+    }
+    const fileStat = await stat(row.encryptedPath).catch(() => null);
+    if (fileStat) {
+      continue;
+    }
+    missingFiles += 1;
+    log.warn(
+      {
+        attachmentId: row.id,
+        fileName: row.fileName,
+        tradeInId: row.tradeInId,
+      },
+      "trade-in document attachment record without file on disk — investigate"
+    );
+  }
+
+  return { missingFiles, orphansRemoved };
 }
