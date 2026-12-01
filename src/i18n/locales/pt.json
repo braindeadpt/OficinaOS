@@ -3471,6 +3471,7 @@
     "warning_negative_stock": "Stock negativo nessa data",
     "warning_missing_tax_id": "Falta configurar o NIF da loja nas definições",
     "code": "Código",
-    "description_label": "Descrição"
+    "description_label": "Descrição",
+    "warning_rows_excluded": "As linhas com avisos são excluídas da exportação XML"
   }
 }

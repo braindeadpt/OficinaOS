@@ -149,6 +149,11 @@ export const partsRoutes: FastifyPluginAsync = async (app) => {
       const rows = preview.rows.filter(
         (row) => row.quantity > 0 && row.code && row.totalValue !== null
       );
+      if (rows.length === 0 && preview.rows.some((row) => row.quantity > 0)) {
+        throw new AppError("VALIDATION_ERROR", {
+          errors: { inventory: ["validations.inventory_at_rows_invalid"] },
+        });
+      }
       return reply
         .header(
           "content-disposition",

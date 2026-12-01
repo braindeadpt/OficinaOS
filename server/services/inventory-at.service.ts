@@ -48,6 +48,10 @@ export function weightedCostFromMovements(
     } else {
       quantity += delta;
     }
+    if (quantity <= 0) {
+      value = 0;
+      unknown = false;
+    }
   }
   if (unknown || quantity <= 0) {
     return null;
@@ -195,6 +199,15 @@ export async function inventoryAtPreview(
     ];
   });
   const warnings = settings?.shopTaxId?.trim() ? [] : ["missing_tax_id"];
+  if (
+    rows.some(
+      (row) =>
+        row.quantity < 0 ||
+        (row.quantity > 0 && (!row.code || row.totalValue === null))
+    )
+  ) {
+    warnings.push("rows_excluded");
+  }
   return {
     endDate: referenceDate,
     fiscalYear: Number(referenceDate.slice(0, 4)),

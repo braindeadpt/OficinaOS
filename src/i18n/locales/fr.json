@@ -3471,6 +3471,7 @@
     "warning_negative_stock": "Données négatives sur les actions",
     "warning_missing_tax_id": "Il est possible de configurer le NIF à partir de la pièce selon les définitions",
     "code": "Code",
-    "description_label": "Description"
+    "description_label": "Description",
+    "warning_rows_excluded": "Les lignes avec avertissements sont exclues de l’export XML"
   }
 }

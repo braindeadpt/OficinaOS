@@ -3471,6 +3471,7 @@
     "warning_negative_stock": "Datos de acciones negativas de nessa",
     "warning_missing_tax_id": "Falta configurar el NIF de la caja según las definiciones",
     "code": "Código",
-    "description_label": "Descripción"
+    "description_label": "Descripción",
+    "warning_rows_excluded": "Las líneas con avisos se excluyen de la exportación XML"
   }
 }

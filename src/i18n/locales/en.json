@@ -3471,6 +3471,7 @@
     "warning_negative_stock": "Negative stock on that date",
     "warning_missing_tax_id": "The shop tax ID is missing in settings",
     "code": "Code",
-    "description_label": "Description"
+    "description_label": "Description",
+    "warning_rows_excluded": "Some rows with warnings are excluded from the XML export"
   }
 }
