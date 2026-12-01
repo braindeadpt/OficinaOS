@@ -118,7 +118,7 @@
     "provision:ponto-purge": "bun run server/scripts/provision-ponto-purge.ts"
   },
   "type": "module",
-  "version": "1.0.25",
+  "version": "1.0.26",
   "private": true,
   "overrides": {
     "@fastify/busboy": "^3.2.4",
