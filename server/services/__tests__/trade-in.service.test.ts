@@ -28,7 +28,7 @@ function makePrisma(overrides: Record<string, unknown> = {}) {
     })),
     ...((overrides.tradeIn as object) ?? {}),
   };
-  return {
+  const prisma = {
     tradeIn,
     $queryRaw: vi.fn().mockResolvedValue([{ lastSeq: 7 }]),
     tradeInDocumentAttachment: {
@@ -38,7 +38,11 @@ function makePrisma(overrides: Record<string, unknown> = {}) {
       findUnique: vi.fn().mockResolvedValue({ id: "cust-1" }),
       ...(overrides.customer as object),
     },
-  } as unknown as any;
+  };
+  (prisma as Record<string, unknown>).$transaction = vi.fn(
+    async (fn: (tx: unknown) => unknown) => fn(prisma)
+  );
+  return prisma as unknown as any;
 }
 
 const baseInput = {
@@ -188,13 +192,11 @@ describe("transitionTradeIn", () => {
 
   it("requires the verified-ID checkbox or a digital ID copy before PURCHASED", async () => {
     const prisma = prismaWith("OFFERED", "data:image/png;base64,x");
-    (
-      prisma as {
-        tradeInDocumentAttachment: {
-          findFirst: ReturnType<typeof vi.fn>;
-        };
-      }
-    ).tradeInDocumentAttachment.findFirst.mockResolvedValue(null);
+    // a verificação da prova digital corre na mesma transação da
+    // reclamação do estado, via SELECT … FOR UPDATE em $queryRaw
+    (prisma as { $queryRaw: ReturnType<typeof vi.fn> }).$queryRaw = vi
+      .fn()
+      .mockResolvedValue([]);
     await expect(
       transitionTradeIn(prisma, "ti-1", "PURCHASED")
     ).rejects.toMatchObject({ code: "TRADE_IN_ID_DOCUMENT_REQUIRED" });
@@ -219,6 +221,20 @@ describe("transitionTradeIn", () => {
     await expect(
       transitionTradeIn(sold, "ti-1", "CANCELLED")
     ).rejects.toMatchObject({ code: "TRADE_IN_INVALID_STATE" });
+  });
+
+  it("conclusão verifica a prova digital na mesma transação da reclamação", async () => {
+    const prisma = prismaWith("OFFERED", "data:image/png;base64,x");
+    await transitionTradeIn(prisma, "ti-1", "PURCHASED");
+    // a transação envolve o SELECT … FOR UPDATE da prova e o updateMany
+    // da reclamação — sem ela, um apagamento a meio completava a compra
+    // já sem a prova que a habilitou
+    expect(
+      (prisma as { $transaction: ReturnType<typeof vi.fn> }).$transaction
+    ).toHaveBeenCalled();
+    expect(
+      (prisma as { $queryRaw: ReturnType<typeof vi.fn> }).$queryRaw
+    ).toHaveBeenCalled();
   });
 
   it("cancels an open offer", async () => {

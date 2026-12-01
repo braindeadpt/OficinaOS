@@ -36,7 +36,10 @@ import { pushPontoCloudConfig } from "./services/ponto/config-sync.js";
 import { startRemarketingScheduler } from "./services/remarketing.service.js";
 import { stampWhatsAppLocalDeprecationStartedAtOnce } from "./services/settings.service.js";
 import { applyTaskRules } from "./services/tasks.service.js";
-import { purgeExpiredTradeInDocuments } from "./services/trade-in-documents.service.js";
+import {
+  purgeExpiredTradeInDocuments,
+  reconcileTradeInDocuments,
+} from "./services/trade-in-documents.service.js";
 import { purgeExpiredWhatsAppLocalToken } from "./services/whatsapp-local-sunset.service.js";
 import { initValidationI18n } from "./utils/resolve-validation-messages.js";
 
@@ -222,6 +225,22 @@ if (cleanupHandle.unref) {
   cleanupHandle.unref();
 }
 runCleanup();
+
+// Reconciliação diária dos anexos cifrados das retomas: órfãos com mais
+// de 24 h são apagados e registos sem ficheiro produzem aviso no log.
+const RECONCILE_INTERVAL_MS = 24 * 60 * 60 * 1000;
+const runDocumentReconcile = () =>
+  reconcileTradeInDocuments(app.prisma, app.log).catch((err) => {
+    app.log.error(err, "Trade-in document reconcile error");
+  });
+const reconcileHandle = setInterval(
+  runDocumentReconcile,
+  RECONCILE_INTERVAL_MS
+);
+if (reconcileHandle.unref) {
+  reconcileHandle.unref();
+}
+runDocumentReconcile();
 
 app.addHook("onReady", async () => {
   await initValidationI18n();

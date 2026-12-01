@@ -1,14 +1,36 @@
-import { readFile, rm, writeFile } from "node:fs/promises";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resetEnvForTests } from "../../config/env.js";
 import { encryptBuffer } from "../../lib/crypto.js";
 import {
   deleteTradeInDocument,
   purgeExpiredTradeInDocuments,
   readTradeInDocument,
+  reconcileTradeInDocuments,
   saveTradeInDocument,
 } from "../trade-in-documents.service.js";
 
 const writtenPaths: string[] = [];
+const originalUploadDir = process.env.UPLOAD_DIR;
+let testUploadDir: string | null = null;
+
+beforeEach(async () => {
+  // Nunca usar o UPLOAD_DIR real do developer: a reconciliação apaga
+  // órfãos com mais de 24 h e estes testes criam ficheiros propositadamente
+  // órfãos para validar essa rotina.
+  testUploadDir = await mkdtemp(path.join(tmpdir(), "trade-in-docs-test-"));
+  process.env.UPLOAD_DIR = testUploadDir;
+  resetEnvForTests();
+});
 
 afterEach(async () => {
   await Promise.all(
@@ -16,7 +38,28 @@ afterEach(async () => {
       .splice(0)
       .map((p) => rm(p, { force: true }).catch(() => undefined))
   );
+  if (originalUploadDir === undefined) {
+    unsetEnv("UPLOAD_DIR");
+  } else {
+    process.env.UPLOAD_DIR = originalUploadDir;
+  }
+  resetEnvForTests();
+  if (testUploadDir) {
+    await rm(testUploadDir, { force: true, recursive: true });
+    testUploadDir = null;
+  }
 });
+
+function unsetEnv(key: string) {
+  delete process.env[key];
+}
+
+function currentUploadDir() {
+  if (!testUploadDir) {
+    throw new Error("test upload dir not initialized");
+  }
+  return testUploadDir;
+}
 
 function prismaMock(row?: Record<string, unknown>) {
   const mock = {
@@ -97,6 +140,47 @@ describe("anexos digitais da retoma cifrados em disco", () => {
       data: { action: "DELETE", attachmentId: saved.id, userId: "user-3" },
     });
     await expect(readFile(String(encryptedPath))).rejects.toThrow();
+  });
+
+  it("marca os metadados como apagados antes de remover o ficheiro", async () => {
+    const prisma = prismaMock();
+    const saved = await saveTradeInDocument(
+      prisma,
+      "ti-1",
+      {
+        buffer: Buffer.from("%PDF-1.4\nconteúdo válido"),
+        fileName: "cc.pdf",
+        kind: "ID_DOCUMENT",
+        mimeType: "application/pdf",
+      },
+      "user-1"
+    );
+    const encryptedPath = String(writtenPaths[0]);
+    const row = {
+      encryptedPath,
+      fileName: "cc.pdf",
+      id: saved.id,
+      mimeType: "application/pdf",
+      deletedAt: null,
+    };
+    const prisma2 = prismaMock(row);
+    let fileExistedAtMetadataUpdate = false;
+    (
+      prisma2 as {
+        tradeInDocumentAttachment: { update: ReturnType<typeof vi.fn> };
+      }
+    ).tradeInDocumentAttachment.update.mockImplementation(async () => {
+      fileExistedAtMetadataUpdate = await readFile(encryptedPath).then(
+        () => true,
+        () => false
+      );
+      return {};
+    });
+
+    await deleteTradeInDocument(prisma2, saved.id, "user-3");
+
+    expect(fileExistedAtMetadataUpdate).toBe(true);
+    await expect(readFile(encryptedPath)).rejects.toThrow();
   });
 
   it("rejeita um ficheiro com MIME falsificado no upload", async () => {
@@ -197,6 +281,114 @@ describe("anexos digitais da retoma cifrados em disco", () => {
         }
       ).tradeInDocumentAttachment.findMany
     ).not.toHaveBeenCalled();
+  });
+
+  it("reconciliação apaga órfãos com mais de 24 h e mantém os recentes", async () => {
+    const prisma = prismaMock();
+    const dir = path.join(currentUploadDir(), "trade-in-documents");
+    await mkdir(dir, { recursive: true });
+    const old_orphan = path.join(dir, "orpha-old-test.bin");
+    const young_orphan = path.join(dir, "orpha-young-test.bin");
+    writtenPaths.push(old_orphan, young_orphan);
+    await writeFile(old_orphan, encryptBuffer(Buffer.from("x")));
+    await writeFile(young_orphan, encryptBuffer(Buffer.from("x")));
+    const twoDaysAgo = new Date(Date.now() - 48 * 60 * 60 * 1000);
+    await utimes(old_orphan, twoDaysAgo, twoDaysAgo);
+
+    const log = { warn: vi.fn() };
+    const result = await reconcileTradeInDocuments(prisma, log as never);
+
+    expect(result.orphansRemoved).toBe(1);
+    // o órfão velho saiu do disco; o recente fica (upload pode estar em curso)
+    await expect(readFile(old_orphan)).rejects.toThrow();
+    await expect(readFile(young_orphan)).resolves.toBeInstanceOf(Buffer);
+  });
+
+  it("reconciliação avisa no log quando um registo ativo não tem ficheiro", async () => {
+    const missingRow = {
+      deletedAt: null,
+      encryptedPath: "/inexistente/nao-existe-test.bin",
+      fileName: "cc.pdf",
+      id: "att-1",
+      tradeInId: "ti-1",
+    };
+    const prisma = prismaMock(missingRow);
+    (
+      prisma as {
+        tradeInDocumentAttachment: {
+          findMany: ReturnType<typeof vi.fn>;
+        };
+      }
+    ).tradeInDocumentAttachment.findMany.mockResolvedValue([missingRow]);
+
+    const log = { warn: vi.fn() };
+    const result = await reconcileTradeInDocuments(prisma, log as never);
+
+    expect(result.missingFiles).toBe(1);
+    expect(log.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ attachmentId: "att-1", tradeInId: "ti-1" }),
+      expect.stringContaining("without file")
+    );
+  });
+
+  it("reconciliação não avisa quando a purga já marcou o registo como apagado", async () => {
+    const purgedRow = {
+      deletedAt: null,
+      encryptedPath: "/inexistente/purgado-test.bin",
+      fileName: "cc.pdf",
+      id: "att-purged",
+      tradeInId: "ti-1",
+    };
+    const prisma = prismaMock(purgedRow);
+    const attachment = (
+      prisma as {
+        tradeInDocumentAttachment: {
+          findMany: ReturnType<typeof vi.fn>;
+          findUnique: ReturnType<typeof vi.fn>;
+        };
+      }
+    ).tradeInDocumentAttachment;
+    attachment.findMany.mockResolvedValue([purgedRow]);
+    attachment.findUnique.mockResolvedValue({ deletedAt: new Date() });
+
+    const log = { warn: vi.fn() };
+    const result = await reconcileTradeInDocuments(prisma, log as never);
+
+    expect(result.missingFiles).toBe(0);
+    expect(log.warn).not.toHaveBeenCalled();
+  });
+
+  it("reconciliação não toca em ficheiros com registo ativo", async () => {
+    const prisma = prismaMock();
+    const dir = path.join(currentUploadDir(), "trade-in-documents");
+    await mkdir(dir, { recursive: true });
+    const linked = path.join(dir, "linked-test.bin");
+    writtenPaths.push(linked);
+    await writeFile(linked, encryptBuffer(Buffer.from("x")));
+    const twoDaysAgo = new Date(Date.now() - 48 * 60 * 60 * 1000);
+    await utimes(linked, twoDaysAgo, twoDaysAgo);
+    (
+      prisma as {
+        tradeInDocumentAttachment: {
+          findMany: ReturnType<typeof vi.fn>;
+        };
+      }
+    ).tradeInDocumentAttachment.findMany.mockResolvedValue([
+      {
+        deletedAt: null,
+        encryptedPath: linked,
+        fileName: "cc.pdf",
+        id: "att-1",
+        tradeInId: "ti-1",
+      },
+    ]);
+
+    const log = { warn: vi.fn() };
+    const result = await reconcileTradeInDocuments(prisma, log as never);
+
+    expect(result.orphansRemoved).toBe(0);
+    expect(result.missingFiles).toBe(0);
+    await expect(readFile(linked)).resolves.toBeInstanceOf(Buffer);
   });
 
   it("purga automática só procura expirados quando está ligada", async () => {
