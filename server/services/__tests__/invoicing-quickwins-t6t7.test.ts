@@ -1,5 +1,5 @@
 // FX-QW — T6 (bloqueio financeiro pós-fatura) e T7 (definições à prova de engano).
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { add as addPart, remove as removePart } from "../job-parts.service.js";
 import { add as addRepair } from "../job-repairs.service.js";
@@ -231,6 +231,8 @@ describe("T6 — reparação faturada bloqueia alterações financeiras", () => 
 });
 
 describe("emissão em curso bloqueia mutações (revisão — race das linhas)", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
   it("juntar serviço com marca por resolver e provider inconfirmável → INVOICE_CONFIRMING", async () => {
     // Sem configuração do provider no mock, a marca não pode ser confirmada
     // nem limpa — a mutação é recusada com «tente daqui a pouco» e o
@@ -238,7 +240,7 @@ describe("emissão em curso bloqueia mutações (revisão — race das linhas)",
     await expect(
       addRepair(
         prismaForJob({
-          id: "j1",
+          id: "j-qw-lock",
           status: "IN_PROGRESS",
           invoiceDocId: null,
           invoiceIssuingAt: new Date(),
@@ -265,8 +267,8 @@ describe("emissão em curso bloqueia mutações (revisão — race das linhas)",
     const prisma = {
       job: {
         findUnique: vi.fn(async () => ({
-          id: "j1",
-          jobCode: "JOB-1",
+          id: "j-qw-lock",
+          jobCode: "JOB-QW-LOCK",
           status: "IN_PROGRESS",
           invoiceDocId: null,
           invoiceIssuingAt: new Date(Date.now() - 6 * 60 * 1000),
