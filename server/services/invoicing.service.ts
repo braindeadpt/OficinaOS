@@ -996,7 +996,7 @@ async function adoptFoundDocument({
   };
 }
 
-const IVA_CODE_NAME = /IVA\d+/i;
+const IVA_CODE_NAME = /^IVA\d+$/i;
 
 function recoveredTaxRatePercent(doc: IxDocument): number | null {
   const beforeTaxes = Number(doc.before_taxes?.toString().trim() || Number.NaN);
@@ -1013,9 +1013,10 @@ function recoveredTaxRatePercent(doc: IxDocument): number | null {
   if (itemValue !== null) {
     return itemValue;
   }
-  // Só se deriva a taxa do nome quando é um código IVA<n> — nomes livres
-  // («Isento» ou outro imposto de 0 % da conta) caíam no fallback de 23 %
-  // de taxRatePercentFromName e marcavam uma linha da margem a 23 %.
+  // Só se deriva a taxa do nome quando é um código IVA<n> completo — nomes
+  // livres («Isento», «Isento IVA23» ou outro imposto de 0 % da conta)
+  // caíam no fallback de 23 % de taxRatePercentFromName e marcavam uma
+  // linha da margem a 23 %.
   const taxName = doc.items?.find((item) => item.tax?.name)?.tax?.name;
   return taxName && IVA_CODE_NAME.test(taxName)
     ? taxRatePercentFromName(taxName)

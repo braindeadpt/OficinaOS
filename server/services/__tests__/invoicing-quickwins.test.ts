@@ -537,6 +537,15 @@ describe("robustez — emissão idempotente mesmo depois de reiniciar", () => {
       },
       expected: null,
     },
+    {
+      // nome livre que CONTÉM um código — não é um código IVA<n> completo
+      details: {
+        before_taxes: 100,
+        taxes: null,
+        items: [{ tax: { name: "Isento IVA23" } }],
+      },
+      expected: null,
+    },
     { details: { before_taxes: null, taxes: 6 }, expected: null },
   ])("timeout no create → adota documento com taxa $expected", async ({
     details,
