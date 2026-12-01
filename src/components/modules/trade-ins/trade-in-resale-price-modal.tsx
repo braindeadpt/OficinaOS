@@ -8,12 +8,14 @@ import { getErrorMessage } from "@/lib/api";
 import { type TradeIn, updateTradeIn } from "@/lib/api-trade-ins";
 
 interface Props {
-  onClose: (tradeInId: string) => void;
-  onSaved: (tradeInId: string) => void;
+  editorSession: number;
+  onClose: (tradeInId: string, editorSession: number) => void;
+  onSaved: (tradeInId: string, editorSession: number) => void;
   tradeIn: TradeIn;
 }
 
 export default function TradeInResalePriceModal({
+  editorSession,
   onClose,
   onSaved,
   tradeIn,
@@ -24,7 +26,7 @@ export default function TradeInResalePriceModal({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  useModalEffects(true, () => onClose(tradeIn.id), dialogRef);
+  useModalEffects(true, () => onClose(tradeIn.id, editorSession), dialogRef);
 
   const parsed = Number(value.replace(",", "."));
   const valid = value.trim() === "" || (Number.isFinite(parsed) && parsed > 0);
@@ -40,7 +42,7 @@ export default function TradeInResalePriceModal({
         resalePrice: value.trim() === "" ? null : parsed,
       });
       toast.success(t("tradeins.resale_price_updated"));
-      onSaved(tradeIn.id);
+      onSaved(tradeIn.id, editorSession);
     } catch (err) {
       setError(getErrorMessage(err, t("tradeins.resale_price_update_failed")));
     } finally {
@@ -59,7 +61,7 @@ export default function TradeInResalePriceModal({
       <button
         aria-label={t("close")}
         className="absolute inset-0 bg-overlay"
-        onClick={() => onClose(tradeIn.id)}
+        onClick={() => onClose(tradeIn.id, editorSession)}
         type="button"
       />
       <div className="relative z-10 w-full max-w-sm rounded-2xl bg-surface-container-lowest p-6 shadow-2xl">
@@ -89,7 +91,7 @@ export default function TradeInResalePriceModal({
         <div className="mt-5 flex gap-3">
           <button
             className="flex-1 rounded-xl bg-surface-container-high px-4 py-3 font-bold font-headline text-on-surface text-sm"
-            onClick={() => onClose(tradeIn.id)}
+            onClick={() => onClose(tradeIn.id, editorSession)}
             type="button"
           >
             {t("cancel")}

@@ -52,7 +52,12 @@ export default function TradeInsPage() {
   const [error, setError] = useState<string | null>(null);
   const [showModal, setShowModal] = useState(false);
   const [documentsFor, setDocumentsFor] = useState<TradeIn | null>(null);
-  const [resalePriceFor, setResalePriceFor] = useState<TradeIn | null>(null);
+  const [resalePriceFor, setResalePriceFor] = useState<{
+    editorSession: number;
+    tradeIn: TradeIn;
+  } | null>(null);
+  const resaleEditorSeq = useRef(0);
+  const listRequestSeq = useRef(0);
   const [margins, setMargins] = useState<TradeInMarginReport | null>(null);
   const [marginFrom, setMarginFrom] = useState("");
   const [marginTo, setMarginTo] = useState("");
@@ -63,14 +68,22 @@ export default function TradeInsPage() {
   } | null>(null);
 
   const load = useCallback(async () => {
+    const requestSeq = ++listRequestSeq.current;
     setLoading(true);
     try {
-      setData(await fetchTradeIns({ limit: PAGE_SIZE, page, status }));
-      setError(null);
+      const result = await fetchTradeIns({ limit: PAGE_SIZE, page, status });
+      if (requestSeq === listRequestSeq.current) {
+        setData(result);
+        setError(null);
+      }
     } catch {
-      setError(t("tradeins.load_failed"));
+      if (requestSeq === listRequestSeq.current) {
+        setError(t("tradeins.load_failed"));
+      }
     } finally {
-      setLoading(false);
+      if (requestSeq === listRequestSeq.current) {
+        setLoading(false);
+      }
     }
   }, [page, status, t]);
 
@@ -293,7 +306,12 @@ export default function TradeInsPage() {
                           canEdit && (
                             <button
                               className="rounded-lg p-2 text-on-surface-variant transition-colors hover:bg-surface-container"
-                              onClick={() => setResalePriceFor(item)}
+                              onClick={() =>
+                                setResalePriceFor({
+                                  editorSession: ++resaleEditorSeq.current,
+                                  tradeIn: item,
+                                })
+                              }
                               title={t("tradeins.edit_resale_price")}
                               type="button"
                             >
@@ -484,18 +502,25 @@ export default function TradeInsPage() {
 
       {resalePriceFor && (
         <TradeInResalePriceModal
-          onClose={(tradeInId) =>
+          editorSession={resalePriceFor.editorSession}
+          onClose={(tradeInId, editorSession) =>
             setResalePriceFor((current) =>
-              current?.id === tradeInId ? null : current
+              current?.tradeIn.id === tradeInId &&
+              current.editorSession === editorSession
+                ? null
+                : current
             )
           }
-          onSaved={(tradeInId) => {
+          onSaved={(tradeInId, editorSession) => {
             setResalePriceFor((current) =>
-              current?.id === tradeInId ? null : current
+              current?.tradeIn.id === tradeInId &&
+              current.editorSession === editorSession
+                ? null
+                : current
             );
             loadRef.current();
           }}
-          tradeIn={resalePriceFor}
+          tradeIn={resalePriceFor.tradeIn}
         />
       )}
 
