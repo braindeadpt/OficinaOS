@@ -7,6 +7,7 @@ import { getOrCreateShopSettings } from "../repositories/settings.repository.js"
 import type { DbClient } from "../repositories/types.js";
 import { generateIntakeRequestCode } from "../utils/intake-request-code.js";
 import { isModuleEnabled } from "../utils/modules.js";
+import { isUniqueViolation } from "../utils/prisma-errors.js";
 import { cloudFetch } from "./cloud.service.js";
 import type { NotifyContext } from "./job.service.js";
 import { notify } from "./notification-dispatch.js";
@@ -215,11 +216,7 @@ async function collectReservations(
       notifyStaff(prisma, request, notifyCtx, log);
     } catch (err) {
       // P2002 on externalId = já importada — confirma mesmo assim.
-      if (
-        typeof err === "object" &&
-        err !== null &&
-        (err as { code?: string }).code === "P2002"
-      ) {
+      if (isUniqueViolation(err, "externalId")) {
         ackIds.push(r.id);
       } else {
         log.warn({ err, reservationId: r.id }, "store reservation failed");

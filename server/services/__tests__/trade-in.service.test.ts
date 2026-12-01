@@ -102,13 +102,18 @@ describe("createTradeIn", () => {
 
   it("creates with the generated code and OFFERED defaults", async () => {
     const prisma = makePrisma();
-    const created = await createTradeIn(prisma, baseInput, "user-1");
+    const created = await createTradeIn(
+      prisma,
+      { ...baseInput, resalePrice: 220 },
+      "user-1"
+    );
     expect(prisma.tradeIn.create).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
           code: expect.stringMatching(CODE_RE),
           createdById: "user-1",
           customerId: "cust-1",
+          resalePrice: 220,
         }),
       })
     );
@@ -129,6 +134,25 @@ describe("updateTradeIn", () => {
     expect(prisma.tradeIn.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { id: "ti-1", status: "OFFERED" },
+      })
+    );
+  });
+
+  it("allows resale price edits after purchase", async () => {
+    const prisma = makePrisma({
+      tradeIn: {
+        findUnique: vi
+          .fn()
+          .mockResolvedValue({ id: "ti-1", status: "PURCHASED" }),
+      },
+    });
+
+    await updateTradeIn(prisma, "ti-1", { resalePrice: 249.9 });
+
+    expect(prisma.tradeIn.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ resalePrice: 249.9 }),
+        where: { id: "ti-1", status: { in: ["OFFERED", "PURCHASED"] } },
       })
     );
   });

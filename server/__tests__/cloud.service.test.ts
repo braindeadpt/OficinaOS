@@ -546,6 +546,13 @@ describe("pullCloudIntake", () => {
             new Prisma.PrismaClientKnownRequestError("dup", {
               clientVersion: "7",
               code: "P2002",
+              meta: {
+                driverAdapterError: {
+                  cause: {
+                    constraint: { index: "intake_requests_externalId_key" },
+                  },
+                },
+              },
             })
           )
         ),

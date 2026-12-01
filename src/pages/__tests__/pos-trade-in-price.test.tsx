@@ -1,0 +1,220 @@
+// @vitest-environment jsdom
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { TradeIn } from "@/lib/api-trade-ins";
+
+const mocks = vi.hoisted(() => ({
+  fetchParts: vi.fn(),
+  fetchTradeIns: vi.fn(),
+  get: vi.fn(),
+  post: vi.fn(),
+  toastError: vi.fn(),
+  toastSuccess: vi.fn(),
+  toastWarning: vi.fn(),
+}));
+
+vi.mock("@/lib/api", () => ({
+  default: {
+    get: (...args: unknown[]) => mocks.get(...args),
+    post: (...args: unknown[]) => mocks.post(...args),
+  },
+  getErrorMessage: (_err: unknown, fallback: string) => fallback,
+}));
+
+vi.mock("@/lib/api-invoicing", () => ({
+  fetchInvoicingStatus: vi
+    .fn()
+    .mockResolvedValue({ enabled: false, module: false }),
+  issueSaleInvoice: vi.fn(),
+}));
+
+vi.mock("@/lib/api-trade-ins", () => ({
+  fetchAllPurchasedTradeIns: (...args: unknown[]) =>
+    mocks.fetchTradeIns(...args),
+}));
+
+vi.mock("@/lib/print", () => ({
+  printSaleReceipt: vi.fn(),
+  usesThermalPrinter: () => true,
+}));
+
+vi.mock("@/hooks/use-can", () => ({
+  useCan: () => true,
+}));
+
+vi.mock("@/hooks/use-format-currency", () => ({
+  useFormatCurrency: () => (value: number) => `€${value}`,
+}));
+
+vi.mock("@/stores/parts-catalog", () => {
+  const usePartsCatalogStore = Object.assign(
+    () => ({
+      fetchParts: mocks.fetchParts,
+      isLoading: false,
+      parts: [],
+    }),
+    {
+      getState: () => ({ fetchParts: mocks.fetchParts }),
+    }
+  );
+  return { usePartsCatalogStore };
+});
+
+vi.mock("sonner", () => ({
+  toast: {
+    error: mocks.toastError,
+    success: mocks.toastSuccess,
+    warning: mocks.toastWarning,
+  },
+}));
+
+vi.mock("react-i18next", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("react-i18next")>()),
+  useTranslation: () => ({ t: translate }),
+}));
+
+function translate(key: string, options?: Record<string, unknown>) {
+  const translations: Record<string, string> = {
+    cancel: "Cancelar",
+    "errors.trade_in_resale_price_changed":
+      "O preço desta retoma foi alterado — confirme o novo preço",
+    "pos.add_payment_line": "Adicionar pagamento",
+    "pos.checkout": "Finalizar",
+    "pos.complete_sale": "Concluir venda",
+  };
+  const template = translations[key] ?? key;
+  return template.replace(/\{\{(\w+)\}\}/g, (_, name) =>
+    String(options?.[name] ?? "")
+  );
+}
+
+import { useSalesStore } from "@/stores/sales";
+import PosPage from "../pos";
+
+function tradeIn(resalePrice: string): TradeIn {
+  return {
+    code: "RET-2026-000001",
+    deviceBrand: "Apple",
+    deviceModel: "iPhone 12",
+    id: "ti-1",
+    resalePrice,
+  } as TradeIn;
+}
+
+describe("POS trade-in price refresh", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    act(() => {
+      useSalesStore.getState().clearCart();
+    });
+  });
+
+  it("re-reads the resale price before checkout and blocks a stale price", async () => {
+    mocks.fetchTradeIns
+      .mockResolvedValueOnce([tradeIn("220.00")])
+      .mockResolvedValueOnce([tradeIn("249.00")]);
+    act(() => {
+      useSalesStore.getState().addTradeInItem({
+        name: "Apple iPhone 12 (RET-2026-000001)",
+        seenResalePrice: 220,
+        tradeInId: "ti-1",
+        unitPrice: 220,
+      });
+    });
+
+    render(<PosPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Finalizar" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Adicionar pagamento" })
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Concluir venda" }));
+
+    await waitFor(() => {
+      expect(mocks.toastError).toHaveBeenCalledWith(
+        "O preço desta retoma foi alterado — confirme o novo preço"
+      );
+    });
+    expect(mocks.fetchTradeIns).toHaveBeenCalledTimes(2);
+    expect(mocks.post).not.toHaveBeenCalled();
+  });
+
+  it("does not re-read trade-ins before checkout without trade-in lines", async () => {
+    mocks.fetchTradeIns.mockResolvedValue([]);
+    let tradeInCallsAtPost = -1;
+    mocks.post.mockImplementation(() => {
+      tradeInCallsAtPost = mocks.fetchTradeIns.mock.calls.length;
+      return Promise.resolve({
+        data: { id: "sale-1", saleCode: "SALE-2026-000001" },
+      });
+    });
+    mocks.get.mockResolvedValue({
+      data: { id: "sale-1", saleCode: "SALE-2026-000001" },
+    });
+    act(() => {
+      useSalesStore.getState().addCustomItem({
+        name: "Capa",
+        quantity: 1,
+        unitPrice: 10,
+      });
+    });
+
+    render(<PosPage />);
+    await waitFor(() => {
+      expect(mocks.fetchTradeIns).toHaveBeenCalledTimes(1);
+    });
+    mocks.fetchTradeIns.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Finalizar" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Adicionar pagamento" })
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Concluir venda" }));
+
+    await waitFor(() => {
+      expect(mocks.post).toHaveBeenCalled();
+    });
+    expect(tradeInCallsAtPost).toBe(0);
+  });
+
+  it("does not submit a sale canceled while prices are being re-read", async () => {
+    mocks.fetchTradeIns.mockResolvedValueOnce([tradeIn("220.00")]);
+    let resolveRefresh: ((items: TradeIn[]) => void) | undefined;
+    mocks.fetchTradeIns.mockImplementationOnce(
+      () =>
+        new Promise<TradeIn[]>((resolve) => {
+          resolveRefresh = resolve;
+        })
+    );
+    act(() => {
+      useSalesStore.getState().addTradeInItem({
+        name: "Apple iPhone 12 (RET-2026-000001)",
+        seenResalePrice: 220,
+        tradeInId: "ti-1",
+        unitPrice: 220,
+      });
+    });
+
+    render(<PosPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Finalizar" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Adicionar pagamento" })
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Concluir venda" }));
+    await waitFor(() => {
+      expect(mocks.fetchTradeIns).toHaveBeenCalledTimes(2);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Cancelar" }));
+
+    await act(async () => {
+      resolveRefresh?.([tradeIn("220.00")]);
+      await Promise.resolve();
+    });
+
+    expect(mocks.post).not.toHaveBeenCalled();
+  });
+});

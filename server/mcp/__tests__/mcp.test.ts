@@ -173,6 +173,35 @@ describe("segredos nunca aparecem", () => {
     expect(res.text).not.toContain("sig");
     expect(res.text).not.toContain("secret-access");
   });
+
+  it("as projeções MCP não pedem dados pessoais nem custo da retoma", async () => {
+    const prisma = mockPrisma();
+    let jobSelect: unknown;
+    let saleSelect: unknown;
+    (prisma.job.findFirst as ReturnType<typeof vi.fn>).mockImplementation(
+      (args: { select?: unknown }) => {
+        jobSelect = args.select;
+        return Promise.resolve(null);
+      }
+    );
+    (prisma.sale.findFirst as ReturnType<typeof vi.fn>).mockImplementation(
+      (args: { select?: unknown }) => {
+        saleSelect = args.select;
+        return Promise.resolve(null);
+      }
+    );
+
+    await executeTool(prisma, OWNER_AUTH, "get_job", { id: "j1" });
+    await executeTool(prisma, OWNER_AUTH, "get_sale", { id: "s1" });
+
+    for (const projection of [jobSelect, saleSelect]) {
+      const serialized = JSON.stringify(projection);
+      expect(serialized).not.toContain("sellerAddress");
+      expect(serialized).not.toContain("sellerIdType");
+      expect(serialized).not.toContain("sellerIdNumber");
+      expect(serialized).not.toContain("purchasePrice");
+    }
+  });
 });
 
 describe("mascaramento RGPD", () => {

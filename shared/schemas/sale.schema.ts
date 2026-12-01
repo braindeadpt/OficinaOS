@@ -6,6 +6,14 @@ export const saleItemSchema = z
     partId: z.string().optional(),
     // Retoma vendida nesta linha (um equipamento único → quantidade 1).
     tradeInId: z.string().optional(),
+    // Preço de revenda que o POS mostrou ao operador; o servidor compara-o
+    // dentro da transação para detetar uma alteração concorrente.
+    seenResalePrice: z
+      .number()
+      .positive()
+      .max(99_999_999.99)
+      .nullable()
+      .optional(),
     name: z
       .string()
       .min(1, { error: "validations.part_name_required" })

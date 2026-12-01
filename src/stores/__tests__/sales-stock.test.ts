@@ -95,6 +95,38 @@ describe("sales store stock limits", () => {
     expect(cart[0].quantity).toBe(2);
   });
 
+  it("sends the resale price shown when the trade-in was added", async () => {
+    act(() => {
+      useSalesStore.getState().addTradeInItem({
+        name: "iPhone 12 usado",
+        seenResalePrice: 220,
+        tradeInId: "ti-1",
+        unitPrice: 220,
+      });
+    });
+    mockPost.mockResolvedValue({
+      data: { id: "sale-1", saleCode: "SALE-2026-000001" },
+    });
+
+    await act(async () => {
+      await useSalesStore
+        .getState()
+        .checkout([{ amount: 220, method: "CASH" }]);
+    });
+
+    expect(mockPost).toHaveBeenCalledWith(
+      "/sales",
+      expect.objectContaining({
+        items: [
+          expect.objectContaining({
+            seenResalePrice: 220,
+            tradeInId: "ti-1",
+          }),
+        ],
+      })
+    );
+  });
+
   it("refreshes the catalog stock after a successful checkout", async () => {
     act(() => {
       useSalesStore.getState().addCatalogPart(part);

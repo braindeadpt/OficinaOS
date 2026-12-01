@@ -10,6 +10,7 @@ import { partsRoutes } from "../routes/parts.js";
 import { receiptRoutes } from "../routes/receipts.js";
 import { repairCatalogRoutes } from "../routes/repairs.js";
 import { returnClaimsRoutes } from "../routes/return-claims.js";
+import { saleRoutes } from "../routes/sales.js";
 import { settingsRoutes } from "../routes/settings.js";
 import { tradeInsRoutes } from "../routes/trade-ins.js";
 import { usersRoutes } from "../routes/users.js";
@@ -108,6 +109,12 @@ vi.mock("../services/repair-catalog.service.js", () => ({
   toggleActive: vi.fn().mockResolvedValue({ id: "repair-1" }),
 }));
 
+vi.mock("../services/sale.service.js", () => ({
+  create: vi.fn().mockResolvedValue({ id: "sale-1" }),
+  getById: vi.fn().mockResolvedValue(null),
+  list: vi.fn().mockResolvedValue({ items: [], nextCursor: null }),
+}));
+
 vi.mock("../services/settings.service.js", () => ({
   getAiSettings: vi.fn().mockResolvedValue({}),
   getShopSettings: vi.fn().mockResolvedValue({}),
@@ -133,6 +140,7 @@ const TRADE_IN_ROW = vi.hoisted(() => ({
   deviceBrand: "Apple",
   deviceModel: "iPhone 12",
   purchasePrice: 100,
+  resalePrice: 220,
   status: "PURCHASED",
 }));
 
@@ -425,6 +433,7 @@ function buildApp(userId: string | null, role: RoleType | null = null) {
   app.register(jobRoutes, { prefix: "/api/jobs" });
   app.register(customersRoutes, { prefix: "/api/customers" });
   app.register(partsRoutes, { prefix: "/api/parts" });
+  app.register(saleRoutes, { prefix: "/api/sales" });
   app.register(repairCatalogRoutes, { prefix: "/api/repairs" });
   app.register(usersRoutes, { prefix: "/api/users" });
   app.register(settingsRoutes, { prefix: "/api/settings" });
@@ -584,6 +593,52 @@ describe("RBAC Matrix", () => {
         });
         expect(res.statusCode).toBe(403);
       });
+    });
+  });
+
+  describe("Sales POS Routes", () => {
+    it("TECHNICIAN vende uma retoma no POS sem permissão de editar retomas", async () => {
+      const app = buildApp("user-1", Role.TECHNICIAN);
+      const res = await app.inject({
+        method: "POST",
+        payload: {
+          items: [
+            {
+              category: "OTHER",
+              name: "iPhone 12 usado",
+              quantity: 1,
+              tradeInId: "ti-1",
+              unitPrice: 223,
+            },
+          ],
+          payments: [{ amount: 223, method: "CASH" }],
+        },
+        url: "/api/sales",
+      });
+
+      expect(res.statusCode).toBe(201);
+    });
+
+    it("FRONT_DESK vende uma retoma no POS só com a permissão de vendas", async () => {
+      const app = buildApp("user-1", Role.FRONT_DESK);
+      const res = await app.inject({
+        method: "POST",
+        payload: {
+          items: [
+            {
+              category: "OTHER",
+              name: "iPhone 12 usado",
+              quantity: 1,
+              tradeInId: "ti-1",
+              unitPrice: 223,
+            },
+          ],
+          payments: [{ amount: 223, method: "CASH" }],
+        },
+        url: "/api/sales",
+      });
+
+      expect(res.statusCode).toBe(201);
     });
   });
 
@@ -1089,6 +1144,7 @@ describe("RBAC Matrix", () => {
         const item = res.json().items[0];
         expect(item.sellerIdNumber).toBe("12345678");
         expect(item.purchasePrice).toBeUndefined();
+        expect(item.resalePrice).toBe(220);
       });
     });
 

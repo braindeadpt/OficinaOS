@@ -18,6 +18,7 @@ import type { z } from "zod";
 import {
   generateUniquePartCode,
   generateUniqueServiceCode,
+  retryGeneratedCodeCollision,
 } from "../utils/item-code.js";
 import { resolveValidationMessage } from "../utils/resolve-validation-messages.js";
 import { createImportedJob } from "./job.service.js";
@@ -417,34 +418,36 @@ export async function importParts(
       } else {
         // A brand-new part that arrives with stock still needs the ledger
         // entry — the opening balance is an ADJUSTMENT like any other.
-        await prisma.$transaction(async (tx) => {
-          const part = await tx.partsCatalog.create({
-            data: {
-              code: await generateUniquePartCode(tx),
-              name: row.name.trim(),
-              category: (row.category ?? "OTHER") as PartCategoryType,
-              defaultPrice: row.price ?? 0,
-              stockQuantity: row.stock ?? 0,
-              reorderLevel: row.reorderLevel ?? 0,
-              supplier: row.supplier ?? null,
-              supplierId,
-              isActive: row.active ?? true,
-            },
-          });
-          const stock = row.stock ?? 0;
-          if (stock > 0) {
-            await tx.stockMovement.create({
+        await retryGeneratedCodeCollision(() =>
+          prisma.$transaction(async (tx) => {
+            const part = await tx.partsCatalog.create({
               data: {
-                partId: part.id,
-                type: "ADJUSTMENT",
-                quantity: stock,
-                balanceAfter: stock,
-                note: "import",
-                createdById: userId,
+                code: await generateUniquePartCode(tx),
+                name: row.name.trim(),
+                category: (row.category ?? "OTHER") as PartCategoryType,
+                defaultPrice: row.price ?? 0,
+                stockQuantity: row.stock ?? 0,
+                reorderLevel: row.reorderLevel ?? 0,
+                supplier: row.supplier ?? null,
+                supplierId,
+                isActive: row.active ?? true,
               },
             });
-          }
-        });
+            const stock = row.stock ?? 0;
+            if (stock > 0) {
+              await tx.stockMovement.create({
+                data: {
+                  partId: part.id,
+                  type: "ADJUSTMENT",
+                  quantity: stock,
+                  balanceAfter: stock,
+                  note: "import",
+                  createdById: userId,
+                },
+              });
+            }
+          })
+        );
         summary.created += 1;
       }
     } catch {
@@ -517,16 +520,18 @@ export async function importRepairs(
         }
         summary.updated += 1;
       } else {
-        await prisma.repairCatalog.create({
-          data: {
-            code: await generateUniqueServiceCode(prisma),
-            name: row.name.trim(),
-            category: (row.category ?? "OTHER") as RepairCategoryType,
-            defaultPrice: row.price ?? 0,
-            warrantyDays: row.warrantyDays ?? 0,
-            isActive: row.active ?? true,
-          },
-        });
+        await retryGeneratedCodeCollision(async () =>
+          prisma.repairCatalog.create({
+            data: {
+              code: await generateUniqueServiceCode(prisma),
+              name: row.name.trim(),
+              category: (row.category ?? "OTHER") as RepairCategoryType,
+              defaultPrice: row.price ?? 0,
+              warrantyDays: row.warrantyDays ?? 0,
+              isActive: row.active ?? true,
+            },
+          })
+        );
         summary.created += 1;
       }
     } catch {

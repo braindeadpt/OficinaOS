@@ -25,6 +25,7 @@ import {
   assertPartCodeEditable,
   generateUniquePartCode,
   normalizeItemCode,
+  retryGeneratedCodeCollision,
 } from "../utils/item-code.js";
 import {
   keysetOrderBy,
@@ -132,13 +133,7 @@ export async function create(
     }
   }
   const initialStock = input.stockQuantity ?? 0;
-  const code = input.code
-    ? normalizeItemCode(input.code)
-    : await generateUniquePartCode(prisma);
-  if (input.code) {
-    await assertPartCodeAvailable(prisma, code);
-  }
-  const data = {
+  const buildData = (code: string) => ({
     code,
     category: input.category,
     defaultPrice: input.defaultPrice,
@@ -150,12 +145,13 @@ export async function create(
     ...(input.supplierId
       ? { supplierRef: { connect: { id: input.supplierId } } }
       : {}),
-  };
+  });
   // The initial count used to be dropped (stock always started at 0). When
   // there is opening stock it is recorded as a PURCHASE so the movement
   // ledger and the physical count agree from day one.
-  const part =
-    initialStock > 0 && userId
+  const createWithCode = async (code: string) => {
+    const data = buildData(code);
+    return initialStock > 0 && userId
       ? await prisma.$transaction(async (tx) => {
           const created = await createPart(tx, data);
           await createStockMovement(tx, {
@@ -170,6 +166,17 @@ export async function create(
           return created;
         })
       : await createPart(prisma, data);
+  };
+  let part: Awaited<ReturnType<typeof createWithCode>>;
+  if (input.code) {
+    const code = normalizeItemCode(input.code);
+    await assertPartCodeAvailable(prisma, code);
+    part = await createWithCode(code);
+  } else {
+    part = await retryGeneratedCodeCollision(async () =>
+      createWithCode(await generateUniquePartCode(prisma))
+    );
+  }
   if (part.listedOnline) {
     await markStoreDirty(prisma).catch(() => null);
   }

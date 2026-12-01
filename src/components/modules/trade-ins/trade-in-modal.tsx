@@ -55,6 +55,7 @@ export default function TradeInModal({ onClose, onCreated }: Props) {
   const [checklist, setChecklist] = useState<IntakeChecklist>({});
   const [notes, setNotes] = useState("");
   const [purchasePrice, setPurchasePrice] = useState("");
+  const [resalePrice, setResalePrice] = useState("");
   const [paymentMethod, setPaymentMethod] = useState<string>("CASH");
   const [signature, setSignature] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -81,6 +82,7 @@ export default function TradeInModal({ onClose, onCreated }: Props) {
     Object.keys(checklist).length > 0 ||
     notes.trim() !== "" ||
     purchasePrice.trim() !== "" ||
+    resalePrice.trim() !== "" ||
     paymentMethod !== "CASH" ||
     signature !== null;
 
@@ -95,6 +97,9 @@ export default function TradeInModal({ onClose, onCreated }: Props) {
   useModalEffects(true, handleClose, dialogRef);
 
   const price = Number(purchasePrice.replace(",", "."));
+  const resale = Number(resalePrice.replace(",", "."));
+  const validResale =
+    resalePrice.trim() === "" || (Number.isFinite(resale) && resale > 0);
   const valid =
     customerId &&
     sellerIdNumber.trim().length >= 4 &&
@@ -103,7 +108,8 @@ export default function TradeInModal({ onClose, onCreated }: Props) {
     deviceModel.trim() &&
     color.trim() &&
     Number.isFinite(price) &&
-    price >= 0;
+    price >= 0 &&
+    validResale;
 
   const submit = async () => {
     if (!(valid && signature)) {
@@ -128,6 +134,7 @@ export default function TradeInModal({ onClose, onCreated }: Props) {
         notes: notes.trim() || undefined,
         paymentMethod,
         purchasePrice: price,
+        resalePrice: resalePrice.trim() === "" ? undefined : resale,
         sellerAddress: sellerAddress.trim(),
         sellerIdNumber: sellerIdNumber.trim(),
         sellerIdType,
@@ -355,6 +362,16 @@ export default function TradeInModal({ onClose, onCreated }: Props) {
                 placeholder="150.00"
                 type="text"
                 value={purchasePrice}
+              />
+            </Field>
+            <Field label={t("tradeins.resale_price")}>
+              <Input
+                id="ti-resale-price"
+                inputMode="decimal"
+                onChange={(e) => setResalePrice(e.target.value)}
+                placeholder="220.00"
+                type="text"
+                value={resalePrice}
               />
             </Field>
             <Field endAdornment={chevron} label={t("tradeins.payment")}>

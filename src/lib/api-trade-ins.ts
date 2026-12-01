@@ -21,6 +21,7 @@ export interface TradeIn {
   // Projeção por permissão: o preço de compra só vem com parts:viewCost e
   // os dados pessoais do vendedor só com tradeins:viewPersonal.
   purchasePrice?: string;
+  resalePrice: string | null;
   sellerAddress?: string | null;
   sellerIdNumber?: string;
   sellerIdType?: string;
@@ -49,6 +50,7 @@ export interface CreateTradeInInput {
   notes?: string;
   paymentMethod: string;
   purchasePrice: number;
+  resalePrice?: number;
   sellerAddress: string;
   sellerIdNumber: string;
   sellerIdType: string;
@@ -91,7 +93,9 @@ export async function createTradeIn(
 
 export async function updateTradeIn(
   id: string,
-  input: Partial<CreateTradeInInput>
+  input: Partial<Omit<CreateTradeInInput, "resalePrice">> & {
+    resalePrice?: number | null;
+  }
 ): Promise<TradeIn> {
   const res = await api.patch<TradeIn>(`/trade-ins/${id}`, input);
   return res.data;

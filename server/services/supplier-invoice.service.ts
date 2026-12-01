@@ -1,4 +1,4 @@
-import { Prisma, type PrismaClient } from "@generated/client";
+import type { Prisma, PrismaClient } from "@generated/client";
 import { AppError } from "@shared/errors/app-error.js";
 import type { ConfirmSupplierInvoiceInput } from "@shared/schemas/supplier-invoice.schema";
 import {
@@ -6,8 +6,12 @@ import {
   reconcileSupplierInvoice,
   roundMoney,
 } from "@shared/supplier-invoice-totals";
-import { generateUniquePartCode } from "../utils/item-code.js";
+import {
+  generateUniquePartCode,
+  retryGeneratedCodeCollision,
+} from "../utils/item-code.js";
 import { isModuleEnabled } from "../utils/modules.js";
+import { isUniqueViolation } from "../utils/prisma-errors.js";
 import { markStoreDirtyIfListed } from "./storefront.service.js";
 
 const MODULE = "invoicing";
@@ -306,6 +310,42 @@ function documentTotals(input: ConfirmSupplierInvoiceInput) {
   return { documentNet, documentTax };
 }
 
+function supplierInvoiceCreateData(
+  input: ConfirmSupplierInvoiceInput,
+  supplier: { id: string; name: string },
+  supplierTaxId: string,
+  userId: string,
+  totals: ReturnType<typeof invoiceTotals>,
+  documentNet: number,
+  documentTax: number
+): Prisma.SupplierInvoiceUncheckedCreateInput {
+  return {
+    atcud: input.atcud || null,
+    attachmentMime: input.attachment?.mime ?? null,
+    attachmentName: input.attachment?.name ?? null,
+    attachmentPath: input.attachment?.path ?? null,
+    buyerTaxId: input.buyerTaxId || null,
+    createdById: userId,
+    documentDate: new Date(`${input.documentDate}T00:00:00.000Z`),
+    documentNumber: input.documentNumber.trim(),
+    documentNumberNormalized: normalizeDocumentNumber(input.documentNumber),
+    documentType: input.documentType,
+    notSubjectAmount: input.notSubjectAmount,
+    rawQr: input.rawQr || null,
+    stampTax: input.stampTax,
+    shippingNet: totals.shippingNet,
+    shippingTax: totals.shippingTax,
+    supplierId: supplier.id,
+    supplierName: supplier.name,
+    supplierTaxId,
+    taxBreakdown: input.vatRateTotals as Prisma.InputJsonValue,
+    totalGross: input.totalDocument,
+    totalNet: documentNet,
+    totalTax: documentTax,
+    withholdingTax: input.withholdingTax ?? null,
+  };
+}
+
 /** Confirma a fatura do fornecedor: movimentos PURCHASE (assinados em NC),
  * registo fiscal local, portes como despesa e memória de referências. */
 export async function confirmSupplierInvoice(
@@ -348,98 +388,82 @@ export async function confirmSupplierInvoice(
 
   const affectedPartIds = new Set<string>();
   try {
-    const invoice = await prisma.$transaction(async (tx) => {
-      const supplier = await resolveSupplier(tx, input);
-      const calculatedLines = input.lines.map(calculateSupplierInvoiceLine);
-      const totals = invoiceTotals(calculatedLines);
-      const { documentNet, documentTax } = documentTotals(input);
+    const invoice = await retryGeneratedCodeCollision(() =>
+      prisma.$transaction(async (tx) => {
+        const supplier = await resolveSupplier(tx, input);
+        const calculatedLines = input.lines.map(calculateSupplierInvoiceLine);
+        const totals = invoiceTotals(calculatedLines);
+        const { documentNet, documentTax } = documentTotals(input);
 
-      const invoice = await tx.supplierInvoice.create({
-        data: {
-          atcud: input.atcud || null,
-          attachmentMime: input.attachment?.mime ?? null,
-          attachmentName: input.attachment?.name ?? null,
-          attachmentPath: input.attachment?.path ?? null,
-          buyerTaxId: input.buyerTaxId || null,
-          createdById: userId,
-          documentDate: new Date(`${input.documentDate}T00:00:00.000Z`),
-          documentNumber: input.documentNumber.trim(),
-          documentNumberNormalized: normalizeDocumentNumber(
-            input.documentNumber
-          ),
-          documentType: input.documentType,
-          notSubjectAmount: input.notSubjectAmount,
-          rawQr: input.rawQr || null,
-          stampTax: input.stampTax,
-          shippingNet: totals.shippingNet,
-          shippingTax: totals.shippingTax,
-          supplierId: supplier.id,
-          supplierName: supplier.name,
-          supplierTaxId,
-          taxBreakdown: input.vatRateTotals as Prisma.InputJsonValue,
-          totalGross: input.totalDocument,
-          totalNet: documentNet,
-          totalTax: documentTax,
-          withholdingTax: input.withholdingTax ?? null,
-        },
-      });
-
-      for (const line of calculatedLines) {
-        let partId: string | null = null;
-        let movementId: string | null = null;
-        let partName = line.newPartName || "Peça";
-        if (!line.isShipping) {
-          const stockLine = await createStockLine(tx, {
-            documentNumber: input.documentNumber,
-            documentType: input.documentType,
-            invoiceId: invoice.id,
-            line,
+        const invoice = await tx.supplierInvoice.create({
+          data: supplierInvoiceCreateData(
+            input,
             supplier,
+            supplierTaxId,
             userId,
+            totals,
+            documentNet,
+            documentTax
+          ),
+        });
+
+        for (const line of calculatedLines) {
+          let partId: string | null = null;
+          let movementId: string | null = null;
+          let partName = line.newPartName || "Peça";
+          if (!line.isShipping) {
+            const stockLine = await createStockLine(tx, {
+              documentNumber: input.documentNumber,
+              documentType: input.documentType,
+              invoiceId: invoice.id,
+              line,
+              supplier,
+              userId,
+            });
+            partId = stockLine.part.id;
+            affectedPartIds.add(partId);
+            partName = stockLine.part.name;
+            movementId = stockLine.movementId;
+          }
+
+          await tx.supplierInvoiceLine.create({
+            data: {
+              discountPercent: line.discountPercent,
+              invoiceId: invoice.id,
+              isShipping: line.isShipping,
+              lineNet: line.lineNet,
+              lineTax: line.lineTax,
+              partId,
+              partName: line.isShipping ? "Portes" : partName,
+              quantity: line.quantity,
+              stockMovementId: movementId,
+              supplierReference: line.supplierReference
+                ? normalizeSupplierReference(line.supplierReference)
+                : null,
+              unitCost: line.unitCost,
+              vatRate: line.vatRate,
+            },
           });
-          partId = stockLine.part.id;
-          affectedPartIds.add(partId);
-          partName = stockLine.part.name;
-          movementId = stockLine.movementId;
         }
 
-        await tx.supplierInvoiceLine.create({
-          data: {
-            discountPercent: line.discountPercent,
-            invoiceId: invoice.id,
-            isShipping: line.isShipping,
-            lineNet: line.lineNet,
-            lineTax: line.lineTax,
-            partId,
-            partName: line.isShipping ? "Portes" : partName,
-            quantity: line.quantity,
-            stockMovementId: movementId,
-            supplierReference: line.supplierReference
-              ? normalizeSupplierReference(line.supplierReference)
-              : null,
-            unitCost: line.unitCost,
-            vatRate: line.vatRate,
-          },
-        });
-      }
-
-      return await tx.supplierInvoice.findUniqueOrThrow({
-        include: {
-          createdBy: { select: { id: true, name: true, username: true } },
-          lines: {
-            include: {
-              part: { select: { id: true, name: true } },
-              stockMovement: {
-                select: { id: true, quantity: true, unitCost: true },
+        return await tx.supplierInvoice.findUniqueOrThrow({
+          include: {
+            createdBy: { select: { id: true, name: true, username: true } },
+            lines: {
+              include: {
+                part: { select: { id: true, name: true } },
+                stockMovement: {
+                  select: { id: true, quantity: true, unitCost: true },
+                },
               },
+              orderBy: { id: "asc" },
             },
-            orderBy: { id: "asc" },
+            supplier: { select: { id: true, name: true, taxId: true } },
           },
-          supplier: { select: { id: true, name: true, taxId: true } },
-        },
-        where: { id: invoice.id },
-      });
-    });
+          where: { id: invoice.id },
+        });
+      })
+    );
     await Promise.all(
       [...affectedPartIds].map((partId) =>
         markStoreDirtyIfListed(prisma, partId)
@@ -447,10 +471,7 @@ export async function confirmSupplierInvoice(
     );
     return invoice;
   } catch (error) {
-    if (
-      error instanceof Prisma.PrismaClientKnownRequestError &&
-      error.code === "P2002"
-    ) {
+    if (isUniqueViolation(error)) {
       const raced = await findDuplicateSupplierInvoice(
         prisma,
         supplierTaxId,

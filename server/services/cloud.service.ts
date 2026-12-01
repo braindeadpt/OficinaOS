@@ -9,6 +9,7 @@ import { findManyUsers } from "../repositories/notification.repository.js";
 import { getOrCreateShopSettings } from "../repositories/settings.repository.js";
 import { generateIntakeRequestCode } from "../utils/intake-request-code.js";
 import { HINT_TTL_MS } from "../utils/modules.js";
+import { isUniqueViolation } from "../utils/prisma-errors.js";
 import type { NotifyContext } from "./job.service.js";
 import { notify } from "./notification-dispatch.js";
 
@@ -638,10 +639,7 @@ export async function pullCloudIntake(
     } catch (err) {
       // Unique violation on externalId = already imported before a crash —
       // still ack so the cloud stops redelivering it.
-      if (
-        err instanceof Prisma.PrismaClientKnownRequestError &&
-        err.code === "P2002"
-      ) {
+      if (isUniqueViolation(err, "externalId")) {
         ackIds.push(report.id);
       } else {
         log.warn({ err, reportId: report.id }, "intake report import failed");

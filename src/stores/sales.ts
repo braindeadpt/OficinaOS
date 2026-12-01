@@ -11,6 +11,7 @@ export interface CartLine {
   name: string;
   partId?: string;
   quantity: number;
+  seenResalePrice?: number | null;
   stockQuantity: number | null;
   tradeInId?: string;
   uid: string;
@@ -42,6 +43,7 @@ interface SalesState {
   addTradeInItem: (item: {
     tradeInId: string;
     name: string;
+    seenResalePrice: number | null;
     unitPrice: number;
   }) => void;
   cart: CartLine[];
@@ -145,6 +147,7 @@ export const useSalesStore = create<SalesState>((set) => ({
           category: "OTHER",
           name: item.name,
           quantity: 1,
+          seenResalePrice: item.seenResalePrice,
           stockQuantity: 1,
           tradeInId: item.tradeInId,
           uid: nextUid(),
@@ -188,7 +191,12 @@ export const useSalesStore = create<SalesState>((set) => ({
     const payload: CreateSaleInput = {
       items: cart.map((l) => ({
         ...(l.partId ? { partId: l.partId } : {}),
-        ...(l.tradeInId ? { tradeInId: l.tradeInId } : {}),
+        ...(l.tradeInId
+          ? {
+              seenResalePrice: l.seenResalePrice ?? null,
+              tradeInId: l.tradeInId,
+            }
+          : {}),
         category: l.category as CreateSaleInput["items"][number]["category"],
         name: l.name,
         quantity: l.quantity,

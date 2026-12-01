@@ -56,3 +56,16 @@ export async function updateIfOffered(
   });
   return result.count;
 }
+
+export async function updateIfStatusIn(
+  prisma: DbClient,
+  id: string,
+  statuses: Array<"OFFERED" | "PURCHASED">,
+  data: Prisma.TradeInUpdateManyMutationInput
+) {
+  const result = await prisma.tradeIn.updateMany({
+    data,
+    where: { id, status: { in: statuses } },
+  });
+  return result.count;
+}
