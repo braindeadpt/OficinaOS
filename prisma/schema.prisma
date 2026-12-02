@@ -1503,9 +1503,10 @@ model ShopSettings {
   // Caixa de entrada (Pro module "ai-inbox") — dias de retenção das
   // conversas/mensagens gravadas localmente.
   inboxRetentionDays          Int       @default(365)
-  // Faturação (Pro module "invoicing") — InvoiceXpress account + key stay
-  // local and encrypted; the app calls their API directly.
+  // Faturação (Pro module "invoicing") — provider account + key stay
+  // local and encrypted; the app calls the provider API directly.
   invoicingEnabled            Boolean     @default(false)
+  invoicingProvider           String      @default("invoicexpress")
   invoicingAccount            String?
   invoicingApiKeyEncrypted    String?     @db.Text
   invoicingTaxName            String      @default("IVA23")

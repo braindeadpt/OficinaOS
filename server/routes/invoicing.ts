@@ -113,7 +113,11 @@ export const invoicingRoutes: FastifyPluginAsync = async (app) => {
     async (req, reply) => {
       const params = docParams.parse(req.params);
       await assertLocalDocument(app.prisma, params.docId);
-      const pdf = await fetchDocumentPdf(app.prisma, params.docId);
+      const pdf = await fetchDocumentPdf(
+        app.prisma,
+        params.docId,
+        params.docType
+      );
       return reply
         .header("content-disposition", 'inline; filename="documento.pdf"')
         .type("application/pdf")

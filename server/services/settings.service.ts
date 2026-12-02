@@ -141,14 +141,23 @@ export async function upsertAiSettings(
   return publicAiSettings(row);
 }
 
+function publicShopSettings<T extends { cloudShopTokenEncrypted: unknown }>(
+  row: T
+) {
+  // Never expose the encrypted cloud shop token through the settings API.
+  // invoicingProvider é configuração interna do adaptador, não uma definição
+  // editável nem um campo novo da API pública.
+  const {
+    cloudShopTokenEncrypted: _cloudToken,
+    invoicingProvider: _invoicingProvider,
+    ...rest
+  } = row as T & { invoicingProvider?: unknown };
+  return rest;
+}
+
 export async function getShopSettings(prisma: PrismaClient) {
   const row = await findShopSettingsUnique(prisma);
-  if (!row) {
-    return row;
-  }
-  // Never expose the encrypted cloud shop token through the settings API.
-  const { cloudShopTokenEncrypted: _cloudToken, ...rest } = row;
-  return rest;
+  return row ? publicShopSettings(row) : row;
 }
 
 const ORIGIN_LIST_SPLIT = /[\s,]+/;
@@ -350,7 +359,8 @@ export async function upsertShopSettings(
       () => null
     );
   }
-  return saved;
+  const { invoicingProvider: _invoicingProvider, ...response } = saved;
+  return response;
 }
 
 async function pushClosedTextToCloud(

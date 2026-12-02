@@ -913,7 +913,54 @@ ofereça.
    fricção de configuração, mas menos dependência da Cloud e menos dados de
    autenticação a circular fora da instalação.
 
-## 18. Leitura final
+## 18. Verificações ao vivo (dezembro de 2026)
+
+Estas verificações foram feitas contra uma conta real de teste. Não incluem IDs,
+tokens, URLs de download nem nomes de contas; servem para fixar comportamentos
+que a documentação não deixa claros.
+
+1. **Erros de validação podem vir com HTTP 200.** O corpo traz um array de
+   objetos `{code, description}`; o sucesso distingue-se por `valid: 1` e pelo
+   identificador criado. Um cliente/documento inválido não pode ser detetado
+   apenas pelo status HTTP.
+2. **Não há idempotência nativa.** Repetir um `insert` com os mesmos dados cria
+   outro documento. A procura pela referência da OficinaOS fica disponível logo
+   após a criação e é a mitigação obrigatória antes de qualquer nova tentativa.
+3. **Imposto explícito nas linhas.** Cada linha tem de levar imposto explícito
+   ou motivo de isenção; não se deve depender de valores por omissão da conta.
+4. **Pagamentos na criação.** `CreateInvoiceInput` tem de transportar os
+   pagamentos da venda/reparação. A finalização do documento e a liquidação de
+   uma fatura simplificada são operações separadas.
+5. **`customers/getByVat` é parcial.** A pesquisa por NIF pode devolver
+   correspondências parciais; o conector tem de validar igualdade exata antes
+   de reutilizar um cliente.
+6. **`products/getAll` não desce na árvore.** Com `category_id`, devolve apenas
+   os artigos diretos dessa categoria, não os das subcategorias.
+7. **Stock pode ficar negativo.** Vender sem stock suficiente não bloqueia a
+   operação; reservas e bloqueios têm de existir na OficinaOS.
+8. **Vendas entram em `products/getModifiedSince`.** Uma venda que movimenta
+   stock marca o artigo como modificado, mesmo sem edição manual da ficha.
+9. **Descontos têm bases diferentes.** `financial_discount` é uma percentagem
+   global sobre a base tributável; `special_discount` é um valor em euros
+   aplicado depois do IVA. Não são intermutáveis.
+10. **`status: 1` fecha uma única vez.** Um `update` com `status: 1` fecha o
+    documento e movimenta stock uma vez; repetir a chamada não volta a duplicar
+    esse movimento, mas também não substitui a reconciliação.
+11. **Nota de crédito com `related_id` repõe stock.** Quando ligada ao documento
+    original, a devolução de artigos volta ao stock; a ligação é obrigatória
+    para evitar divergências de inventário.
+12. **PDF em duas etapas.** `getPDFLink` devolve uma página HTML, não o binário
+    direto. O PDF binário é obtido no endpoint genérico de downloads com os
+    parâmetros opacos `h` e `d` devolvidos nessa página; qualquer URL temporário
+    é sensível e nunca pode ir para logs, erros ou persistência local.
+13. **OAuth exige callback HTTPS público.** O fluxo rejeita `localhost` e
+    `127.0.0.1`; uma instalação LAN não consegue concluir OAuth sem callback
+    público ou mediação da Cloud.
+14. **Deletes podem falhar em silêncio.** Respostas com `valid: 0` significam
+    falha mesmo quando o transporte HTTP foi bem-sucedido; o adaptador tem de
+    interpretar sempre o corpo antes de declarar sucesso.
+
+## 19. Leitura final
 
 O Moloni é **mais forte** que o InvoiceXpress no modelo «dono do catálogo e do
 stock»: categorias, stock por armazém, documentos de compra e deltas por

@@ -50,6 +50,7 @@ import {
   pairEvolutionInstance,
   setEvolutionWebhook,
 } from "../services/evolution.service.js";
+import { createInvoiceXpressProvider } from "../services/invoicing/invoicexpress.provider.js";
 import { pushPontoCloudConfig } from "../services/ponto/config-sync.js";
 import {
   getAiSettings,
@@ -250,14 +251,14 @@ async function testInvoicingConnection(
     if (!apiKey) {
       return "skipped";
     }
-    const res = await fetch(
-      `https://${account}.app.invoicexpress.com/clients.json?per_page=1&api_key=${encodeURIComponent(apiKey)}`,
-      { signal: AbortSignal.timeout(10_000) }
-    );
-    if (res.status >= 200 && res.status < 300) {
+    const result = await createInvoiceXpressProvider({
+      account,
+      apiKey,
+    }).testConnection();
+    if (result.ok) {
       return "ok";
     }
-    if (res.status === 401 || res.status === 403 || res.status === 404) {
+    if (result.error === "auth") {
       return "rejected";
     }
     return "unreachable";
