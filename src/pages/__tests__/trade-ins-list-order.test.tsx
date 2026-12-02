@@ -1,19 +1,28 @@
 // @vitest-environment jsdom
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { TradeIn, TradeInListResponse } from "@/lib/api-trade-ins";
+import type {
+  TradeIn,
+  TradeInListResponse,
+  TradeInStatus,
+} from "@/lib/api-trade-ins";
 
 const mocks = vi.hoisted(() => ({
   fetchMargins: vi.fn(),
   fetchTradeIns: vi.fn(),
   t: (key: string) => key,
+  transition: vi.fn(),
 }));
 
 vi.mock("@/lib/api-trade-ins", () => ({
   fetchTradeInMargins: (...args: unknown[]) => mocks.fetchMargins(...args),
   fetchTradeIns: (...args: unknown[]) => mocks.fetchTradeIns(...args),
+  transitionTradeIn: (...args: unknown[]) => mocks.transition(...args),
 }));
-vi.mock("@/hooks/use-can", () => ({ useCan: () => false }));
+vi.mock("@/hooks/use-can", () => ({
+  useCan: (perm: { tradeins?: string[] }) =>
+    perm.tradeins?.includes("edit") === true,
+}));
 vi.mock("@/hooks/use-format-currency", () => ({
   useFormatCurrency: () => (value: number) => `€${value}`,
 }));
@@ -27,7 +36,7 @@ vi.mock("react-i18next", async (importOriginal) => ({
 
 import TradeInsPage from "../trade-ins/index";
 
-function item(code: string): TradeIn {
+function item(code: string, status: TradeInStatus = "PURCHASED"): TradeIn {
   return {
     code,
     condition: "GOOD",
@@ -38,12 +47,15 @@ function item(code: string): TradeIn {
     imei: null,
     purchasePrice: "1.00",
     resalePrice: "2.00",
-    status: "PURCHASED",
+    status,
   } as TradeIn;
 }
 
-function pageWith(code: string): TradeInListResponse {
-  return { items: [item(code)], limit: 20, page: 1, total: 1 };
+function pageWith(
+  code: string,
+  status: TradeInStatus = "PURCHASED"
+): TradeInListResponse {
+  return { items: [item(code, status)], limit: 20, page: 1, total: 1 };
 }
 
 function deferred<T>() {
@@ -56,7 +68,7 @@ function deferred<T>() {
 
 describe("TradeInsPage list ordering", () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    vi.resetAllMocks();
     mocks.fetchMargins.mockResolvedValue(null);
   });
 
@@ -88,5 +100,42 @@ describe("TradeInsPage list ordering", () => {
       expect(document.body.textContent).toContain("RET-NEW");
     });
     expect(document.body.textContent).not.toContain("RET-OLD");
+  });
+
+  it("uses the current filter when refreshing after a transition", async () => {
+    const transition = deferred<TradeIn>();
+    const filterLoad = deferred<TradeInListResponse>();
+    const refreshLoad = deferred<TradeInListResponse>();
+    mocks.transition.mockReturnValue(transition.promise);
+    mocks.fetchTradeIns
+      .mockResolvedValueOnce(pageWith("RET-OFFERED", "OFFERED"))
+      .mockReturnValueOnce(filterLoad.promise)
+      .mockReturnValueOnce(refreshLoad.promise);
+
+    render(<TradeInsPage />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "tradeins.action_purchase" })
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "tradeins.confirm_yes" })
+    );
+    expect(mocks.transition).toHaveBeenCalledWith("RET-OFFERED", "PURCHASED");
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "tradeins.status_purchased" })
+    );
+    await waitFor(() => expect(mocks.fetchTradeIns).toHaveBeenCalledTimes(2));
+
+    transition.resolve(item("RET-OFFERED", "PURCHASED"));
+    await waitFor(() => expect(mocks.fetchTradeIns).toHaveBeenCalledTimes(3));
+    expect(mocks.fetchTradeIns).toHaveBeenNthCalledWith(
+      3,
+      expect.objectContaining({ limit: 20, page: 1, status: "PURCHASED" })
+    );
+
+    refreshLoad.resolve(pageWith("RET-REFRESHED", "PURCHASED"));
+    await waitFor(() => {
+      expect(document.body.textContent).toContain("RET-REFRESHED");
+    });
   });
 });
