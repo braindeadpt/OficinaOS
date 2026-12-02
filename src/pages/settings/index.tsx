@@ -11,6 +11,7 @@ import type { SettingsAiTabHandle } from "@/components/modules/settings/settings
 import SettingsAiTab from "@/components/modules/settings/settings-ai-tab";
 import SettingsCloudTab from "@/components/modules/settings/settings-cloud-tab";
 import SettingsDataTab from "@/components/modules/settings/settings-data-tab";
+import SettingsInvoicingSection from "@/components/modules/settings/settings-invoicing-section";
 import SettingsMcpAdminSection from "@/components/modules/settings/settings-mcp-local-section";
 import SettingsNotificationsTab from "@/components/modules/settings/settings-notifications-tab";
 import type { SettingsShopTabHandle } from "@/components/modules/settings/settings-shop-tab";
@@ -319,6 +320,13 @@ export default function SettingsPage() {
                   type === "error" ? toast.error(msg) : toast.success(msg)
                 }
                 ref={aiTabRef}
+              />
+            )}
+            {activeTab === "cloud" && isDemo && (
+              <SettingsInvoicingSection
+                onToast={(msg, type) =>
+                  type === "error" ? toast.error(msg) : toast.success(msg)
+                }
               />
             )}
             {activeTab === "cloud" && !isDemo && (

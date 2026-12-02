@@ -9,9 +9,11 @@ vi.mock("react-i18next", () => ({
 
 const mocks = vi.hoisted(() => ({
   delete: vi.fn(),
+  demoMode: false,
   get: vi.fn(),
   put: vi.fn(),
 }));
+vi.mock("@/lib/demo", () => ({ useDemoMode: () => mocks.demoMode }));
 vi.mock("@/lib/api", () => ({
   default: { delete: mocks.delete, get: mocks.get, put: mocks.put },
   getErrorMessage: (_err: unknown, fallback: string) => fallback,
@@ -21,6 +23,7 @@ import SettingsInvoicingSection from "../settings-invoicing-section";
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.demoMode = false;
   mocks.get.mockResolvedValue({
     data: {
       account: "conta",
@@ -63,6 +66,36 @@ describe("SettingsInvoicingSection", () => {
     render(<SettingsInvoicingSection onToast={vi.fn()} />);
 
     expect(await screen.findByText(key)).toBeInTheDocument();
+  });
+
+  it("no modo demonstração aparece desligada e indisponível", async () => {
+    mocks.demoMode = true;
+    mocks.get.mockResolvedValue({
+      data: {
+        account: null,
+        enabled: false,
+        fiscalRegion: "CONTINENTE",
+        module: false,
+        normalRatePercent: 23,
+        provider: "invoicexpress",
+        status: "disconnected",
+        taxName: "IVA23",
+        tradeInAutoPurgeYears: null,
+      },
+    });
+
+    render(<SettingsInvoicingSection onToast={vi.fn()} />);
+
+    expect(
+      await screen.findByText("invoicing.demo_unavailable")
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("invoicing.status_disconnected")
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText("invoicing.api_key")).toBeDisabled();
+    expect(
+      screen.queryByRole("button", { name: "invoicing.disconnect" })
+    ).not.toBeInTheDocument();
   });
 
   it("o botão Desligar chama o DELETE da ligação", async () => {
