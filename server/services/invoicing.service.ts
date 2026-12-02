@@ -1322,7 +1322,7 @@ export async function sendDocumentEmail(
     });
   }
   await callProvider(() =>
-    sendEmail(input.docId, input.docType, {
+    sendEmail.call(provider, input.docId, input.docType, {
       body: "Segue em anexo o documento da sua compra. Obrigado pela preferência.",
       email: input.email,
       subject: "O seu documento",

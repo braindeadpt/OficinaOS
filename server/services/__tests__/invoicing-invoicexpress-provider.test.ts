@@ -214,6 +214,62 @@ describe("InvoiceXpressProvider — estados e PDF", () => {
   });
 });
 
+describe("InvoiceXpressProvider — normalização defensiva", () => {
+  it("listTaxes não aceita um imposto sem valor como 0%", async () => {
+    fetchSpy.mockResolvedValueOnce(
+      await jsonRes(200, {
+        taxes: [
+          { name: "Sem valor" },
+          { name: "Isento", value: "0" },
+          { name: "IVA0", value: 0 },
+        ],
+      })
+    );
+    const provider = createInvoiceXpressProvider({
+      account: "loja-fix",
+      apiKey: "secret-key",
+    });
+
+    await expect(provider.listTaxes()).resolves.toEqual([
+      { externalId: "Isento", name: "Isento", value: "0" },
+      { externalId: "IVA0", name: "IVA0", value: 0 },
+    ]);
+  });
+
+  it("mantém campos omitidos fora do documento normalizado", async () => {
+    fetchSpy.mockResolvedValueOnce(
+      await jsonRes(200, { invoice_receipt: { id: 42, state: "final" } })
+    );
+    const provider = createInvoiceXpressProvider({
+      account: "loja-fix",
+      apiKey: "secret-key",
+    });
+
+    const doc = await provider.getDocument("42", "FR");
+
+    expect(doc).toMatchObject({ externalId: "42", state: "final" });
+    expect(doc).not.toHaveProperty("lines");
+    expect(doc).not.toHaveProperty("netTotal");
+    expect(doc).not.toHaveProperty("taxTotal");
+  });
+
+  it("create 2xx malformado é ambíguo para acionar a recuperação", async () => {
+    fetchSpy.mockResolvedValueOnce(
+      await jsonRes(200, {
+        invoice_receipt: { id: 42, items: {}, state: "draft" },
+      })
+    );
+    const provider = createInvoiceXpressProvider({
+      account: "loja-fix",
+      apiKey: "secret-key",
+    });
+
+    await expect(provider.createDocument(inputFor("FR"))).rejects.toMatchObject(
+      { ambiguous: true, kind: "ambiguous" }
+    );
+  });
+});
+
 describe("getInvoicingProvider", () => {
   it("aceita o default InvoiceXpress e recusa outro fornecedor com erro claro", () => {
     expect(

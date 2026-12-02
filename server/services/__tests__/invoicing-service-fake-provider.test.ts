@@ -27,7 +27,10 @@ vi.mock("../invoicing/factory.js", () => ({
   }),
 }));
 
-import { issueInvoiceForSale } from "../invoicing.service.js";
+import {
+  issueInvoiceForSale,
+  sendDocumentEmail,
+} from "../invoicing.service.js";
 
 const log = {
   debug: vi.fn(),
@@ -41,13 +44,15 @@ class MemoryProvider implements InvoicingProvider {
     customers: true,
     modifiedSince: false,
     nativeIdempotency: false,
-    sendEmail: false,
+    sendEmail: true,
     stock: false,
   } as const;
   readonly provider = "moloni" as const;
 
   createInputs: CreateInvoiceInput[] = [];
   documents: ExternalDocument[] = [];
+  emailInputs: Array<{ docId: string; email: string; receiverOk: boolean }> =
+    [];
   findReferences: string[] = [];
 
   async testConnection() {
@@ -169,6 +174,19 @@ class MemoryProvider implements InvoicingProvider {
     await Promise.resolve();
     return { bytes: new Uint8Array([1]) };
   }
+
+  async sendDocumentByEmail(
+    externalId: string,
+    _kind: DocumentKind,
+    message: { body: string; email: string; subject: string }
+  ): Promise<void> {
+    await Promise.resolve();
+    this.emailInputs.push({
+      docId: externalId,
+      email: message.email,
+      receiverOk: this instanceof MemoryProvider,
+    });
+  }
 }
 
 function fakePrisma(sale: Record<string, unknown>) {
@@ -285,5 +303,22 @@ describe("invoicing.service com fornecedor falso em memória", () => {
       number: "FS 2026/doc-1",
     });
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("envia email preservando o receiver do fornecedor", async () => {
+    const prisma = fakePrisma(
+      saleFor({ id: "s-email", saleCode: "VND-EMAIL" })
+    );
+
+    await sendDocumentEmail(prisma, {
+      docId: "doc-1",
+      docType: "FS",
+      email: "cliente@example.com",
+      name: "Cliente",
+    });
+
+    expect(provider.emailInputs).toEqual([
+      { docId: "doc-1", email: "cliente@example.com", receiverOk: true },
+    ]);
   });
 });

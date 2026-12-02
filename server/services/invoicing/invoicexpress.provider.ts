@@ -4,6 +4,7 @@ import type {
   DocumentKind,
   ExternalCustomer,
   ExternalDocument,
+  ExternalDocumentLine,
   ExternalTax,
   InvoicingProvider,
   ProviderConnectionResult,
@@ -157,6 +158,18 @@ function providerFailure(
   });
 }
 
+function normalizeDocumentLine(
+  item: NonNullable<IxDocument["items"]>[number]
+): ExternalDocumentLine {
+  return {
+    itemCode: item.name == null ? null : String(item.name),
+    quantity: item.quantity as number | string | null,
+    taxName: item.tax?.name ?? null,
+    taxRateValue: typeof item.tax?.value === "number" ? item.tax.value : null,
+    unitPriceNet: item.unit_price as number | string | null,
+  };
+}
+
 function normalizeDocument(
   raw: IxDocument,
   kind: DocumentKind
@@ -172,26 +185,49 @@ function normalizeDocument(
           valueType: valueType as "percentage" | "absolute",
         }
       : null;
-  return {
+  const normalized: ExternalDocument = {
     externalId: raw.id == null ? "" : String(raw.id),
-    globalDiscount: validDiscount,
     hasUnrecognizedGlobalDiscount: Boolean(discount && !validDiscount),
-    idempotencyKey: raw.proprietary_uid ?? null,
     kind,
-    lines: raw.items?.map((item) => ({
-      itemCode: item.name == null ? null : String(item.name),
-      quantity: item.quantity as number | string | null,
-      taxName: item.tax?.name ?? null,
-      taxRateValue: typeof item.tax?.value === "number" ? item.tax.value : null,
-      unitPriceNet: item.unit_price as number | string | null,
-    })),
-    netTotal: raw.before_taxes ?? null,
-    number: raw.inverted_sequence_number ?? null,
-    permalink: raw.permalink ?? null,
-    reference: raw.reference ?? null,
-    state: raw.state ?? null,
-    taxTotal: raw.taxes ?? null,
   };
+  copyPresentDocumentFields(raw, normalized, validDiscount);
+  return normalized;
+}
+
+// Campos ausentes ficam ausentes: nas adoções o serviço junta respostas
+// parciais por spread e um campo omitido não pode apagar o valor já lido.
+function copyPresentDocumentFields(
+  raw: IxDocument,
+  normalized: ExternalDocument,
+  validDiscount: ExternalDocument["globalDiscount"]
+): void {
+  if (raw.global_discount !== undefined) {
+    normalized.globalDiscount = validDiscount;
+  }
+  if (raw.proprietary_uid !== undefined) {
+    normalized.idempotencyKey = raw.proprietary_uid ?? null;
+  }
+  if (raw.items !== undefined) {
+    normalized.lines = raw.items?.map(normalizeDocumentLine);
+  }
+  if (raw.before_taxes !== undefined) {
+    normalized.netTotal = raw.before_taxes ?? null;
+  }
+  if (raw.inverted_sequence_number !== undefined) {
+    normalized.number = raw.inverted_sequence_number ?? null;
+  }
+  if (raw.permalink !== undefined) {
+    normalized.permalink = raw.permalink ?? null;
+  }
+  if (raw.reference !== undefined) {
+    normalized.reference = raw.reference ?? null;
+  }
+  if (raw.state !== undefined) {
+    normalized.state = raw.state ?? null;
+  }
+  if (raw.taxes !== undefined) {
+    normalized.taxTotal = raw.taxes ?? null;
+  }
 }
 
 function normalizeCustomer(raw: IxClient): ExternalCustomer {
@@ -333,13 +369,21 @@ export class InvoiceXpressProvider implements InvoicingProvider {
       });
     }
     const taxes = Array.isArray(res.body?.taxes) ? res.body.taxes : [];
-    return taxes.map((tax) => {
+    return taxes.flatMap((tax) => {
       const row = tax as { name?: string; value?: string | number };
-      return {
-        externalId: row.name ?? "",
-        name: row.name ?? "",
-        value: row.value ?? 0,
-      };
+      // Um imposto sem valor não pode ser aceite como 0 % — só um zero
+      // explícito qualifica para as linhas M13. `null` mantém o comportamento
+      // histórico de Number(null) === 0 na validação original.
+      if (row.value === undefined) {
+        return [];
+      }
+      return [
+        {
+          externalId: row.name ?? "",
+          name: row.name ?? "",
+          value: row.value ?? 0,
+        },
+      ];
     });
   }
 
@@ -465,7 +509,14 @@ export class InvoiceXpressProvider implements InvoicingProvider {
       },
       method: "POST",
     });
-    return normalizeDocument(created, input.kind);
+    try {
+      return normalizeDocument(created, input.kind);
+    } catch {
+      // Um 2xx irreconhecível pode já ter criado o rascunho. Não se
+      // finaliza nem se repete às cegas: a recuperação procura primeiro
+      // pela chave/referência e adota o documento existente.
+      throw new ProviderError({ ambiguous: true, kind: "ambiguous" });
+    }
   }
 
   async findDocumentsByReference(
