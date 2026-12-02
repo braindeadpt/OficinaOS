@@ -140,8 +140,10 @@ function issueInvoiceToast(
   saleId: string,
   t: (key: string, opts?: Record<string, unknown>) => string
 ) {
+  const pendingToastId = `sale-invoice-pending-${saleId}`;
   issueSaleInvoice(saleId)
     .then((inv) => {
+      toast.dismiss(pendingToastId);
       toast.success(
         t("pos.invoice_issued", { number: inv.number ?? "—" }),
         inv.permalink
@@ -169,13 +171,20 @@ function issueInvoiceToast(
         code === "INVOICING_OUTCOME_UNKNOWN" ||
         isResponselessRequestError(e)
       ) {
+        // Pendência fiscal exige decisão do operador: não pode desaparecer
+        // ao fim de cinco segundos como um aviso informativo.
         toast.error(t("pos.invoice_pending"), {
           action: {
             label: t("invoicing.retry_pending"),
             onClick: () => issueInvoiceToast(saleId, t),
           },
+          duration: Number.POSITIVE_INFINITY,
+          id: pendingToastId,
         });
         return;
+      }
+      if (code === "ALREADY_INVOICED") {
+        toast.dismiss(pendingToastId);
       }
       toast.error(messages[code ?? ""] ?? t("pos.invoice_failed"));
     });
