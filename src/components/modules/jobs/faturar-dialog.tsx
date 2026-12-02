@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { useFormatCurrency } from "@/hooks/use-format-currency";
 import { useModalEffects } from "@/hooks/use-modal-effects";
+import { isRequestTimeout } from "@/lib/api";
 import {
   downloadInvoicePdf,
   type IssuedInvoice,
@@ -804,9 +805,13 @@ export default function FaturarDialog({
       setIxErrors(found);
       const code = extractErrorCode(err);
       const outcomeUnknown = code === "INVOICING_OUTCOME_UNKNOWN";
-      setInvoicePending((wasPending) => outcomeUnknown || wasPending);
+      // Um timeout do cliente pode acontecer depois de o servidor ter
+      // recebido a emissão: sem resposta não há prova de falha definitiva.
+      const responselessAmbiguous = isRequestTimeout(err);
+      const pending = outcomeUnknown || responselessAmbiguous;
+      setInvoicePending((wasPending) => pending || wasPending);
       setIssueError(
-        outcomeUnknown
+        pending
           ? t("errors.invoice_outcome_unknown")
           : t("faturar.issue_failed")
       );

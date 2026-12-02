@@ -130,6 +130,36 @@ describe("FaturarDialog — fatura pendente", () => {
       screen.getByRole("button", { name: "invoicing.retry_pending" })
     ).toBeInTheDocument();
   });
+
+  it("um timeout sem resposta também fica pendente", async () => {
+    vi.mocked(issueJobInvoice).mockRejectedValueOnce({
+      code: "ECONNABORTED",
+    });
+    mocks.fetchPayments.mockResolvedValueOnce({
+      payments: [{ amount: 123, id: "p1", method: "CASH" }],
+    });
+    render(
+      <FaturarDialog
+        job={{ ...job, balanceDue: 0 }}
+        onChanged={vi.fn()}
+        onClose={vi.fn()}
+        open
+      />
+    );
+
+    const issueButton = await screen.findByRole("button", {
+      name: "faturar.issue_button",
+    });
+    await waitFor(() => expect(issueButton).toBeEnabled());
+    fireEvent.click(issueButton);
+
+    expect(
+      await screen.findByText("errors.invoice_outcome_unknown")
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "invoicing.retry_pending" })
+    ).toBeInTheDocument();
+  });
 });
 
 describe("FaturarDialog — teto do desconto absoluto", () => {
