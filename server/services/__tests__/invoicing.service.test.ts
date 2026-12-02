@@ -472,11 +472,10 @@ it("500 com envelope na emissão é ambíguo e o retry recupera antes de criar",
       }
       if (url.pathname === "/invoicing/documents" && method === "GET") {
         recoveryReads += 1;
-        return Promise.resolve(
-          json(200, {
-            documents: recoveryReads === 1 ? [] : [recoveredDocument],
-          })
-        );
+        const kind = url.searchParams.get("kind");
+        const documents =
+          recoveryReads > 1 && kind === "FS" ? [recoveredDocument] : [];
+        return Promise.resolve(json(200, { documents }));
       }
       if (url.pathname === "/invoicing/documents/FS/doc-500/finalize") {
         return Promise.resolve(json(200, { document: recoveredDocument }));

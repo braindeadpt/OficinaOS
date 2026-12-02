@@ -335,6 +335,36 @@ describe("invoicing.service com fornecedor falso em memória", () => {
     expect(provider.findReferences).toEqual([
       "VND-RECOVER-RETRY",
       "VND-RECOVER-RETRY",
+      "VND-RECOVER-RETRY",
+    ]);
+    expect(issued).toMatchObject({ docId: "doc-1", docType: "FS" });
+  });
+
+  it("recupera uma FS ambígua mesmo quando o cliente ganha NIF antes do retry", async () => {
+    const sale = saleFor({ id: "s-kind", saleCode: "VND-RECOVER-KIND" }) as {
+      customer: unknown;
+    };
+    const prisma = fakePrisma(sale as never);
+    provider.recoveryEmptyOnce = true;
+
+    await expect(
+      issueInvoiceForSale(prisma, "s-kind", log)
+    ).rejects.toMatchObject({ code: "INVOICING_OUTCOME_UNKNOWN" });
+    expect(provider.createInputs[0]).toMatchObject({ kind: "FS" });
+
+    sale.customer = {
+      email: "ana@example.com",
+      id: "c-kind",
+      name: "Ana",
+      taxId: "123456789",
+    };
+    const issued = await issueInvoiceForSale(prisma, "s-kind", log);
+
+    expect(provider.createInputs).toHaveLength(1);
+    expect(provider.findReferences).toEqual([
+      "VND-RECOVER-KIND",
+      "VND-RECOVER-KIND",
+      "VND-RECOVER-KIND",
     ]);
     expect(issued).toMatchObject({ docId: "doc-1", docType: "FS" });
   });
@@ -360,6 +390,7 @@ describe("invoicing.service com fornecedor falso em memória", () => {
 
     expect(provider.createInputs).toHaveLength(1);
     expect(provider.findReferences).toEqual([
+      "VND-RECOVER-DEFINITE",
       "VND-RECOVER-DEFINITE",
       "VND-RECOVER-DEFINITE",
     ]);

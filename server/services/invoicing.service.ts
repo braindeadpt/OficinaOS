@@ -1034,20 +1034,20 @@ async function issueDocument(
     // referência/chave. Se a leitura falhar, pára como ambíguo; se não
     // existir documento, a Cloud já libertou a referência e o create pode
     // seguir com a mesma chave idempotente.
-    const preFound = await findIssuedDocument(
+    // Procura nos dois tipos: o cliente pode ter ganho NIF depois da
+    // primeira tentativa, mudando o tipo calculado no retry (FS → FR).
+    const located = await searchBothDocumentKinds(
       provider,
-      kind,
       input.idempotencyKey,
-      input.reference,
-      true
+      input.reference
     );
-    if (preFound?.externalId) {
+    if (located.found?.externalId) {
       return await adoptFoundDocument({
         createEmailRefused: false,
         err: new AppError("INVOICING_PROVIDER_FAILED", { ambiguous: true }),
-        foundDocument: preFound,
+        foundDocument: located.found,
         input,
-        kind,
+        kind: located.kind,
         log,
         provider,
         syncedEmailRefused: synced.emailRefused,
