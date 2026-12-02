@@ -54,6 +54,7 @@ class MemoryProvider implements InvoicingProvider {
   emailInputs: Array<{ docId: string; email: string; receiverOk: boolean }> =
     [];
   findReferences: string[] = [];
+  recoveryEmptyOnce = false;
 
   async testConnection() {
     await Promise.resolve();
@@ -111,6 +112,10 @@ class MemoryProvider implements InvoicingProvider {
   ): Promise<ExternalDocument[]> {
     await Promise.resolve();
     this.findReferences.push(reference);
+    if (this.recoveryEmptyOnce) {
+      this.recoveryEmptyOnce = false;
+      return [];
+    }
     return this.documents.filter(
       (doc) => doc.kind === kind && doc.reference === reference
     );
@@ -208,8 +213,8 @@ function fakePrisma(sale: Record<string, unknown>) {
         cloudEntitlements: ["invoicing"],
         cloudSyncedAt: new Date(),
         fiscalRegion: "CONTINENTE",
-        invoicingAccount: "conta",
-        invoicingApiKeyEncrypted: "enc-key",
+        cloudApiUrl: "https://cloud.example.test",
+        cloudShopTokenEncrypted: "enc-cloud-token",
         invoicingEnabled: true,
         invoicingProvider: "memory",
         invoicingTaxName: "IVA23",
@@ -303,6 +308,27 @@ describe("invoicing.service com fornecedor falso em memória", () => {
       number: "FS 2026/doc-1",
     });
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("o hold de 10 minutos não impede o retry de recuperação por referência", async () => {
+    const prisma = fakePrisma(
+      saleFor({ id: "s-retry", saleCode: "VND-RECOVER-RETRY" })
+    );
+    provider.recoveryEmptyOnce = true;
+
+    await expect(
+      issueInvoiceForSale(prisma, "s-retry", log)
+    ).rejects.toMatchObject({ code: "INVOICING_OUTCOME_UNKNOWN" });
+    expect(provider.createInputs).toHaveLength(1);
+
+    const issued = await issueInvoiceForSale(prisma, "s-retry", log);
+
+    expect(provider.createInputs).toHaveLength(1);
+    expect(provider.findReferences).toEqual([
+      "VND-RECOVER-RETRY",
+      "VND-RECOVER-RETRY",
+    ]);
+    expect(issued).toMatchObject({ docId: "doc-1", docType: "FS" });
   });
 
   it("envia email preservando o receiver do fornecedor", async () => {

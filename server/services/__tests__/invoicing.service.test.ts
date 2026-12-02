@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { installInvoicingCloudShim } from "./invoicing-cloud-shim.js";
 
 const mocks = vi.hoisted(() => ({
   decryptSecret: vi.fn(),
@@ -23,8 +24,8 @@ const log = {
 const SETTINGS = {
   cloudEntitlements: ["invoicing"],
   cloudSyncedAt: new Date(),
-  invoicingAccount: "loja-fix",
-  invoicingApiKeyEncrypted: "enc-key",
+  cloudApiUrl: "https://cloud.example.test",
+  cloudShopTokenEncrypted: "enc-cloud-token",
   invoicingEnabled: true,
   invoicingTaxName: "IVA23",
 };
@@ -80,11 +81,11 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.decryptSecret.mockReturnValue("secret-api-key");
   fetchSpy = vi.fn();
-  vi.stubGlobal("fetch", fetchSpy);
+  installInvoicingCloudShim(fetchSpy);
 });
 
 describe("issueInvoiceForSale", () => {
-  it("requires the invoicing module entitlement", async () => {
+  it("cloud module denial surfaces as CLOUD_MODULE_REQUIRED", async () => {
     const prisma = fakePrisma({
       sale: {
         findUnique: vi.fn(async () => ({
@@ -111,6 +112,22 @@ describe("issueInvoiceForSale", () => {
         })),
       },
     });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string | URL) => {
+        if (String(url).endsWith("/shops/invoicing-connection")) {
+          return Promise.resolve({
+            json: () =>
+              Promise.resolve({
+                error: { code: "MODULE_NOT_ENTITLED" },
+              }),
+            ok: false,
+            status: 403,
+          } as Response);
+        }
+        return Promise.reject(new Error("unexpected cloud call"));
+      })
+    );
     await expect(issueInvoiceForSale(prisma, "s1", log)).rejects.toMatchObject({
       code: "CLOUD_MODULE_REQUIRED",
     });
@@ -118,11 +135,11 @@ describe("issueInvoiceForSale", () => {
   });
 
   it("fails when invoicing is disabled or misconfigured", async () => {
-    for (const patch of [
-      { invoicingEnabled: false },
-      { invoicingAccount: null },
-      { invoicingApiKeyEncrypted: null },
-    ]) {
+    for (const [patch, code] of [
+      [{ invoicingEnabled: false }, "INVOICING_NOT_CONFIGURED"],
+      [{ cloudApiUrl: null }, "CLOUD_NOT_PAIRED"],
+      [{ cloudShopTokenEncrypted: null }, "CLOUD_NOT_PAIRED"],
+    ] as const) {
       const prisma = fakePrisma({
         sale: {
           findUnique: vi.fn(async () => ({
@@ -143,7 +160,7 @@ describe("issueInvoiceForSale", () => {
       });
       await expect(
         issueInvoiceForSale(prisma, "s1", log)
-      ).rejects.toMatchObject({ code: "INVOICING_NOT_CONFIGURED" });
+      ).rejects.toMatchObject({ code });
     }
     expect(fetchSpy).not.toHaveBeenCalled();
   });

@@ -1,5 +1,6 @@
 import { marginVatCents } from "@shared/fiscal.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { installInvoicingCloudShim } from "./invoicing-cloud-shim.js";
 
 const mocks = vi.hoisted(() => ({ decryptSecret: vi.fn() }));
 vi.mock("../../lib/crypto.js", () => ({
@@ -71,8 +72,8 @@ function fakePrisma(fiscalRegion: string, items: object[] = []) {
         cloudEntitlements: ["invoicing"],
         cloudSyncedAt: new Date(),
         fiscalRegion,
-        invoicingAccount: "loja-fix",
-        invoicingApiKeyEncrypted: "enc-key",
+        cloudApiUrl: "https://cloud.example.test",
+        cloudShopTokenEncrypted: "enc-cloud-token",
         invoicingEnabled: true,
         invoicingTaxName: "IVA23",
       })),
@@ -86,7 +87,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.decryptSecret.mockReturnValue("secret-api-key");
   fetchSpy = vi.fn();
-  vi.stubGlobal("fetch", fetchSpy);
+  installInvoicingCloudShim(fetchSpy);
 });
 
 function mockIx(region: string) {

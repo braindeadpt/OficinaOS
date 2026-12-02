@@ -72,6 +72,7 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
+import { issueJobInvoice } from "@/lib/api-invoicing";
 import FaturarDialog from "../faturar-dialog";
 
 const job = {
@@ -97,6 +98,38 @@ const job = {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.fetchInvoicingSettings.mockResolvedValue(true);
+});
+
+describe("FaturarDialog — fatura pendente", () => {
+  it("mostra pendente e transforma a ação em Tentar de novo", async () => {
+    vi.mocked(issueJobInvoice).mockRejectedValueOnce({
+      code: "INVOICING_OUTCOME_UNKNOWN",
+    });
+    mocks.fetchPayments.mockResolvedValueOnce({
+      payments: [{ amount: 123, id: "p1", method: "CASH" }],
+    });
+    render(
+      <FaturarDialog
+        job={{ ...job, balanceDue: 0 }}
+        onChanged={vi.fn()}
+        onClose={vi.fn()}
+        open
+      />
+    );
+
+    const issueButton = await screen.findByRole("button", {
+      name: "faturar.issue_button",
+    });
+    await waitFor(() => expect(issueButton).toBeEnabled());
+    fireEvent.click(issueButton);
+
+    expect(
+      await screen.findByText("errors.invoice_outcome_unknown")
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "invoicing.retry_pending" })
+    ).toBeInTheDocument();
+  });
 });
 
 describe("FaturarDialog — teto do desconto absoluto", () => {

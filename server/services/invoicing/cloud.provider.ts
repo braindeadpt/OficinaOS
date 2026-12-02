@@ -1,0 +1,518 @@
+import { AppError, isAppError } from "@shared/errors/app-error.js";
+import { cloudFetch, cloudFetchBytes } from "../cloud.service.js";
+import type {
+  CreateInvoiceInput,
+  DocumentKind,
+  ExternalCustomer,
+  ExternalDocument,
+  ExternalTax,
+  InvoicingProvider,
+  InvoicingProviderId,
+  ProviderCapabilities,
+  ProviderConnectionResult,
+  ProviderErrorKind,
+  ProviderFieldError,
+  UpsertCustomerInput,
+} from "./provider.js";
+import { ProviderError } from "./provider.js";
+
+const WRITE_TIMEOUT_MS = 45_000;
+
+type ConnectionStatus =
+  | "connected"
+  | "needs_reauth"
+  | "revoked"
+  | "disconnected";
+
+export interface CloudInvoicingConnection {
+  account: string | null;
+  capabilities: ProviderCapabilities;
+  provider: InvoicingProviderId;
+  status: ConnectionStatus;
+}
+
+interface CloudErrorEnvelope {
+  ambiguous?: unknown;
+  code?: unknown;
+  conflict?: unknown;
+  fields?: unknown;
+  kind?: unknown;
+}
+
+const PROVIDER_ERROR_KINDS = new Set<ProviderErrorKind>([
+  "validation",
+  "auth",
+  "not_found",
+  "network",
+  "ambiguous",
+  "provider",
+]);
+
+const DEFAULT_CAPABILITIES: ProviderCapabilities = {
+  customers: true,
+  modifiedSince: false,
+  nativeIdempotency: false,
+  sendEmail: true,
+  stock: false,
+};
+
+function asObject(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function errorEnvelope(body: unknown): CloudErrorEnvelope | null {
+  const error = asObject(asObject(body)?.error);
+  return error as CloudErrorEnvelope | null;
+}
+
+function envelopeKind(envelope: CloudErrorEnvelope | null): ProviderErrorKind {
+  const kind = envelope?.kind;
+  return typeof kind === "string" &&
+    PROVIDER_ERROR_KINDS.has(kind as ProviderErrorKind)
+    ? (kind as ProviderErrorKind)
+    : "provider";
+}
+
+function envelopeFields(
+  envelope: CloudErrorEnvelope | null
+): ProviderFieldError[] {
+  if (!Array.isArray(envelope?.fields)) {
+    return [];
+  }
+  return envelope.fields.flatMap((field) => {
+    const row = asObject(field);
+    if (!row || typeof row.message !== "string") {
+      return [];
+    }
+    return [
+      {
+        field: typeof row.field === "string" ? row.field : null,
+        message: row.message,
+      },
+    ];
+  });
+}
+
+function providerErrorFromEnvelope(
+  status: number,
+  body: unknown,
+  overrides: { ambiguous?: boolean; kind?: ProviderErrorKind } = {}
+): ProviderError {
+  const envelope = errorEnvelope(body);
+  return new ProviderError({
+    ambiguous: overrides.ambiguous ?? envelope?.ambiguous === true,
+    conflict: envelope?.conflict === true,
+    fields: envelopeFields(envelope),
+    kind: overrides.kind ?? envelopeKind(envelope),
+    providerStatus: status,
+    upstream: envelope,
+  });
+}
+
+function ambiguousProviderError(
+  status?: number,
+  body?: unknown
+): ProviderError {
+  return new ProviderError({
+    ambiguous: true,
+    kind: "ambiguous",
+    providerStatus: status,
+    upstream: body,
+  });
+}
+
+function errorForCloudResponse(status: number, body: unknown): Error {
+  const envelope = errorEnvelope(body);
+  const code = typeof envelope?.code === "string" ? envelope.code : null;
+
+  if (status === 401) {
+    return new AppError("CLOUD_TOKEN_REJECTED");
+  }
+  if (
+    status === 403 &&
+    (code === "MODULE_NOT_ENTITLED" || code === "ACCOUNT_KIND_MODULE_DENIED")
+  ) {
+    return new AppError("CLOUD_MODULE_REQUIRED");
+  }
+  if (status === 409 && code === "INVOICING_NOT_CONNECTED") {
+    return new AppError("INVOICING_NOT_CONFIGURED");
+  }
+  if (status === 409) {
+    return new ProviderError({
+      ambiguous: envelope?.ambiguous === true,
+      conflict: envelope?.conflict === true,
+      fields: envelopeFields(envelope),
+      kind: envelopeKind(envelope),
+      providerStatus: status,
+      upstream: envelope,
+    });
+  }
+  if (status === 429) {
+    return new ProviderError({
+      kind: "provider",
+      message: "tenta dentro de um minuto",
+      providerStatus: status,
+      upstream: envelope,
+    });
+  }
+  if (status === 504) {
+    return providerErrorFromEnvelope(status, body, {
+      ambiguous: true,
+      kind: "ambiguous",
+    });
+  }
+  if (status === 502 && envelope) {
+    return providerErrorFromEnvelope(status, body);
+  }
+  if (status >= 500) {
+    return envelope
+      ? providerErrorFromEnvelope(status, body)
+      : ambiguousProviderError(status, body);
+  }
+  if (status === 400 && code === "INVALID_BODY") {
+    return new ProviderError({
+      fields: envelopeFields(envelope),
+      kind: "validation",
+      providerStatus: status,
+      upstream: envelope,
+    });
+  }
+  if (code === "INVOICING_PROVIDER_FAILED" || envelope?.kind) {
+    return providerErrorFromEnvelope(status, body);
+  }
+  return new ProviderError({
+    kind: "provider",
+    providerStatus: status,
+    upstream: body,
+  });
+}
+
+function parseCapabilities(value: unknown): ProviderCapabilities {
+  const row = asObject(value);
+  return {
+    customers: row?.customers === true,
+    modifiedSince: row?.modifiedSince === true,
+    nativeIdempotency: row?.nativeIdempotency === true,
+    sendEmail: row?.sendEmail === true,
+    stock: row?.stock === true,
+  };
+}
+
+function parseConnection(body: unknown): CloudInvoicingConnection {
+  const row = asObject(body);
+  const status = row?.status;
+  const provider = row?.provider;
+  if (
+    !(
+      row &&
+      (status === "connected" ||
+        status === "needs_reauth" ||
+        status === "revoked" ||
+        status === "disconnected")
+    )
+  ) {
+    throw new ProviderError({ ambiguous: true, kind: "ambiguous" });
+  }
+  return {
+    account: typeof row.account === "string" ? row.account : null,
+    capabilities: parseCapabilities(row.capabilities),
+    provider: provider === "moloni" ? "moloni" : "invoicexpress",
+    status,
+  };
+}
+
+function bytesToJson(bytes: Uint8Array | null): unknown {
+  if (!bytes) {
+    return null;
+  }
+  try {
+    return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
+  } catch {
+    return null;
+  }
+}
+
+export class CloudInvoicingProvider implements InvoicingProvider {
+  private currentCapabilities: ProviderCapabilities = DEFAULT_CAPABILITIES;
+  private currentProvider: InvoicingProviderId = "invoicexpress";
+
+  private readonly config: { apiUrl: string; token: string };
+
+  constructor(config: { apiUrl: string; token: string }) {
+    this.config = config;
+  }
+
+  get capabilities(): ProviderCapabilities {
+    return this.currentCapabilities;
+  }
+
+  get provider(): InvoicingProviderId {
+    return this.currentProvider;
+  }
+
+  private async request<T>(
+    path: string,
+    init: {
+      body?: unknown;
+      method?: string;
+      timeoutMs?: number;
+    },
+    parse: (body: unknown) => T
+  ): Promise<T> {
+    let res: Awaited<ReturnType<typeof cloudFetch>>;
+    try {
+      res = await cloudFetch(this.config.apiUrl, path, {
+        ...init,
+        token: this.config.token,
+      });
+    } catch (err) {
+      if (isAppError(err)) {
+        throw err;
+      }
+      throw new ProviderError({ ambiguous: true, kind: "network" });
+    }
+    if (!res.ok) {
+      throw errorForCloudResponse(res.status, res.body);
+    }
+    if (!asObject(res.body)) {
+      throw ambiguousProviderError(res.status, res.body);
+    }
+    try {
+      return parse(res.body);
+    } catch (err) {
+      if (err instanceof ProviderError || isAppError(err)) {
+        throw err;
+      }
+      throw ambiguousProviderError(res.status, res.body);
+    }
+  }
+
+  async fetchConnection(): Promise<CloudInvoicingConnection> {
+    const connection = await this.request(
+      "/shops/invoicing-connection",
+      {},
+      parseConnection
+    );
+    this.currentCapabilities = connection.capabilities;
+    this.currentProvider = connection.provider;
+    return connection;
+  }
+
+  async testConnection(): Promise<ProviderConnectionResult> {
+    try {
+      const connection = await this.fetchConnection();
+      return { ok: connection.status === "connected" };
+    } catch (err) {
+      if (err instanceof ProviderError && err.kind === "network") {
+        return { error: "network", ok: false };
+      }
+      if (
+        isAppError(err) &&
+        (err.code === "CLOUD_TOKEN_REJECTED" ||
+          err.code === "INVOICING_NOT_CONFIGURED")
+      ) {
+        return { error: "auth", ok: false };
+      }
+      return { error: "provider", ok: false };
+    }
+  }
+
+  listTaxes(): Promise<ExternalTax[]> {
+    return this.request("/invoicing/taxes", {}, (body) => {
+      const taxes = asObject(body)?.taxes;
+      if (!Array.isArray(taxes)) {
+        throw new Error("missing taxes");
+      }
+      return taxes as ExternalTax[];
+    });
+  }
+
+  findCustomerByCode(code: string): Promise<ExternalCustomer | null> {
+    return this.request(
+      "/invoicing/customers/find",
+      { body: { code }, method: "POST" },
+      (body) => (asObject(body)?.customer ?? null) as ExternalCustomer | null
+    );
+  }
+
+  createCustomer(input: UpsertCustomerInput): Promise<ExternalCustomer> {
+    return this.request(
+      "/invoicing/customers",
+      { body: input, method: "POST" },
+      (body) => {
+        const customer = asObject(body)?.customer;
+        if (!customer) {
+          throw new Error("missing customer");
+        }
+        return customer as ExternalCustomer;
+      }
+    );
+  }
+
+  async updateCustomer(
+    externalId: string,
+    input: UpsertCustomerInput
+  ): Promise<void> {
+    await this.request(
+      `/invoicing/customers/${encodeURIComponent(externalId)}`,
+      { body: input, method: "PUT" },
+      () => undefined
+    );
+  }
+
+  createDocument(input: CreateInvoiceInput): Promise<ExternalDocument> {
+    return this.request(
+      "/invoicing/documents",
+      {
+        body: {
+          ...input,
+          idempotencyKey: input.idempotencyKey ?? input.reference,
+        },
+        method: "POST",
+        timeoutMs: WRITE_TIMEOUT_MS,
+      },
+      (body) => {
+        const document = asObject(body)?.document;
+        if (!document) {
+          throw new Error("missing document");
+        }
+        return document as ExternalDocument;
+      }
+    );
+  }
+
+  findDocumentsByReference(
+    reference: string,
+    kind: DocumentKind,
+    idempotencyKey?: string
+  ): Promise<ExternalDocument[]> {
+    const query = new URLSearchParams({ kind, reference });
+    if (idempotencyKey) {
+      query.set("idempotencyKey", idempotencyKey);
+    }
+    return this.request(
+      `/invoicing/documents?${query.toString()}`,
+      {},
+      (body) => {
+        const documents = asObject(body)?.documents;
+        if (!Array.isArray(documents)) {
+          throw new Error("missing documents");
+        }
+        return documents as ExternalDocument[];
+      }
+    );
+  }
+
+  getDocument(
+    externalId: string,
+    kind: DocumentKind
+  ): Promise<ExternalDocument> {
+    return this.request(
+      `/invoicing/documents/${kind}/${encodeURIComponent(externalId)}`,
+      {},
+      (body) => {
+        const document = asObject(body)?.document;
+        if (!document) {
+          throw new Error("missing document");
+        }
+        return document as ExternalDocument;
+      }
+    );
+  }
+
+  private changeDocumentState(
+    externalId: string,
+    kind: DocumentKind,
+    action: "discard" | "finalize" | "settle"
+  ): Promise<ExternalDocument> {
+    return this.request(
+      `/invoicing/documents/${kind}/${encodeURIComponent(externalId)}/${action}`,
+      {
+        method: "POST",
+        ...(action === "discard" ? {} : { timeoutMs: WRITE_TIMEOUT_MS }),
+      },
+      (body) => {
+        const document = asObject(body)?.document;
+        if (!document) {
+          throw new Error("missing document");
+        }
+        return document as ExternalDocument;
+      }
+    );
+  }
+
+  finalizeDocument(
+    externalId: string,
+    kind: DocumentKind
+  ): Promise<ExternalDocument> {
+    return this.changeDocumentState(externalId, kind, "finalize");
+  }
+
+  settleDocument(
+    externalId: string,
+    kind: DocumentKind
+  ): Promise<ExternalDocument> {
+    return this.changeDocumentState(externalId, kind, "settle");
+  }
+
+  discardDraftDocument(
+    externalId: string,
+    kind: DocumentKind
+  ): Promise<ExternalDocument> {
+    return this.changeDocumentState(externalId, kind, "discard");
+  }
+
+  async getDocumentPdf(
+    externalId: string,
+    kind: DocumentKind
+  ): Promise<{ bytes: Uint8Array }> {
+    let res: Awaited<ReturnType<typeof cloudFetchBytes>>;
+    try {
+      res = await cloudFetchBytes(
+        this.config.apiUrl,
+        `/invoicing/documents/${kind}/${encodeURIComponent(externalId)}/pdf`,
+        { timeoutMs: WRITE_TIMEOUT_MS, token: this.config.token }
+      );
+    } catch (err) {
+      if (isAppError(err)) {
+        throw err;
+      }
+      throw new ProviderError({ ambiguous: true, kind: "network" });
+    }
+    if (res.tooLarge) {
+      throw new ProviderError({
+        kind: "provider",
+        message: "PDF exceeds the 20 MB response limit",
+        providerStatus: res.status,
+      });
+    }
+    if (!res.ok) {
+      throw errorForCloudResponse(res.status, bytesToJson(res.bytes));
+    }
+    if (!(res.bytes && res.bytes.byteLength > 0)) {
+      throw ambiguousProviderError(res.status, null);
+    }
+    return { bytes: res.bytes };
+  }
+
+  async sendDocumentByEmail(
+    externalId: string,
+    kind: DocumentKind,
+    message: { body: string; email: string; subject: string }
+  ): Promise<void> {
+    await this.request(
+      `/invoicing/documents/${kind}/${encodeURIComponent(externalId)}/email`,
+      { body: message, method: "POST" },
+      () => undefined
+    );
+  }
+}
+
+export function createCloudInvoicingProvider(config: {
+  apiUrl: string;
+  token: string;
+}): CloudInvoicingProvider {
+  return new CloudInvoicingProvider(config);
+}

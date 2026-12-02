@@ -14,6 +14,7 @@ import type { NotifyContext } from "./job.service.js";
 import { notify } from "./notification-dispatch.js";
 
 const FETCH_TIMEOUT_MS = 10_000;
+export const CLOUD_BYTES_LIMIT = 20 * 1024 * 1024;
 
 /**
  * Names of the detached sub-syncs currently running — module-level so the
@@ -64,6 +65,87 @@ export async function cloudFetch(
     });
     const body = (await res.json().catch(() => null)) as unknown;
     return { ok: res.ok, status: res.status, body };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function readLimitedBytes(
+  res: Response,
+  limit: number
+): Promise<{ bytes: Uint8Array | null; tooLarge: boolean }> {
+  const contentLength = Number(res.headers.get("content-length"));
+  if (Number.isFinite(contentLength) && contentLength > limit) {
+    if (res.body) {
+      await res.body.cancel().catch(() => undefined);
+    }
+    return { bytes: null, tooLarge: true };
+  }
+  if (!res.body) {
+    const buffer = await res.arrayBuffer();
+    if (buffer.byteLength > limit) {
+      return { bytes: null, tooLarge: true };
+    }
+    return { bytes: new Uint8Array(buffer), tooLarge: false };
+  }
+
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) {
+      break;
+    }
+    if (!value) {
+      continue;
+    }
+    total += value.byteLength;
+    if (total > limit) {
+      await reader.cancel().catch(() => undefined);
+      return { bytes: null, tooLarge: true };
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { bytes, tooLarge: false };
+}
+
+/** Binary variant of cloudFetch — same pairing auth/timeout/demo guard, with
+ * a hard response cap so a broken upstream cannot exhaust memory. */
+export async function cloudFetchBytes(
+  apiUrl: string,
+  path: string,
+  init: {
+    method?: string;
+    token?: string;
+    timeoutMs?: number;
+  } = {}
+): Promise<{
+  bytes: Uint8Array | null;
+  ok: boolean;
+  status: number;
+  tooLarge: boolean;
+}> {
+  assertNotDemoMode();
+  const controller = new AbortController();
+  const timer = setTimeout(
+    () => controller.abort(),
+    init.timeoutMs ?? FETCH_TIMEOUT_MS
+  );
+  try {
+    const res = await fetch(`${apiUrl.replace(TRAILING_SLASHES, "")}${path}`, {
+      method: init.method ?? "GET",
+      headers: init.token ? { authorization: `Bearer ${init.token}` } : {},
+      signal: controller.signal,
+    });
+    const { bytes, tooLarge } = await readLimitedBytes(res, CLOUD_BYTES_LIMIT);
+    return { bytes, ok: res.ok, status: res.status, tooLarge };
   } finally {
     clearTimeout(timer);
   }

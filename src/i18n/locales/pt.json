@@ -630,7 +630,7 @@
     "loaner_unit_on_loan": "Esta unidade está emprestada — aguarde a devolução antes de editar a sua identificação",
     "invoicing_not_configured": "A faturação não está configurada — defina a conta InvoiceXpress e a chave API em Definições",
     "invoicing_provider_failed": "O fornecedor de faturação rejeitou ou falhou a solicitação. Tente novamente ou verifique as definições da conta",
-    "invoice_outcome_unknown": "Resultado da emissão desconhecido — o documento pode já existir. Verifique o InvoiceXpress antes de tentar novamente",
+    "invoice_outcome_unknown": "Pendente — a confirmar com o serviço de faturação",
     "already_invoiced": "Já foi emitida uma fatura para este registo",
     "password_change_required": "Deve alterar a sua palavra-passe antes de continuar",
     "two_factor_enable_failed": "Não foi possível iniciar a configuração de dois fatores — verifique a sua palavra-passe",
@@ -673,7 +673,7 @@
     "supplier_invoice_total_mismatch": "As linhas da fatura não batem com os totais do QR.",
     "supplier_invoice_unsupported_document": "Este tipo de documento não pode ser importado como compra a fornecedor.",
     "supplier_invoice_cancelled_document": "Documentos anulados não podem ser importados.",
-    "inventory_at_rows_excluded": "O ficheiro de inventário fica incompleto sem as linhas excluídas."
+    "inventory_at_rows_excluded": "O ficheiro de inventário fica incompleto sem as linhas eliminadas."
   },
   "failed_to_create_part": "Falha ao criar peça",
   "failed_to_delete_part": "Falha ao eliminar peça",
@@ -1424,7 +1424,8 @@
     "invoice_failed": "Não foi possível emitir a fatura — verifique as definições de faturação",
     "invoice_settle_failed": "Documento finalizado mas a liquidação no InvoiceXpress falhou — confirme no backoffice do InvoiceXpress.",
     "used_tradeins": "Usados em stock",
-    "tradein_price_prompt": "Preço de venda de {{device}}"
+    "tradein_price_prompt": "Preço de venda de {{device}}",
+    "invoice_pending": "Pendente — a confirmar com o serviço de faturação"
   },
   "payments": {
     "add_payment": "Registar pagamento",
@@ -2373,7 +2374,8 @@
     "supplier_tax_id_mismatch": "O fornecedor selecionado não possui este ID fiscal.",
     "total_tax_mismatch": "O total do imposto não corresponde às linhas fiscais acrescidas do imposto de selo",
     "inventory_at_rows_invalid": "Existem linhas de stock, mas nenhuma pode ser exportada. Resolva primeiro os avisos.",
-    "invalid_shop_tax_id": "O NIF da loja tem de ter 9 dígitos válidos"
+    "invalid_shop_tax_id": "O NIF da loja tem de ter 9 dígitos válidos",
+    "invoicing_credentials_rejected": "A InvoiceXpress recusou esta chave API. Verifique a conta e a chave."
   },
   "view_all_critical": "Ver todos os atrasos",
   "warranty_returns": "Devoluções de garantia",
@@ -2764,7 +2766,6 @@
     "api_key": "Chave API",
     "api_key_placeholder": "Cole a chave API do InvoiceXpress",
     "api_key_set": "Configurado – cole uma nova chave para a substituir",
-    "api_key_hint": "Armazenado encriptado neste computador; nunca sai do dispositivo, exceto para o InvoiceXpress.",
     "tax_name": "Taxa de IVA predefinida",
     "enabled": "Ativar faturação",
     "saved": "Definições de faturação guardadas",
@@ -2777,7 +2778,20 @@
     "fiscal_region_acores": "Açores",
     "normal_rate": "Taxa padrão: {rate}%",
     "tradein_auto_purge": "Apagar automaticamente os documentos da retoma após (anos)",
-    "tradein_auto_purge_hint": "Desligado quando vazio. A conservação e o apagamento são da responsabilidade da loja."
+    "tradein_auto_purge_hint": "Desligado quando vazio. A conservação e o apagamento são da responsabilidade da loja.",
+    "provider": "Fornecedor",
+    "provider_moloni_soon": "Moloni — em breve",
+    "credentials_consent": "A chave é enviada uma vez para a Cloud OficinaOS, onde fica guardada cifrada, e não fica guardada nesta loja. Os dados de cada documento (cliente, NIF, linhas, valores) passam pela Cloud no momento da emissão.",
+    "status": "Ligação",
+    "status_connected": "Ligado",
+    "status_needs_reauth": "Precisa de nova ligação",
+    "status_disconnected": "Desligado",
+    "status_unknown": "Ligação desconhecida",
+    "disconnect": "Desligar",
+    "disconnected": "Faturação desligada",
+    "disconnect_failed": "Não foi possível desligar a faturação",
+    "demo_unavailable": "Indisponível no modo demonstração",
+    "retry_pending": "Tentar de novo"
   },
   "channels_settings": "Canais",
   "errors.sms_not_configured": "O gateway SMS não está configurado",

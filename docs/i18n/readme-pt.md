@@ -28,7 +28,7 @@ Sistema de gestão para oficinas de reparação de telemóveis — loja única, 
 - **OficinaDiag** — app Windows grátis que lê o telemóvel por USB (bateria, ecrã, sensores) e envia o diagnóstico para a loja
 - **Assistente IA** (opcional) — traz a tua chave OpenAI; encriptada em AES-256 em repouso
 - **Notificações WhatsApp/email** (opcional) — templates editáveis nas definições
-- **Módulos Pro** (opcionais, via OficinaOS Cloud) — portal do cliente público, bot de WhatsApp, canal SMS, relatórios IA e faturação InvoiceXpress
+- **Módulos Pro** (opcionais, via OficinaOS Cloud) — portal do cliente público, bot de WhatsApp, canal SMS, relatórios IA e faturação InvoiceXpress (as credenciais do fornecedor ficam cifradas na Cloud e as chamadas de faturação passam por ela) (as credenciais do fornecedor ficam cifradas na Cloud e as chamadas de faturação passam por ela)
 - **PWA + Android (Capacitor)** — instalável no ecrã principal em iOS/Android ou APK nativo para tablets da loja
 - **Single-tenant por design** — feito para uma loja, não é SaaS
 

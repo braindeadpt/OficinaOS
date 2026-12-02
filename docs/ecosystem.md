@@ -434,7 +434,7 @@ language generated on the Cloud.
 | `storefront-plus` | Storefront customization | color/logo/layout — `Storefront.accentColor/logoImage/template` | Live |
 | `remarketing` | WhatsApp remarketing | app: `remarketing.service.ts` (hourly sweep, Meta template) | Live |
 | `market-prices` | Aggregated market prices | app: `market-prices.service.ts`; cloud: `src/routes/prices.ts` (≥3 shops per benchmark) | Live |
-| `invoicing` | InvoiceXpress invoicing | app: `invoicing.service.ts` (FR/FS, VAT-included→net) | Live, validated demo account |
+| `invoicing` | InvoiceXpress invoicing | app: `invoicing.service.ts` (FR/FS, VAT-included→net) + `invoicing/cloud.provider.ts`; all supplier calls relay through the Cloud and supplier credentials stay encrypted in the Cloud, never in the shop DB | Live, validated demo account |
 | `multi-shop` | Multi-shop dashboard | app: `shop-metrics.service.ts` (daily snapshot); cloud: `src/routes/metrics.ts` + `ShopMetric`, UI in the owner dashboard | Live |
 | `ai-inbox` | Inbox + staff AI | app: `staffInboxTools` + permanent connection; cloud: `/ai/staff-reply`, `/ai-inbox/link`, `/mcp` (personal tokens, hash only) | In development — name/price TBD |
 | `ponto` | Time-tracking via WhatsApp/SMS | app: `server/services/ponto/` + `server/routes/ponto.ts` (Cloud proxy); cloud: `src/routes/ponto.ts` — `POST /ponto/evaluate` runs on the Cloud, `PontoToken` ~24 h, public page `/ponto/:qrId` (`/ponto/:slug` is only the temporary legacy redirect); the `TimeEntry` records stay in the app | In beta — name/price TBD |

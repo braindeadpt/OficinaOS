@@ -527,6 +527,28 @@ function DiscountWarnings({
   return null;
 }
 
+function issueButtonLabel({
+  effectiveTotal,
+  fmt,
+  invoicePending,
+  issueBusy,
+  t,
+}: {
+  effectiveTotal: number;
+  fmt: (value: number) => string;
+  invoicePending: boolean;
+  issueBusy: boolean;
+  t: (key: string, opts?: Record<string, unknown>) => string;
+}): string {
+  if (issueBusy) {
+    return t("faturar.issuing");
+  }
+  if (invoicePending) {
+    return t("invoicing.retry_pending");
+  }
+  return t("faturar.issue_button", { total: fmt(Math.max(0, effectiveTotal)) });
+}
+
 /**
  * Ecrã «Faturar» — o momento de fecho da reparação num só diálogo:
  * linhas → acessórios → desconto → pagamento → emissão. O botão Emitir só
@@ -566,6 +588,7 @@ export default function FaturarDialog({
   // ── emissão ──
   const [issueBusy, setIssueBusy] = useState(false);
   const [issueError, setIssueError] = useState<string | null>(null);
+  const [invoicePending, setInvoicePending] = useState(false);
   const [ixErrors, setIxErrors] = useState<IxFieldError[]>([]);
   const [issued, setIssued] = useState<IssuedInvoice | null>(null);
   const [emailBusy, setEmailBusy] = useState(false);
@@ -773,14 +796,17 @@ export default function FaturarDialog({
             }
           : undefined;
       const result = await issueJobInvoice(job.id, discount);
+      setInvoicePending(false);
       setIssued(result);
       onChanged();
     } catch (err) {
       const found = extractIxErrors(err);
       setIxErrors(found);
       const code = extractErrorCode(err);
+      const outcomeUnknown = code === "INVOICING_OUTCOME_UNKNOWN";
+      setInvoicePending(outcomeUnknown);
       setIssueError(
-        code === "INVOICING_OUTCOME_UNKNOWN"
+        outcomeUnknown
           ? t("errors.invoice_outcome_unknown")
           : t("faturar.issue_failed")
       );
@@ -967,11 +993,13 @@ export default function FaturarDialog({
               onClick={handleIssue}
               type="button"
             >
-              {issueBusy
-                ? t("faturar.issuing")
-                : t("faturar.issue_button", {
-                    total: fmt(Math.max(0, effectiveTotal)),
-                  })}
+              {issueButtonLabel({
+                effectiveTotal,
+                fmt,
+                invoicePending,
+                issueBusy,
+                t,
+              })}
             </button>
             {balanceCents > 0 && (
               <p className="mt-2 text-center text-on-surface-variant text-xs">

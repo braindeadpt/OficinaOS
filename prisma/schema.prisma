@@ -1503,12 +1503,10 @@ model ShopSettings {
   // Caixa de entrada (Pro module "ai-inbox") — dias de retenção das
   // conversas/mensagens gravadas localmente.
   inboxRetentionDays          Int       @default(365)
-  // Faturação (Pro module "invoicing") — provider account + key stay
-  // local and encrypted; the app calls the provider API directly.
+  // Faturação (Pro module "invoicing") — provider credentials stay encrypted
+  // in OficinaOS Cloud; this app only keeps the local enablement/tax choices.
   invoicingEnabled            Boolean     @default(false)
   invoicingProvider           String      @default("invoicexpress")
-  invoicingAccount            String?
-  invoicingApiKeyEncrypted    String?     @db.Text
   invoicingTaxName            String      @default("IVA23")
   // Região fiscal da loja — a taxa normal aplicada às linhas tributadas
   // sai da tabela única em shared/fiscal.ts, nunca de parsing livre.

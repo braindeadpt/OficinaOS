@@ -165,6 +165,15 @@ function issueInvoiceToast(
         ALREADY_INVOICED: t("pos.invoice_already"),
         INVOICING_OUTCOME_UNKNOWN: t("errors.invoice_outcome_unknown"),
       };
+      if (code === "INVOICING_OUTCOME_UNKNOWN") {
+        toast.error(t("pos.invoice_pending"), {
+          action: {
+            label: t("invoicing.retry_pending"),
+            onClick: () => issueInvoiceToast(saleId, t),
+          },
+        });
+        return;
+      }
       toast.error(messages[code ?? ""] ?? t("pos.invoice_failed"));
     });
 }

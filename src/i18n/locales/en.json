@@ -630,7 +630,7 @@
     "loaner_unit_on_loan": "This unit is on loan — wait for the return before editing its identification",
     "invoicing_not_configured": "Invoicing is not configured — set the InvoiceXpress account and API key in Settings",
     "invoicing_provider_failed": "The invoicing provider rejected or failed the request — try again or check the account settings",
-    "invoice_outcome_unknown": "Issue outcome unknown — the document may already exist. Check InvoiceXpress before retrying",
+    "invoice_outcome_unknown": "Pending — confirming with the invoicing service",
     "already_invoiced": "A fiscal document was already issued for this record",
     "password_change_required": "You must change your password before continuing",
     "two_factor_enable_failed": "Could not start two-factor setup — check your password",
@@ -1424,7 +1424,8 @@
     "invoice_failed": "Could not issue the invoice — check invoicing settings",
     "invoice_settle_failed": "Document finalized but settlement failed in InvoiceXpress — confirm it in the provider's backoffice.",
     "used_tradeins": "Used devices in stock",
-    "tradein_price_prompt": "Sale price for {{device}}"
+    "tradein_price_prompt": "Sale price for {{device}}",
+    "invoice_pending": "Pending — confirming with the invoicing service"
   },
   "payments": {
     "add_payment": "Add Payment",
@@ -2373,7 +2374,8 @@
     "supplier_tax_id_mismatch": "The selected supplier does not have this tax ID.",
     "total_tax_mismatch": "Tax total does not match the fiscal rows plus stamp tax",
     "inventory_at_rows_invalid": "Stock rows exist, but none can be exported. Resolve the warnings first.",
-    "invalid_shop_tax_id": "The shop tax ID must have 9 valid digits"
+    "invalid_shop_tax_id": "The shop tax ID must have 9 valid digits",
+    "invoicing_credentials_rejected": "InvoiceXpress rejected this API key. Check the account and key."
   },
   "view_all_critical": "View All Overdue",
   "warranty_returns": "Warranty Returns",
@@ -2764,7 +2766,6 @@
     "api_key": "API key",
     "api_key_placeholder": "Paste the API key from InvoiceXpress",
     "api_key_set": "Configured — paste a new key to replace it",
-    "api_key_hint": "Stored encrypted on this computer; never leaves the device except to InvoiceXpress.",
     "tax_name": "Default VAT rate",
     "enabled": "Enable invoicing",
     "saved": "Invoicing settings saved",
@@ -2777,7 +2778,20 @@
     "fiscal_region_acores": "Azores",
     "normal_rate": "Standard rate: {rate}%",
     "tradein_auto_purge": "Automatically delete trade-in documents after (years)",
-    "tradein_auto_purge_hint": "Disabled when empty. Retention and deletion are the shop’s responsibility."
+    "tradein_auto_purge_hint": "Disabled when empty. Retention and deletion are the shop’s responsibility.",
+    "provider": "Provider",
+    "provider_moloni_soon": "Moloni — coming soon",
+    "credentials_consent": "The key is sent once to OficinaOS Cloud, where it is stored encrypted, and is not stored in this shop. The data of each document (customer, tax ID, lines, amounts) passes through the Cloud when it is issued.",
+    "status": "Connection",
+    "status_connected": "Connected",
+    "status_needs_reauth": "Needs a new connection",
+    "status_disconnected": "Disconnected",
+    "status_unknown": "Connection unknown",
+    "disconnect": "Disconnect",
+    "disconnected": "Invoicing disconnected",
+    "disconnect_failed": "Could not disconnect invoicing",
+    "demo_unavailable": "Unavailable in demo mode",
+    "retry_pending": "Try again"
   },
   "channels_settings": "Channels",
   "errors.sms_not_configured": "SMS gateway is not configured",

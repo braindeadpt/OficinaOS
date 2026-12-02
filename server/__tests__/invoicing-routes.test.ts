@@ -15,21 +15,28 @@ vi.mock("../services/invoicing.service.js", () => ({
   issueInvoiceForSale: mocks.issueInvoiceForSale,
 }));
 
+vi.mock("../lib/crypto.js", () => ({
+  decryptSecret: vi.fn((value: string) =>
+    value === "enc-cloud-token" ? "cloud-token" : ""
+  ),
+  encryptSecret: vi.fn((value: string) => `enc:${value}`),
+}));
+
 interface SettingsRow {
+  cloudApiUrl: string | null;
   cloudEntitlements: unknown;
+  cloudShopTokenEncrypted: string | null;
   cloudSyncedAt: Date | null;
-  invoicingAccount: string | null;
-  invoicingApiKeyEncrypted: string | null;
   invoicingEnabled: boolean;
   invoicingTaxName: string;
 }
 
 function fakePrisma(overrides: Partial<SettingsRow> = {}) {
   const row: SettingsRow = {
+    cloudApiUrl: "https://cloud.example.test",
     cloudEntitlements: ["invoicing"],
+    cloudShopTokenEncrypted: "enc-cloud-token",
     cloudSyncedAt: new Date(),
-    invoicingAccount: "loja-fix",
-    invoicingApiKeyEncrypted: "v1:enc",
     invoicingEnabled: true,
     invoicingTaxName: "IVA23",
     ...overrides,
@@ -86,18 +93,40 @@ function buildApp(
   return app;
 }
 
-const ENCRYPTED_PREFIX = /^v1:/;
+function jsonResponse(status: number, body: object | null): Response {
+  return {
+    json: () => Promise.resolve(body),
+    ok: status >= 200 && status < 300,
+    status,
+  } as Response;
+}
+
+function jsonResponsePromise(
+  status: number,
+  body: object | null
+): Promise<Response> {
+  return Promise.resolve(jsonResponse(status, body));
+}
 
 beforeEach(() => {
   vi.clearAllMocks();
-  // T7 — o PUT testa agora a ligação ao InvoiceXpress; simular 200 OK.
   vi.stubGlobal(
     "fetch",
-    vi.fn(async () => ({
-      json: async () => ({ clients: [] }),
-      ok: true,
-      status: 200,
-    }))
+    vi.fn((url: string | URL) => {
+      const href = String(url);
+      if (href.endsWith("/shops/invoicing-connection")) {
+        return jsonResponsePromise(200, {
+          account: "loja-fix",
+          capabilities: {},
+          provider: "invoicexpress",
+          status: "connected",
+        });
+      }
+      if (href.endsWith("/shops/invoicing-credentials")) {
+        return jsonResponsePromise(200, { ok: true });
+      }
+      return jsonResponsePromise(200, {});
+    })
   );
 });
 
@@ -123,12 +152,8 @@ describe("GET /api/invoicing/status", () => {
     expect(res.json()).toEqual({ enabled: true, module: true });
   });
 
-  it("enabled=false when any piece is missing", async () => {
-    for (const patch of [
-      { invoicingEnabled: false },
-      { invoicingAccount: null },
-      { invoicingApiKeyEncrypted: null },
-    ] as const) {
+  it("enabled=false when the module is disabled", async () => {
+    for (const patch of [{ invoicingEnabled: false }] as const) {
       const { prisma } = fakePrisma(patch);
       const app = buildApp(prisma);
       const res = await app.inject({
@@ -201,21 +226,8 @@ describe("POST /api/sales/:id/invoice", () => {
   });
 });
 
-describe("PUT /api/settings/invoicing", () => {
-  it("402 when enabling without the invoicing module", async () => {
-    const { prisma, upsert } = fakePrisma({ cloudEntitlements: ["portal"] });
-    const app = buildApp(prisma);
-    const res = await app.inject({
-      method: "PUT",
-      url: "/api/settings/invoicing",
-      payload: { enabled: true },
-    });
-    expect(res.statusCode).toBe(402);
-    expect(res.json().code).toBe("CLOUD_MODULE_REQUIRED");
-    expect(upsert).not.toHaveBeenCalled();
-  });
-
-  it("encrypts the API key before persisting", async () => {
+describe("PUT /api/settings/invoicing — credenciais na Cloud", () => {
+  it("envia conta/chave uma vez para a Cloud e nunca as grava no Prisma", async () => {
     const { prisma, upsert } = fakePrisma();
     const app = buildApp(prisma);
     const res = await app.inject({
@@ -225,49 +237,46 @@ describe("PUT /api/settings/invoicing", () => {
         account: "loja-fix",
         apiKey: "plain-secret-key",
         enabled: true,
+        fiscalRegion: "CONTINENTE",
+        taxName: "IVA23",
       },
     });
+
     expect(res.statusCode).toBe(200);
-    const call = upsert.mock.calls[0][0] as {
-      update: Record<string, unknown>;
-    };
-    const saved = call.update.invoicingApiKeyEncrypted as string;
-    expect(saved).toMatch(ENCRYPTED_PREFIX);
-    expect(saved).not.toContain("plain-secret-key");
-  });
-
-  it("GET /api/settings/invoicing exposes hasApiKey, never the secret", async () => {
-    const { prisma } = fakePrisma();
-    const app = buildApp(prisma);
-    const res = await app.inject({
-      method: "GET",
-      url: "/api/settings/invoicing",
+    const calls = vi.mocked(fetch).mock.calls as [string, RequestInit][];
+    const credentialCall = calls.find(
+      ([url, init]) =>
+        url.endsWith("/shops/invoicing-credentials") && init.method === "POST"
+    );
+    expect(credentialCall).toBeDefined();
+    expect(credentialCall?.[1].headers).toMatchObject({
+      authorization: "Bearer cloud-token",
     });
-    expect(res.statusCode).toBe(200);
-    const body = res.json();
-    expect(body.hasApiKey).toBe(true);
-    expect(body.account).toBe("loja-fix");
-    expect(JSON.stringify(body)).not.toContain("v1:enc");
-  });
-
-  it("rejects invalid account names", async () => {
-    const { prisma, upsert } = fakePrisma();
-    const app = buildApp(prisma);
-    const res = await app.inject({
-      method: "PUT",
-      url: "/api/settings/invoicing",
-      payload: { account: "not a valid!!" },
+    expect(JSON.parse(String(credentialCall?.[1].body))).toEqual({
+      account: "loja-fix",
+      apiKey: "plain-secret-key",
+      provider: "invoicexpress",
     });
-    expect(res.statusCode).toBe(400);
-    expect(upsert).not.toHaveBeenCalled();
-  });
-});
 
-describe("T7 — PUT /api/settings/invoicing teste de ligação", () => {
-  it("ligação recusada pelo InvoiceXpress → erro claro, nada gravado", async () => {
+    expect(upsert).toHaveBeenCalled();
+    const persisted = JSON.stringify(upsert.mock.calls[0][0]);
+    expect(persisted).not.toContain("plain-secret-key");
+    expect(persisted).not.toContain("loja-fix");
+    expect(persisted).not.toContain("invoicingApiKeyEncrypted");
+    expect(persisted).not.toContain("invoicingAccount");
+  });
+
+  it("INVALID_CREDENTIALS da Cloud aparece no campo apiKey e nada é gravado", async () => {
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => ({ json: async () => null, ok: false, status: 401 }))
+      vi.fn((url: string | URL) => {
+        if (String(url).endsWith("/shops/invoicing-credentials")) {
+          return jsonResponsePromise(400, {
+            error: { code: "INVALID_CREDENTIALS" },
+          });
+        }
+        return jsonResponsePromise(200, {});
+      })
     );
     const { prisma, upsert } = fakePrisma();
     const app = buildApp(prisma);
@@ -276,58 +285,111 @@ describe("T7 — PUT /api/settings/invoicing teste de ligação", () => {
       payload: { account: "loja-fix", apiKey: "chave-errada" },
       url: "/api/settings/invoicing",
     });
+
     expect(res.statusCode).toBe(400);
-    expect(res.json().code).toBe("INVOICING_CONNECTION_REJECTED");
+    expect(res.json().code).toBe("VALIDATION_ERROR");
+    expect(res.json().details.errors.apiKey).toEqual([
+      "validations.invoicing_credentials_rejected",
+    ]);
     expect(upsert).not.toHaveBeenCalled();
   });
 
-  it("provider em baixo (500/rede) → grava na mesma e reporta unreachable", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => ({ json: async () => null, ok: false, status: 500 }))
-    );
-    const { prisma } = fakePrisma();
+  it("conta sem chave (ou chave sem conta) é validação local", async () => {
+    const { prisma, upsert } = fakePrisma();
     const app = buildApp(prisma);
     const res = await app.inject({
       method: "PUT",
-      payload: { account: "loja-fix", apiKey: "chave-boa" },
-      url: "/api/settings/invoicing",
-    });
-    expect(res.statusCode).toBe(200);
-    expect(res.json().connectionTest).toBe("unreachable");
-  });
-
-  it("erro de validação diz QUAL campo está errado", async () => {
-    const { prisma } = fakePrisma();
-    const app = buildApp(prisma);
-    const res = await app.inject({
-      method: "PUT",
-      payload: { apiKey: "https://x.app.invoicexpress.com" },
+      payload: { apiKey: "plain-secret-key" },
       url: "/api/settings/invoicing",
     });
     expect(res.statusCode).toBe(400);
-    expect(
-      res.json().details?.errors ?? res.json().errors ?? {}
-    ).toHaveProperty("apiKey");
+    expect(res.json().details.errors.account).toEqual(["validations.required"]);
+    expect(upsert).not.toHaveBeenCalled();
   });
-});
 
-describe("revisão — desativar nunca fica preso ao teste de ligação", () => {
-  it("enabled:false grava mesmo com a chave revogada (401)", async () => {
+  it("enabled:true exige ligação connected à Cloud", async () => {
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => ({ json: async () => null, ok: false, status: 401 }))
+      vi.fn((url: string | URL) => {
+        if (String(url).endsWith("/shops/invoicing-connection")) {
+          return jsonResponsePromise(200, {
+            account: "loja-fix",
+            capabilities: {},
+            provider: "invoicexpress",
+            status: "needs_reauth",
+          });
+        }
+        return jsonResponsePromise(200, { ok: true });
+      })
     );
     const { prisma, upsert } = fakePrisma();
     const app = buildApp(prisma);
     const res = await app.inject({
       method: "PUT",
-      payload: { enabled: false },
+      payload: { enabled: true },
+      url: "/api/settings/invoicing",
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().code).toBe("INVOICING_NOT_CONFIGURED");
+    expect(upsert).not.toHaveBeenCalled();
+  });
+});
+
+describe("GET /api/settings/invoicing — ligação Cloud", () => {
+  it("devolve provider/status/account e nunca hasApiKey", async () => {
+    const { prisma } = fakePrisma();
+    const app = buildApp(prisma);
+    const res = await app.inject({
+      method: "GET",
+      url: "/api/settings/invoicing",
+    });
+
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body.provider).toBe("invoicexpress");
+    expect(body.status).toBe("connected");
+    expect(body.account).toBe("loja-fix");
+    expect(body.hasApiKey).toBeUndefined();
+    expect(JSON.stringify(body)).not.toContain("plain-secret-key");
+  });
+
+  it("se a Cloud não responder, status é unknown", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.reject(new TypeError("network down")))
+    );
+    const { prisma } = fakePrisma();
+    const app = buildApp(prisma);
+    const res = await app.inject({
+      method: "GET",
       url: "/api/settings/invoicing",
     });
     expect(res.statusCode).toBe(200);
-    expect(upsert).toHaveBeenCalled();
-    // e o fetch nem sequer é chamado — desativar não testa nada
-    expect(fetch).not.toHaveBeenCalled();
+    expect(res.json().status).toBe("unknown");
+  });
+});
+
+describe("DELETE /api/settings/invoicing/connection", () => {
+  it("apaga credenciais na Cloud e desativa a faturação local", async () => {
+    const { prisma, upsert } = fakePrisma();
+    const app = buildApp(prisma);
+    const res = await app.inject({
+      method: "DELETE",
+      url: "/api/settings/invoicing/connection",
+    });
+
+    expect(res.statusCode).toBe(200);
+    const calls = vi.mocked(fetch).mock.calls as [string, RequestInit][];
+    const deleteCall = calls.find(
+      ([url, init]) =>
+        url.endsWith("/shops/invoicing-credentials") && init.method === "DELETE"
+    );
+    expect(deleteCall).toBeDefined();
+    expect(deleteCall?.[1].headers).toMatchObject({
+      authorization: "Bearer cloud-token",
+    });
+    expect(JSON.stringify(upsert.mock.calls[0][0])).toContain(
+      '"invoicingEnabled":false'
+    );
   });
 });

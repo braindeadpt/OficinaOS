@@ -59,11 +59,7 @@ export const invoicingRoutes: FastifyPluginAsync = async (app) => {
         where: { id: "default" },
       });
       return reply.send({
-        enabled: Boolean(
-          row?.invoicingEnabled &&
-            row.invoicingAccount &&
-            row.invoicingApiKeyEncrypted
-        ),
+        enabled: Boolean(row?.invoicingEnabled),
         module: isModuleEnabled(row, "invoicing"),
       });
     }
