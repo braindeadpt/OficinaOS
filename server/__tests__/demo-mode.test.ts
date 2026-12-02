@@ -96,6 +96,8 @@ function buildAppWithDemoGuard() {
     app.post("/api/auth/sign-out", async () => ({ ok: true }));
     app.post("/api/auth/change-password", async () => ({ ok: true }));
     app.post("/api/jobs/abc123/invoice", async () => ({ ok: true }));
+    app.get("/api/ponto/mode", async () => ({ shopMode: "repair_shop" }));
+    app.post("/api/ponto/clock", async () => ({ ok: true }));
     app.get("/api/export/jobs.csv", async () => ({ ok: true }));
     app.post("/api/demo/login", async () => ({ ok: true }));
     return app;
@@ -201,6 +203,23 @@ describe("demo route guard", () => {
     // GET stays open — the settings UI still lists the demo user.
     const res = await app.inject({ method: "GET", url: "/api/users" });
     expect(res.statusCode).toBe(200);
+  });
+
+  it("allows GET /api/ponto/mode but keeps ponto mutations blocked", async () => {
+    process.env.DEMO_MODE = "true";
+    resetEnvForTests();
+    const app = await buildAppWithDemoGuard();
+
+    const mode = await app.inject({ method: "GET", url: "/api/ponto/mode" });
+    expect(mode.statusCode).toBe(200);
+    expect(mode.json()).toEqual({ shopMode: "repair_shop" });
+
+    const mutation = await app.inject({
+      method: "POST",
+      url: "/api/ponto/clock",
+    });
+    expect(mutation.statusCode).toBe(403);
+    expect(mutation.json()).toMatchObject({ code: "DEMO_DISABLED" });
   });
 
   it("blocks AI, exports, cloud settings and invoicing", async () => {
@@ -368,6 +387,7 @@ describe("route classification — every /api route is decided", () => {
     "GET /api/parts/:id/stock-movements",
     "GET /api/parts/restock-forecast",
     "GET /api/payments/:id/payments",
+    "GET /api/ponto/mode",
     "GET /api/public/access-info",
     "GET /api/public/shop",
     "GET /api/public/shop/logo",
