@@ -65,24 +65,18 @@ interface PaymentRow {
   method: string;
 }
 
-interface IxFieldError {
-  field: string | null;
-  message: string;
-}
-
-function extractIxErrors(err: unknown): IxFieldError[] {
+function extractInvoiceFields(err: unknown): string[] {
   // O interceptor da API rejeita com {code, message, details} já achatado —
-  // procura aí primeiro e no envelope axios como fallback.
-  const direct = (err as { details?: { ixErrors?: IxFieldError[] } })?.details;
-  if (direct?.ixErrors) {
-    return direct.ixErrors;
+  // procura aí primeiro e no envelope axios como fallback. O servidor só
+  // envia nomes de campo de uma lista fechada — nunca texto do fornecedor.
+  const direct = (err as { details?: { fields?: unknown } })?.details;
+  if (Array.isArray(direct?.fields)) {
+    return direct.fields as string[];
   }
   const nested = (
-    err as {
-      response?: { data?: { details?: { ixErrors?: IxFieldError[] } } };
-    }
+    err as { response?: { data?: { details?: { fields?: unknown } } } }
   )?.response?.data?.details;
-  return nested?.ixErrors ?? [];
+  return Array.isArray(nested?.fields) ? (nested?.fields as string[]) : [];
 }
 
 function extractErrorCode(err: unknown): string | undefined {
@@ -593,7 +587,7 @@ export default function FaturarDialog({
   const [issueBusy, setIssueBusy] = useState(false);
   const [issueError, setIssueError] = useState<string | null>(null);
   const [invoicePending, setInvoicePending] = useState(false);
-  const [ixErrors, setIxErrors] = useState<IxFieldError[]>([]);
+  const [invoiceFields, setInvoiceFields] = useState<string[]>([]);
   const [issued, setIssued] = useState<IssuedInvoice | null>(null);
   const [emailBusy, setEmailBusy] = useState(false);
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -786,7 +780,7 @@ export default function FaturarDialog({
   const handleIssue = useCallback(async () => {
     setIssueBusy(true);
     setIssueError(null);
-    setIxErrors([]);
+    setInvoiceFields([]);
     try {
       const rawValue = Number.parseFloat(discountValue.replace(",", "."));
       const discount =
@@ -804,8 +798,8 @@ export default function FaturarDialog({
       setIssued(result);
       onChanged();
     } catch (err) {
-      const found = extractIxErrors(err);
-      setIxErrors(found);
+      const found = extractInvoiceFields(err);
+      setInvoiceFields(found);
       const code = extractErrorCode(err);
       const outcomeUnknown = code === "INVOICING_OUTCOME_UNKNOWN";
       // Um timeout/erro de rede do cliente pode acontecer depois de o
@@ -998,9 +992,9 @@ export default function FaturarDialog({
             {issueError && (
               <div className="mb-3 rounded-lg bg-error-container px-3 py-2 text-on-error-container text-sm">
                 <p>{issueError}</p>
-                {ixErrors.map((e) => (
-                  <p className="mt-1 text-xs" key={`${e.field}-${e.message}`}>
-                    {e.field ? `${e.field}: ${e.message}` : e.message}
+                {invoiceFields.map((field) => (
+                  <p className="mt-1 text-xs" key={field}>
+                    {t(`invoice_field_error.${field}`)}
                   </p>
                 ))}
               </div>

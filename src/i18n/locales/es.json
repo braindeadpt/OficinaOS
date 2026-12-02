@@ -3513,5 +3513,20 @@
     "incomplete_confirm": "El inventario estará incompleto.",
     "excluded_count": "{{count}} filas quedarán fuera del archivo de inventario.",
     "confirm_export_anyway": "Exportar de todos modos"
+  },
+  "invoice_field_error": {
+    "customer_name": "El servicio de facturación rechazó el nombre del cliente.",
+    "customer_tax_id": "El servicio de facturación rechazó el número de identificación fiscal del cliente.",
+    "customer_email": "El correo electrónico del cliente fue rechazado por el servicio de facturación.",
+    "customer_address": "El servicio de facturación rechazó la dirección del cliente.",
+    "customer_postal_code": "El código postal del cliente fue rechazado por el servicio de facturación.",
+    "customer_country": "El servicio de facturación rechazó el país del cliente.",
+    "line_description": "El servicio de facturación rechazó una descripción de línea.",
+    "line_price": "El servicio de facturación rechazó un precio de línea.",
+    "line_quantity": "El servicio de facturación rechazó una cantidad de línea.",
+    "line_tax": "El servicio de facturación rechazó un impuesto de línea.",
+    "document_date": "La fecha del documento fue rechazada por el servicio de facturación.",
+    "document_series": "El servicio de facturación rechazó la serie de documentos.",
+    "other": "El servicio de facturación rechazó uno de los campos del documento."
   }
 }

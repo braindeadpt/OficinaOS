@@ -3513,5 +3513,20 @@
     "incomplete_confirm": "The inventory will be incomplete",
     "excluded_count": "{{count}} rows will be left out of the inventory file.",
     "confirm_export_anyway": "Export anyway"
+  },
+  "invoice_field_error": {
+    "customer_name": "The customer name was refused by the invoicing service.",
+    "customer_tax_id": "The customer tax ID was refused by the invoicing service.",
+    "customer_email": "The customer email was refused by the invoicing service.",
+    "customer_address": "The customer address was refused by the invoicing service.",
+    "customer_postal_code": "The customer postal code was refused by the invoicing service.",
+    "customer_country": "The customer country was refused by the invoicing service.",
+    "line_description": "A line description was refused by the invoicing service.",
+    "line_price": "A line price was refused by the invoicing service.",
+    "line_quantity": "A line quantity was refused by the invoicing service.",
+    "line_tax": "A line tax was refused by the invoicing service.",
+    "document_date": "The document date was refused by the invoicing service.",
+    "document_series": "The document series was refused by the invoicing service.",
+    "other": "The invoicing service refused one of the document fields."
   }
 }

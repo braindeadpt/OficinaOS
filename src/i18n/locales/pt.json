@@ -3513,5 +3513,20 @@
     "incomplete_confirm": "O inventário vai ficar incompleto",
     "excluded_count": "{{count}} linhas ficam de fora do ficheiro de inventário.",
     "confirm_export_anyway": "Exportar mesmo assim"
+  },
+  "invoice_field_error": {
+    "customer_name": "O nome do cliente foi recusado pelo serviço de faturação.",
+    "customer_tax_id": "O número de identificação fiscal do cliente foi recusado pelo serviço de faturação.",
+    "customer_email": "O email do cliente foi recusado pelo serviço de faturação.",
+    "customer_address": "A morada do cliente foi recusada pelo serviço de faturação.",
+    "customer_postal_code": "O código postal do cliente foi recusado pelo serviço de faturação.",
+    "customer_country": "O país do cliente foi recusado pelo serviço de faturação.",
+    "line_description": "Uma descrição de linha foi recusada pelo serviço de faturação.",
+    "line_price": "Um preço de linha foi recusado pelo serviço de faturação.",
+    "line_quantity": "Uma quantidade de linha foi recusada pelo serviço de faturação.",
+    "line_tax": "Um imposto de linha foi recusado pelo serviço de faturação.",
+    "document_date": "A data do documento foi recusada pelo serviço de faturação.",
+    "document_series": "A série de documentos foi recusada pelo serviço de faturação.",
+    "other": "O serviço de faturação recusou um dos campos do documento."
   }
 }
