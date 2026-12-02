@@ -176,7 +176,12 @@ function issueInvoiceToast(
         toast.error(t("pos.invoice_pending"), {
           action: {
             label: t("invoicing.retry_pending"),
-            onClick: () => issueInvoiceToast(saleId, t),
+            onClick: (event) => {
+              // Impede o Sonner de fechar o aviso durante o retry; ele só
+              // sai quando a emissão fica resolvida ou por escolha do operador.
+              event.preventDefault();
+              issueInvoiceToast(saleId, t);
+            },
           },
           duration: Number.POSITIVE_INFINITY,
           id: pendingToastId,

@@ -256,9 +256,9 @@ describe("POS trade-in price refresh", () => {
       ([message]) => message === "pos.sale_completed"
     );
     const options = saleToast?.[1] as {
-      action?: { onClick: () => void };
+      action?: { onClick: (event: { preventDefault: () => void }) => void };
     };
-    options?.action?.onClick();
+    options?.action?.onClick({ preventDefault: vi.fn() });
 
     await waitFor(() =>
       expect(mocks.toastError).toHaveBeenCalledWith(
@@ -269,5 +269,13 @@ describe("POS trade-in price refresh", () => {
         })
       )
     );
+    const pendingOptions = mocks.toastError.mock.calls.find(
+      ([message]) => message === "pos.invoice_pending"
+    )?.[1] as {
+      action?: { onClick: (event: { preventDefault: () => void }) => void };
+    };
+    const event = { preventDefault: vi.fn() };
+    pendingOptions?.action?.onClick(event);
+    expect(event.preventDefault).toHaveBeenCalled();
   });
 });
