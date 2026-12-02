@@ -14,16 +14,11 @@ import { getAppInstance } from "../jobs/app-registry.js";
 import { decryptSecret } from "../lib/crypto.js";
 import { getOrCreateShopSettings } from "../repositories/settings.repository.js";
 import type { DbClient } from "../repositories/types.js";
-import { issuingKeys } from "../utils/issuing-claims.js";
-import { isModuleEnabled } from "../utils/modules.js";
+import { ambiguousIssuingKeys, issuingKeys } from "../utils/issuing-claims.js";
 import { dayRange } from "../utils/time-range.js";
 import { createAuditLog } from "./audit.service.js";
+import { CloudInvoicingProvider } from "./invoicing/cloud.provider.js";
 import { getInvoicingProvider } from "./invoicing/factory.js";
-import {
-  type IxFieldError as IxFieldErrorType,
-  isOnlyEmailError as providerIsOnlyEmailError,
-  parseIxErrors as providerParseIxErrors,
-} from "./invoicing/invoicexpress.provider.js";
 import type {
   CreateInvoiceLineInput,
   DocumentKind,
@@ -32,28 +27,74 @@ import type {
   ExternalTax,
   InvoicePaymentInput,
   InvoicingProvider,
+  ProviderFieldError,
 } from "./invoicing/provider.js";
 import { ProviderError } from "./invoicing/provider.js";
 import { taxRatePercentFromName } from "./margin.service.js";
 
-export type IxFieldError = IxFieldErrorType;
-export const isOnlyEmailError = providerIsOnlyEmailError;
-export const parseIxErrors = providerParseIxErrors;
+export type IxFieldError = ProviderFieldError;
+
+/** Extrai campo e mensagem de erros de validação devolvidos pelo relay de
+ * faturação — a UI mostra o campo útil em vez de um código seco. */
+export function parseIxErrors(body: unknown): IxFieldError[] {
+  const errors = (body as Record<string, unknown> | null)?.errors;
+  if (!errors) {
+    return [];
+  }
+  if (typeof errors === "string") {
+    return [{ field: null, message: errors }];
+  }
+  if (Array.isArray(errors)) {
+    return errors.map((e) => {
+      if (typeof e === "string") {
+        return { field: null, message: e };
+      }
+      const obj = e as Record<string, unknown>;
+      return {
+        field: (obj.field as string) ?? (obj.param as string) ?? null,
+        message: String(obj.message ?? obj.error ?? JSON.stringify(obj)),
+      };
+    });
+  }
+  if (typeof errors === "object") {
+    return Object.entries(errors as Record<string, unknown>).flatMap(
+      ([field, v]) =>
+        (Array.isArray(v) ? v : [v]).map((m) => ({
+          field,
+          message: String(m),
+        }))
+    );
+  }
+  return [];
+}
+
+const EMAIL_FREE_TEXT_RE = /e-?mail/i;
+
+/** true quando TODOS os erros são do campo email — o único caso em que a
+ * emissão pode prosseguir (repete-se sem o email) com aviso ao operador. */
+export function isOnlyEmailError(errors: IxFieldError[]): boolean {
+  return (
+    errors.length > 0 &&
+    errors.every((e) => {
+      if ((e.field ?? "").toLowerCase().includes("email")) {
+        return true;
+      }
+      return e.field == null && EMAIL_FREE_TEXT_RE.test(e.message);
+    })
+  );
+}
 
 /**
  * Faturação (módulo Pro "invoicing") — emissão de documentos fiscais através
- * do fornecedor configurado. A conta e as credenciais pertencem à loja e
- * ficam locais; a app chama o fornecedor diretamente — a cloud do OficinaOS
- * só controla o entitlement.
+ * da Cloud OficinaOS. A Cloud guarda as credenciais cifradas, verifica o
+ * entitlement no servidor e chama o fornecedor; a app nunca fala diretamente
+ * com o fornecedor.
  *
  * Regra de documento: cliente com NIF → fatura-recibo (FR); sem NIF →
  * fatura simplificada (FS, "Consumidor final"). Preços da loja são finais
  * (IVA incluído) — o serviço calcula a base líquida e cada linha leva a
  * taxa externa explícita ou o motivo de isenção.
  */
-
-const MODULE = "invoicing";
-const ACCOUNT_RE = /^[a-z0-9-]+$/i;
 
 export interface IssuedInvoice {
   /** Desconto lido do documento quando este foi ADOTADO pela recuperação:
@@ -143,13 +184,10 @@ interface InvoiceCustomer {
 }
 
 interface SettingsLike {
-  cloudEntitlements: unknown;
-  cloudSyncedAt: Date | null;
+  cloudApiUrl: string | null;
+  cloudShopTokenEncrypted: string | null;
   fiscalRegion?: string | null;
-  invoicingAccount: string | null;
-  invoicingApiKeyEncrypted: string | null;
   invoicingEnabled: boolean;
-  invoicingProvider?: string | null;
   invoicingTaxName: string;
 }
 
@@ -199,28 +237,30 @@ async function loadInvoicingConfig(prisma: PrismaClient): Promise<{
   const settings = (await getOrCreateShopSettings(
     prisma
   )) as unknown as SettingsLike;
-  // Aqui a cache É a enforcement — a chamada ao fornecedor não passa
-  // pela cloud, por isso a lista tem de estar fresca (isModuleEnabled
-  // aplica o TTL de 24h à última sync).
-  if (!isModuleEnabled(settings, MODULE)) {
-    throw new AppError("CLOUD_MODULE_REQUIRED");
-  }
   if (!settings.invoicingEnabled) {
     throw new AppError("INVOICING_NOT_CONFIGURED");
   }
-  const account = settings.invoicingAccount?.trim() ?? "";
-  const apiKey = settings.invoicingApiKeyEncrypted
-    ? decryptSecret(settings.invoicingApiKeyEncrypted)
-    : "";
-  if (!(ACCOUNT_RE.test(account) && apiKey)) {
-    throw new AppError("INVOICING_NOT_CONFIGURED");
+  if (!(settings.cloudApiUrl && settings.cloudShopTokenEncrypted)) {
+    throw new AppError("CLOUD_NOT_PAIRED");
+  }
+  const token = decryptSecret(settings.cloudShopTokenEncrypted);
+  if (!token) {
+    throw new AppError("CLOUD_NOT_PAIRED");
+  }
+  const provider = getInvoicingProvider({
+    apiUrl: settings.cloudApiUrl,
+    token,
+  });
+  // Lida uma vez por emissão: as capacidades ficam no provider e a Cloud é
+  // quem enforce o módulo Pro (403), não a cache local de entitlements.
+  if (provider instanceof CloudInvoicingProvider) {
+    const connection = await callProvider(() => provider.fetchConnection());
+    if (connection.status !== "connected") {
+      throw new AppError("INVOICING_NOT_CONFIGURED");
+    }
   }
   return {
-    provider: getInvoicingProvider({
-      account,
-      apiKey,
-      provider: settings.invoicingProvider,
-    }),
+    provider,
     ratePercent: normalVatRatePercent(settings.fiscalRegion),
     taxName: expectedInvoicingTaxName(
       settings.fiscalRegion,
@@ -706,6 +746,7 @@ async function createWithEmailRetry({
 async function adoptFoundDocument({
   createEmailRefused,
   err,
+  foundDocument,
   input,
   kind,
   log,
@@ -714,6 +755,7 @@ async function adoptFoundDocument({
 }: {
   createEmailRefused: boolean;
   err: unknown;
+  foundDocument?: ExternalDocument;
   input: {
     idempotencyKey: string;
     reference: string;
@@ -724,14 +766,16 @@ async function adoptFoundDocument({
   provider: InvoicingProvider;
   syncedEmailRefused: boolean;
 }): Promise<IssuedInvoice> {
-  const found = await recoverOrThrow({
-    err,
-    kind,
-    log,
-    provider,
-    reference: input.reference,
-    idempotencyKey: input.idempotencyKey,
-  });
+  const found =
+    foundDocument ??
+    (await recoverOrThrow({
+      err,
+      kind,
+      log,
+      provider,
+      reference: input.reference,
+      idempotencyKey: input.idempotencyKey,
+    }));
   if (!found) {
     throw err;
   }
@@ -851,6 +895,37 @@ function itemTaxRatePercent(doc: ExternalDocument): number | null {
   return null;
 }
 
+async function readDocumentTaxesBeforeCreate(
+  provider: InvoicingProvider,
+  taxName: string,
+  ratePercent: number,
+  hasMarginLines: boolean
+): Promise<string | null> {
+  try {
+    return await assertRegionalTaxExists(
+      provider,
+      taxName,
+      ratePercent,
+      hasMarginLines
+    );
+  } catch (err) {
+    // Esta leitura acontece antes de qualquer create: ainda não existe
+    // documento fiscal para recuperar, por isso até uma falha de rede aqui é
+    // definitiva e liberta o bloqueio de emissão.
+    if (
+      isAppError(err) &&
+      err.code === "INVOICING_PROVIDER_FAILED" &&
+      err.details?.ambiguous === true
+    ) {
+      throw new AppError("INVOICING_PROVIDER_FAILED", {
+        ...err.details,
+        ambiguous: false,
+      });
+    }
+    throw err;
+  }
+}
+
 async function issueDocument(
   prisma: PrismaClient,
   log: FastifyBaseLogger,
@@ -865,6 +940,9 @@ async function issueDocument(
     /** Observações impressas no documento — alguns fornecedores não têm
      * campo próprio de método de pagamento na fatura, por isso vai aqui. */
     observations?: string;
+    /** Retry de uma emissão ambígua: procura/adota pela referência antes
+     * de qualquer create — a recuperação é uma leitura. */
+    preferRecovery?: boolean;
     /** Reparações persistem o desconto do documento — a adoção relê-o e
      * uma leitura impossível falha como ambíguo. Vendas não o usam. */
     trackDocumentDiscount?: boolean;
@@ -883,7 +961,7 @@ async function issueDocument(
   // segunda leitura da região podia divergir o valor do documento do valor
   // validado/persistido se a região mudasse a meio da emissão.
   const discount = input.discount;
-  const zeroRatedTaxName = await assertRegionalTaxExists(
+  const zeroRatedTaxName = await readDocumentTaxesBeforeCreate(
     provider,
     taxName,
     ratePercent,
@@ -950,6 +1028,32 @@ async function issueDocument(
         reference: input.reference,
       })
     );
+
+  if (input.preferRecovery) {
+    // O retry de «Pendente» nunca começa por criar: primeiro lê pela
+    // referência/chave. Se a leitura falhar, pára como ambíguo; se não
+    // existir documento, a Cloud já libertou a referência e o create pode
+    // seguir com a mesma chave idempotente.
+    // Procura nos dois tipos: o cliente pode ter ganho NIF depois da
+    // primeira tentativa, mudando o tipo calculado no retry (FS → FR).
+    const located = await searchBothDocumentKinds(
+      provider,
+      input.idempotencyKey,
+      input.reference
+    );
+    if (located.found?.externalId) {
+      return await adoptFoundDocument({
+        createEmailRefused: false,
+        err: new AppError("INVOICING_PROVIDER_FAILED", { ambiguous: true }),
+        foundDocument: located.found,
+        input,
+        kind: located.kind,
+        log,
+        provider,
+        syncedEmailRefused: synced.emailRefused,
+      });
+    }
+  }
 
   // Recuperação de emissão ambígua: timeout/5xx ou conflito de chave
   // significam que o documento PODE já existir no provider. Antes de
@@ -1040,6 +1144,81 @@ async function issueDocument(
 // sabermos. Nesses casos o claim fica retido este tempo e o operador deve
 // verificar o fornecedor antes de retry — nunca emitir um 2º doc.
 const AMBIGUOUS_CLAIM_HOLD_MS = 10 * 60_000;
+
+const activeIssuanceKeys = new Set<string>();
+const issuanceHoldTimers = new Map<string, NodeJS.Timeout>();
+
+function cancelIssuanceHoldTimer(claimKey: string): void {
+  const timer = issuanceHoldTimers.get(claimKey);
+  if (timer) {
+    clearTimeout(timer);
+    issuanceHoldTimers.delete(claimKey);
+  }
+}
+
+function beginIssuanceClaim(claimKey: string): boolean {
+  const recoveryRetry = ambiguousIssuingKeys.has(claimKey);
+  if (
+    activeIssuanceKeys.has(claimKey) ||
+    (issuingKeys.has(claimKey) && !recoveryRetry)
+  ) {
+    throw new AppError("ALREADY_INVOICED");
+  }
+  if (recoveryRetry) {
+    // O retry é dono do claim enquanto recupera; o temporizador do hold
+    // anterior não pode libertar esta tentativa a meio.
+    cancelIssuanceHoldTimer(claimKey);
+  }
+  activeIssuanceKeys.add(claimKey);
+  issuingKeys.add(claimKey);
+  return recoveryRetry;
+}
+
+function holdAmbiguousIssuanceClaim(claimKey: string): void {
+  ambiguousIssuingKeys.add(claimKey);
+  cancelIssuanceHoldTimer(claimKey);
+  const timer = setTimeout(() => {
+    // O bloqueio de mutações expira, mas o marcador de recuperação fica:
+    // enquanto o processo se lembrar da ambiguidade, qualquer nova emissão
+    // tem de procurar/adotar pela referência antes de criar.
+    issuanceHoldTimers.delete(claimKey);
+    issuingKeys.delete(claimKey);
+  }, AMBIGUOUS_CLAIM_HOLD_MS);
+  timer.unref();
+  issuanceHoldTimers.set(claimKey, timer);
+}
+
+function endActiveIssuanceClaim(claimKey: string): void {
+  activeIssuanceKeys.delete(claimKey);
+}
+
+function releaseIssuanceClaim(claimKey: string): void {
+  cancelIssuanceHoldTimer(claimKey);
+  activeIssuanceKeys.delete(claimKey);
+  ambiguousIssuingKeys.delete(claimKey);
+  issuingKeys.delete(claimKey);
+}
+
+function finishIssuanceClaim(
+  claimKey: string,
+  outcome: {
+    ambiguousFailure: boolean;
+    definiteFailure: boolean;
+    recoveryRetry: boolean;
+  }
+): void {
+  endActiveIssuanceClaim(claimKey);
+  if (outcome.ambiguousFailure) {
+    return;
+  }
+  if (outcome.definiteFailure && outcome.recoveryRetry) {
+    // Uma falha definitiva durante o retry não prova que o documento ambíguo
+    // original não exista. Mantém a recuperação pendente.
+    holdAmbiguousIssuanceClaim(claimKey);
+    return;
+  }
+  releaseIssuanceClaim(claimKey);
+}
 
 function isAmbiguousProviderFailure(err: unknown): boolean {
   return (
@@ -1402,11 +1581,9 @@ export async function issueInvoiceForSale(
   options: IssueInvoiceOptions = {}
 ): Promise<IssuedInvoice> {
   const claimKey = `sale:${saleId}`;
-  if (issuingKeys.has(claimKey)) {
-    throw new AppError("ALREADY_INVOICED");
-  }
-  issuingKeys.add(claimKey);
+  const recoveryRetry = beginIssuanceClaim(claimKey);
   let ambiguousFailure = false;
+  let definiteFailure = false;
   try {
     const sale = await prisma.sale.findUnique({
       include: {
@@ -1464,6 +1641,7 @@ export async function issueInvoiceForSale(
         amount: Number(pay.amount),
         method: pay.method,
       })),
+      preferRecovery: recoveryRetry,
       reference: sale.saleCode,
       discount,
       observations: paymentMethodsObservation(
@@ -1499,20 +1677,20 @@ export async function issueInvoiceForSale(
     if (ambiguousFailure) {
       log.error(
         { claimKey, err },
-        "invoice issue outcome unknown — check the invoicing provider before retrying; retries blocked for 10min"
+        "invoice issue outcome unknown — check the invoicing provider before retrying; financial mutations blocked while recovery is pending"
       );
-      setTimeout(
-        () => issuingKeys.delete(claimKey),
-        AMBIGUOUS_CLAIM_HOLD_MS
-      ).unref();
+      holdAmbiguousIssuanceClaim(claimKey);
       // Código próprio → a UI distingue "verificar provider" de "falhou".
       throw new AppError("INVOICING_OUTCOME_UNKNOWN");
     }
+    definiteFailure = true;
     throw err;
   } finally {
-    if (!ambiguousFailure) {
-      issuingKeys.delete(claimKey);
-    }
+    finishIssuanceClaim(claimKey, {
+      ambiguousFailure,
+      definiteFailure,
+      recoveryRetry,
+    });
   }
 }
 
@@ -1787,11 +1965,9 @@ export async function issueInvoiceForJob(
   options: IssueInvoiceOptions = {}
 ): Promise<IssuedInvoice> {
   const claimKey = `job:${jobId}`;
-  if (issuingKeys.has(claimKey)) {
-    throw new AppError("ALREADY_INVOICED");
-  }
-  issuingKeys.add(claimKey);
+  const recoveryRetry = beginIssuanceClaim(claimKey);
   let ambiguousFailure = false;
+  let definiteFailure = false;
   // Só se limpa a marca de emissão quando foi ESTA emissão que a reclamou —
   // uma tentativa concorrente recusada (count 0) não pode limpar a marca
   // da emissão que a detém, senão as linhas ficavam editáveis a meio.
@@ -1901,6 +2077,7 @@ export async function issueInvoiceForJob(
         amount: Number(pay.amount),
         method: pay.method,
       })),
+      preferRecovery: recoveryRetry,
       reference: job.jobCode,
       discount,
       observations: paymentMethodsObservation(
@@ -1971,20 +2148,20 @@ export async function issueInvoiceForJob(
     if (ambiguousFailure) {
       log.error(
         { claimKey, err },
-        "invoice issue outcome unknown — check the invoicing provider before retrying; retries blocked for 10min"
+        "invoice issue outcome unknown — check the invoicing provider before retrying; financial mutations blocked while recovery is pending"
       );
-      setTimeout(
-        () => issuingKeys.delete(claimKey),
-        AMBIGUOUS_CLAIM_HOLD_MS
-      ).unref();
+      holdAmbiguousIssuanceClaim(claimKey);
       // Código próprio → a UI distingue "verificar provider" de "falhou".
       throw new AppError("INVOICING_OUTCOME_UNKNOWN");
     }
+    definiteFailure = true;
     throw err;
   } finally {
-    if (!ambiguousFailure) {
-      issuingKeys.delete(claimKey);
-    }
+    finishIssuanceClaim(claimKey, {
+      ambiguousFailure,
+      definiteFailure,
+      recoveryRetry,
+    });
     // Libertar a marca de emissão em curso — sempre, mesmo em erro: um
     // erro definitivo não deve deixar a reparação bloqueada 5 minutos, e
     // um erro ambíguo fica protegido pelo hold em memória + recuperação.

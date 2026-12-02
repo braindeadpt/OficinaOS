@@ -53,7 +53,9 @@ class MemoryProvider implements InvoicingProvider {
   documents: ExternalDocument[] = [];
   emailInputs: Array<{ docId: string; email: string; receiverOk: boolean }> =
     [];
+  failTaxesOnce = false;
   findReferences: string[] = [];
+  recoveryEmptyOnce = false;
 
   async testConnection() {
     await Promise.resolve();
@@ -62,6 +64,13 @@ class MemoryProvider implements InvoicingProvider {
 
   async listTaxes() {
     await Promise.resolve();
+    if (this.failTaxesOnce) {
+      this.failTaxesOnce = false;
+      throw new ProviderError({
+        kind: "provider",
+        message: "falha definitiva",
+      });
+    }
     return [
       { externalId: "IVA23", name: "IVA23", value: 23 },
       { externalId: "Isento", name: "Isento", value: 0 },
@@ -111,6 +120,10 @@ class MemoryProvider implements InvoicingProvider {
   ): Promise<ExternalDocument[]> {
     await Promise.resolve();
     this.findReferences.push(reference);
+    if (this.recoveryEmptyOnce) {
+      this.recoveryEmptyOnce = false;
+      return [];
+    }
     return this.documents.filter(
       (doc) => doc.kind === kind && doc.reference === reference
     );
@@ -208,8 +221,8 @@ function fakePrisma(sale: Record<string, unknown>) {
         cloudEntitlements: ["invoicing"],
         cloudSyncedAt: new Date(),
         fiscalRegion: "CONTINENTE",
-        invoicingAccount: "conta",
-        invoicingApiKeyEncrypted: "enc-key",
+        cloudApiUrl: "https://cloud.example.test",
+        cloudShopTokenEncrypted: "enc-cloud-token",
         invoicingEnabled: true,
         invoicingProvider: "memory",
         invoicingTaxName: "IVA23",
@@ -303,6 +316,85 @@ describe("invoicing.service com fornecedor falso em memória", () => {
       number: "FS 2026/doc-1",
     });
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("o hold de 10 minutos não impede o retry de recuperação por referência", async () => {
+    const prisma = fakePrisma(
+      saleFor({ id: "s-retry", saleCode: "VND-RECOVER-RETRY" })
+    );
+    provider.recoveryEmptyOnce = true;
+
+    await expect(
+      issueInvoiceForSale(prisma, "s-retry", log)
+    ).rejects.toMatchObject({ code: "INVOICING_OUTCOME_UNKNOWN" });
+    expect(provider.createInputs).toHaveLength(1);
+
+    const issued = await issueInvoiceForSale(prisma, "s-retry", log);
+
+    expect(provider.createInputs).toHaveLength(1);
+    expect(provider.findReferences).toEqual([
+      "VND-RECOVER-RETRY",
+      "VND-RECOVER-RETRY",
+      "VND-RECOVER-RETRY",
+    ]);
+    expect(issued).toMatchObject({ docId: "doc-1", docType: "FS" });
+  });
+
+  it("recupera uma FS ambígua mesmo quando o cliente ganha NIF antes do retry", async () => {
+    const sale = saleFor({ id: "s-kind", saleCode: "VND-RECOVER-KIND" }) as {
+      customer: unknown;
+    };
+    const prisma = fakePrisma(sale as never);
+    provider.recoveryEmptyOnce = true;
+
+    await expect(
+      issueInvoiceForSale(prisma, "s-kind", log)
+    ).rejects.toMatchObject({ code: "INVOICING_OUTCOME_UNKNOWN" });
+    expect(provider.createInputs[0]).toMatchObject({ kind: "FS" });
+
+    sale.customer = {
+      email: "ana@example.com",
+      id: "c-kind",
+      name: "Ana",
+      taxId: "123456789",
+    };
+    const issued = await issueInvoiceForSale(prisma, "s-kind", log);
+
+    expect(provider.createInputs).toHaveLength(1);
+    expect(provider.findReferences).toEqual([
+      "VND-RECOVER-KIND",
+      "VND-RECOVER-KIND",
+      "VND-RECOVER-KIND",
+    ]);
+    expect(issued).toMatchObject({ docId: "doc-1", docType: "FS" });
+  });
+
+  it("uma falha definitiva no retry mantém a recuperação pendente", async () => {
+    const prisma = fakePrisma(
+      saleFor({ id: "s-retry-definite", saleCode: "VND-RECOVER-DEFINITE" })
+    );
+    provider.recoveryEmptyOnce = true;
+
+    await expect(
+      issueInvoiceForSale(prisma, "s-retry-definite", log)
+    ).rejects.toMatchObject({ code: "INVOICING_OUTCOME_UNKNOWN" });
+    expect(provider.createInputs).toHaveLength(1);
+
+    provider.failTaxesOnce = true;
+    await expect(
+      issueInvoiceForSale(prisma, "s-retry-definite", log)
+    ).rejects.toMatchObject({ code: "INVOICING_PROVIDER_FAILED" });
+    expect(provider.createInputs).toHaveLength(1);
+
+    const issued = await issueInvoiceForSale(prisma, "s-retry-definite", log);
+
+    expect(provider.createInputs).toHaveLength(1);
+    expect(provider.findReferences).toEqual([
+      "VND-RECOVER-DEFINITE",
+      "VND-RECOVER-DEFINITE",
+      "VND-RECOVER-DEFINITE",
+    ]);
+    expect(issued).toMatchObject({ docId: "doc-1", docType: "FS" });
   });
 
   it("envia email preservando o receiver do fornecedor", async () => {

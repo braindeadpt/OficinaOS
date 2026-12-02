@@ -28,6 +28,15 @@ export function isRequestTimeout(err: unknown): boolean {
   );
 }
 
+/** Timeout ou falha de rede sem resposta — a mutação pode ter chegado ao servidor. */
+export function isResponselessRequestError(err: unknown): boolean {
+  const code =
+    typeof err === "object" && err !== null && "code" in err
+      ? (err as { code?: unknown }).code
+      : undefined;
+  return code === "ECONNABORTED" || code === "ERR_NETWORK";
+}
+
 /**
  * Friendly, localized text for a 429: how long to wait, from the Retry-After
  * header (or the body's details.retryAfter), rounded to something a person

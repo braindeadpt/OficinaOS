@@ -1,6 +1,7 @@
 // FX-QW — testes dos quick wins de faturação com o InvoiceXpress SIMULADO
 // (nunca contra uma conta real). Cada teste documenta o caso mínimo pedido.
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { installInvoicingCloudShim } from "./invoicing-cloud-shim.js";
 
 const mocks = vi.hoisted(() => ({
   decryptSecret: vi.fn(),
@@ -25,8 +26,8 @@ const log = {
 const SETTINGS = {
   cloudEntitlements: ["invoicing"],
   cloudSyncedAt: new Date(),
-  invoicingAccount: "loja-fix",
-  invoicingApiKeyEncrypted: "enc-key",
+  cloudApiUrl: "https://cloud.example.test",
+  cloudShopTokenEncrypted: "enc-cloud-token",
   invoicingEnabled: true,
   invoicingTaxName: "IVA23",
 };
@@ -90,7 +91,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.decryptSecret.mockReturnValue("secret-api-key");
   fetchSpy = vi.fn();
-  vi.stubGlobal("fetch", fetchSpy);
+  installInvoicingCloudShim(fetchSpy);
 });
 
 describe("T5 — cliente sempre atualizado no InvoiceXpress", () => {

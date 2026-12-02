@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   fetchTradeIns: vi.fn(),
   get: vi.fn(),
   post: vi.fn(),
+  toastDismiss: vi.fn(),
   toastError: vi.fn(),
   toastSuccess: vi.fn(),
   toastWarning: vi.fn(),
@@ -68,6 +69,7 @@ vi.mock("@/stores/parts-catalog", () => {
 
 vi.mock("sonner", () => ({
   toast: {
+    dismiss: mocks.toastDismiss,
     error: mocks.toastError,
     success: mocks.toastSuccess,
     warning: mocks.toastWarning,
@@ -94,6 +96,7 @@ function translate(key: string, options?: Record<string, unknown>) {
   );
 }
 
+import { fetchInvoicingStatus, issueSaleInvoice } from "@/lib/api-invoicing";
 import { useSalesStore } from "@/stores/sales";
 import PosPage from "../pos";
 
@@ -216,5 +219,63 @@ describe("POS trade-in price refresh", () => {
     });
 
     expect(mocks.post).not.toHaveBeenCalled();
+  });
+
+  it("mantém o retry de uma fatura pendente sem expiração automática", async () => {
+    vi.mocked(fetchInvoicingStatus).mockResolvedValue({
+      enabled: true,
+      module: true,
+    });
+    vi.mocked(issueSaleInvoice).mockRejectedValue({
+      code: "INVOICING_OUTCOME_UNKNOWN",
+    });
+    mocks.fetchTradeIns.mockResolvedValue([]);
+    mocks.post.mockResolvedValue({
+      data: { id: "sale-1", saleCode: "SALE-2026-000001" },
+    });
+    mocks.get.mockResolvedValue({
+      data: { id: "sale-1", saleCode: "SALE-2026-000001" },
+    });
+    act(() => {
+      useSalesStore.getState().addCustomItem({
+        name: "Capa",
+        quantity: 1,
+        unitPrice: 10,
+      });
+    });
+
+    render(<PosPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Finalizar" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Adicionar pagamento" })
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Concluir venda" }));
+
+    await waitFor(() => expect(mocks.toastSuccess).toHaveBeenCalled());
+    const saleToast = mocks.toastSuccess.mock.calls.find(
+      ([message]) => message === "pos.sale_completed"
+    );
+    const options = saleToast?.[1] as {
+      action?: { onClick: (event: { preventDefault: () => void }) => void };
+    };
+    options?.action?.onClick({ preventDefault: vi.fn() });
+
+    await waitFor(() =>
+      expect(mocks.toastError).toHaveBeenCalledWith(
+        "pos.invoice_pending",
+        expect.objectContaining({
+          duration: Number.POSITIVE_INFINITY,
+          id: "sale-invoice-pending-sale-1",
+        })
+      )
+    );
+    const pendingOptions = mocks.toastError.mock.calls.find(
+      ([message]) => message === "pos.invoice_pending"
+    )?.[1] as {
+      action?: { onClick: (event: { preventDefault: () => void }) => void };
+    };
+    const event = { preventDefault: vi.fn() };
+    pendingOptions?.action?.onClick(event);
+    expect(event.preventDefault).toHaveBeenCalled();
   });
 });

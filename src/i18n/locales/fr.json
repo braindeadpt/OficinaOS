@@ -630,7 +630,7 @@
     "loaner_unit_on_loan": "Cet appareil est en prêt — attendez le retour avant de modifier son identification",
     "invoicing_not_configured": "La facturation n'est pas configurée : définissez le compte InvoiceXpress et la clé API dans Paramètres",
     "invoicing_provider_failed": "Le fournisseur de facturation a rejeté ou échoué la demande : réessayez ou vérifiez les paramètres du compte.",
-    "invoice_outcome_unknown": "Résultat de l'émission inconnu — le document existe peut-être déjà. Vérifiez InvoiceXpress avant de réessayer",
+    "invoice_outcome_unknown": "En attente — confirmation avec le service de facturation",
     "already_invoiced": "Un document fiscal a déjà été émis pour ce dossier",
     "password_change_required": "Vous devez changer votre mot de passe avant de continuer",
     "two_factor_enable_failed": "Impossible de démarrer la configuration à deux facteurs : vérifiez votre mot de passe",
@@ -1424,7 +1424,8 @@
     "invoice_failed": "Impossible d'émettre la facture : vérifiez les paramètres de facturation",
     "invoice_settle_failed": "Document finalisé mais le règlement a échoué dans InvoiceXpress — confirmez-le dans le backoffice du fournisseur.",
     "used_tradeins": "Appareils d’occasion en stock",
-    "tradein_price_prompt": "Prix de vente de {{device}}"
+    "tradein_price_prompt": "Prix de vente de {{device}}",
+    "invoice_pending": "En attente — confirmation avec le service de facturation"
   },
   "payments": {
     "add_payment": "Ajouter un paiement",
@@ -2373,7 +2374,8 @@
     "supplier_tax_id_mismatch": "Le fournisseur sélectionné ne possède pas ce numéro fiscal.",
     "total_tax_mismatch": "Le total des taxes ne correspond pas aux lignes fiscales plus le droit de timbre",
     "inventory_at_rows_invalid": "Des lignes de stock existent, mais aucune ne peut être exportée. Résolvez d’abord les avertissements.",
-    "invalid_shop_tax_id": "Le NIF du magasin doit comporter 9 chiffres valides"
+    "invalid_shop_tax_id": "Le NIF du magasin doit comporter 9 chiffres valides",
+    "invoicing_credentials_rejected": "InvoiceXpress a rejeté cette clé API. Vérifiez le compte et la clé."
   },
   "view_all_critical": "Voir tous les en retard",
   "warranty_returns": "Retours garantie",
@@ -2764,7 +2766,6 @@
     "api_key": "Clé API",
     "api_key_placeholder": "Collez la clé API d'InvoiceXpress",
     "api_key_set": "Configuré : collez une nouvelle clé pour la remplacer",
-    "api_key_hint": "Clé stockée chiffrée sur cet ordinateur ; elle n'est envoyée qu'à InvoiceXpress.",
     "tax_name": "Taux de TVA par défaut",
     "enabled": "Activer la facturation",
     "saved": "Paramètres de facturation enregistrés",
@@ -2777,7 +2778,20 @@
     "fiscal_region_acores": "Açores",
     "normal_rate": "Tarif standard : {rate} %",
     "tradein_auto_purge": "Supprimer automatiquement les documents d'échange après (années)",
-    "tradein_auto_purge_hint": "Désactivé lorsqu'il est vide. "
+    "tradein_auto_purge_hint": "Désactivé lorsqu'il est vide. ",
+    "provider": "Fournisseur",
+    "provider_moloni_soon": "Moloni — bientôt disponible",
+    "credentials_consent": "La clé est envoyée une fois à OficinaOS Cloud, où elle est conservée chiffrée, et elle n'est pas conservée dans cette boutique. Les données de chaque document (client, NIF, lignes, montants) passent par la Cloud au moment de l'émission.",
+    "status": "Connexion",
+    "status_connected": "Connecté",
+    "status_needs_reauth": "Nouvelle connexion nécessaire",
+    "status_disconnected": "Déconnecté",
+    "status_unknown": "Connexion inconnue",
+    "disconnect": "Déconnecter",
+    "disconnected": "Facturation déconnectée",
+    "disconnect_failed": "Impossible de déconnecter la facturation",
+    "demo_unavailable": "Indisponible en mode démonstration",
+    "retry_pending": "Réessayer"
   },
   "channels_settings": "Canaux",
   "errors.sms_not_configured": "La passerelle SMS n'est pas configurée",

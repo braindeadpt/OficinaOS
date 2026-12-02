@@ -327,8 +327,8 @@ export const updateWhatsAppSettingsSchema = z
     message: "validations.at_least_one_field",
   });
 
-// Faturação (módulo Pro "invoicing") — a conta InvoiceXpress e a API key
-// pertencem à loja; a key é encriptada antes de gravar e nunca volta à UI.
+// Faturação (módulo Pro "invoicing") — conta/chave entram aqui apenas para
+// serem enviadas uma vez à Cloud; nunca são persistidas na base da loja.
 // T7 — o endereço completo colado do browser resolve-se para o subdomínio;
 // e uma chave real nunca tem espaços, barras nem começa por http.
 const IX_ACCOUNT_URL_RE =

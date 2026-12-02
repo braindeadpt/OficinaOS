@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { installInvoicingCloudShim } from "./invoicing-cloud-shim.js";
 
 const mocks = vi.hoisted(() => ({
   decryptSecret: vi.fn(),
@@ -26,8 +27,8 @@ const ADOPTED_DOC_URL = /invoice_receipts\/555\.json/;
 const SETTINGS = {
   cloudEntitlements: ["invoicing"],
   cloudSyncedAt: new Date(),
-  invoicingAccount: "loja-fix",
-  invoicingApiKeyEncrypted: "enc-key",
+  cloudApiUrl: "https://cloud.example.test",
+  cloudShopTokenEncrypted: "enc-cloud-token",
   invoicingEnabled: true,
   invoicingTaxName: "IVA23",
 };
@@ -148,12 +149,15 @@ function mockHappyChain(opts: { fs?: boolean } = {}) {
 }
 
 beforeEach(async () => {
-  const { issuingKeys } = await import("../../utils/issuing-claims.js");
+  const { ambiguousIssuingKeys, issuingKeys } = await import(
+    "../../utils/issuing-claims.js"
+  );
+  ambiguousIssuingKeys.clear();
   issuingKeys.clear();
   vi.clearAllMocks();
   mocks.decryptSecret.mockReturnValue("secret-api-key");
   fetchSpy = vi.fn();
-  vi.stubGlobal("fetch", fetchSpy);
+  installInvoicingCloudShim(fetchSpy);
 });
 
 describe("FX3 — desconto no documento", () => {
@@ -225,7 +229,7 @@ describe("FX3 — desconto no documento", () => {
     expect(fullWrite?.data.invoiceDiscountCents).toBe(10_000);
   });
 
-  it("falha a ler /taxes.json antes do create não é emissão ambígua", async () => {
+  it("falha de rede a ler impostos antes do create não é ambígua", async () => {
     fetchSpy.mockImplementation((url: string) => {
       if (String(url).includes("/taxes.json")) {
         return Promise.reject(new TypeError("network down")) as never;
@@ -246,7 +250,9 @@ describe("FX3 — desconto no documento", () => {
     expect(failure).toMatchObject({ code: "INVOICING_PROVIDER_FAILED" });
     expect(
       (failure as { details?: { ambiguous?: boolean } }).details?.ambiguous
-    ).toBeUndefined();
+    ).toBe(false);
+    const { issuingKeys } = await import("../../utils/issuing-claims.js");
+    expect(issuingKeys.has("job:j1")).toBe(false);
     expect(
       fetchSpy.mock.calls.some(
         ([url, init]) =>

@@ -5,20 +5,50 @@ import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import api, { getErrorMessage } from "@/lib/api";
+import api, { type ApiError, getErrorMessage } from "@/lib/api";
+import { useDemoMode } from "@/lib/demo";
 
 interface InvoicingStatus {
   account: string | null;
   enabled: boolean;
   fiscalRegion: "ACORES" | "CONTINENTE" | "MADEIRA";
-  hasApiKey: boolean;
   module: boolean;
   normalRatePercent: number;
+  provider: "invoicexpress" | "moloni";
+  status: "connected" | "needs_reauth" | "revoked" | "disconnected" | "unknown";
   taxName: string;
   tradeInAutoPurgeYears: number | null;
 }
 
 const TAX_NAMES = ["IVA23", "IVA22", "IVA16"] as const;
+
+function statusKey(status: InvoicingStatus["status"]): string {
+  if (status === "connected") {
+    return "invoicing.status_connected";
+  }
+  if (status === "needs_reauth" || status === "revoked") {
+    return "invoicing.status_needs_reauth";
+  }
+  if (status === "unknown") {
+    return "invoicing.status_unknown";
+  }
+  return "invoicing.status_disconnected";
+}
+
+function apiKeyErrorFrom(err: unknown): string | null {
+  const details = (err as ApiError | null)?.details;
+  if (!(details && typeof details === "object" && !Array.isArray(details))) {
+    return null;
+  }
+  const errors = (details as Record<string, unknown>).errors;
+  if (!(errors && typeof errors === "object" && !Array.isArray(errors))) {
+    return null;
+  }
+  const messages = (errors as Record<string, unknown>).apiKey;
+  return Array.isArray(messages) && typeof messages[0] === "string"
+    ? messages[0]
+    : null;
+}
 
 export default function SettingsInvoicingSection({
   onDirtyChange,
@@ -28,11 +58,14 @@ export default function SettingsInvoicingSection({
   onToast: (msg: string, type: "success" | "error") => void;
 }) {
   const { t } = useTranslation();
+  const isDemo = useDemoMode();
   const [status, setStatus] = useState<InvoicingStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [enabled, setEnabled] = useState(false);
+  const [provider, setProvider] = useState("invoicexpress");
   const [account, setAccount] = useState("");
   const [apiKey, setApiKey] = useState("");
+  const [apiKeyError, setApiKeyError] = useState<string | null>(null);
   const [taxName, setTaxName] = useState("IVA23");
   const [fiscalRegion, setFiscalRegion] = useState<
     "ACORES" | "CONTINENTE" | "MADEIRA"
@@ -44,6 +77,7 @@ export default function SettingsInvoicingSection({
       const res = await api.get<InvoicingStatus>("/settings/invoicing");
       setStatus(res.data);
       setEnabled(res.data.enabled);
+      setProvider(res.data.provider ?? "invoicexpress");
       setAccount(res.data.account ?? "");
       setTaxName(res.data.taxName || "IVA23");
       setFiscalRegion(res.data.fiscalRegion || "CONTINENTE");
@@ -53,6 +87,7 @@ export default function SettingsInvoicingSection({
           : ""
       );
       setApiKey("");
+      setApiKeyError(null);
     } catch {
       setStatus(null);
     }
@@ -64,37 +99,47 @@ export default function SettingsInvoicingSection({
 
   async function handleSave() {
     setBusy(true);
+    setApiKeyError(null);
     try {
-      const res = await api.put("/settings/invoicing", {
-        account,
+      await api.put("/settings/invoicing", {
         enabled,
         fiscalRegion,
         taxName,
         tradeInAutoPurgeYears:
           autoPurgeYears.trim() === "" ? null : Number(autoPurgeYears),
-        ...(apiKey ? { apiKey } : {}),
+        ...(apiKey.trim() || account.trim() !== (status?.account ?? "")
+          ? { account: account.trim(), apiKey: apiKey.trim() }
+          : {}),
       });
       await refresh();
       onDirtyChange?.(false);
-      // T7 — o servidor testa a ligação ao gravar; sem mostrar o resultado
-      // o administrador recebia a mesma confirmação com ou sem validação.
-      const probe = (res?.data as { connectionTest?: string } | undefined)
-        ?.connectionTest;
-      if (probe === "ok") {
-        onToast(t("invoicing.connection_ok"), "success");
-      } else if (probe === "unreachable") {
-        onToast(t("invoicing.connection_unverified"), "error");
-      } else {
-        onToast(t("invoicing.saved"), "success");
-      }
+      onToast(t("invoicing.saved"), "success");
     } catch (err) {
+      const fieldError = apiKeyErrorFrom(err);
+      if (fieldError) {
+        setApiKeyError(t(fieldError));
+      }
       onToast(getErrorMessage(err, t("invoicing.save_failed")), "error");
     } finally {
       setBusy(false);
     }
   }
 
-  if (!status?.module) {
+  async function handleDisconnect() {
+    setBusy(true);
+    try {
+      await api.delete("/settings/invoicing/connection");
+      await refresh();
+      onDirtyChange?.(false);
+      onToast(t("invoicing.disconnected"), "success");
+    } catch (err) {
+      onToast(getErrorMessage(err, t("invoicing.disconnect_failed")), "error");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!(status?.module || isDemo)) {
     return null;
   }
 
@@ -109,9 +154,40 @@ export default function SettingsInvoicingSection({
         </p>
       </div>
 
+      {isDemo && (
+        <p className="rounded-lg bg-surface-container px-3 py-2 text-on-surface-variant text-xs">
+          {t("invoicing.demo_unavailable")}
+        </p>
+      )}
+
+      {status && (
+        <div className="flex items-center justify-between gap-3">
+          <p className="font-medium text-on-surface text-sm">
+            {t("invoicing.status")}
+          </p>
+          <span className="text-on-surface-variant text-sm">
+            {t(statusKey(status.status))}
+          </span>
+        </div>
+      )}
+
+      <Field label={t("invoicing.provider")}>
+        <Select
+          disabled={isDemo}
+          onChange={(e) => setProvider(e.target.value)}
+          value={provider}
+        >
+          <option value="invoicexpress">InvoiceXpress</option>
+          <option disabled value="moloni">
+            {t("invoicing.provider_moloni_soon")}
+          </option>
+        </Select>
+      </Field>
+
       <Field label={t("invoicing.account")}>
         <Input
           autoComplete="off"
+          disabled={isDemo}
           onChange={(e) => {
             setAccount(e.target.value);
             onDirtyChange?.(true);
@@ -121,30 +197,32 @@ export default function SettingsInvoicingSection({
         />
       </Field>
 
-      <Field label={t("invoicing.api_key")}>
-        <div>
-          <Input
-            autoComplete="off"
-            onChange={(e) => {
-              setApiKey(e.target.value);
-              onDirtyChange?.(true);
-            }}
-            placeholder={
-              status.hasApiKey
-                ? t("invoicing.api_key_set")
-                : t("invoicing.api_key_placeholder")
-            }
-            type="password"
-            value={apiKey}
-          />
-          <p className="mt-1 text-on-surface-variant text-xs">
-            {t("invoicing.api_key_hint")}
-          </p>
-        </div>
+      <Field
+        error={apiKeyError}
+        hint={t("invoicing.credentials_consent")}
+        label={t("invoicing.api_key")}
+      >
+        <Input
+          autoComplete="off"
+          disabled={isDemo}
+          onChange={(e) => {
+            setApiKey(e.target.value);
+            setApiKeyError(null);
+            onDirtyChange?.(true);
+          }}
+          placeholder={
+            status?.status === "connected"
+              ? t("invoicing.api_key_set")
+              : t("invoicing.api_key_placeholder")
+          }
+          type="password"
+          value={apiKey}
+        />
       </Field>
 
       <Field label={t("invoicing.fiscal_region")}>
         <Select
+          disabled={isDemo}
           onChange={(e) => {
             const region = e.target.value as typeof fiscalRegion;
             setFiscalRegion(region);
@@ -167,6 +245,7 @@ export default function SettingsInvoicingSection({
 
       <Field label={t("invoicing.tax_name")}>
         <Select
+          disabled={isDemo}
           onChange={(e) => {
             setTaxName(e.target.value);
             onDirtyChange?.(true);
@@ -186,6 +265,7 @@ export default function SettingsInvoicingSection({
         label={t("invoicing.tradein_auto_purge")}
       >
         <Input
+          disabled={isDemo}
           inputMode="numeric"
           onChange={(e) => {
             setAutoPurgeYears(e.target.value);
@@ -207,6 +287,7 @@ export default function SettingsInvoicingSection({
         <Switch
           ariaLabelledBy="invoicing-enabled-label"
           checked={enabled}
+          disabled={isDemo}
           onChange={(checked) => {
             setEnabled(checked);
             onDirtyChange?.(true);
@@ -214,8 +295,18 @@ export default function SettingsInvoicingSection({
         />
       </div>
 
-      <div className="flex justify-end">
-        <Button disabled={busy} icon="save" onClick={handleSave}>
+      <div className="flex justify-end gap-2">
+        {status && status.status !== "disconnected" && (
+          <Button
+            disabled={busy || isDemo}
+            icon="link_off"
+            onClick={handleDisconnect}
+            variant="destructive-soft"
+          >
+            {t("invoicing.disconnect")}
+          </Button>
+        )}
+        <Button disabled={busy || isDemo} icon="save" onClick={handleSave}>
           {t("save")}
         </Button>
       </div>

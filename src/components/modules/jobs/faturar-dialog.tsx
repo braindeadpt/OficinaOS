@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { useFormatCurrency } from "@/hooks/use-format-currency";
 import { useModalEffects } from "@/hooks/use-modal-effects";
+import { isResponselessRequestError } from "@/lib/api";
 import {
   downloadInvoicePdf,
   type IssuedInvoice,
@@ -527,6 +528,28 @@ function DiscountWarnings({
   return null;
 }
 
+function issueButtonLabel({
+  effectiveTotal,
+  fmt,
+  invoicePending,
+  issueBusy,
+  t,
+}: {
+  effectiveTotal: number;
+  fmt: (value: number) => string;
+  invoicePending: boolean;
+  issueBusy: boolean;
+  t: (key: string, opts?: Record<string, unknown>) => string;
+}): string {
+  if (issueBusy) {
+    return t("faturar.issuing");
+  }
+  if (invoicePending) {
+    return t("invoicing.retry_pending");
+  }
+  return t("faturar.issue_button", { total: fmt(Math.max(0, effectiveTotal)) });
+}
+
 /**
  * Ecrã «Faturar» — o momento de fecho da reparação num só diálogo:
  * linhas → acessórios → desconto → pagamento → emissão. O botão Emitir só
@@ -566,6 +589,7 @@ export default function FaturarDialog({
   // ── emissão ──
   const [issueBusy, setIssueBusy] = useState(false);
   const [issueError, setIssueError] = useState<string | null>(null);
+  const [invoicePending, setInvoicePending] = useState(false);
   const [ixErrors, setIxErrors] = useState<IxFieldError[]>([]);
   const [issued, setIssued] = useState<IssuedInvoice | null>(null);
   const [emailBusy, setEmailBusy] = useState(false);
@@ -773,21 +797,36 @@ export default function FaturarDialog({
             }
           : undefined;
       const result = await issueJobInvoice(job.id, discount);
+      setInvoicePending(false);
       setIssued(result);
       onChanged();
     } catch (err) {
       const found = extractIxErrors(err);
       setIxErrors(found);
       const code = extractErrorCode(err);
+      const outcomeUnknown = code === "INVOICING_OUTCOME_UNKNOWN";
+      // Um timeout/erro de rede do cliente pode acontecer depois de o
+      // servidor ter recebido a emissão: sem resposta não há prova de falha.
+      const responselessAmbiguous = isResponselessRequestError(err);
+      const pending = outcomeUnknown || responselessAmbiguous || invoicePending;
+      setInvoicePending(pending);
       setIssueError(
-        code === "INVOICING_OUTCOME_UNKNOWN"
+        pending
           ? t("errors.invoice_outcome_unknown")
           : t("faturar.issue_failed")
       );
     } finally {
       setIssueBusy(false);
     }
-  }, [job.id, discountKind, discountCents, discountValue, onChanged, t]);
+  }, [
+    job.id,
+    discountKind,
+    discountCents,
+    discountValue,
+    invoicePending,
+    onChanged,
+    t,
+  ]);
 
   const handleSendEmail = useCallback(async () => {
     if (!(issued && job.customerEmail)) {
@@ -967,11 +1006,13 @@ export default function FaturarDialog({
               onClick={handleIssue}
               type="button"
             >
-              {issueBusy
-                ? t("faturar.issuing")
-                : t("faturar.issue_button", {
-                    total: fmt(Math.max(0, effectiveTotal)),
-                  })}
+              {issueButtonLabel({
+                effectiveTotal,
+                fmt,
+                invoicePending,
+                issueBusy,
+                t,
+              })}
             </button>
             {balanceCents > 0 && (
               <p className="mt-2 text-center text-on-surface-variant text-xs">

@@ -967,10 +967,8 @@ export async function getInvoicingSettings(prisma: PrismaClient) {
   const row = await findShopSettingsUnique(prisma);
   const fiscalRegion = row?.fiscalRegion ?? "CONTINENTE";
   return {
-    account: row?.invoicingAccount ?? null,
     enabled: row?.invoicingEnabled ?? false,
     fiscalRegion,
-    hasApiKey: Boolean(row?.invoicingApiKeyEncrypted),
     module: isModuleEnabled(row, "invoicing"),
     normalRatePercent: normalVatRatePercent(fiscalRegion),
     taxName: expectedInvoicingTaxName(fiscalRegion, row?.invoicingTaxName),
@@ -984,17 +982,12 @@ export async function upsertInvoicingSettings(
 ) {
   const data: {
     fiscalRegion?: "ACORES" | "CONTINENTE" | "MADEIRA";
-    invoicingAccount?: string | null;
-    invoicingApiKeyEncrypted?: string;
     invoicingEnabled?: boolean;
     invoicingTaxName?: string;
     tradeInAutoPurgeYears?: number | null;
   } = {};
   if (input.enabled !== undefined) {
     data.invoicingEnabled = input.enabled;
-  }
-  if (input.account !== undefined) {
-    data.invoicingAccount = input.account.trim() || null;
   }
   if (input.taxName !== undefined) {
     data.invoicingTaxName = input.taxName.trim() || "IVA23";
@@ -1005,15 +998,10 @@ export async function upsertInvoicingSettings(
   if (input.tradeInAutoPurgeYears !== undefined) {
     data.tradeInAutoPurgeYears = input.tradeInAutoPurgeYears;
   }
-  if (input.apiKey) {
-    data.invoicingApiKeyEncrypted = encryptSecret(input.apiKey);
-  }
 
   return await upsertShopSettingsRepo(prisma, {
     create: {
       id: "default",
-      invoicingAccount: data.invoicingAccount ?? null,
-      invoicingApiKeyEncrypted: data.invoicingApiKeyEncrypted ?? null,
       fiscalRegion: data.fiscalRegion ?? "CONTINENTE",
       invoicingEnabled: data.invoicingEnabled ?? false,
       invoicingTaxName: data.invoicingTaxName ?? "IVA23",

@@ -68,7 +68,7 @@ Register the device intake, track the repair, deliver it back to the customer �
 - **OficinaDiag** — free Windows app that reads a phone over USB (battery, screen, sensors) and sends the diagnostic to the shop
 - **AI assistant** (optional) — bring your own OpenAI key; stored encrypted with AES-256 at rest
 - **WhatsApp/email notifications** (optional) — editable templates in settings
-- **Pro modules** (optional, via OficinaOS Cloud) — public customer portal, WhatsApp bot, SMS channel, AI reports and InvoiceXpress invoicing
+- **Pro modules** (optional, via OficinaOS Cloud) — public customer portal, WhatsApp bot, SMS channel, AI reports and InvoiceXpress invoicing (supplier credentials stay encrypted in the Cloud; invoicing calls relay through it) (supplier credentials stay encrypted in the Cloud; invoicing calls relay through it)
 - **PWA + Android (Capacitor)** — installable on the home screen on iOS/Android, or a native APK for shop tablets
 - **Single-tenant by design** — built for one shop, not a SaaS
 

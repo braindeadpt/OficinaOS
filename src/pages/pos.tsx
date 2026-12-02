@@ -13,7 +13,7 @@ import { useCan } from "@/hooks/use-can";
 import { useDebounce } from "@/hooks/use-debounce";
 import { useFormatCurrency } from "@/hooks/use-format-currency";
 import { useModalEffects } from "@/hooks/use-modal-effects";
-import api, { type ApiError } from "@/lib/api";
+import api, { type ApiError, isResponselessRequestError } from "@/lib/api";
 import { fetchInvoicingStatus, issueSaleInvoice } from "@/lib/api-invoicing";
 import { fetchAllPurchasedTradeIns, type TradeIn } from "@/lib/api-trade-ins";
 import { printSaleReceipt, usesThermalPrinter } from "@/lib/print";
@@ -140,8 +140,10 @@ function issueInvoiceToast(
   saleId: string,
   t: (key: string, opts?: Record<string, unknown>) => string
 ) {
+  const pendingToastId = `sale-invoice-pending-${saleId}`;
   issueSaleInvoice(saleId)
     .then((inv) => {
+      toast.dismiss(pendingToastId);
       toast.success(
         t("pos.invoice_issued", { number: inv.number ?? "—" }),
         inv.permalink
@@ -165,6 +167,30 @@ function issueInvoiceToast(
         ALREADY_INVOICED: t("pos.invoice_already"),
         INVOICING_OUTCOME_UNKNOWN: t("errors.invoice_outcome_unknown"),
       };
+      if (
+        code === "INVOICING_OUTCOME_UNKNOWN" ||
+        isResponselessRequestError(e)
+      ) {
+        // Pendência fiscal exige decisão do operador: não pode desaparecer
+        // ao fim de cinco segundos como um aviso informativo.
+        toast.error(t("pos.invoice_pending"), {
+          action: {
+            label: t("invoicing.retry_pending"),
+            onClick: (event) => {
+              // Impede o Sonner de fechar o aviso durante o retry; ele só
+              // sai quando a emissão fica resolvida ou por escolha do operador.
+              event.preventDefault();
+              issueInvoiceToast(saleId, t);
+            },
+          },
+          duration: Number.POSITIVE_INFINITY,
+          id: pendingToastId,
+        });
+        return;
+      }
+      if (code === "ALREADY_INVOICED") {
+        toast.dismiss(pendingToastId);
+      }
       toast.error(messages[code ?? ""] ?? t("pos.invoice_failed"));
     });
 }

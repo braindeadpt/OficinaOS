@@ -50,7 +50,11 @@ import {
   pairEvolutionInstance,
   setEvolutionWebhook,
 } from "../services/evolution.service.js";
-import { createInvoiceXpressProvider } from "../services/invoicing/invoicexpress.provider.js";
+import {
+  deleteCloudInvoicingCredentials,
+  getCloudInvoicingConnection,
+  saveCloudInvoicingCredentials,
+} from "../services/invoicing/cloud-credentials.service.js";
 import { pushPontoCloudConfig } from "../services/ponto/config-sync.js";
 import {
   getAiSettings,
@@ -227,43 +231,44 @@ async function pushWhatsAppCredentialsAfterSave(
   }
 }
 
-/**
- * T7 — valida conta+chave contra o InvoiceXpress com um pedido leve só de
- * leitura. Usa a chave NOVA se vier no pedido; senão a gravada. Devolve:
- * "ok" (2xx), "rejected" (401/403/404 — conta ou chave recusadas) ou
- * "unreachable" (rede/5xx — não bloqueia a gravação: pode ser indisponibilidade
- * temporária do provider).
- */
-async function testInvoicingConnection(
-  prisma: Parameters<typeof getOrCreateShopSettings>[0],
-  input: { account?: string; apiKey?: string }
-): Promise<"ok" | "rejected" | "unreachable" | "skipped"> {
+interface InvoicingConnectionState {
+  account: string | null;
+  provider: "invoicexpress" | "moloni";
+  status: "connected" | "needs_reauth" | "revoked" | "disconnected" | "unknown";
+}
+
+async function readInvoicingConnectionState(
+  prisma: Parameters<typeof getOrCreateShopSettings>[0]
+): Promise<InvoicingConnectionState> {
   try {
-    const settings = await getOrCreateShopSettings(prisma);
-    const account = input.account ?? settings.invoicingAccount;
-    if (!account) {
-      return "skipped";
-    }
-    let apiKey: string | null = input.apiKey ?? null;
-    if (!apiKey && settings.invoicingApiKeyEncrypted) {
-      apiKey = decryptSecret(settings.invoicingApiKeyEncrypted);
-    }
-    if (!apiKey) {
-      return "skipped";
-    }
-    const result = await createInvoiceXpressProvider({
-      account,
-      apiKey,
-    }).testConnection();
-    if (result.ok) {
-      return "ok";
-    }
-    if (result.error === "auth") {
-      return "rejected";
-    }
-    return "unreachable";
-  } catch {
-    return "unreachable";
+    const connection = await getCloudInvoicingConnection(prisma);
+    return {
+      account: connection.account,
+      provider: connection.provider,
+      status: connection.status,
+    };
+  } catch (err) {
+    return {
+      account: null,
+      provider: "invoicexpress",
+      status:
+        isAppError(err) && err.code === "CLOUD_NOT_PAIRED"
+          ? "disconnected"
+          : "unknown",
+    };
+  }
+}
+
+async function assertInvoicingConnected(
+  prisma: Parameters<typeof getOrCreateShopSettings>[0],
+  credentialsJustSaved: boolean
+): Promise<void> {
+  if (credentialsJustSaved) {
+    return;
+  }
+  const connection = await readInvoicingConnectionState(prisma);
+  if (connection.status !== "connected") {
+    throw new AppError("INVOICING_NOT_CONFIGURED");
   }
 }
 
@@ -1006,12 +1011,22 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
     {
       schema: {
         tags: ["settings"],
-        summary: "Get invoicing (InvoiceXpress) settings — key never exposed",
+        summary: "Get invoicing settings and the cloud connection state",
       },
     },
     async (_req, reply) => {
       const settings = await getInvoicingSettings(app.prisma);
-      return reply.send(settings);
+      if (isDemoMode()) {
+        return reply.send({
+          ...settings,
+          account: null,
+          enabled: false,
+          provider: "invoicexpress",
+          status: "disconnected",
+        });
+      }
+      const connection = await readInvoicingConnectionState(app.prisma);
+      return reply.send({ ...settings, ...connection });
     }
   );
 
@@ -1021,7 +1036,7 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
       preHandler: [requirePermission({ settings: ["edit"] })],
       schema: {
         tags: ["settings"],
-        summary: "Update invoicing (InvoiceXpress) settings",
+        summary: "Update invoicing settings",
         body: { type: "object", additionalProperties: true },
       },
     },
@@ -1036,36 +1051,43 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
           ),
         });
       }
-      // Enabling invoicing requires the Pro module — the issue path also
-      // gates on the cached entitlements.
-      if (parsed.data.enabled) {
-        const s = await getOrCreateShopSettings(app.prisma);
-        if (!isModuleEnabled(s, "invoicing")) {
-          throw new AppError("CLOUD_MODULE_REQUIRED");
-        }
+      const account = parsed.data.account?.trim() ?? "";
+      const apiKey = parsed.data.apiKey ?? "";
+      if (Boolean(account) !== Boolean(apiKey)) {
+        throw new AppError("VALIDATION_ERROR", {
+          errors: account
+            ? { apiKey: ["validations.required"] }
+            : { account: ["validations.required"] },
+        });
       }
-      // T7 — testar a ligação antes de aceitar a configuração: pedido leve
-      // só de leitura. Sem isto, conta/chave erradas só se descobriam na
-      // primeira fatura real. A chave nunca aparece em mensagens.
-      // DESATIVAR nunca testa: se a chave foi revogada, o teste falhava e
-      // a faturação ficava presa a ativa — desligar é sempre permitido.
-      const probing =
-        parsed.data.enabled !== false &&
-        (parsed.data.account !== undefined ||
-          parsed.data.apiKey !== undefined ||
-          parsed.data.enabled === true);
-      const probe = probing
-        ? await testInvoicingConnection(app.prisma, parsed.data)
-        : "skipped";
-      if (probe === "rejected") {
-        throw new AppError("INVOICING_CONNECTION_REJECTED");
+      const credentialsProvided = Boolean(account && apiKey);
+      if (credentialsProvided) {
+        // A chave vai uma vez para a Cloud, que a valida e guarda cifrada.
+        // Nunca é copiada para a base de dados nem para logs desta loja.
+        await saveCloudInvoicingCredentials(app.prisma, { account, apiKey });
+      }
+      if (parsed.data.enabled === true) {
+        await assertInvoicingConnected(app.prisma, credentialsProvided);
       }
       const updated = await upsertInvoicingSettings(app.prisma, parsed.data);
-      return reply.send({
-        connectionTest: probe,
-        ok: true,
-        updated: Boolean(updated),
-      });
+      return reply.send({ ok: true, updated: Boolean(updated) });
+    }
+  );
+
+  app.delete(
+    "/invoicing/connection",
+    {
+      preHandler: [requirePermission({ settings: ["edit"] })],
+      schema: {
+        tags: ["settings"],
+        summary: "Disconnect the invoicing provider stored in the cloud",
+      },
+    },
+    async (_req, reply) => {
+      assertNotDemoMode();
+      await deleteCloudInvoicingCredentials(app.prisma);
+      await upsertInvoicingSettings(app.prisma, { enabled: false });
+      return reply.send({ ok: true });
     }
   );
 };

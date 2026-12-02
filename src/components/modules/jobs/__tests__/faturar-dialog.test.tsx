@@ -72,6 +72,7 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
+import { issueJobInvoice } from "@/lib/api-invoicing";
 import FaturarDialog from "../faturar-dialog";
 
 const job = {
@@ -97,6 +98,104 @@ const job = {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.fetchInvoicingSettings.mockResolvedValue(true);
+});
+
+describe("FaturarDialog — fatura pendente", () => {
+  it("mostra pendente e transforma a ação em Tentar de novo", async () => {
+    vi.mocked(issueJobInvoice).mockRejectedValueOnce({
+      code: "INVOICING_OUTCOME_UNKNOWN",
+    });
+    mocks.fetchPayments.mockResolvedValueOnce({
+      payments: [{ amount: 123, id: "p1", method: "CASH" }],
+    });
+    render(
+      <FaturarDialog
+        job={{ ...job, balanceDue: 0 }}
+        onChanged={vi.fn()}
+        onClose={vi.fn()}
+        open
+      />
+    );
+
+    const issueButton = await screen.findByRole("button", {
+      name: "faturar.issue_button",
+    });
+    await waitFor(() => expect(issueButton).toBeEnabled());
+    fireEvent.click(issueButton);
+
+    expect(
+      await screen.findByText("errors.invoice_outcome_unknown")
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "invoicing.retry_pending" })
+    ).toBeInTheDocument();
+  });
+
+  it.each([
+    "ECONNABORTED",
+    "ERR_NETWORK",
+  ])("um erro sem resposta (%s) também fica pendente", async (code) => {
+    vi.mocked(issueJobInvoice).mockRejectedValueOnce({ code });
+    mocks.fetchPayments.mockResolvedValueOnce({
+      payments: [{ amount: 123, id: "p1", method: "CASH" }],
+    });
+    render(
+      <FaturarDialog
+        job={{ ...job, balanceDue: 0 }}
+        onChanged={vi.fn()}
+        onClose={vi.fn()}
+        open
+      />
+    );
+
+    const issueButton = await screen.findByRole("button", {
+      name: "faturar.issue_button",
+    });
+    await waitFor(() => expect(issueButton).toBeEnabled());
+    fireEvent.click(issueButton);
+
+    expect(
+      await screen.findByText("errors.invoice_outcome_unknown")
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "invoicing.retry_pending" })
+    ).toBeInTheDocument();
+  });
+
+  it("mantém o aviso pendente quando o retry falha com outro erro", async () => {
+    vi.mocked(issueJobInvoice)
+      .mockRejectedValueOnce({ code: "INVOICING_OUTCOME_UNKNOWN" })
+      .mockRejectedValueOnce(new Error("falha definitiva"));
+    mocks.fetchPayments.mockResolvedValueOnce({
+      payments: [{ amount: 123, id: "p1", method: "CASH" }],
+    });
+    render(
+      <FaturarDialog
+        job={{ ...job, balanceDue: 0 }}
+        onChanged={vi.fn()}
+        onClose={vi.fn()}
+        open
+      />
+    );
+
+    const issueButton = await screen.findByRole("button", {
+      name: "faturar.issue_button",
+    });
+    await waitFor(() => expect(issueButton).toBeEnabled());
+    fireEvent.click(issueButton);
+
+    const retryButton = await screen.findByRole("button", {
+      name: "invoicing.retry_pending",
+    });
+    await waitFor(() => expect(retryButton).toBeEnabled());
+    fireEvent.click(retryButton);
+
+    await waitFor(() => expect(issueJobInvoice).toHaveBeenCalledTimes(2));
+    expect(
+      screen.getByText("errors.invoice_outcome_unknown")
+    ).toBeInTheDocument();
+    expect(screen.queryByText("faturar.issue_failed")).not.toBeInTheDocument();
+  });
 });
 
 describe("FaturarDialog — teto do desconto absoluto", () => {

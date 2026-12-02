@@ -23,7 +23,9 @@ export async function fetchInvoicingStatus(): Promise<{
 }
 
 export async function issueSaleInvoice(saleId: string): Promise<IssuedInvoice> {
-  const res = await api.post(`/sales/${saleId}/invoice`);
+  const res = await api.post(`/sales/${saleId}/invoice`, undefined, {
+    timeout: 60_000,
+  });
   return res.data as IssuedInvoice;
 }
 
@@ -31,7 +33,13 @@ export async function issueJobInvoice(
   jobId: string,
   discount?: InvoiceDiscount
 ): Promise<IssuedInvoice> {
-  const res = await api.post(`/jobs/${jobId}/invoice`, { discount });
+  const res = await api.post(
+    `/jobs/${jobId}/invoice`,
+    { discount },
+    {
+      timeout: 60_000,
+    }
+  );
   return res.data as IssuedInvoice;
 }
 

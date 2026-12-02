@@ -258,11 +258,22 @@ describe("emissão em curso bloqueia mutações (revisão — race das linhas)",
     // morreu antes do create, por isso a marca é limpa e a mutação segue.
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => ({
-        json: async () => ({ simplified_invoices: [] }),
-        ok: true,
-        status: 200,
-      }))
+      vi.fn((url: string | URL) => {
+        const href = String(url);
+        const body = href.endsWith("/shops/invoicing-connection")
+          ? {
+              account: "loja",
+              capabilities: { customers: true, sendEmail: true },
+              provider: "invoicexpress",
+              status: "connected",
+            }
+          : { documents: [] };
+        return Promise.resolve({
+          json: async () => body,
+          ok: true,
+          status: 200,
+        } as Response);
+      })
     );
     const prisma = {
       job: {
@@ -282,8 +293,8 @@ describe("emissão em curso bloqueia mutações (revisão — race das linhas)",
         findUnique: vi.fn(async () => ({
           cloudEntitlements: ["invoicing"],
           cloudSyncedAt: new Date(),
-          invoicingAccount: "loja",
-          invoicingApiKeyEncrypted: "enc",
+          cloudApiUrl: "https://cloud.example.test",
+          cloudShopTokenEncrypted: "enc-cloud-token",
           invoicingEnabled: true,
           invoicingTaxName: "IVA23",
         })),
