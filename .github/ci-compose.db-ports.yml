@@ -1,0 +1,6 @@
+# CI-only override: expõe o Postgres do compose no loopback para o teste
+# de browser aplicar fixtures na BD. Nunca usar em produção.
+services:
+  db:
+    ports:
+      - "5432:5432"
