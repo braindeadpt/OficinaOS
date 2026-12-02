@@ -28,6 +28,7 @@ vi.mock("../invoicing/factory.js", () => ({
 }));
 
 import {
+  issueInvoiceForJob,
   issueInvoiceForSale,
   sendDocumentEmail,
 } from "../invoicing.service.js";
@@ -289,6 +290,53 @@ function saleFor(input: { id: string; saleCode: string; margin?: boolean }) {
   };
 }
 
+function fakeJobPrisma() {
+  return {
+    customer: { update: vi.fn(async () => ({})) },
+    job: {
+      findUnique: vi.fn(async () => ({
+        customer: {
+          email: "ana@example.com",
+          id: "c1",
+          invoicingClientCode: null,
+          name: "Ana",
+          taxId: "123456789",
+        },
+        depositAmount: 0,
+        id: "j1",
+        invoiceDocId: null,
+        jobCode: "JOB-77",
+        payments: [{ amount: 129, method: "CARD" }],
+        status: "IN_PROGRESS",
+      })),
+      update: vi.fn(async () => ({})),
+      updateMany: vi.fn(async () => ({ count: 1 })),
+    },
+    jobPart: { findMany: vi.fn(async () => []) },
+    jobRepair: {
+      findMany: vi.fn(async () => [
+        { itemCode: null, price: 129, repairName: "Ecrã" },
+      ]),
+    },
+    sale: {
+      findUnique: vi.fn(async () => null),
+      update: vi.fn(async () => ({})),
+    },
+    shopSettings: {
+      findUnique: vi.fn(async () => ({
+        cloudEntitlements: ["invoicing"],
+        cloudSyncedAt: new Date(),
+        fiscalRegion: "CONTINENTE",
+        cloudApiUrl: "https://cloud.example.test",
+        cloudShopTokenEncrypted: "enc-cloud-token",
+        invoicingEnabled: true,
+        invoicingProvider: "memory",
+        invoicingTaxName: "IVA23",
+      })),
+    },
+  } as never;
+}
+
 let provider: MemoryProvider;
 
 beforeEach(() => {
@@ -430,6 +478,41 @@ describe("invoicing.service com fornecedor falso em memória", () => {
     };
     expect(second.code).toBe("INVOICING_OUTCOME_UNKNOWN");
     expect(second.details).toEqual({ phase: "customer_sync" });
+  });
+
+  it("rascunho encontrado + timeout na sincronização → OUTCOME_UNKNOWN e emissão bloqueada", async () => {
+    // Rascunho pendente desta emissão no fornecedor, com as mesmas linhas
+    // da reparação (SRV-REPARACAO 129 € c/ IVA23 → 104.8780 líquido).
+    provider.documents.push({
+      externalId: "draft-1",
+      idempotencyKey: "job:j1",
+      kind: "FR",
+      lines: [
+        {
+          itemCode: "SRV-REPARACAO",
+          quantity: 1,
+          taxName: "IVA23",
+          unitPriceNet: 104.878,
+        },
+      ],
+      reference: "JOB-77",
+      state: "draft",
+    } as never);
+    const prisma = fakeJobPrisma();
+    provider.failFindCustomerOnce = true;
+
+    const failure = (await issueInvoiceForJob(prisma, "j1", log).catch(
+      (err: unknown) => err
+    )) as { code: string; details: Record<string, unknown> };
+    expect(failure.code).toBe("INVOICING_OUTCOME_UNKNOWN");
+    expect(failure.details).toEqual({ phase: "customer_sync" });
+    expect(provider.createInputs).toHaveLength(0);
+
+    // A emissão fica bloqueada para recuperação: a tentativa seguinte é
+    // tratada como retry de recuperação e adota o rascunho sem novo create.
+    const issued = await issueInvoiceForJob(prisma, "j1", log);
+    expect(provider.createInputs).toHaveLength(0);
+    expect(issued).toMatchObject({ docId: "draft-1" });
   });
 
   it("recupera uma emissão ambígua pela referência sem repetir o create", async () => {

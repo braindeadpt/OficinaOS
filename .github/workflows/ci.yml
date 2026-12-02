@@ -161,6 +161,7 @@ jobs:
           BASE_URL: http://oficinaos.test:4000
           DATABASE_URL: postgresql://reparilo:reparilo@localhost:5432/reparilo
           SEED_ADMIN_PASSWORD: ci-smoke-admin-password-123
+          E2E_DISPOSABLE: "1"
         run: bun scripts/e2e-pos-invoice-click.ts
 
       - name: Dump app logs on failure
