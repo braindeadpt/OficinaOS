@@ -389,11 +389,11 @@ function customerSyncFailure(
     },
     "customer sync failed before document create — treating as definitive"
   );
-  // Numa emissão já em recuperação pode existir um documento por confirmar
-  // de uma tentativa anterior: o resultado continua desconhecido (como no
-  // comportamento original) e a recuperação fica pendente. Não sendo retry,
-  // não existe documento — a falha é definitiva e o retry é imediato.
-  // Em ambos os casos finishIssuanceClaim mantém o hold da recuperação.
+  // Quando já pode existir documento fiscal por resolver — retry de uma
+  // emissão em recuperação, ou um rascunho encontrado no pré-voo — o
+  // resultado é desconhecido (como no comportamento original) e a emissão
+  // fica bloqueada para recuperação. Caso contrário não existe documento:
+  // a falha é definitiva e o retry é imediato.
   const appError = new AppError(
     recoveryRetry ? "INVOICING_OUTCOME_UNKNOWN" : "INVOICING_PROVIDER_FAILED",
     { phase: "customer_sync" }
@@ -1016,6 +1016,10 @@ async function issueDocument(
     /** Retry de uma emissão ambígua: procura/adota pela referência antes
      * de qualquer create — a recuperação é uma leitura. */
     preferRecovery?: boolean;
+    /** O pré-voo encontrou um rascunho pendente desta emissão: já existe
+     * documento fiscal por resolver, por isso uma falha na sincronização
+     * do cliente é outcome desconhecido e não falha definitiva. */
+    draftPending?: boolean;
     /** Reparações persistem o desconto do documento — a adoção relê-o e
      * uma leitura impossível falha como ambíguo. Vendas não o usam. */
     trackDocumentDiscount?: boolean;
@@ -1043,7 +1047,12 @@ async function issueDocument(
 
   const synced = input.customer
     ? await syncInvoicingCustomer(prisma, provider, input.customer).catch(
-        (err) => customerSyncFailure(err, log, Boolean(input.preferRecovery))
+        (err) =>
+          customerSyncFailure(
+            err,
+            log,
+            Boolean(input.preferRecovery) || Boolean(input.draftPending)
+          )
       )
     : { code: "", emailRefused: false };
   const clientCode = synced.code;
@@ -1748,15 +1757,9 @@ export async function issueInvoiceForSale(
     });
     return issued;
   } catch (err) {
-    ambiguousFailure = isAmbiguousProviderFailure(err);
+    ambiguousFailure = isAmbiguousIssuanceFailure(err);
     if (ambiguousFailure) {
-      log.error(
-        { claimKey, err },
-        "invoice issue outcome unknown — check the invoicing provider before retrying; financial mutations blocked while recovery is pending"
-      );
-      holdAmbiguousIssuanceClaim(claimKey);
-      // Código próprio → a UI distingue "verificar provider" de "falhou".
-      throw new AppError("INVOICING_OUTCOME_UNKNOWN");
+      holdAndThrowOutcomeUnknown(err, claimKey, log);
     }
     definiteFailure = true;
     throw err;
@@ -1767,6 +1770,33 @@ export async function issueInvoiceForSale(
       recoveryRetry,
     });
   }
+}
+
+function isAmbiguousIssuanceFailure(err: unknown): boolean {
+  return (
+    isAmbiguousProviderFailure(err) ||
+    (isAppError(err) && err.code === "INVOICING_OUTCOME_UNKNOWN")
+  );
+}
+
+/** Um AppError OUTCOME_UNKNOWN lançado a montante (ex.: customer_sync com
+ * rascunho pendente) é por natureza uma falha ambígua — segue com os
+ * details intactos; os restantes são reembrulhados no código próprio. */
+function holdAndThrowOutcomeUnknown(
+  err: unknown,
+  claimKey: string,
+  log: FastifyBaseLogger
+): never {
+  log.error(
+    { claimKey, err },
+    "invoice issue outcome unknown — check the invoicing provider before retrying; financial mutations blocked while recovery is pending"
+  );
+  holdAmbiguousIssuanceClaim(claimKey);
+  if (isAppError(err) && err.code === "INVOICING_OUTCOME_UNKNOWN") {
+    throw err;
+  }
+  // Código próprio → a UI distingue "verificar provider" de "falhou".
+  throw new AppError("INVOICING_OUTCOME_UNKNOWN");
 }
 
 function taxRateName(config: { taxName?: string | null }): string {
@@ -2152,6 +2182,7 @@ export async function issueInvoiceForJob(
         amount: Number(pay.amount),
         method: pay.method,
       })),
+      draftPending: Boolean(preflight.matchedDraftId),
       preferRecovery: recoveryRetry,
       reference: job.jobCode,
       discount,
@@ -2219,15 +2250,9 @@ export async function issueInvoiceForJob(
     }
     return issued;
   } catch (err) {
-    ambiguousFailure = isAmbiguousProviderFailure(err);
+    ambiguousFailure = isAmbiguousIssuanceFailure(err);
     if (ambiguousFailure) {
-      log.error(
-        { claimKey, err },
-        "invoice issue outcome unknown — check the invoicing provider before retrying; financial mutations blocked while recovery is pending"
-      );
-      holdAmbiguousIssuanceClaim(claimKey);
-      // Código próprio → a UI distingue "verificar provider" de "falhou".
-      throw new AppError("INVOICING_OUTCOME_UNKNOWN");
+      holdAndThrowOutcomeUnknown(err, claimKey, log);
     }
     definiteFailure = true;
     throw err;
