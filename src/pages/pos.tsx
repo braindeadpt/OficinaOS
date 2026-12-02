@@ -93,12 +93,13 @@ function SaleCompletedDialog({
     >
       <button
         aria-label={t("close_modal")}
-        className="absolute inset-0 bg-overlay"
+        className="pointer-events-none absolute inset-0 bg-overlay"
         onClick={onClose}
+        tabIndex={-1}
         type="button"
       />
       <div
-        className="modal-surface relative z-10 w-full max-w-sm rounded-xl bg-surface-container-lowest p-6 shadow-2xl"
+        className="modal-surface pointer-events-auto relative z-10 w-full max-w-sm rounded-xl bg-surface-container-lowest p-6 shadow-2xl"
         ref={dialogRef}
       >
         <h2 className="font-bold font-headline text-lg text-on-surface">
@@ -762,7 +763,7 @@ export default function PosPage() {
             type="button"
           />
           <div
-            className="modal-surface relative z-10 w-full max-w-sm rounded-xl bg-surface-container-lowest p-6 shadow-2xl"
+            className="modal-surface pointer-events-auto relative z-10 w-full max-w-sm rounded-xl bg-surface-container-lowest p-6 shadow-2xl"
             ref={customFormRef}
           >
             <h2 className="font-bold font-headline text-lg text-on-surface">

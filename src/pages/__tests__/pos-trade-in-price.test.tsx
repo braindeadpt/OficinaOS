@@ -89,6 +89,7 @@ function translate(key: string, options?: Record<string, unknown>) {
     "pos.add_payment_line": "Adicionar pagamento",
     "pos.checkout": "Finalizar",
     "pos.complete_sale": "Concluir venda",
+    close_modal: "Fechar",
   };
   const template = translations[key] ?? key;
   return template.replace(/\{\{(\w+)\}\}/g, (_, name) =>
@@ -219,6 +220,63 @@ describe("POS trade-in price refresh", () => {
     });
 
     expect(mocks.post).not.toHaveBeenCalled();
+  });
+
+  it("com o modal de venda concluída aberto, um clique na ação emite a fatura", async () => {
+    vi.mocked(fetchInvoicingStatus).mockResolvedValue({
+      enabled: true,
+      module: true,
+    });
+    vi.mocked(issueSaleInvoice).mockResolvedValue({
+      docId: "doc-1",
+      docType: "FR",
+      emailRefused: false,
+      number: "FR 1",
+      permalink: null,
+      settled: true,
+    });
+    mocks.fetchTradeIns.mockResolvedValue([]);
+    mocks.post.mockResolvedValue({
+      data: { id: "sale-1", saleCode: "SALE-2026-000001" },
+    });
+    mocks.get.mockResolvedValue({
+      data: {
+        id: "sale-1",
+        saleCode: "SALE-2026-000001",
+        total: 10,
+      },
+    });
+    act(() => {
+      useSalesStore.getState().addCustomItem({
+        name: "Capa",
+        quantity: 1,
+        unitPrice: 10,
+      });
+    });
+
+    render(<PosPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Finalizar" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Adicionar pagamento" })
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Concluir venda" }));
+
+    const title = await screen.findByText("pos.sale_completed");
+    const overlay = title
+      .closest('[role="dialog"]')
+      ?.querySelector('button[aria-label="Fechar"]');
+    expect(overlay).toHaveClass("pointer-events-none");
+
+    await waitFor(() => expect(mocks.toastSuccess).toHaveBeenCalled());
+    const saleToast = mocks.toastSuccess.mock.calls.find(
+      ([message]) => message === "pos.sale_completed"
+    );
+    const options = saleToast?.[1] as {
+      action?: { onClick: (event: { preventDefault: () => void }) => void };
+    };
+    options?.action?.onClick({ preventDefault: vi.fn() });
+
+    await waitFor(() => expect(issueSaleInvoice).toHaveBeenCalledTimes(1));
   });
 
   it("mantém o retry de uma fatura pendente sem expiração automática", async () => {
