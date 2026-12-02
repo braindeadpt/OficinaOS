@@ -162,6 +162,38 @@ describe("FaturarDialog — fatura pendente", () => {
     ).toBeInTheDocument();
   });
 
+  it("mostra a linha traduzida do campo recusado e nunca texto do fornecedor", async () => {
+    vi.mocked(issueJobInvoice).mockRejectedValueOnce({
+      code: "INVOICING_PROVIDER_FAILED",
+      details: { fields: ["customer_tax_id"], kind: "validation" },
+      message: "texto interno do fornecedor que nao pode aparecer",
+    });
+    mocks.fetchPayments.mockResolvedValueOnce({
+      payments: [{ amount: 123, id: "p1", method: "CASH" }],
+    });
+    render(
+      <FaturarDialog
+        job={{ ...job, balanceDue: 0 }}
+        onChanged={vi.fn()}
+        onClose={vi.fn()}
+        open
+      />
+    );
+
+    const issueButton = await screen.findByRole("button", {
+      name: "faturar.issue_button",
+    });
+    await waitFor(() => expect(issueButton).toBeEnabled());
+    fireEvent.click(issueButton);
+
+    expect(
+      await screen.findByText("invoice_field_error.customer_tax_id")
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("texto interno do fornecedor que nao pode aparecer")
+    ).not.toBeInTheDocument();
+  });
+
   it("mantém o aviso pendente quando o retry falha com outro erro", async () => {
     vi.mocked(issueJobInvoice)
       .mockRejectedValueOnce({ code: "INVOICING_OUTCOME_UNKNOWN" })

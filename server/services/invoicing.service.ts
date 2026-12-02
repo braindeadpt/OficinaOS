@@ -15,6 +15,7 @@ import { decryptSecret } from "../lib/crypto.js";
 import { getOrCreateShopSettings } from "../repositories/settings.repository.js";
 import type { DbClient } from "../repositories/types.js";
 import { ambiguousIssuingKeys, issuingKeys } from "../utils/issuing-claims.js";
+import { logger } from "../utils/logger.js";
 import { dayRange } from "../utils/time-range.js";
 import { createAuditLog } from "./audit.service.js";
 import { CloudInvoicingProvider } from "./invoicing/cloud.provider.js";
@@ -193,20 +194,61 @@ interface SettingsLike {
 
 const providerErrorCauses = new WeakMap<AppError, ProviderError>();
 
+/** Lista fechada de campos de faturação que podem chegar ao browser —
+ * o nome do campo é metainformação estável; o texto do fornecedor não.
+ * A ordem importa: o primeiro padrão que casa vence, o resto cai em other. */
+const PROVIDER_FIELD_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/fiscal|tax_id|vat|nif/, "customer_tax_id"],
+  [/email|mail/, "customer_email"],
+  [/postal|zip/, "customer_postal_code"],
+  [/address|morada/, "customer_address"],
+  [/country|pais/, "customer_country"],
+  [/series|serie/, "document_series"],
+  [/date/, "document_date"],
+  [/description|descricao/, "line_description"],
+  [/price|preco/, "line_price"],
+  [/quantity|qty/, "line_quantity"],
+  [/tax|iva/, "line_tax"],
+  [/name|nome/, "customer_name"],
+];
+
+function normalizeProviderField(field: string | null): string {
+  const f = (field ?? "").toLowerCase();
+  for (const [pattern, key] of PROVIDER_FIELD_PATTERNS) {
+    if (pattern.test(f)) {
+      return key;
+    }
+  }
+  return "other";
+}
+
+/** Converte o erro neutro do adaptador no AppError estável. Os details que
+ * chegam ao browser NUNCA trazem texto do fornecedor: nem o corpo upstream,
+ * nem as mensagens de campo (podem ecoar nome/NIF/email do cliente), nem o
+ * status HTTP — só `ambiguous`, `kind` e, na validação, os nomes de campo
+ * normalizados da lista fechada. O diagnóstico no log fica-se pelo kind,
+ * status e nomes originais dos campos — também sem mensagens nem upstream.
+ * A causa completa fica no providerErrorCauses para a lógica interna. */
 function legacyProviderError(err: unknown): unknown {
   if (!(err instanceof ProviderError)) {
     return err;
   }
+  logger.warn(
+    {
+      fields: err.fields.map((f) => normalizeProviderField(f.field)),
+      kind: err.kind,
+      providerStatus: err.providerStatus ?? null,
+    },
+    "invoicing provider error"
+  );
+  const fields =
+    err.kind === "validation" && err.fields.length > 0
+      ? [...new Set(err.fields.map((f) => normalizeProviderField(f.field)))]
+      : undefined;
   const appError = new AppError("INVOICING_PROVIDER_FAILED", {
     ambiguous: err.ambiguous || undefined,
     kind: err.kind,
-    ...(err.providerStatus === undefined
-      ? {}
-      : {
-          ixErrors: err.fields,
-          providerStatus: err.providerStatus,
-          upstream: err.upstream,
-        }),
+    ...(fields ? { fields } : {}),
   });
   providerErrorCauses.set(appError, err);
   return appError;
@@ -1787,8 +1829,18 @@ function holdAndThrowOutcomeUnknown(
   claimKey: string,
   log: FastifyBaseLogger
 ): never {
+  // Sem o erro inteiro: upstream e mensagens de campo podem ecoar dados
+  // do cliente — o log fica-se pela classificação estável.
+  const cause = providerErrorCause(err);
   log.error(
-    { claimKey, err },
+    {
+      claimKey,
+      errKind: cause?.kind ?? (isAppError(err) ? err.code : "unknown"),
+      fields: cause
+        ? cause.fields.map((f) => normalizeProviderField(f.field))
+        : [],
+      providerStatus: cause?.providerStatus ?? null,
+    },
     "invoice issue outcome unknown — check the invoicing provider before retrying; financial mutations blocked while recovery is pending"
   );
   holdAmbiguousIssuanceClaim(claimKey);

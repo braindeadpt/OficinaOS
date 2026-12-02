@@ -116,7 +116,8 @@
     "coverage:update": "bun run scripts/check-coverage.ts --update",
     "fix": "ultracite fix",
     "prepare": "husky",
-    "provision:ponto-purge": "bun run server/scripts/provision-ponto-purge.ts"
+    "provision:ponto-purge": "bun run server/scripts/provision-ponto-purge.ts",
+    "lint": "ultracite check"
   },
   "type": "module",
   "version": "1.0.26",

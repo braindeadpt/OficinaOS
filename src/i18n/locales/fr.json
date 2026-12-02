@@ -3513,5 +3513,20 @@
     "incomplete_confirm": "L'inventaire sera incomplet",
     "excluded_count": "{{count}} lignes seront exclues du fichier d'inventaire.",
     "confirm_export_anyway": "Exporter quand même"
+  },
+  "invoice_field_error": {
+    "customer_name": "Le nom du client a été refusé par le service facturation.",
+    "customer_tax_id": "Le numéro fiscal du client a été refusé par le service de facturation.",
+    "customer_email": "L'email du client a été refusé par le service facturation.",
+    "customer_address": "L'adresse du client a été refusée par le service facturation.",
+    "customer_postal_code": "Le code postal du client a été refusé par le service facturation.",
+    "customer_country": "Le pays client a été refusé par le service de facturation.",
+    "line_description": "Une description de ligne a été refusée par le service facturation.",
+    "line_price": "Un prix ligne a été refusé par le service de facturation.",
+    "line_quantity": "Une quantité ligne a été refusée par le service facturation.",
+    "line_tax": "Une taxe de ligne a été refusée par le service facturation.",
+    "document_date": "La date du document a été refusée par le service facturation.",
+    "document_series": "La série de documents a été refusée par le service facturation.",
+    "other": "Le service de facturation a refusé un des champs du document."
   }
 }
