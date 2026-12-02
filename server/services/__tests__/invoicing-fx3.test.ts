@@ -149,7 +149,10 @@ function mockHappyChain(opts: { fs?: boolean } = {}) {
 }
 
 beforeEach(async () => {
-  const { issuingKeys } = await import("../../utils/issuing-claims.js");
+  const { ambiguousIssuingKeys, issuingKeys } = await import(
+    "../../utils/issuing-claims.js"
+  );
+  ambiguousIssuingKeys.clear();
   issuingKeys.clear();
   vi.clearAllMocks();
   mocks.decryptSecret.mockReturnValue("secret-api-key");

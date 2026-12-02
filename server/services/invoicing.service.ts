@@ -1114,29 +1114,79 @@ async function issueDocument(
 // verificar o fornecedor antes de retry — nunca emitir um 2º doc.
 const AMBIGUOUS_CLAIM_HOLD_MS = 10 * 60_000;
 
+const activeIssuanceKeys = new Set<string>();
+const issuanceHoldTimers = new Map<string, NodeJS.Timeout>();
+
+function cancelIssuanceHoldTimer(claimKey: string): void {
+  const timer = issuanceHoldTimers.get(claimKey);
+  if (timer) {
+    clearTimeout(timer);
+    issuanceHoldTimers.delete(claimKey);
+  }
+}
+
 function beginIssuanceClaim(claimKey: string): boolean {
-  const recoveryRetry = ambiguousIssuingKeys.delete(claimKey);
-  if (issuingKeys.has(claimKey) && !recoveryRetry) {
+  const recoveryRetry = ambiguousIssuingKeys.has(claimKey);
+  if (
+    activeIssuanceKeys.has(claimKey) ||
+    (issuingKeys.has(claimKey) && !recoveryRetry)
+  ) {
     throw new AppError("ALREADY_INVOICED");
   }
+  if (recoveryRetry) {
+    // O retry é dono do claim enquanto recupera; o temporizador do hold
+    // anterior não pode libertar esta tentativa a meio.
+    cancelIssuanceHoldTimer(claimKey);
+  }
+  activeIssuanceKeys.add(claimKey);
   issuingKeys.add(claimKey);
   return recoveryRetry;
 }
 
 function holdAmbiguousIssuanceClaim(claimKey: string): void {
   ambiguousIssuingKeys.add(claimKey);
-  setTimeout(() => {
-    // Um retry de recuperação retira a chave do subconjunto ao entrar; nesse
-    // caso este temporizador antigo não pode libertar o claim ativo do retry.
-    if (ambiguousIssuingKeys.delete(claimKey)) {
-      issuingKeys.delete(claimKey);
-    }
-  }, AMBIGUOUS_CLAIM_HOLD_MS).unref();
+  cancelIssuanceHoldTimer(claimKey);
+  const timer = setTimeout(() => {
+    // O bloqueio de mutações expira, mas o marcador de recuperação fica:
+    // enquanto o processo se lembrar da ambiguidade, qualquer nova emissão
+    // tem de procurar/adotar pela referência antes de criar.
+    issuanceHoldTimers.delete(claimKey);
+    issuingKeys.delete(claimKey);
+  }, AMBIGUOUS_CLAIM_HOLD_MS);
+  timer.unref();
+  issuanceHoldTimers.set(claimKey, timer);
+}
+
+function endActiveIssuanceClaim(claimKey: string): void {
+  activeIssuanceKeys.delete(claimKey);
 }
 
 function releaseIssuanceClaim(claimKey: string): void {
+  cancelIssuanceHoldTimer(claimKey);
+  activeIssuanceKeys.delete(claimKey);
   ambiguousIssuingKeys.delete(claimKey);
   issuingKeys.delete(claimKey);
+}
+
+function finishIssuanceClaim(
+  claimKey: string,
+  outcome: {
+    ambiguousFailure: boolean;
+    definiteFailure: boolean;
+    recoveryRetry: boolean;
+  }
+): void {
+  endActiveIssuanceClaim(claimKey);
+  if (outcome.ambiguousFailure) {
+    return;
+  }
+  if (outcome.definiteFailure && outcome.recoveryRetry) {
+    // Uma falha definitiva durante o retry não prova que o documento ambíguo
+    // original não exista. Mantém a recuperação pendente.
+    holdAmbiguousIssuanceClaim(claimKey);
+    return;
+  }
+  releaseIssuanceClaim(claimKey);
 }
 
 function isAmbiguousProviderFailure(err: unknown): boolean {
@@ -1502,6 +1552,7 @@ export async function issueInvoiceForSale(
   const claimKey = `sale:${saleId}`;
   const recoveryRetry = beginIssuanceClaim(claimKey);
   let ambiguousFailure = false;
+  let definiteFailure = false;
   try {
     const sale = await prisma.sale.findUnique({
       include: {
@@ -1601,11 +1652,14 @@ export async function issueInvoiceForSale(
       // Código próprio → a UI distingue "verificar provider" de "falhou".
       throw new AppError("INVOICING_OUTCOME_UNKNOWN");
     }
+    definiteFailure = true;
     throw err;
   } finally {
-    if (!ambiguousFailure) {
-      releaseIssuanceClaim(claimKey);
-    }
+    finishIssuanceClaim(claimKey, {
+      ambiguousFailure,
+      definiteFailure,
+      recoveryRetry,
+    });
   }
 }
 
@@ -1882,6 +1936,7 @@ export async function issueInvoiceForJob(
   const claimKey = `job:${jobId}`;
   const recoveryRetry = beginIssuanceClaim(claimKey);
   let ambiguousFailure = false;
+  let definiteFailure = false;
   // Só se limpa a marca de emissão quando foi ESTA emissão que a reclamou —
   // uma tentativa concorrente recusada (count 0) não pode limpar a marca
   // da emissão que a detém, senão as linhas ficavam editáveis a meio.
@@ -2068,11 +2123,14 @@ export async function issueInvoiceForJob(
       // Código próprio → a UI distingue "verificar provider" de "falhou".
       throw new AppError("INVOICING_OUTCOME_UNKNOWN");
     }
+    definiteFailure = true;
     throw err;
   } finally {
-    if (!ambiguousFailure) {
-      releaseIssuanceClaim(claimKey);
-    }
+    finishIssuanceClaim(claimKey, {
+      ambiguousFailure,
+      definiteFailure,
+      recoveryRetry,
+    });
     // Libertar a marca de emissão em curso — sempre, mesmo em erro: um
     // erro definitivo não deve deixar a reparação bloqueada 5 minutos, e
     // um erro ambíguo fica protegido pelo hold em memória + recuperação.
