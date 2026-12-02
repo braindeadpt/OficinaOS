@@ -13,7 +13,7 @@ import { useCan } from "@/hooks/use-can";
 import { useDebounce } from "@/hooks/use-debounce";
 import { useFormatCurrency } from "@/hooks/use-format-currency";
 import { useModalEffects } from "@/hooks/use-modal-effects";
-import api, { type ApiError, isRequestTimeout } from "@/lib/api";
+import api, { type ApiError, isResponselessRequestError } from "@/lib/api";
 import { fetchInvoicingStatus, issueSaleInvoice } from "@/lib/api-invoicing";
 import { fetchAllPurchasedTradeIns, type TradeIn } from "@/lib/api-trade-ins";
 import { printSaleReceipt, usesThermalPrinter } from "@/lib/print";
@@ -165,7 +165,10 @@ function issueInvoiceToast(
         ALREADY_INVOICED: t("pos.invoice_already"),
         INVOICING_OUTCOME_UNKNOWN: t("errors.invoice_outcome_unknown"),
       };
-      if (code === "INVOICING_OUTCOME_UNKNOWN" || isRequestTimeout(e)) {
+      if (
+        code === "INVOICING_OUTCOME_UNKNOWN" ||
+        isResponselessRequestError(e)
+      ) {
         toast.error(t("pos.invoice_pending"), {
           action: {
             label: t("invoicing.retry_pending"),

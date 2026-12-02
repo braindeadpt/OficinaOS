@@ -131,10 +131,11 @@ describe("FaturarDialog — fatura pendente", () => {
     ).toBeInTheDocument();
   });
 
-  it("um timeout sem resposta também fica pendente", async () => {
-    vi.mocked(issueJobInvoice).mockRejectedValueOnce({
-      code: "ECONNABORTED",
-    });
+  it.each([
+    "ECONNABORTED",
+    "ERR_NETWORK",
+  ])("um erro sem resposta (%s) também fica pendente", async (code) => {
+    vi.mocked(issueJobInvoice).mockRejectedValueOnce({ code });
     mocks.fetchPayments.mockResolvedValueOnce({
       payments: [{ amount: 123, id: "p1", method: "CASH" }],
     });

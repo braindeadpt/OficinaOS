@@ -895,6 +895,37 @@ function itemTaxRatePercent(doc: ExternalDocument): number | null {
   return null;
 }
 
+async function readDocumentTaxesBeforeCreate(
+  provider: InvoicingProvider,
+  taxName: string,
+  ratePercent: number,
+  hasMarginLines: boolean
+): Promise<string | null> {
+  try {
+    return await assertRegionalTaxExists(
+      provider,
+      taxName,
+      ratePercent,
+      hasMarginLines
+    );
+  } catch (err) {
+    // Esta leitura acontece antes de qualquer create: ainda não existe
+    // documento fiscal para recuperar, por isso até uma falha de rede aqui é
+    // definitiva e liberta o bloqueio de emissão.
+    if (
+      isAppError(err) &&
+      err.code === "INVOICING_PROVIDER_FAILED" &&
+      err.details?.ambiguous === true
+    ) {
+      throw new AppError("INVOICING_PROVIDER_FAILED", {
+        ...err.details,
+        ambiguous: false,
+      });
+    }
+    throw err;
+  }
+}
+
 async function issueDocument(
   prisma: PrismaClient,
   log: FastifyBaseLogger,
@@ -930,7 +961,7 @@ async function issueDocument(
   // segunda leitura da região podia divergir o valor do documento do valor
   // validado/persistido se a região mudasse a meio da emissão.
   const discount = input.discount;
-  const zeroRatedTaxName = await assertRegionalTaxExists(
+  const zeroRatedTaxName = await readDocumentTaxesBeforeCreate(
     provider,
     taxName,
     ratePercent,

@@ -9,6 +9,7 @@ vi.mock("../../lib/crypto.js", () => ({
   decryptSecret: mocks.decryptSecret,
 }));
 
+import { issuingKeys } from "../../utils/issuing-claims.js";
 import {
   issueInvoiceForJob,
   issueInvoiceForSale,
@@ -422,6 +423,106 @@ describe("issueInvoiceForSale", () => {
       code: "INVOICING_PROVIDER_FAILED",
     });
   });
+});
+
+it("500 com envelope na emissão é ambíguo e o retry recupera antes de criar", async () => {
+  const calls: string[] = [];
+  let createAttempts = 0;
+  let recoveryReads = 0;
+  const recoveredDocument = {
+    externalId: "doc-500",
+    idempotencyKey: "sale:s500",
+    kind: "FS",
+    number: "FS 2026/500",
+    permalink: "https://cloud.example.test/doc-500",
+    reference: "VND-500",
+    state: "final",
+  };
+  const json = (status: number, body: unknown) =>
+    ({
+      json: async () => body,
+      ok: status >= 200 && status < 300,
+      status,
+    }) as Response;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((input: string | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      const method = init?.method ?? "GET";
+      calls.push(`${method} ${url.pathname}`);
+      if (url.pathname === "/shops/invoicing-connection") {
+        return Promise.resolve(
+          json(200, {
+            capabilities: { customers: true, sendEmail: true },
+            provider: "invoicexpress",
+            status: "connected",
+          })
+        );
+      }
+      if (url.pathname === "/invoicing/taxes") {
+        return Promise.resolve(
+          json(200, { taxes: [{ name: "IVA23", value: 23 }] })
+        );
+      }
+      if (url.pathname === "/invoicing/documents" && method === "POST") {
+        createAttempts += 1;
+        return Promise.resolve(
+          json(500, { error: { code: "INTERNAL_ERROR" } })
+        );
+      }
+      if (url.pathname === "/invoicing/documents" && method === "GET") {
+        recoveryReads += 1;
+        return Promise.resolve(
+          json(200, {
+            documents: recoveryReads === 1 ? [] : [recoveredDocument],
+          })
+        );
+      }
+      if (url.pathname === "/invoicing/documents/FS/doc-500/finalize") {
+        return Promise.resolve(json(200, { document: recoveredDocument }));
+      }
+      if (url.pathname === "/invoicing/documents/FS/doc-500") {
+        return Promise.resolve(json(200, { document: recoveredDocument }));
+      }
+      return Promise.resolve(json(500, null));
+    })
+  );
+  const prisma = fakePrisma({
+    sale: {
+      findUnique: vi.fn(async () => ({
+        id: "s500",
+        saleCode: "VND-500",
+        invoiceDocId: null,
+        customer: null,
+        items: [
+          {
+            name: "Capa",
+            quantity: 1,
+            unitPrice: 10,
+            lineTotal: 10,
+          },
+        ],
+        payments: [{ amount: 10, method: "CARD" }],
+      })),
+      update: vi.fn(async () => ({})),
+    },
+  });
+
+  await expect(issueInvoiceForSale(prisma, "s500", log)).rejects.toMatchObject({
+    code: "INVOICING_OUTCOME_UNKNOWN",
+  });
+  expect(issuingKeys.has("sale:s500")).toBe(true);
+  expect(createAttempts).toBe(1);
+
+  const issued = await issueInvoiceForSale(prisma, "s500", log);
+
+  expect(issued).toMatchObject({ docId: "doc-500", number: "FS 2026/500" });
+  expect(createAttempts).toBe(1);
+  const secondRecoveryIndex = calls.indexOf("GET /invoicing/documents", 1);
+  expect(secondRecoveryIndex).toBeGreaterThan(-1);
+  expect(
+    calls.slice(secondRecoveryIndex).includes("POST /invoicing/documents")
+  ).toBe(false);
 });
 
 describe("issueInvoiceForJob", () => {

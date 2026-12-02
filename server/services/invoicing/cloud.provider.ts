@@ -17,6 +17,7 @@ import type {
 import { ProviderError } from "./provider.js";
 
 const WRITE_TIMEOUT_MS = 45_000;
+const DOCUMENT_WRITE_TIMEOUT_MS = 60_000;
 
 type ConnectionStatus =
   | "connected"
@@ -163,12 +164,16 @@ function errorForCloudResponse(status: number, body: unknown): Error {
       kind: "ambiguous",
     });
   }
-  if (status === 502 && envelope) {
-    return providerErrorFromEnvelope(status, body);
-  }
   if (status >= 500) {
+    const explicitNonAmbiguousProviderFailure =
+      status === 502 &&
+      code === "INVOICING_PROVIDER_FAILED" &&
+      envelope?.ambiguous === false;
+    if (explicitNonAmbiguousProviderFailure) {
+      return providerErrorFromEnvelope(status, body);
+    }
     return envelope
-      ? providerErrorFromEnvelope(status, body)
+      ? providerErrorFromEnvelope(status, body, { ambiguous: true })
       : ambiguousProviderError(status, body);
   }
   if (status === 400 && code === "INVALID_BODY") {
@@ -340,7 +345,7 @@ export class CloudInvoicingProvider implements InvoicingProvider {
   createCustomer(input: UpsertCustomerInput): Promise<ExternalCustomer> {
     return this.request(
       "/invoicing/customers",
-      { body: input, method: "POST" },
+      { body: input, method: "POST", timeoutMs: WRITE_TIMEOUT_MS },
       (body) => {
         const customer = asObject(body)?.customer;
         if (!customer) {
@@ -357,7 +362,7 @@ export class CloudInvoicingProvider implements InvoicingProvider {
   ): Promise<void> {
     await this.request(
       `/invoicing/customers/${encodeURIComponent(externalId)}`,
-      { body: input, method: "PUT" },
+      { body: input, method: "PUT", timeoutMs: WRITE_TIMEOUT_MS },
       () => undefined
     );
   }
@@ -371,7 +376,7 @@ export class CloudInvoicingProvider implements InvoicingProvider {
           idempotencyKey: input.idempotencyKey ?? input.reference,
         },
         method: "POST",
-        timeoutMs: WRITE_TIMEOUT_MS,
+        timeoutMs: DOCUMENT_WRITE_TIMEOUT_MS,
       },
       (body) => {
         const document = asObject(body)?.document;
@@ -431,7 +436,9 @@ export class CloudInvoicingProvider implements InvoicingProvider {
       `/invoicing/documents/${kind}/${encodeURIComponent(externalId)}/${action}`,
       {
         method: "POST",
-        ...(action === "discard" ? {} : { timeoutMs: WRITE_TIMEOUT_MS }),
+        ...(action === "discard"
+          ? {}
+          : { timeoutMs: DOCUMENT_WRITE_TIMEOUT_MS }),
       },
       (body) => {
         const document = asObject(body)?.document;
@@ -504,7 +511,7 @@ export class CloudInvoicingProvider implements InvoicingProvider {
   ): Promise<void> {
     await this.request(
       `/invoicing/documents/${kind}/${encodeURIComponent(externalId)}/email`,
-      { body: message, method: "POST" },
+      { body: message, method: "POST", timeoutMs: WRITE_TIMEOUT_MS },
       () => undefined
     );
   }

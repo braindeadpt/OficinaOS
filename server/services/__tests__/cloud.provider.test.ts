@@ -162,10 +162,17 @@ describe("CloudInvoicingProvider — mapeamento de erros", () => {
     );
   });
 
-  it("502 com envelope usa kind, fields e conflict do corpo", async () => {
+  it("5xx com envelope é ambíguo salvo 502 explicitamente não ambíguo", async () => {
+    expect(
+      await createError(500, {
+        error: { code: "INTERNAL_ERROR", kind: "provider" },
+      })
+    ).toMatchObject({ ambiguous: true, kind: "provider" });
+
     expect(
       await createError(502, {
         error: {
+          ambiguous: false,
           code: "INVOICING_PROVIDER_FAILED",
           conflict: true,
           fields: [{ field: "email", message: "inválido" }],
@@ -173,10 +180,17 @@ describe("CloudInvoicingProvider — mapeamento de erros", () => {
         },
       })
     ).toMatchObject({
+      ambiguous: false,
       conflict: true,
       fields: [{ field: "email", message: "inválido" }],
       kind: "validation",
     });
+
+    expect(
+      await createError(502, {
+        error: { code: "INVOICING_PROVIDER_FAILED", kind: "validation" },
+      })
+    ).toMatchObject({ ambiguous: true, kind: "validation" });
   });
 
   it("409 conflict é ProviderError de conflito", async () => {

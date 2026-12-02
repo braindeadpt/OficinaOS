@@ -229,7 +229,7 @@ describe("FX3 — desconto no documento", () => {
     expect(fullWrite?.data.invoiceDiscountCents).toBe(10_000);
   });
 
-  it("falha de rede a ler impostos antes do create é ambígua na Cloud", async () => {
+  it("falha de rede a ler impostos antes do create não é ambígua", async () => {
     fetchSpy.mockImplementation((url: string) => {
       if (String(url).includes("/taxes.json")) {
         return Promise.reject(new TypeError("network down")) as never;
@@ -247,7 +247,12 @@ describe("FX3 — desconto no documento", () => {
       (err: unknown) => err
     );
 
-    expect(failure).toMatchObject({ code: "INVOICING_OUTCOME_UNKNOWN" });
+    expect(failure).toMatchObject({ code: "INVOICING_PROVIDER_FAILED" });
+    expect(
+      (failure as { details?: { ambiguous?: boolean } }).details?.ambiguous
+    ).toBe(false);
+    const { issuingKeys } = await import("../../utils/issuing-claims.js");
+    expect(issuingKeys.has("job:j1")).toBe(false);
     expect(
       fetchSpy.mock.calls.some(
         ([url, init]) =>
