@@ -130,7 +130,7 @@ jobs:
           EOF
 
       - name: docker compose up
-        run: docker compose -f docker-compose.yaml -f .github/ci-compose.db-ports.yml up -d --build
+        run: docker compose -f docker-compose.yml -f .github/ci-compose.db-ports.yml up -d --build
 
       - name: Wait for app health
         run: |
