@@ -804,7 +804,7 @@ export default function FaturarDialog({
       setIxErrors(found);
       const code = extractErrorCode(err);
       const outcomeUnknown = code === "INVOICING_OUTCOME_UNKNOWN";
-      setInvoicePending(outcomeUnknown);
+      setInvoicePending((wasPending) => outcomeUnknown || wasPending);
       setIssueError(
         outcomeUnknown
           ? t("errors.invoice_outcome_unknown")

@@ -107,7 +107,7 @@ export default function SettingsInvoicingSection({
         taxName,
         tradeInAutoPurgeYears:
           autoPurgeYears.trim() === "" ? null : Number(autoPurgeYears),
-        ...(apiKey.trim()
+        ...(apiKey.trim() || account.trim() !== (status?.account ?? "")
           ? { account: account.trim(), apiKey: apiKey.trim() }
           : {}),
       });
