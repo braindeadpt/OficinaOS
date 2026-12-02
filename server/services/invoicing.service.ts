@@ -235,7 +235,7 @@ function legacyProviderError(err: unknown): unknown {
   }
   logger.warn(
     {
-      fields: err.fields.map((f) => f.field ?? null),
+      fields: err.fields.map((f) => normalizeProviderField(f.field)),
       kind: err.kind,
       providerStatus: err.providerStatus ?? null,
     },
@@ -1836,7 +1836,9 @@ function holdAndThrowOutcomeUnknown(
     {
       claimKey,
       errKind: cause?.kind ?? (isAppError(err) ? err.code : "unknown"),
-      fields: cause ? cause.fields.map((f) => f.field ?? null) : [],
+      fields: cause
+        ? cause.fields.map((f) => normalizeProviderField(f.field))
+        : [],
       providerStatus: cause?.providerStatus ?? null,
     },
     "invoice issue outcome unknown — check the invoicing provider before retrying; financial mutations blocked while recovery is pending"

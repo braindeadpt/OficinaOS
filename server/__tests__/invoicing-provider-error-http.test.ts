@@ -1,3 +1,4 @@
+import { Writable } from "node:stream";
 import Fastify from "fastify";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createSecurityErrorHandler } from "../plugins/security.js";
@@ -39,8 +40,16 @@ vi.mock("../services/invoicing/factory.js", () => ({
 
 import { ProviderError } from "../services/invoicing/provider.js";
 
+const appLogChunks: string[] = [];
+
 function buildApp(prisma: unknown) {
-  const app = Fastify({ logger: false });
+  const sink = new Writable({
+    write(chunk, _enc, cb) {
+      appLogChunks.push(String(chunk));
+      cb();
+    },
+  });
+  const app = Fastify({ logger: { level: "error", stream: sink } });
   app.setErrorHandler(createSecurityErrorHandler(true));
   app.decorate("auth", {
     api: {
@@ -57,7 +66,7 @@ function buildApp(prisma: unknown) {
   return app;
 }
 
-function fakePrisma() {
+function fakePrisma(input?: { saleCode?: string; saleId?: string }) {
   const sale = {
     customer: {
       id: "c-1",
@@ -65,7 +74,7 @@ function fakePrisma() {
       name: "Ana",
       taxId: "123456789",
     },
-    id: "s-1",
+    id: input?.saleId ?? "s-1",
     invoiceDocId: null,
     items: [
       {
@@ -77,7 +86,7 @@ function fakePrisma() {
       },
     ],
     payments: [{ amount: 123, method: "CARD" }],
-    saleCode: "VND-1",
+    saleCode: input?.saleCode ?? "VND-1",
   };
   return {
     customer: { update: vi.fn(async () => ({})) },
@@ -148,12 +157,15 @@ function baseProvider(overrides: Record<string, unknown>) {
   };
 }
 
-async function issueAndSerialize() {
-  const app = buildApp(fakePrisma());
+async function issueAndSerialize(input?: {
+  saleCode?: string;
+  saleId?: string;
+}) {
+  const app = buildApp(fakePrisma(input));
   const res = await app.inject({
     method: "POST",
     payload: {},
-    url: "/api/sales/s-1/invoice",
+    url: `/api/sales/${input?.saleId ?? "s-1"}/invoice`,
   });
   const body = res.json() as { code?: string; details?: unknown };
   return { body, serialized: JSON.stringify(body), statusCode: res.statusCode };
@@ -161,6 +173,7 @@ async function issueAndSerialize() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  appLogChunks.length = 0;
   mocks.decryptSecret.mockReturnValue("secret-key");
   vi.stubGlobal(
     "fetch",
@@ -178,7 +191,10 @@ describe("POST /api/sales/:id/invoice — erros sem conteúdo do fornecedor (#27
           sentinelError({ field: "fiscal_id", kind: "validation" })
         ),
     });
-    const { body, serialized } = await issueAndSerialize();
+    const { body, serialized } = await issueAndSerialize({
+      saleCode: "VND-C1",
+      saleId: "s-c1",
+    });
     expect(body.code).toBe("INVOICING_PROVIDER_FAILED");
     expect((body.details as { fields?: string[] }).fields).toEqual([
       "customer_tax_id",
@@ -193,6 +209,9 @@ describe("POST /api/sales/:id/invoice — erros sem conteúdo do fornecedor (#27
     ]);
     expect(logged).not.toContain(SENTINEL_FIELDS);
     expect(logged).not.toContain(SENTINEL_UPSTREAM);
+    const appLogged = appLogChunks.join("");
+    expect(appLogged).not.toContain(SENTINEL_FIELDS);
+    expect(appLogged).not.toContain(SENTINEL_UPSTREAM);
   });
 
   it("campo desconhecido da validação passa a other", async () => {
@@ -202,7 +221,10 @@ describe("POST /api/sales/:id/invoice — erros sem conteúdo do fornecedor (#27
           sentinelError({ field: "xyz_interno_estranho", kind: "validation" })
         ),
     });
-    const { body, serialized } = await issueAndSerialize();
+    const { body, serialized } = await issueAndSerialize({
+      saleCode: "VND-C2",
+      saleId: "s-c2",
+    });
     expect((body.details as { fields?: string[] }).fields).toEqual(["other"]);
     expect(serialized).not.toContain(SENTINEL_FIELDS);
     expect(serialized).not.toContain(SENTINEL_UPSTREAM);
@@ -214,6 +236,9 @@ describe("POST /api/sales/:id/invoice — erros sem conteúdo do fornecedor (#27
     ]);
     expect(logged).not.toContain(SENTINEL_FIELDS);
     expect(logged).not.toContain(SENTINEL_UPSTREAM);
+    const appLogged = appLogChunks.join("");
+    expect(appLogged).not.toContain(SENTINEL_FIELDS);
+    expect(appLogged).not.toContain(SENTINEL_UPSTREAM);
   });
 
   it("fase de criar: falha ambígua não leva sentinela nem ao corpo nem ao log", async () => {
@@ -227,7 +252,10 @@ describe("POST /api/sales/:id/invoice — erros sem conteúdo do fornecedor (#27
           })
         ),
     });
-    const { serialized } = await issueAndSerialize();
+    const { serialized } = await issueAndSerialize({
+      saleCode: "VND-C3",
+      saleId: "s-c3",
+    });
     expect(serialized).not.toContain(SENTINEL_FIELDS);
     expect(serialized).not.toContain(SENTINEL_UPSTREAM);
     expect(serialized).not.toContain("504");
@@ -238,9 +266,17 @@ describe("POST /api/sales/:id/invoice — erros sem conteúdo do fornecedor (#27
     ]);
     expect(logged).not.toContain(SENTINEL_FIELDS);
     expect(logged).not.toContain(SENTINEL_UPSTREAM);
+    const appLogged = appLogChunks.join("");
+    expect(appLogged).not.toContain(SENTINEL_FIELDS);
+    expect(appLogged).not.toContain(SENTINEL_UPSTREAM);
   });
 
   it("fase de finalizar: falha ambígua no finalize não leva sentinela", async () => {
+    const finalizeDocument = vi.fn(() =>
+      Promise.reject(
+        sentinelError({ ambiguous: true, field: "fiscal_id", kind: "network" })
+      )
+    );
     mocks.provider = baseProvider({
       createDocument: () =>
         Promise.resolve({
@@ -249,16 +285,15 @@ describe("POST /api/sales/:id/invoice — erros sem conteúdo do fornecedor (#27
           lines: [],
           state: "draft",
         }),
-      finalizeDocument: () =>
-        Promise.reject(
-          sentinelError({
-            ambiguous: true,
-            field: "fiscal_id",
-            kind: "network",
-          })
-        ),
+      finalizeDocument,
     });
-    const { serialized } = await issueAndSerialize();
+    const { body, serialized, statusCode } = await issueAndSerialize({
+      saleCode: "VND-F1",
+      saleId: "s-f1",
+    });
+    expect(finalizeDocument).toHaveBeenCalled();
+    expect(statusCode).toBeGreaterThanOrEqual(400);
+    expect(body.code).toBe("INVOICING_OUTCOME_UNKNOWN");
     expect(serialized).not.toContain(SENTINEL_FIELDS);
     expect(serialized).not.toContain(SENTINEL_UPSTREAM);
     expect(serialized).not.toContain("504");
@@ -269,6 +304,9 @@ describe("POST /api/sales/:id/invoice — erros sem conteúdo do fornecedor (#27
     ]);
     expect(logged).not.toContain(SENTINEL_FIELDS);
     expect(logged).not.toContain(SENTINEL_UPSTREAM);
+    const appLogged = appLogChunks.join("");
+    expect(appLogged).not.toContain(SENTINEL_FIELDS);
+    expect(appLogged).not.toContain(SENTINEL_UPSTREAM);
   });
 
   it("fase de recuperar: falha na procura por referência não leva sentinela", async () => {
@@ -282,7 +320,10 @@ describe("POST /api/sales/:id/invoice — erros sem conteúdo do fornecedor (#27
           sentinelError({ field: "fiscal_id", kind: "validation" })
         ),
     });
-    const { serialized } = await issueAndSerialize();
+    const { serialized } = await issueAndSerialize({
+      saleCode: "VND-R1",
+      saleId: "s-r1",
+    });
     expect(serialized).not.toContain(SENTINEL_FIELDS);
     expect(serialized).not.toContain(SENTINEL_UPSTREAM);
     expect(serialized).not.toContain("504");
@@ -293,5 +334,8 @@ describe("POST /api/sales/:id/invoice — erros sem conteúdo do fornecedor (#27
     ]);
     expect(logged).not.toContain(SENTINEL_FIELDS);
     expect(logged).not.toContain(SENTINEL_UPSTREAM);
+    const appLogged = appLogChunks.join("");
+    expect(appLogged).not.toContain(SENTINEL_FIELDS);
+    expect(appLogged).not.toContain(SENTINEL_UPSTREAM);
   });
 });
