@@ -392,6 +392,46 @@ describe("invoicing.service com fornecedor falso em memória", () => {
     expect(provider.createInputs).toHaveLength(0);
   });
 
+  it("recuperação + timeout na sincronização do cliente → OUTCOME_UNKNOWN sem conteúdo do fornecedor", async () => {
+    const sale = {
+      ...saleFor({ id: "s-recover-sync", saleCode: "VND-RECOVER-SYNC" }),
+      customer: {
+        id: "c-1",
+        invoicingClientCode: null,
+        name: "Ana",
+        taxId: "123456789",
+      },
+    };
+    const prisma = fakePrisma(sale as never);
+
+    // 1.ª tentativa: o create falha de forma ambígua e a recuperação não
+    // encontra documento — o resultado fica desconhecido e a emissão em
+    // recuperação.
+    provider.recoveryEmptyOnce = true;
+    const first = (await issueInvoiceForSale(
+      prisma,
+      "s-recover-sync",
+      log
+    ).catch((err: unknown) => err)) as { code: string };
+    expect(first.code).toBe("INVOICING_OUTCOME_UNKNOWN");
+
+    // Retry da recuperação: a sincronização do cliente falha antes de
+    // qualquer leitura/create — como já há uma emissão em recuperação, o
+    // resultado continua desconhecido (como no main) e os details não
+    // trazem conteúdo do fornecedor.
+    provider.failFindCustomerOnce = true;
+    const second = (await issueInvoiceForSale(
+      prisma,
+      "s-recover-sync",
+      log
+    ).catch((err: unknown) => err)) as {
+      code: string;
+      details: Record<string, unknown>;
+    };
+    expect(second.code).toBe("INVOICING_OUTCOME_UNKNOWN");
+    expect(second.details).toEqual({ phase: "customer_sync" });
+  });
+
   it("recupera uma emissão ambígua pela referência sem repetir o create", async () => {
     const prisma = fakePrisma(
       saleFor({ id: "s-recover", saleCode: "VND-RECOVER-1" })

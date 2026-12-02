@@ -362,9 +362,15 @@ function isValidationProviderFailure(err: unknown): boolean {
   return providerErrorCause(err)?.kind === "validation";
 }
 
-/** Antes do primeiro create não existe documento fiscal por confirmar: uma
- * falha ambígua na sincronização do cliente é definitiva para a emissão. */
-function customerSyncFailure(err: unknown, log: FastifyBaseLogger): never {
+/** Na primeira tentativa não existe documento fiscal por confirmar: uma
+ * falha na sincronização do cliente é definitiva para a emissão. Numa
+ * emissão já em recuperação pode existir documento por confirmar — o
+ * resultado mantém-se desconhecido. */
+function customerSyncFailure(
+  err: unknown,
+  log: FastifyBaseLogger,
+  recoveryRetry: boolean
+): never {
   const cause = providerErrorCause(err);
   if (!cause) {
     // Erros internos (BD, etc.) não são falhas do fornecedor — propagam-se.
@@ -379,12 +385,19 @@ function customerSyncFailure(err: unknown, log: FastifyBaseLogger): never {
       ambiguous: isAmbiguousProviderFailure(err),
       kind: cause.kind,
       providerStatus: cause.providerStatus ?? null,
+      recoveryRetry,
     },
     "customer sync failed before document create — treating as definitive"
   );
-  const appError = new AppError("INVOICING_PROVIDER_FAILED", {
-    phase: "customer_sync",
-  });
+  // Numa emissão já em recuperação pode existir um documento por confirmar
+  // de uma tentativa anterior: o resultado continua desconhecido (como no
+  // comportamento original) e a recuperação fica pendente. Não sendo retry,
+  // não existe documento — a falha é definitiva e o retry é imediato.
+  // Em ambos os casos finishIssuanceClaim mantém o hold da recuperação.
+  const appError = new AppError(
+    recoveryRetry ? "INVOICING_OUTCOME_UNKNOWN" : "INVOICING_PROVIDER_FAILED",
+    { phase: "customer_sync" }
+  );
   providerErrorCauses.set(appError, cause);
   throw appError;
 }
@@ -1030,7 +1043,7 @@ async function issueDocument(
 
   const synced = input.customer
     ? await syncInvoicingCustomer(prisma, provider, input.customer).catch(
-        (err) => customerSyncFailure(err, log)
+        (err) => customerSyncFailure(err, log, Boolean(input.preferRecovery))
       )
     : { code: "", emailRefused: false };
   const clientCode = synced.code;
