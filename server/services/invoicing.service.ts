@@ -199,6 +199,7 @@ function legacyProviderError(err: unknown): unknown {
   }
   const appError = new AppError("INVOICING_PROVIDER_FAILED", {
     ambiguous: err.ambiguous || undefined,
+    kind: err.kind,
     ...(err.providerStatus === undefined
       ? {}
       : {
@@ -359,6 +360,26 @@ interface ProbeOutcome {
 
 function isValidationProviderFailure(err: unknown): boolean {
   return providerErrorCause(err)?.kind === "validation";
+}
+
+/** Antes do primeiro create não existe documento fiscal por confirmar: uma
+ * falha ambígua na sincronização do cliente é definitiva para a emissão. */
+function customerSyncFailure(err: unknown): never {
+  if (!isAmbiguousProviderFailure(err)) {
+    throw err;
+  }
+  const cause = providerErrorCause(err);
+  const details = {
+    ...(isAppError(err) ? err.details : {}),
+    ambiguous: false,
+    kind: cause?.kind === "network" ? "network" : "provider",
+    phase: "customer_sync",
+  };
+  const appError = new AppError("INVOICING_PROVIDER_FAILED", details);
+  if (cause) {
+    providerErrorCauses.set(appError, cause);
+  }
+  throw appError;
 }
 
 function providerFieldErrors(err: unknown): IxFieldError[] {
@@ -969,7 +990,9 @@ async function issueDocument(
   );
 
   const synced = input.customer
-    ? await syncInvoicingCustomer(prisma, provider, input.customer)
+    ? await syncInvoicingCustomer(prisma, provider, input.customer).catch(
+        customerSyncFailure
+      )
     : { code: "", emailRefused: false };
   const clientCode = synced.code;
 

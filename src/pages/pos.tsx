@@ -13,7 +13,11 @@ import { useCan } from "@/hooks/use-can";
 import { useDebounce } from "@/hooks/use-debounce";
 import { useFormatCurrency } from "@/hooks/use-format-currency";
 import { useModalEffects } from "@/hooks/use-modal-effects";
-import api, { type ApiError, isResponselessRequestError } from "@/lib/api";
+import api, {
+  type ApiError,
+  isInvoicingCustomerSyncError,
+  isResponselessRequestError,
+} from "@/lib/api";
 import { fetchInvoicingStatus, issueSaleInvoice } from "@/lib/api-invoicing";
 import { fetchAllPurchasedTradeIns, type TradeIn } from "@/lib/api-trade-ins";
 import { printSaleReceipt, usesThermalPrinter } from "@/lib/print";
@@ -195,7 +199,11 @@ function issueInvoiceToast(
       if (code === "ALREADY_INVOICED") {
         toast.dismiss(pendingToastId);
       }
-      toast.error(messages[code ?? ""] ?? t("pos.invoice_failed"));
+      toast.error(
+        isInvoicingCustomerSyncError(e)
+          ? t("errors.invoice_customer_sync_failed")
+          : (messages[code ?? ""] ?? t("pos.invoice_failed"))
+      );
     });
 }
 

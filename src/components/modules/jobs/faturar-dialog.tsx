@@ -8,7 +8,10 @@ import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { useFormatCurrency } from "@/hooks/use-format-currency";
 import { useModalEffects } from "@/hooks/use-modal-effects";
-import { isResponselessRequestError } from "@/lib/api";
+import {
+  isInvoicingCustomerSyncError,
+  isResponselessRequestError,
+} from "@/lib/api";
 import {
   downloadInvoicePdf,
   type IssuedInvoice,
@@ -810,11 +813,13 @@ export default function FaturarDialog({
       const responselessAmbiguous = isResponselessRequestError(err);
       const pending = outcomeUnknown || responselessAmbiguous || invoicePending;
       setInvoicePending(pending);
-      setIssueError(
-        pending
-          ? t("errors.invoice_outcome_unknown")
-          : t("faturar.issue_failed")
-      );
+      let issueErrorMessage = t("faturar.issue_failed");
+      if (pending) {
+        issueErrorMessage = t("errors.invoice_outcome_unknown");
+      } else if (isInvoicingCustomerSyncError(err)) {
+        issueErrorMessage = t("errors.invoice_customer_sync_failed");
+      }
+      setIssueError(issueErrorMessage);
     } finally {
       setIssueBusy(false);
     }

@@ -53,6 +53,7 @@ class MemoryProvider implements InvoicingProvider {
   documents: ExternalDocument[] = [];
   emailInputs: Array<{ docId: string; email: string; receiverOk: boolean }> =
     [];
+  failFindCustomerOnce = false;
   failTaxesOnce = false;
   findReferences: string[] = [];
   recoveryEmptyOnce = false;
@@ -79,6 +80,10 @@ class MemoryProvider implements InvoicingProvider {
 
   async findCustomerByCode(): Promise<ExternalCustomer | null> {
     await Promise.resolve();
+    if (this.failFindCustomerOnce) {
+      this.failFindCustomerOnce = false;
+      throw new ProviderError({ ambiguous: true, kind: "network" });
+    }
     return null;
   }
 
@@ -299,6 +304,37 @@ describe("invoicing.service com fornecedor falso em memória", () => {
       unitPriceNet: 223,
     });
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("timeout na sincronização do cliente é definitivo e permite retry imediato", async () => {
+    const sale = {
+      ...saleFor({ id: "s-customer-timeout", saleCode: "VND-CUST-T" }),
+      customer: {
+        id: "c-1",
+        invoicingClientCode: null,
+        name: "Ana",
+        taxId: "123456789",
+      },
+    };
+    const prisma = fakePrisma(sale as never);
+    provider.failFindCustomerOnce = true;
+
+    await expect(
+      issueInvoiceForSale(prisma, "s-customer-timeout", log)
+    ).rejects.toMatchObject({
+      code: "INVOICING_PROVIDER_FAILED",
+      details: {
+        ambiguous: false,
+        kind: "network",
+        phase: "customer_sync",
+      },
+    });
+    expect(provider.createInputs).toHaveLength(0);
+
+    const issued = await issueInvoiceForSale(prisma, "s-customer-timeout", log);
+
+    expect(issued).toMatchObject({ docId: "doc-1", docType: "FR" });
+    expect(provider.createInputs).toHaveLength(1);
   });
 
   it("recupera uma emissão ambígua pela referência sem repetir o create", async () => {

@@ -630,6 +630,7 @@
     "loaner_unit_on_loan": "Cet appareil est en prêt — attendez le retour avant de modifier son identification",
     "invoicing_not_configured": "La facturation n'est pas configurée : définissez le compte InvoiceXpress et la clé API dans Paramètres",
     "invoicing_provider_failed": "Le fournisseur de facturation a rejeté ou échoué la demande : réessayez ou vérifiez les paramètres du compte.",
+    "invoice_customer_sync_failed": "Impossible de synchroniser le client avec le service de facturation. Réessayez.",
     "invoice_outcome_unknown": "En attente — confirmation avec le service de facturation",
     "already_invoiced": "Un document fiscal a déjà été émis pour ce dossier",
     "password_change_required": "Vous devez changer votre mot de passe avant de continuer",

@@ -630,6 +630,7 @@
     "loaner_unit_on_loan": "This unit is on loan — wait for the return before editing its identification",
     "invoicing_not_configured": "Invoicing is not configured — set the InvoiceXpress account and API key in Settings",
     "invoicing_provider_failed": "The invoicing provider rejected or failed the request — try again or check the account settings",
+    "invoice_customer_sync_failed": "Could not sync the customer with the invoicing service. Try again.",
     "invoice_outcome_unknown": "Pending — confirming with the invoicing service",
     "already_invoiced": "A fiscal document was already issued for this record",
     "password_change_required": "You must change your password before continuing",

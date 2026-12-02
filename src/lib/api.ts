@@ -37,6 +37,21 @@ export function isResponselessRequestError(err: unknown): boolean {
   return code === "ECONNABORTED" || code === "ERR_NETWORK";
 }
 
+export function isInvoicingCustomerSyncError(err: unknown): boolean {
+  if (typeof err !== "object" || err === null) {
+    return false;
+  }
+  const apiErr = err as ApiError;
+  const details = apiErr.details;
+  return (
+    apiErr.code === "INVOICING_PROVIDER_FAILED" &&
+    typeof details === "object" &&
+    details !== null &&
+    !Array.isArray(details) &&
+    (details as { phase?: unknown }).phase === "customer_sync"
+  );
+}
+
 /**
  * Friendly, localized text for a 429: how long to wait, from the Retry-After
  * header (or the body's details.retryAfter), rounded to something a person
