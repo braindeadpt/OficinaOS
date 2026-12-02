@@ -364,20 +364,24 @@ function isValidationProviderFailure(err: unknown): boolean {
 
 /** Antes do primeiro create não existe documento fiscal por confirmar: uma
  * falha ambígua na sincronização do cliente é definitiva para a emissão. */
-function customerSyncFailure(err: unknown): never {
+function customerSyncFailure(err: unknown, log: FastifyBaseLogger): never {
   if (!isAmbiguousProviderFailure(err)) {
     throw err;
   }
   const cause = providerErrorCause(err);
-  // Sem spread dos details originais: upstream/ixErrors são diagnóstico do
-  // provider e nunca saem para o cliente nesta fase — o browser só precisa
-  // de código, fase e kind para orientar o retry.
-  const details = {
-    ambiguous: false,
-    kind: cause?.kind === "network" ? "network" : "provider",
+  // O diagnóstico fica só no log do servidor e sem conteúdo do fornecedor:
+  // upstream/fields podem ecoar dados do cliente e nunca são registados
+  // nem enviados — o browser só precisa do código estável e da fase.
+  log.warn(
+    {
+      kind: cause?.kind ?? "provider",
+      providerStatus: cause?.providerStatus ?? null,
+    },
+    "customer sync failed before document create — treating as definitive"
+  );
+  const appError = new AppError("INVOICING_PROVIDER_FAILED", {
     phase: "customer_sync",
-  };
-  const appError = new AppError("INVOICING_PROVIDER_FAILED", details);
+  });
   if (cause) {
     providerErrorCauses.set(appError, cause);
   }
@@ -1025,7 +1029,7 @@ async function issueDocument(
 
   const synced = input.customer
     ? await syncInvoicingCustomer(prisma, provider, input.customer).catch(
-        customerSyncFailure
+        (err) => customerSyncFailure(err, log)
       )
     : { code: "", emailRefused: false };
   const clientCode = synced.code;

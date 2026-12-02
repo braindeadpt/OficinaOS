@@ -344,16 +344,10 @@ describe("invoicing.service com fornecedor falso em memória", () => {
     };
     expect(failure).toMatchObject({
       code: "INVOICING_PROVIDER_FAILED",
-      details: {
-        ambiguous: false,
-        kind: "network",
-        phase: "customer_sync",
-      },
     });
-    // Diagnóstico interno do provider nunca sai para o cliente.
-    expect(failure.details.upstream).toBeUndefined();
-    expect(failure.details.ixErrors).toBeUndefined();
-    expect(failure.details.providerStatus).toBeUndefined();
+    // Os details ficam só com a fase — diagnóstico do provider (upstream,
+    // fields, status, kind) nunca sai para o cliente.
+    expect(failure.details).toEqual({ phase: "customer_sync" });
     expect(provider.createInputs).toHaveLength(0);
 
     const issued = await issueInvoiceForSale(prisma, "s-customer-timeout", log);
