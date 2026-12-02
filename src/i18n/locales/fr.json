@@ -3366,6 +3366,7 @@
   "labor_no_time": "Aucun temps enregistré",
   "labor_contribution": "Contribution",
   "margin_incomplete": "Incomplet",
+  "margin_unknown_document_tax_rate": "Taux de taxe sur les documents inconnu",
   "margin_coverage": "Coût connu en {{known}} pièces sur {{total}}",
   "parts_stock_value": "Valeur du stock",
   "part_cost_price": "Prix ​​de revient",

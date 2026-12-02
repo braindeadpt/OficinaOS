@@ -332,7 +332,12 @@ describe("search", () => {
     prisma = mockPrisma();
   });
 
-  it("matches a phone typed with spaces or a +351 prefix", async () => {
+  it.each([
+    "912345678",
+    "912 345 678",
+    "+351 912 345 678",
+    "00351912345678",
+  ])("matches the same customer when the phone is typed as %s", async (q) => {
     (prisma.$queryRaw as ReturnType<typeof vi.fn>).mockResolvedValue([
       { id: "cust-7" },
     ]);
@@ -340,11 +345,11 @@ describe("search", () => {
       []
     );
 
-    await search(prisma, { limit: 10, q: "+351 912 345" });
+    await search(prisma, { limit: 10, q });
 
     const sqlCall = (prisma.$queryRaw as ReturnType<typeof vi.fn>).mock
       .calls[0];
-    expect(sqlCall.slice(1)).toContain("912345");
+    expect(sqlCall.slice(1)).toContain("912345678");
     const findManyCall = (prisma.customer.findMany as ReturnType<typeof vi.fn>)
       .mock.calls[0];
     expect(findManyCall[0].where.OR).toContainEqual({

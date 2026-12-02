@@ -1,5 +1,37 @@
-import { describe, expect, it } from "vitest";
-import { addLaborContribution, buildMarginDetails } from "../margin.service.js";
+import type { PrismaClient } from "@generated/client";
+import { describe, expect, it, vi } from "vitest";
+import {
+  addLaborContribution,
+  buildMarginDetails,
+  jobMargin,
+  saleMargin,
+} from "../margin.service.js";
+
+function mockMarginPrisma() {
+  return {
+    shopSettings: {
+      findUnique: vi.fn().mockResolvedValue({ invoicingTaxName: "IVA23" }),
+    },
+  } as unknown as PrismaClient;
+}
+
+async function jobAndSaleMargins(document: {
+  invoiceDocId?: string;
+  invoiceNumber?: string;
+  invoiceTaxRate?: number | null;
+}) {
+  const prisma = mockMarginPrisma();
+  const job = await jobMargin(prisma, {
+    ...document,
+    partsUsed: [{ quantity: 1, totalCost: 30, unitCostAtUse: 20 }],
+    repairs: [{ price: 93 }],
+  });
+  const sale = await saleMargin(prisma, {
+    ...document,
+    items: [{ lineTotal: 123, quantity: 1, unitCostAtUse: 20 }],
+  });
+  return [job, sale];
+}
 
 describe("margin details", () => {
   it("calculates margin net of VAT only when every line has frozen cost", () => {
@@ -60,5 +92,47 @@ describe("margin details", () => {
     });
     expect(missing.labor.status).toBe("missing_time");
     expect(missing.labor.contribution).toBeNull();
+  });
+});
+
+describe("taxa do documento na margem (#251)", () => {
+  it("sem fatura emitida usa a taxa da loja", async () => {
+    for (const margin of await jobAndSaleMargins({ invoiceTaxRate: null })) {
+      expect(margin.taxRate).toBe(23);
+      expect(margin.revenueNet).toBe(100);
+      expect(margin.amount).toBe(80);
+      expect(margin.complete).toBe(true);
+      expect(margin.incompleteReason).toBeNull();
+    }
+  });
+
+  it("fatura com taxa apurável usa a taxa congelada", async () => {
+    for (const margin of await jobAndSaleMargins({
+      invoiceDocId: "doc-1",
+      invoiceTaxRate: 0,
+    })) {
+      expect(margin.taxRate).toBe(0);
+      expect(margin.revenueNet).toBe(123);
+      expect(margin.amount).toBe(103);
+      expect(margin.complete).toBe(true);
+      expect(margin.incompleteReason).toBeNull();
+    }
+  });
+
+  it.each([
+    { invoiceDocId: "doc-1" },
+    { invoiceNumber: "FR 2026/1" },
+  ])("fatura emitida sem taxa apurável fica fora da margem — %o", async (document) => {
+    for (const margin of await jobAndSaleMargins({
+      ...document,
+      invoiceTaxRate: null,
+    })) {
+      expect(margin.amount).toBeNull();
+      expect(margin.complete).toBe(false);
+      expect(margin.coverage).toEqual({ known: 1, total: 1 });
+      expect(margin.incompleteReason).toBe("unknown_document_tax_rate");
+      expect(margin.revenueNet).toBeNull();
+      expect(margin.taxRate).toBeNull();
+    }
   });
 });

@@ -77,6 +77,10 @@ function SaleCompletedDialog({
 }) {
   const dialogRef = useRef<HTMLDivElement>(null);
   useModalEffects(true, onClose, dialogRef);
+  const incompleteMarginLabel =
+    sale.margin?.incompleteReason === "unknown_document_tax_rate"
+      ? t("margin_unknown_document_tax_rate")
+      : t("margin_incomplete");
   return (
     <div
       aria-modal="true"
@@ -113,7 +117,7 @@ function SaleCompletedDialog({
                 </span>
                 <span className="font-bold text-on-surface">
                   {sale.margin.amount === null
-                    ? t("margin_incomplete")
+                    ? incompleteMarginLabel
                     : fmt(sale.margin.amount)}
                 </span>
               </div>

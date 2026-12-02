@@ -119,7 +119,7 @@ export default function TradeInsPage() {
     setError(null);
     try {
       await transitionTradeIn(item.id, target);
-      await load();
+      await loadRef.current();
     } catch {
       setError(t("tradeins.transition_failed"));
     } finally {
