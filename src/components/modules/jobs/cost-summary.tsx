@@ -111,7 +111,9 @@ export default function CostSummary({
               </span>
               {margin.amount === null ? (
                 <span className="font-body font-medium text-on-surface-variant text-sm">
-                  {t("margin_incomplete")}
+                  {margin.incompleteReason === "unknown_document_tax_rate"
+                    ? t("margin_unknown_document_tax_rate")
+                    : t("margin_incomplete")}
                 </span>
               ) : (
                 <span

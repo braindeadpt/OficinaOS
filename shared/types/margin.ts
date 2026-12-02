@@ -5,17 +5,21 @@ export interface CostCoverage {
   total: number;
 }
 
+export type MarginIncompleteReason = "unknown_document_tax_rate";
+
 export interface MarginDetails {
-  /** Margem em euros sem IVA; null enquanto faltar custo em alguma peça. */
+  /** Margem em euros sem IVA; null enquanto faltar custo ou a taxa do documento. */
   amount: number | null;
   complete: boolean;
   coverage: CostCoverage;
+  /** Motivo estrutural da margem não calculável, quando não é só falta de custo. */
+  incompleteReason: MarginIncompleteReason | null;
   /** Custo das linhas com custo conhecido (nunca inclui zero por desconhecidos). */
   partsCost: number;
   /** Receita sem IVA, à taxa congelada no documento ou à taxa padrão da loja. */
-  revenueNet: number;
+  revenueNet: number | null;
   /** Taxa de IVA usada, em percentagem (23 = 23%). */
-  taxRate: number;
+  taxRate: number | null;
 }
 
 export interface LaborContribution {

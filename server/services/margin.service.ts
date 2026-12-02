@@ -1,5 +1,9 @@
 import type { PrismaClient } from "@generated/client";
-import type { JobMarginDetails, MarginDetails } from "@shared/types/margin";
+import type {
+  JobMarginDetails,
+  MarginDetails,
+  MarginIncompleteReason,
+} from "@shared/types/margin";
 import { findShopSettingsUnique } from "../repositories/settings.repository.js";
 import { toMoney } from "../utils/time-range.js";
 
@@ -46,16 +50,25 @@ function costCoverage(lines: CostLine[]) {
 }
 
 export function buildMarginDetails(input: {
+  incompleteReason?: MarginIncompleteReason | null;
   lines: CostLine[];
   revenueGross: number;
-  taxRate: number;
+  taxRate: number | null;
 }): MarginDetails {
-  const revenueNet = toMoney(input.revenueGross / (1 + input.taxRate / 100));
+  const revenueNet =
+    input.taxRate === null
+      ? null
+      : toMoney(input.revenueGross / (1 + input.taxRate / 100));
   const coverage = costCoverage(input.lines);
+  const complete = coverage.complete && revenueNet !== null;
   return {
-    amount: coverage.complete ? toMoney(revenueNet - coverage.partsCost) : null,
-    complete: coverage.complete,
+    amount:
+      complete && revenueNet !== null
+        ? toMoney(revenueNet - coverage.partsCost)
+        : null,
+    complete,
     coverage: coverage.coverage,
+    incompleteReason: input.incompleteReason ?? null,
     partsCost: coverage.partsCost,
     revenueNet,
     taxRate: input.taxRate,
@@ -106,16 +119,36 @@ async function defaultTaxRate(prisma: PrismaClient): Promise<number> {
   return taxRatePercentFromName(settings?.invoicingTaxName);
 }
 
-function frozenOrDefaultTaxRate(
+function resolveTaxRate(
   invoiceTaxRate: number | { toNumber: () => number } | null | undefined,
-  fallback: number
-): number {
-  return decimalNumber(invoiceTaxRate) ?? fallback;
+  fallback: number,
+  invoiceIssued: boolean
+): {
+  incompleteReason: MarginIncompleteReason | null;
+  taxRate: number | null;
+} {
+  const frozen = decimalNumber(invoiceTaxRate);
+  if (frozen !== null) {
+    return { incompleteReason: null, taxRate: frozen };
+  }
+  if (invoiceIssued) {
+    return { incompleteReason: "unknown_document_tax_rate", taxRate: null };
+  }
+  return { incompleteReason: null, taxRate: fallback };
+}
+
+function hasIssuedInvoice(document: {
+  invoiceDocId?: string | null;
+  invoiceNumber?: string | null;
+}): boolean {
+  return Boolean(document.invoiceDocId || document.invoiceNumber);
 }
 
 export async function jobMargin(
   prisma: PrismaClient,
   job: {
+    invoiceDocId?: string | null;
+    invoiceNumber?: string | null;
     invoiceTaxRate?: number | { toNumber: () => number } | null;
     actualLaborHours?: number | { toNumber: () => number } | null;
     partsUsed: Array<{
@@ -128,7 +161,11 @@ export async function jobMargin(
   }
 ): Promise<JobMarginDetails> {
   const fallbackRate = await defaultTaxRate(prisma);
-  const taxRate = frozenOrDefaultTaxRate(job.invoiceTaxRate, fallbackRate);
+  const tax = resolveTaxRate(
+    job.invoiceTaxRate,
+    fallbackRate,
+    hasIssuedInvoice(job)
+  );
   const technician = job.technicianId
     ? await prisma.user.findUnique({
         select: { laborCostPerHour: true },
@@ -145,9 +182,10 @@ export async function jobMargin(
       0
     );
   const margin = buildMarginDetails({
+    incompleteReason: tax.incompleteReason,
     lines: job.partsUsed,
     revenueGross,
-    taxRate,
+    taxRate: tax.taxRate,
   });
   return addLaborContribution(margin, {
     hourlyCost: technician?.laborCostPerHour,
@@ -158,6 +196,8 @@ export async function jobMargin(
 export async function saleMargin(
   prisma: PrismaClient,
   sale: {
+    invoiceDocId?: string | null;
+    invoiceNumber?: string | null;
     invoiceTaxRate?: number | { toNumber: () => number } | null;
     items: Array<{
       lineTotal: number | { toNumber: () => number };
@@ -167,14 +207,19 @@ export async function saleMargin(
   }
 ): Promise<MarginDetails> {
   const fallbackRate = await defaultTaxRate(prisma);
-  const taxRate = frozenOrDefaultTaxRate(sale.invoiceTaxRate, fallbackRate);
+  const tax = resolveTaxRate(
+    sale.invoiceTaxRate,
+    fallbackRate,
+    hasIssuedInvoice(sale)
+  );
   const revenueGross = sale.items.reduce(
     (sum, item) => sum + (decimalNumber(item.lineTotal) ?? 0),
     0
   );
   return buildMarginDetails({
+    incompleteReason: tax.incompleteReason,
     lines: sale.items,
     revenueGross,
-    taxRate,
+    taxRate: tax.taxRate,
   });
 }
