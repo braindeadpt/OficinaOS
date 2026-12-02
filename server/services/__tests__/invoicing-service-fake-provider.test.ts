@@ -1,0 +1,289 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  CreateInvoiceInput,
+  DocumentKind,
+  ExternalCustomer,
+  ExternalDocument,
+  InvoicingProvider,
+  UpsertCustomerInput,
+} from "../invoicing/provider.js";
+import { ProviderError } from "../invoicing/provider.js";
+
+const mocks = vi.hoisted(() => ({
+  decryptSecret: vi.fn(),
+  provider: null as InvoicingProvider | null,
+}));
+
+vi.mock("../../lib/crypto.js", () => ({
+  decryptSecret: mocks.decryptSecret,
+}));
+
+vi.mock("../invoicing/factory.js", () => ({
+  getInvoicingProvider: vi.fn(() => {
+    if (!mocks.provider) {
+      throw new Error("fake provider not configured");
+    }
+    return mocks.provider;
+  }),
+}));
+
+import { issueInvoiceForSale } from "../invoicing.service.js";
+
+const log = {
+  debug: vi.fn(),
+  error: vi.fn(),
+  info: vi.fn(),
+  warn: vi.fn(),
+} as never;
+
+class MemoryProvider implements InvoicingProvider {
+  readonly capabilities = {
+    customers: true,
+    modifiedSince: false,
+    nativeIdempotency: false,
+    sendEmail: false,
+    stock: false,
+  } as const;
+  readonly provider = "moloni" as const;
+
+  createInputs: CreateInvoiceInput[] = [];
+  documents: ExternalDocument[] = [];
+  findReferences: string[] = [];
+
+  async testConnection() {
+    await Promise.resolve();
+    return { ok: true };
+  }
+
+  async listTaxes() {
+    await Promise.resolve();
+    return [
+      { externalId: "IVA23", name: "IVA23", value: 23 },
+      { externalId: "Isento", name: "Isento", value: 0 },
+    ];
+  }
+
+  async findCustomerByCode(): Promise<ExternalCustomer | null> {
+    await Promise.resolve();
+    return null;
+  }
+
+  async createCustomer(input: UpsertCustomerInput): Promise<ExternalCustomer> {
+    await Promise.resolve();
+    return { externalId: "customer-1", name: input.name };
+  }
+
+  async updateCustomer(): Promise<void> {
+    await Promise.resolve();
+  }
+
+  async createDocument(input: CreateInvoiceInput): Promise<ExternalDocument> {
+    await Promise.resolve();
+    this.createInputs.push(structuredClone(input));
+    const doc: ExternalDocument = {
+      externalId: `doc-${this.documents.length + 1}`,
+      kind: input.kind,
+      lines: input.lines.map((line) => ({
+        itemCode: line.itemCode,
+        quantity: line.quantity,
+        taxName: line.taxExternalId,
+        unitPriceNet: line.unitPriceNet,
+      })),
+      reference: input.reference,
+      idempotencyKey: input.idempotencyKey,
+      state: "draft",
+    };
+    this.documents.push(doc);
+    if (input.reference.includes("RECOVER")) {
+      throw new ProviderError({ ambiguous: true, kind: "network" });
+    }
+    return { ...doc };
+  }
+
+  async findDocumentsByReference(
+    reference: string,
+    kind: DocumentKind
+  ): Promise<ExternalDocument[]> {
+    await Promise.resolve();
+    this.findReferences.push(reference);
+    return this.documents.filter(
+      (doc) => doc.kind === kind && doc.reference === reference
+    );
+  }
+
+  async getDocument(
+    externalId: string,
+    kind: DocumentKind
+  ): Promise<ExternalDocument> {
+    await Promise.resolve();
+    const doc = this.documents.find(
+      (d) => d.externalId === externalId && d.kind === kind
+    );
+    if (!doc) {
+      throw new ProviderError({ kind: "not_found" });
+    }
+    return { ...doc };
+  }
+
+  async finalizeDocument(
+    externalId: string,
+    kind: DocumentKind
+  ): Promise<ExternalDocument> {
+    await Promise.resolve();
+    const doc = this.documents.find(
+      (d) => d.externalId === externalId && d.kind === kind
+    );
+    if (!doc) {
+      throw new ProviderError({ kind: "not_found" });
+    }
+    doc.state = "final";
+    doc.number = `FS 2026/${externalId}`;
+    doc.permalink = `https://provider.example/${externalId}`;
+    return { ...doc };
+  }
+
+  async settleDocument(
+    externalId: string,
+    kind: DocumentKind
+  ): Promise<ExternalDocument> {
+    await Promise.resolve();
+    const doc = this.documents.find(
+      (d) => d.externalId === externalId && d.kind === kind
+    );
+    if (!doc) {
+      throw new ProviderError({ kind: "not_found" });
+    }
+    doc.state = "settled";
+    return { ...doc };
+  }
+
+  async discardDraftDocument(
+    externalId: string,
+    kind: DocumentKind
+  ): Promise<ExternalDocument> {
+    const doc = await this.getDocument(externalId, kind);
+    return { ...doc, state: "deleted" };
+  }
+
+  async getDocumentPdf(): Promise<{ bytes: Uint8Array }> {
+    await Promise.resolve();
+    return { bytes: new Uint8Array([1]) };
+  }
+}
+
+function fakePrisma(sale: Record<string, unknown>) {
+  return {
+    customer: { update: vi.fn(async () => ({})) },
+    job: {
+      findUnique: vi.fn(async () => null),
+      update: vi.fn(async () => ({})),
+      updateMany: vi.fn(async () => ({ count: 1 })),
+    },
+    jobPart: { findMany: vi.fn(async () => []) },
+    jobRepair: { findMany: vi.fn(async () => []) },
+    sale: {
+      findUnique: vi.fn(async () => sale),
+      update: vi.fn(async () => ({})),
+    },
+    shopSettings: {
+      findUnique: vi.fn(async () => ({
+        cloudEntitlements: ["invoicing"],
+        cloudSyncedAt: new Date(),
+        fiscalRegion: "CONTINENTE",
+        invoicingAccount: "conta",
+        invoicingApiKeyEncrypted: "enc-key",
+        invoicingEnabled: true,
+        invoicingProvider: "memory",
+        invoicingTaxName: "IVA23",
+      })),
+    },
+  } as never;
+}
+
+function saleFor(input: { id: string; saleCode: string; margin?: boolean }) {
+  const item = input.margin
+    ? {
+        itemCode: "RET-2026-000001",
+        lineTotal: 223,
+        name: "iPhone usado",
+        quantity: 1,
+        taxExemptionReason: "M13",
+        tradeInId: "ti-1",
+        unitPrice: 223,
+      }
+    : {
+        itemCode: "ART-1",
+        lineTotal: 123,
+        name: "Capa",
+        quantity: 1,
+        unitPrice: 123,
+      };
+  return {
+    customer: null,
+    id: input.id,
+    invoiceDocId: null,
+    items: [item],
+    payments: [{ amount: item.lineTotal, method: "CARD" }],
+    saleCode: input.saleCode,
+  };
+}
+
+let provider: MemoryProvider;
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.decryptSecret.mockReturnValue("secret-key");
+  provider = new MemoryProvider();
+  mocks.provider = provider;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(() => {
+      throw new Error(
+        "o serviço não pode falar diretamente com um fornecedor HTTP"
+      );
+    })
+  );
+});
+
+describe("invoicing.service com fornecedor falso em memória", () => {
+  it("emite M13 com imposto explícito e pagamentos sem uma chamada InvoiceXpress", async () => {
+    const prisma = fakePrisma(
+      saleFor({ id: "s-m13", saleCode: "VND-M13", margin: true })
+    );
+
+    const issued = await issueInvoiceForSale(prisma, "s-m13", log);
+
+    expect(issued).toMatchObject({ docType: "FS", settled: true });
+    expect(provider.createInputs).toHaveLength(1);
+    const input = provider.createInputs[0];
+    expect(input).toMatchObject({
+      documentTaxExemptionCode: "M13",
+      kind: "FS",
+      payments: [{ amount: 223, method: "CARD" }],
+      reference: "VND-M13",
+    });
+    expect(input.lines[0]).toMatchObject({
+      taxExemptionCode: "M13",
+      taxExternalId: "Isento",
+      unitPriceNet: 223,
+    });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("recupera uma emissão ambígua pela referência sem repetir o create", async () => {
+    const prisma = fakePrisma(
+      saleFor({ id: "s-recover", saleCode: "VND-RECOVER-1" })
+    );
+
+    const issued = await issueInvoiceForSale(prisma, "s-recover", log);
+
+    expect(provider.createInputs).toHaveLength(1);
+    expect(provider.findReferences).toEqual(["VND-RECOVER-1"]);
+    expect(issued).toMatchObject({
+      docId: "doc-1",
+      docType: "FS",
+      number: "FS 2026/doc-1",
+    });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+});
