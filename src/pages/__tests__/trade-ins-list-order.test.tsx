@@ -6,6 +6,7 @@ import type { TradeIn, TradeInListResponse } from "@/lib/api-trade-ins";
 const mocks = vi.hoisted(() => ({
   fetchMargins: vi.fn(),
   fetchTradeIns: vi.fn(),
+  t: (key: string) => key,
 }));
 
 vi.mock("@/lib/api-trade-ins", () => ({
@@ -21,7 +22,7 @@ vi.mock("@/components/modules/tasks/record-workflow", () => ({
 }));
 vi.mock("react-i18next", async (importOriginal) => ({
   ...(await importOriginal<typeof import("react-i18next")>()),
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({ t: mocks.t }),
 }));
 
 import TradeInsPage from "../trade-ins/index";
@@ -57,6 +58,15 @@ describe("TradeInsPage list ordering", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.fetchMargins.mockResolvedValue(null);
+  });
+
+  it("runs the initial load once with the stable translation function", async () => {
+    mocks.fetchTradeIns.mockResolvedValue(pageWith("RET-1"));
+
+    render(<TradeInsPage />);
+
+    expect(await screen.findByText("RET-1")).toBeInTheDocument();
+    expect(mocks.fetchTradeIns).toHaveBeenCalledTimes(1);
   });
 
   it("ignores an older response that finishes after the newest one", async () => {
