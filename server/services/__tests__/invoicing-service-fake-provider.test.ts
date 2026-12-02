@@ -85,7 +85,13 @@ class MemoryProvider implements InvoicingProvider {
     await Promise.resolve();
     if (this.failFindCustomerOnce) {
       this.failFindCustomerOnce = false;
-      throw new ProviderError({ ambiguous: true, kind: "network" });
+      throw new ProviderError({
+        ambiguous: true,
+        fields: [{ field: null, message: "upstream internal detail" }],
+        kind: "network",
+        providerStatus: 504,
+        upstream: { body: "gateway timeout html" },
+      });
     }
     return null;
   }
@@ -117,7 +123,13 @@ class MemoryProvider implements InvoicingProvider {
     };
     this.documents.push(doc);
     if (input.reference.includes("RECOVER")) {
-      throw new ProviderError({ ambiguous: true, kind: "network" });
+      throw new ProviderError({
+        ambiguous: true,
+        fields: [{ field: null, message: "upstream internal detail" }],
+        kind: "network",
+        providerStatus: 504,
+        upstream: { body: "gateway timeout html" },
+      });
     }
     return { ...doc };
   }
@@ -322,9 +334,15 @@ describe("invoicing.service com fornecedor falso em memória", () => {
     const prisma = fakePrisma(sale as never);
     provider.failFindCustomerOnce = true;
 
-    await expect(
-      issueInvoiceForSale(prisma, "s-customer-timeout", log)
-    ).rejects.toMatchObject({
+    const failure = (await issueInvoiceForSale(
+      prisma,
+      "s-customer-timeout",
+      log
+    ).catch((err: unknown) => err)) as {
+      code: string;
+      details: Record<string, unknown>;
+    };
+    expect(failure).toMatchObject({
       code: "INVOICING_PROVIDER_FAILED",
       details: {
         ambiguous: false,
@@ -332,6 +350,10 @@ describe("invoicing.service com fornecedor falso em memória", () => {
         phase: "customer_sync",
       },
     });
+    // Diagnóstico interno do provider nunca sai para o cliente.
+    expect(failure.details.upstream).toBeUndefined();
+    expect(failure.details.ixErrors).toBeUndefined();
+    expect(failure.details.providerStatus).toBeUndefined();
     expect(provider.createInputs).toHaveLength(0);
 
     const issued = await issueInvoiceForSale(prisma, "s-customer-timeout", log);

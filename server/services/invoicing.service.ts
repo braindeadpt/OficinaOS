@@ -369,8 +369,10 @@ function customerSyncFailure(err: unknown): never {
     throw err;
   }
   const cause = providerErrorCause(err);
+  // Sem spread dos details originais: upstream/ixErrors são diagnóstico do
+  // provider e nunca saem para o cliente nesta fase — o browser só precisa
+  // de código, fase e kind para orientar o retry.
   const details = {
-    ...(isAppError(err) ? err.details : {}),
     ambiguous: false,
     kind: cause?.kind === "network" ? "network" : "provider",
     phase: "customer_sync",
