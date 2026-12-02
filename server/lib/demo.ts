@@ -112,6 +112,11 @@ export function isDemoBlocked(method: string, pathname: string): boolean {
   if (pathname.startsWith("/api/auth/")) {
     return isMutationMethod(method) && !ALLOWED_AUTH_MUTATIONS.has(pathname);
   }
+  // A shell precisa deste modo para arrancar; a resposta não expõe dados de
+  // ponto nem configuração sensível. O resto de /api/ponto continua bloqueado.
+  if (method === "GET" && pathname === "/api/ponto/mode") {
+    return false;
+  }
   if (startsWithAny(pathname, BLOCKED_ALL_METHODS)) {
     return true;
   }

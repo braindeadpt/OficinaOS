@@ -688,7 +688,7 @@ describe("T13 — erros do InvoiceXpress legíveis", () => {
     expect(issued.docType).toBe("FR");
   });
 
-  it("422 com outra mensagem → INVOICING_PROVIDER_FAILED com ixErrors legíveis", async () => {
+  it("422 noutro campo na sincronização → INVOICING_PROVIDER_FAILED só com a fase", async () => {
     fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
       const u = String(url);
       if (u.includes("/taxes.json")) {
@@ -719,10 +719,10 @@ describe("T13 — erros do InvoiceXpress legíveis", () => {
     });
     const err = await issueInvoiceForJob(prisma, "j1", log).catch((e) => e);
     expect(err.code).toBe("INVOICING_PROVIDER_FAILED");
-    expect(err.details.ixErrors).toEqual([
-      { field: "fiscal_id", message: "NIF inválido" },
-    ]);
-    expect(err.details.providerStatus).toBe(422);
+    // Falha na fase de sincronização do cliente: os details ficam só com a
+    // fase — ixErrors/providerStatus nunca saem para o cliente (podem ecoar
+    // dados pessoais); o diagnóstico fica no log do servidor.
+    expect(err.details).toEqual({ phase: "customer_sync" });
   });
 
   it("URLs não incluem segredos no corpo — api_key só na query", async () => {

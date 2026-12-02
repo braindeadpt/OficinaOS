@@ -13,7 +13,11 @@ import { useCan } from "@/hooks/use-can";
 import { useDebounce } from "@/hooks/use-debounce";
 import { useFormatCurrency } from "@/hooks/use-format-currency";
 import { useModalEffects } from "@/hooks/use-modal-effects";
-import api, { type ApiError, isResponselessRequestError } from "@/lib/api";
+import api, {
+  type ApiError,
+  isInvoicingCustomerSyncError,
+  isResponselessRequestError,
+} from "@/lib/api";
 import { fetchInvoicingStatus, issueSaleInvoice } from "@/lib/api-invoicing";
 import { fetchAllPurchasedTradeIns, type TradeIn } from "@/lib/api-trade-ins";
 import { printSaleReceipt, usesThermalPrinter } from "@/lib/print";
@@ -89,12 +93,13 @@ function SaleCompletedDialog({
     >
       <button
         aria-label={t("close_modal")}
-        className="absolute inset-0 bg-overlay"
+        className="pointer-events-none absolute inset-0 bg-overlay"
         onClick={onClose}
+        tabIndex={-1}
         type="button"
       />
       <div
-        className="modal-surface relative z-10 w-full max-w-sm rounded-xl bg-surface-container-lowest p-6 shadow-2xl"
+        className="modal-surface pointer-events-auto relative z-10 w-full max-w-sm rounded-xl bg-surface-container-lowest p-6 shadow-2xl"
         ref={dialogRef}
       >
         <h2 className="font-bold font-headline text-lg text-on-surface">
@@ -194,6 +199,23 @@ function issueInvoiceToast(
       }
       if (code === "ALREADY_INVOICED") {
         toast.dismiss(pendingToastId);
+      }
+      if (isInvoicingCustomerSyncError(e)) {
+        // Falha definitiva ANTES de criar documento: a tentativa é segura
+        // de repetir, mas a venda fica sem fatura se o operador perder o
+        // aviso — por isso o erro é persistente e traz ação de retry.
+        toast.error(t("errors.invoice_customer_sync_failed"), {
+          action: {
+            label: t("invoicing.retry_pending"),
+            onClick: (event) => {
+              event.preventDefault();
+              issueInvoiceToast(saleId, t);
+            },
+          },
+          duration: Number.POSITIVE_INFINITY,
+          id: pendingToastId,
+        });
+        return;
       }
       toast.error(messages[code ?? ""] ?? t("pos.invoice_failed"));
     });
@@ -754,7 +776,7 @@ export default function PosPage() {
             type="button"
           />
           <div
-            className="modal-surface relative z-10 w-full max-w-sm rounded-xl bg-surface-container-lowest p-6 shadow-2xl"
+            className="modal-surface pointer-events-auto relative z-10 w-full max-w-sm rounded-xl bg-surface-container-lowest p-6 shadow-2xl"
             ref={customFormRef}
           >
             <h2 className="font-bold font-headline text-lg text-on-surface">

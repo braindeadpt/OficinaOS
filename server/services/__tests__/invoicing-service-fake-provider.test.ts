@@ -53,8 +53,13 @@ class MemoryProvider implements InvoicingProvider {
   documents: ExternalDocument[] = [];
   emailInputs: Array<{ docId: string; email: string; receiverOk: boolean }> =
     [];
+  failFindCustomerOnce = false;
   failTaxesOnce = false;
+  finalizeDocumentPatch: Partial<ExternalDocument> | null = null;
+  findDocumentPatch: Partial<ExternalDocument> | null = null;
+  failFindCustomerNonAmbiguousOnce = false;
   findReferences: string[] = [];
+  getDocumentPatch: Partial<ExternalDocument> | null = null;
   recoveryEmptyOnce = false;
 
   async testConnection() {
@@ -79,6 +84,25 @@ class MemoryProvider implements InvoicingProvider {
 
   async findCustomerByCode(): Promise<ExternalCustomer | null> {
     await Promise.resolve();
+    if (this.failFindCustomerNonAmbiguousOnce) {
+      this.failFindCustomerNonAmbiguousOnce = false;
+      throw new ProviderError({
+        fields: [{ field: null, message: "campo interno do fornecedor" }],
+        kind: "provider",
+        providerStatus: 422,
+        upstream: { body: "corpo confidencial do fornecedor" },
+      });
+    }
+    if (this.failFindCustomerOnce) {
+      this.failFindCustomerOnce = false;
+      throw new ProviderError({
+        ambiguous: true,
+        fields: [{ field: null, message: "upstream internal detail" }],
+        kind: "network",
+        providerStatus: 504,
+        upstream: { body: "gateway timeout html" },
+      });
+    }
     return null;
   }
 
@@ -109,7 +133,13 @@ class MemoryProvider implements InvoicingProvider {
     };
     this.documents.push(doc);
     if (input.reference.includes("RECOVER")) {
-      throw new ProviderError({ ambiguous: true, kind: "network" });
+      throw new ProviderError({
+        ambiguous: true,
+        fields: [{ field: null, message: "upstream internal detail" }],
+        kind: "network",
+        providerStatus: 504,
+        upstream: { body: "gateway timeout html" },
+      });
     }
     return { ...doc };
   }
@@ -124,9 +154,9 @@ class MemoryProvider implements InvoicingProvider {
       this.recoveryEmptyOnce = false;
       return [];
     }
-    return this.documents.filter(
-      (doc) => doc.kind === kind && doc.reference === reference
-    );
+    return this.documents
+      .filter((doc) => doc.kind === kind && doc.reference === reference)
+      .map((doc) => ({ ...doc, ...(this.findDocumentPatch ?? {}) }));
   }
 
   async getDocument(
@@ -140,7 +170,7 @@ class MemoryProvider implements InvoicingProvider {
     if (!doc) {
       throw new ProviderError({ kind: "not_found" });
     }
-    return { ...doc };
+    return { ...doc, ...(this.getDocumentPatch ?? {}) };
   }
 
   async finalizeDocument(
@@ -157,7 +187,7 @@ class MemoryProvider implements InvoicingProvider {
     doc.state = "final";
     doc.number = `FS 2026/${externalId}`;
     doc.permalink = `https://provider.example/${externalId}`;
-    return { ...doc };
+    return { ...doc, ...(this.finalizeDocumentPatch ?? {}) };
   }
 
   async settleDocument(
@@ -301,6 +331,107 @@ describe("invoicing.service com fornecedor falso em memória", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it("timeout na sincronização do cliente é definitivo e permite retry imediato", async () => {
+    const sale = {
+      ...saleFor({ id: "s-customer-timeout", saleCode: "VND-CUST-T" }),
+      customer: {
+        id: "c-1",
+        invoicingClientCode: null,
+        name: "Ana",
+        taxId: "123456789",
+      },
+    };
+    const prisma = fakePrisma(sale as never);
+    provider.failFindCustomerOnce = true;
+
+    const failure = (await issueInvoiceForSale(
+      prisma,
+      "s-customer-timeout",
+      log
+    ).catch((err: unknown) => err)) as {
+      code: string;
+      details: Record<string, unknown>;
+    };
+    expect(failure).toMatchObject({
+      code: "INVOICING_PROVIDER_FAILED",
+    });
+    // Os details ficam só com a fase — diagnóstico do provider (upstream,
+    // fields, status, kind) nunca sai para o cliente.
+    expect(failure.details).toEqual({ phase: "customer_sync" });
+    expect(provider.createInputs).toHaveLength(0);
+
+    const issued = await issueInvoiceForSale(prisma, "s-customer-timeout", log);
+
+    expect(issued).toMatchObject({ docId: "doc-1", docType: "FR" });
+    expect(provider.createInputs).toHaveLength(1);
+  });
+
+  it("falha não-ambígua na sincronização do cliente também expõe só a fase", async () => {
+    const sale = {
+      ...saleFor({ id: "s-customer-422", saleCode: "VND-CUST-422" }),
+      customer: {
+        id: "c-1",
+        invoicingClientCode: null,
+        name: "Ana",
+        taxId: "123456789",
+      },
+    };
+    const prisma = fakePrisma(sale as never);
+    provider.failFindCustomerNonAmbiguousOnce = true;
+
+    const failure = (await issueInvoiceForSale(
+      prisma,
+      "s-customer-422",
+      log
+    ).catch((err: unknown) => err)) as {
+      code: string;
+      details: Record<string, unknown>;
+    };
+    expect(failure).toMatchObject({ code: "INVOICING_PROVIDER_FAILED" });
+    expect(failure.details).toEqual({ phase: "customer_sync" });
+    expect(provider.createInputs).toHaveLength(0);
+  });
+
+  it("recuperação + timeout na sincronização do cliente → OUTCOME_UNKNOWN sem conteúdo do fornecedor", async () => {
+    const sale = {
+      ...saleFor({ id: "s-recover-sync", saleCode: "VND-RECOVER-SYNC" }),
+      customer: {
+        id: "c-1",
+        invoicingClientCode: null,
+        name: "Ana",
+        taxId: "123456789",
+      },
+    };
+    const prisma = fakePrisma(sale as never);
+
+    // 1.ª tentativa: o create falha de forma ambígua e a recuperação não
+    // encontra documento — o resultado fica desconhecido e a emissão em
+    // recuperação.
+    provider.recoveryEmptyOnce = true;
+    const first = (await issueInvoiceForSale(
+      prisma,
+      "s-recover-sync",
+      log
+    ).catch((err: unknown) => err)) as { code: string };
+    expect(first.code).toBe("INVOICING_OUTCOME_UNKNOWN");
+
+    // Retry da recuperação: a sincronização do cliente falha antes de
+    // qualquer leitura/create — como já há uma emissão em recuperação, o
+    // resultado continua desconhecido (como no main) e os details não
+    // trazem conteúdo do fornecedor.
+    provider.failFindCustomerOnce = true;
+    const second = (await issueInvoiceForSale(
+      prisma,
+      "s-recover-sync",
+      log
+    ).catch((err: unknown) => err)) as {
+      code: string;
+      details: Record<string, unknown>;
+    };
+    expect(second.code).toBe("INVOICING_OUTCOME_UNKNOWN");
+    expect(second.details).toEqual({ phase: "customer_sync" });
+  });
+
   it("recupera uma emissão ambígua pela referência sem repetir o create", async () => {
     const prisma = fakePrisma(
       saleFor({ id: "s-recover", saleCode: "VND-RECOVER-1" })
@@ -316,6 +447,31 @@ describe("invoicing.service com fornecedor falso em memória", () => {
       number: "FS 2026/doc-1",
     });
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("na adoção usa o par completo da listagem quando a releitura só tem metade", async () => {
+    const prisma = fakePrisma(
+      saleFor({ id: "s-mixed-totals", saleCode: "VND-RECOVER-MIXED" })
+    );
+    provider.findDocumentPatch = { netTotal: 100, taxTotal: 23 };
+    provider.getDocumentPatch = { netTotal: 50, taxTotal: undefined };
+
+    const issued = await issueInvoiceForSale(prisma, "s-mixed-totals", log);
+
+    expect(issued.taxRate).toBe(23);
+  });
+
+  it("na adoção usa os totais da resposta completa mais recente", async () => {
+    const prisma = fakePrisma(
+      saleFor({ id: "s-newest-totals", saleCode: "VND-RECOVER-NEWEST" })
+    );
+    provider.findDocumentPatch = { netTotal: 100, taxTotal: 6 };
+    provider.finalizeDocumentPatch = { netTotal: 100, taxTotal: 12 };
+    provider.getDocumentPatch = { netTotal: 100, taxTotal: 23 };
+
+    const issued = await issueInvoiceForSale(prisma, "s-newest-totals", log);
+
+    expect(issued.taxRate).toBe(23);
   });
 
   it("o hold de 10 minutos não impede o retry de recuperação por referência", async () => {

@@ -130,7 +130,7 @@ jobs:
           EOF
 
       - name: docker compose up
-        run: docker compose up -d --build
+        run: docker compose -f docker-compose.yml -f .github/ci-compose.db-ports.yml up -d --build
 
       - name: Wait for app health
         run: |
@@ -152,6 +152,16 @@ jobs:
           BASE_URL: http://oficinaos.test:4000
           SEED_ADMIN_PASSWORD: ci-smoke-admin-password-123
         run: bun scripts/e2e-smoke.ts
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Browser test — first click on «Emitir fatura» toast (#268)
+        env:
+          BASE_URL: http://oficinaos.test:4000
+          DATABASE_URL: postgresql://reparilo:reparilo@localhost:5432/reparilo
+          SEED_ADMIN_PASSWORD: ci-smoke-admin-password-123
+        run: bun scripts/e2e-pos-invoice-click.ts
 
       - name: Dump app logs on failure
         if: failure()

@@ -199,6 +199,7 @@ function legacyProviderError(err: unknown): unknown {
   }
   const appError = new AppError("INVOICING_PROVIDER_FAILED", {
     ambiguous: err.ambiguous || undefined,
+    kind: err.kind,
     ...(err.providerStatus === undefined
       ? {}
       : {
@@ -359,6 +360,46 @@ interface ProbeOutcome {
 
 function isValidationProviderFailure(err: unknown): boolean {
   return providerErrorCause(err)?.kind === "validation";
+}
+
+/** Na primeira tentativa não existe documento fiscal por confirmar: uma
+ * falha na sincronização do cliente é definitiva para a emissão. Numa
+ * emissão já em recuperação pode existir documento por confirmar — o
+ * resultado mantém-se desconhecido. */
+function customerSyncFailure(
+  err: unknown,
+  log: FastifyBaseLogger,
+  recoveryRetry: boolean
+): never {
+  const cause = providerErrorCause(err);
+  if (!cause) {
+    // Erros internos (BD, etc.) não são falhas do fornecedor — propagam-se.
+    throw err;
+  }
+  // O diagnóstico fica só no log do servidor e sem conteúdo do fornecedor:
+  // upstream/fields podem ecoar dados do cliente e nunca são registados
+  // nem enviados — o browser só precisa do código estável e da fase.
+  // Aplica-se a TODAS as falhas do fornecedor nesta fase, ambíguas ou não.
+  log.warn(
+    {
+      ambiguous: isAmbiguousProviderFailure(err),
+      kind: cause.kind,
+      providerStatus: cause.providerStatus ?? null,
+      recoveryRetry,
+    },
+    "customer sync failed before document create — treating as definitive"
+  );
+  // Numa emissão já em recuperação pode existir um documento por confirmar
+  // de uma tentativa anterior: o resultado continua desconhecido (como no
+  // comportamento original) e a recuperação fica pendente. Não sendo retry,
+  // não existe documento — a falha é definitiva e o retry é imediato.
+  // Em ambos os casos finishIssuanceClaim mantém o hold da recuperação.
+  const appError = new AppError(
+    recoveryRetry ? "INVOICING_OUTCOME_UNKNOWN" : "INVOICING_PROVIDER_FAILED",
+    { phase: "customer_sync" }
+  );
+  providerErrorCauses.set(appError, cause);
+  throw appError;
 }
 
 function providerFieldErrors(err: unknown): IxFieldError[] {
@@ -832,11 +873,6 @@ async function adoptFoundDocument({
   const adoptedDiscount = input.trackDocumentDiscount
     ? await readAdoptedDiscount(provider, kind, found.externalId, log)
     : undefined;
-  const taxSource = {
-    ...found,
-    ...(finalizedMeta ?? {}),
-    ...(recoveredDetails ?? {}),
-  };
   return {
     adoptedDiscount,
     docId: String(found.externalId),
@@ -854,13 +890,17 @@ async function adoptFoundDocument({
     // Documento adotado — o estado de liquidação é desconhecido; se já
     // foi recuperado finalizado, assume-se liquidável manualmente.
     settled: kind !== "FS",
-    taxRate: recoveredTaxRatePercent(taxSource),
+    taxRate: recoveredTaxRatePercentFromSources(
+      found,
+      finalizedMeta,
+      recoveredDetails
+    ),
   };
 }
 
 const IVA_CODE_NAME = /^IVA\d+$/i;
 
-function recoveredTaxRatePercent(doc: ExternalDocument): number | null {
+function totalPairTaxRatePercent(doc: ExternalDocument): number | null {
   const beforeTaxes = Number(doc.netTotal?.toString().trim() || Number.NaN);
   const taxes = Number(doc.taxTotal?.toString().trim() || Number.NaN);
   if (
@@ -870,6 +910,39 @@ function recoveredTaxRatePercent(doc: ExternalDocument): number | null {
     taxes >= 0
   ) {
     return (taxes / beforeTaxes) * 100;
+  }
+  return null;
+}
+
+/** As respostas chegam por ordem temporal (listagem → finalize → releitura).
+ * Totais e linhas nunca se misturam entre respostas: primeiro ganha a mais
+ * recente com par completo; sem par completo, ganha a linha utilizável mais
+ * recente. */
+function recoveredTaxRatePercentFromSources(
+  ...documents: Array<ExternalDocument | null>
+): number | null {
+  const newestFirst = documents
+    .filter((doc): doc is ExternalDocument => doc !== null)
+    .reverse();
+  for (const doc of newestFirst) {
+    const totalRate = totalPairTaxRatePercent(doc);
+    if (totalRate !== null) {
+      return totalRate;
+    }
+  }
+  for (const doc of newestFirst) {
+    const lineRate = recoveredTaxRatePercent(doc);
+    if (lineRate !== null) {
+      return lineRate;
+    }
+  }
+  return null;
+}
+
+function recoveredTaxRatePercent(doc: ExternalDocument): number | null {
+  const totalRate = totalPairTaxRatePercent(doc);
+  if (totalRate !== null) {
+    return totalRate;
   }
   const itemValue = itemTaxRatePercent(doc);
   if (itemValue !== null) {
@@ -969,7 +1042,9 @@ async function issueDocument(
   );
 
   const synced = input.customer
-    ? await syncInvoicingCustomer(prisma, provider, input.customer)
+    ? await syncInvoicingCustomer(prisma, provider, input.customer).catch(
+        (err) => customerSyncFailure(err, log, Boolean(input.preferRecovery))
+      )
     : { code: "", emailRefused: false };
   const clientCode = synced.code;
 
