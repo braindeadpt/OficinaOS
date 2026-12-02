@@ -55,7 +55,10 @@ class MemoryProvider implements InvoicingProvider {
     [];
   failFindCustomerOnce = false;
   failTaxesOnce = false;
+  finalizeDocumentPatch: Partial<ExternalDocument> | null = null;
+  findDocumentPatch: Partial<ExternalDocument> | null = null;
   findReferences: string[] = [];
+  getDocumentPatch: Partial<ExternalDocument> | null = null;
   recoveryEmptyOnce = false;
 
   async testConnection() {
@@ -129,9 +132,9 @@ class MemoryProvider implements InvoicingProvider {
       this.recoveryEmptyOnce = false;
       return [];
     }
-    return this.documents.filter(
-      (doc) => doc.kind === kind && doc.reference === reference
-    );
+    return this.documents
+      .filter((doc) => doc.kind === kind && doc.reference === reference)
+      .map((doc) => ({ ...doc, ...(this.findDocumentPatch ?? {}) }));
   }
 
   async getDocument(
@@ -145,7 +148,7 @@ class MemoryProvider implements InvoicingProvider {
     if (!doc) {
       throw new ProviderError({ kind: "not_found" });
     }
-    return { ...doc };
+    return { ...doc, ...(this.getDocumentPatch ?? {}) };
   }
 
   async finalizeDocument(
@@ -162,7 +165,7 @@ class MemoryProvider implements InvoicingProvider {
     doc.state = "final";
     doc.number = `FS 2026/${externalId}`;
     doc.permalink = `https://provider.example/${externalId}`;
-    return { ...doc };
+    return { ...doc, ...(this.finalizeDocumentPatch ?? {}) };
   }
 
   async settleDocument(
@@ -352,6 +355,31 @@ describe("invoicing.service com fornecedor falso em memória", () => {
       number: "FS 2026/doc-1",
     });
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("na adoção usa o par completo da listagem quando a releitura só tem metade", async () => {
+    const prisma = fakePrisma(
+      saleFor({ id: "s-mixed-totals", saleCode: "VND-RECOVER-MIXED" })
+    );
+    provider.findDocumentPatch = { netTotal: 100, taxTotal: 23 };
+    provider.getDocumentPatch = { netTotal: 50, taxTotal: undefined };
+
+    const issued = await issueInvoiceForSale(prisma, "s-mixed-totals", log);
+
+    expect(issued.taxRate).toBe(23);
+  });
+
+  it("na adoção usa os totais da resposta completa mais recente", async () => {
+    const prisma = fakePrisma(
+      saleFor({ id: "s-newest-totals", saleCode: "VND-RECOVER-NEWEST" })
+    );
+    provider.findDocumentPatch = { netTotal: 100, taxTotal: 6 };
+    provider.finalizeDocumentPatch = { netTotal: 100, taxTotal: 12 };
+    provider.getDocumentPatch = { netTotal: 100, taxTotal: 23 };
+
+    const issued = await issueInvoiceForSale(prisma, "s-newest-totals", log);
+
+    expect(issued.taxRate).toBe(23);
   });
 
   it("o hold de 10 minutos não impede o retry de recuperação por referência", async () => {
