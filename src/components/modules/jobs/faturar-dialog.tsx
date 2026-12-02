@@ -808,8 +808,8 @@ export default function FaturarDialog({
       // Um timeout/erro de rede do cliente pode acontecer depois de o
       // servidor ter recebido a emissão: sem resposta não há prova de falha.
       const responselessAmbiguous = isResponselessRequestError(err);
-      const pending = outcomeUnknown || responselessAmbiguous;
-      setInvoicePending((wasPending) => pending || wasPending);
+      const pending = outcomeUnknown || responselessAmbiguous || invoicePending;
+      setInvoicePending(pending);
       setIssueError(
         pending
           ? t("errors.invoice_outcome_unknown")
@@ -818,7 +818,15 @@ export default function FaturarDialog({
     } finally {
       setIssueBusy(false);
     }
-  }, [job.id, discountKind, discountCents, discountValue, onChanged, t]);
+  }, [
+    job.id,
+    discountKind,
+    discountCents,
+    discountValue,
+    invoicePending,
+    onChanged,
+    t,
+  ]);
 
   const handleSendEmail = useCallback(async () => {
     if (!(issued && job.customerEmail)) {
