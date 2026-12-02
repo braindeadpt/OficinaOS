@@ -33,11 +33,39 @@ if (process.env.E2E_DISPOSABLE !== "1") {
   process.exit(1);
 }
 {
-  const host = new URL(DATABASE_URL).hostname;
-  const allowedHosts = new Set(["localhost", "127.0.0.1", "::1", "db"]);
+  const dbUrl = new URL(DATABASE_URL);
+  // pg-connection-string dá prioridade a um parâmetro `host` na query sobre
+  // o host do URL — um URL com `?host=` remoto passaria a guarda mas ligava
+  // a outra base de dados. Por isso o parâmetro é recusado outright.
+  if (dbUrl.searchParams.has("host")) {
+    console.error(
+      "Refusing to run: DATABASE_URL must not use the host query parameter."
+    );
+    process.exit(1);
+  }
+  const host = dbUrl.hostname;
+  const allowedHosts = new Set(["localhost", "127.0.0.1", "::1", "[::1]", "db"]);
   if (!allowedHosts.has(host)) {
     console.error(
       `Refusing to run: database host must be loopback or the CI compose service, got "${host}".`
+    );
+    process.exit(1);
+  }
+}
+{
+  // A base de dados descartável não prova que a app também o é: o login
+  // roda a password do admin e o browser cria vendas através do BASE_URL.
+  const appHost = new URL(BASE_URL).hostname;
+  const allowedAppHosts = new Set([
+    "localhost",
+    "127.0.0.1",
+    "::1",
+    "[::1]",
+    "oficinaos.test",
+  ]);
+  if (!allowedAppHosts.has(appHost)) {
+    console.error(
+      `Refusing to run: application host must be loopback or the CI compose origin, got "${appHost}".`
     );
     process.exit(1);
   }
