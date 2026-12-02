@@ -57,6 +57,7 @@ class MemoryProvider implements InvoicingProvider {
   failTaxesOnce = false;
   finalizeDocumentPatch: Partial<ExternalDocument> | null = null;
   findDocumentPatch: Partial<ExternalDocument> | null = null;
+  failFindCustomerNonAmbiguousOnce = false;
   findReferences: string[] = [];
   getDocumentPatch: Partial<ExternalDocument> | null = null;
   recoveryEmptyOnce = false;
@@ -83,6 +84,15 @@ class MemoryProvider implements InvoicingProvider {
 
   async findCustomerByCode(): Promise<ExternalCustomer | null> {
     await Promise.resolve();
+    if (this.failFindCustomerNonAmbiguousOnce) {
+      this.failFindCustomerNonAmbiguousOnce = false;
+      throw new ProviderError({
+        fields: [{ field: null, message: "campo interno do fornecedor" }],
+        kind: "provider",
+        providerStatus: 422,
+        upstream: { body: "corpo confidencial do fornecedor" },
+      });
+    }
     if (this.failFindCustomerOnce) {
       this.failFindCustomerOnce = false;
       throw new ProviderError({
@@ -354,6 +364,32 @@ describe("invoicing.service com fornecedor falso em memória", () => {
 
     expect(issued).toMatchObject({ docId: "doc-1", docType: "FR" });
     expect(provider.createInputs).toHaveLength(1);
+  });
+
+  it("falha não-ambígua na sincronização do cliente também expõe só a fase", async () => {
+    const sale = {
+      ...saleFor({ id: "s-customer-422", saleCode: "VND-CUST-422" }),
+      customer: {
+        id: "c-1",
+        invoicingClientCode: null,
+        name: "Ana",
+        taxId: "123456789",
+      },
+    };
+    const prisma = fakePrisma(sale as never);
+    provider.failFindCustomerNonAmbiguousOnce = true;
+
+    const failure = (await issueInvoiceForSale(
+      prisma,
+      "s-customer-422",
+      log
+    ).catch((err: unknown) => err)) as {
+      code: string;
+      details: Record<string, unknown>;
+    };
+    expect(failure).toMatchObject({ code: "INVOICING_PROVIDER_FAILED" });
+    expect(failure.details).toEqual({ phase: "customer_sync" });
+    expect(provider.createInputs).toHaveLength(0);
   });
 
   it("recupera uma emissão ambígua pela referência sem repetir o create", async () => {

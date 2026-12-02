@@ -365,26 +365,27 @@ function isValidationProviderFailure(err: unknown): boolean {
 /** Antes do primeiro create não existe documento fiscal por confirmar: uma
  * falha ambígua na sincronização do cliente é definitiva para a emissão. */
 function customerSyncFailure(err: unknown, log: FastifyBaseLogger): never {
-  if (!isAmbiguousProviderFailure(err)) {
+  const cause = providerErrorCause(err);
+  if (!cause) {
+    // Erros internos (BD, etc.) não são falhas do fornecedor — propagam-se.
     throw err;
   }
-  const cause = providerErrorCause(err);
   // O diagnóstico fica só no log do servidor e sem conteúdo do fornecedor:
   // upstream/fields podem ecoar dados do cliente e nunca são registados
   // nem enviados — o browser só precisa do código estável e da fase.
+  // Aplica-se a TODAS as falhas do fornecedor nesta fase, ambíguas ou não.
   log.warn(
     {
-      kind: cause?.kind ?? "provider",
-      providerStatus: cause?.providerStatus ?? null,
+      ambiguous: isAmbiguousProviderFailure(err),
+      kind: cause.kind,
+      providerStatus: cause.providerStatus ?? null,
     },
     "customer sync failed before document create — treating as definitive"
   );
   const appError = new AppError("INVOICING_PROVIDER_FAILED", {
     phase: "customer_sync",
   });
-  if (cause) {
-    providerErrorCauses.set(appError, cause);
-  }
+  providerErrorCauses.set(appError, cause);
   throw appError;
 }
 

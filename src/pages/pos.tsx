@@ -200,11 +200,24 @@ function issueInvoiceToast(
       if (code === "ALREADY_INVOICED") {
         toast.dismiss(pendingToastId);
       }
-      toast.error(
-        isInvoicingCustomerSyncError(e)
-          ? t("errors.invoice_customer_sync_failed")
-          : (messages[code ?? ""] ?? t("pos.invoice_failed"))
-      );
+      if (isInvoicingCustomerSyncError(e)) {
+        // Falha definitiva ANTES de criar documento: a tentativa é segura
+        // de repetir, mas a venda fica sem fatura se o operador perder o
+        // aviso — por isso o erro é persistente e traz ação de retry.
+        toast.error(t("errors.invoice_customer_sync_failed"), {
+          action: {
+            label: t("invoicing.retry_pending"),
+            onClick: (event) => {
+              event.preventDefault();
+              issueInvoiceToast(saleId, t);
+            },
+          },
+          duration: Number.POSITIVE_INFINITY,
+          id: pendingToastId,
+        });
+        return;
+      }
+      toast.error(messages[code ?? ""] ?? t("pos.invoice_failed"));
     });
 }
 
