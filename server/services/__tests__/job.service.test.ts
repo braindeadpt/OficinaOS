@@ -1377,7 +1377,12 @@ describe("create", () => {
     expect(prisma.customer.update).not.toHaveBeenCalled();
   });
 
-  it("reutiliza a ficha encontrada pelo telefone e grava as correções", async () => {
+  it.each([
+    "912345678",
+    "912 345 678",
+    "+351 912 345 678",
+    "00351912345678",
+  ])("reutiliza a ficha encontrada pelo telefone %s e grava as correções", async (customerPhone) => {
     (
       prisma.shopSettings.findUnique as ReturnType<typeof vi.fn>
     ).mockResolvedValue({
@@ -1431,7 +1436,7 @@ describe("create", () => {
       {
         customerEmail: "maria@x.pt",
         customerName: "Maria Silva",
-        customerPhone: "912 345 678",
+        customerPhone,
         deviceBrand: "Apple",
         deviceModel: "iPhone 14",
         estimatedCost: 100,
@@ -1448,6 +1453,11 @@ describe("create", () => {
     });
     // e nunca se abre segunda ficha
     expect(prisma.customer.upsert).not.toHaveBeenCalled();
+    // qualquer uma das formas aceites é procurada já em E.164
+    const customerLookup = (
+      prisma.$queryRaw as ReturnType<typeof vi.fn>
+    ).mock.calls.find(([strings]) => String(strings).includes("customers"));
+    expect(customerLookup?.slice(1)).toContain("+351912345678");
     // a reparação liga à ficha existente
     const data = (prisma.job.create as ReturnType<typeof vi.fn>).mock
       .calls[0][0].data;
