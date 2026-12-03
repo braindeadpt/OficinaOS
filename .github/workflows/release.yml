@@ -331,6 +331,14 @@ jobs:
         run: |
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"   # imagem é semver sem o "v" (1.0.27, não v1.0.27)
+
+          # Só versões estáveis: uma tag de prerelease (v1.0.27-rc1) não pode
+          # pinar a demo pública numa imagem não-final — e o sufixo partia a
+          # extração [0-9.] em corridas futuras.
+          case "$version" in
+            *[!0-9.]*) echo "tag não-estável ($version) — a demo só segue versões finais"; exit 0 ;;
+          esac
+
           branch="demo-pin/v${version}"
 
           # Idempotente: se já há PR aberta deste branch, não faz nada —
@@ -353,7 +361,12 @@ jobs:
           git checkout -b "$branch"
           git add compose.demo.yaml
           git commit -m "chore(demo): pina a imagem da demo na v${version}"
-          git push -u origin "$branch"
+          # --force é seguro aqui: o branch é exclusivo da automação e por
+          # versão, e cada corrida gera um commit com hash diferente (timestamp)
+          # mesmo com conteúdo idêntico — sem force, uma corrida que falhe depois
+          # do push mas antes do gh pr create bloqueava todos os re-runs com
+          # non-fast-forward.
+          git push -u origin "$branch" --force
 
           gh pr create -R "${{ github.repository }}" \
             --title "chore(demo): pina a imagem da demo na v${version}" \
