@@ -1,17 +1,25 @@
 /*
- * OficinaOS — design tokens · direção A «Parafuso» · v0.1 (proposta, 2026-10-06)
- * Gerado por design-system/src/gen_tokens.py — não editar à mão; alterar directions.py e voltar a gerar.
- * Contraste WCAG AA verificado em claro e escuro (design-system/contrast-report.md).
+ * OficinaOS — design tokens · marca «Azul Safira + Menta» (Vidro & Luz) · v1.0 (2026-12-03)
+ *
+ * CÓPIA APP do SSOT canónico — oficinaos-website/src/styles/design-system/tokens.css.
+ * A sincronização é manual até existir pipeline partilhado: ao alterar um, propagar aos outros
+ * (website, oficinaos-cloud/public/assets/tokens.css). Não editar valores avulso aqui.
+ *
+ * A app lê estes tokens via Tailwind v4 (@theme inline em tokens.theme.css e
+ * compat-app-material.css) — as classes utilitárias resolvem as vars em runtime,
+ * por isso o rebrand aplica-se inteiro por cascata sem tocar em componentes.
  *
  * Modo escuro:
  *   - segue o sistema por omissão (prefers-color-scheme);
  *   - forçar com <html data-theme="dark"> ou class="dark"; forçar claro com data-theme="light".
+ *   Os dois blocos escuros (media query + forçado) têm de ficar sempre iguais entre si.
  */
 
 :root {
-  /* Tipografia */
+  /* ─────────────── Tipografia ─────────────── */
   --oos-font-ui: "Inter Variable", "Inter", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  --oos-font-display: "Manrope Variable", "Manrope", "Inter Variable", "Inter", system-ui, sans-serif;
+  /* «Manrope Fallback» (Arial com métricas ajustadas, pages.css) evita CLS enquanto a Manrope carrega. */
+  --oos-font-display: "Manrope Variable", "Manrope Fallback", "Manrope", "Inter Variable", "Inter", system-ui, sans-serif;
   --oos-font-mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
 
   /* Escala tipográfica: tamanho / altura de linha */
@@ -48,6 +56,9 @@
   --oos-ease-standard: cubic-bezier(0.2, 0, 0, 1);
   --oos-ease-enter: cubic-bezier(0.16, 1, 0.3, 1);
   --oos-ease-exit: cubic-bezier(0.4, 0, 1, 1);
+  /* Curvas fluidas estilo Apple (componentes Vidro & Luz) */
+  --ease-fluid: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-spring: cubic-bezier(0.22, 1.15, 0.36, 1);
 
   /* Camadas */
   --oos-z-sticky: 10; --oos-z-dropdown: 30; --oos-z-overlay: 40; --oos-z-dialog: 50; --oos-z-toast: 60;
@@ -61,205 +72,388 @@
   --oos-shop-accent-text: var(--oos-color-primary);
   --oos-shop-accent-border: var(--oos-color-primary);
 
-  --oos-color-bg: #F5F7FB;
-  --oos-color-surface: #FFFFFF;
-  --oos-color-surface-2: #EEF2F8;
-  --oos-color-border: #D6DDE8;
-  --oos-color-border-strong: #8792A6;
-  --oos-color-text: #111827;
-  --oos-color-text-muted: #4A5468;
-  --oos-color-text-subtle: #5F6878;
-  --oos-color-primary: #1D4ED8;
-  --oos-color-primary-hover: #1A3FB0;
-  --oos-color-on-primary: #FFFFFF;
-  --oos-color-primary-soft: #E6EDFF;
-  --oos-color-on-primary-soft: #1A3DAA;
-  --oos-color-accent: #0F766E;
-  --oos-color-focus: #1D4ED8;
-  --oos-color-success: #15803D;
-  --oos-color-warning: #A15C00;
-  --oos-color-danger: #C42424;
-  --oos-color-info: #1D4ED8;
-  --oos-color-danger-soft: #FDE3E3;
-  --oos-color-on-danger: #FFFFFF;
-  --oos-color-surface-3: #E3E8F0;
+  /* ─────────────── Cor — claro (Azul Safira #2563eb + Menta) ─────────────── */
+  --oos-color-bg: #f4f8ff;
+  --oos-color-surface: #ffffff;
+  --oos-color-surface-2: #eaf1ff;
+  --oos-color-surface-3: #dce7fd;
+  --oos-color-border: rgb(15 23 42 / 0.085);
+  --oos-color-border-strong: #78869e;
+  --oos-color-text: #0f172a;
+  --oos-color-text-muted: #475569;
+  --oos-color-text-subtle: #55647a;
+  /* Azul Safira/iOS (#2563eb sobre branco = 5,17:1 WCAG AA) */
+  --oos-color-primary: #2563eb;
+  --oos-color-primary-hover: #1d4ed8;
+  --oos-color-on-primary: #ffffff;
+  --oos-color-primary-soft: #dbeafe;
+  --oos-color-on-primary-soft: #1e40af;
+  /* Menta alegre */
+  --oos-color-accent: #047857;
+  --oos-mint: #10b981;
+  --oos-mint-soft: #d1fae5;
+  --oos-color-focus: #2563eb;
+  --oos-color-link: #1d4ed8;
+  --oos-color-selection: rgb(37 99 235 / 0.18);
+  --oos-color-inverse: #0f172a;
+  --oos-color-on-inverse: #f4f8ff;
   --oos-color-overlay: rgb(17 24 39 / 0.45);
-  --oos-color-inverse: #111827;
-  --oos-color-on-inverse: #F5F7FB;
-  --oos-color-success-soft: #DBF3E3;
-  --oos-color-warning-soft: #FCEFD2;
-  --oos-color-info-soft: #E6EDFF;
-  --oos-color-on-success: #FFFFFF;
-  --oos-color-on-warning: #FFFFFF;
-  --oos-color-selection: rgb(29 78 216 / 0.18);
-  --oos-color-on-success-soft: #0F5A31;
+
+  /* Semântica */
+  --oos-color-success: #15803d;
+  --oos-color-warning: #a15c00;
+  --oos-color-danger: #c42424;
+  --oos-color-info: #1d4ed8;
+  --oos-color-success-soft: #dbf3e3;
+  --oos-color-warning-soft: #fcefd2;
+  --oos-color-info-soft: #e6edff;
+  --oos-color-danger-soft: #fde3e3;
+  --oos-color-on-success: #ffffff;
+  --oos-color-on-warning: #ffffff;
+  --oos-color-on-danger: #ffffff;
+  --oos-color-on-success-soft: #0f5a31;
   --oos-color-on-warning-soft: #764400;
-  --oos-color-on-info-soft: #1A3DAA;
-  --oos-color-on-danger-soft: #9E1A1A;
-  --oos-color-link: #1D4ED8;
-  --oos-status-intake-bg: #E6EDF6;
-  --oos-status-intake-fg: #2B4669;
-  --oos-status-intake-dot: #4F6F96;
-  --oos-status-waiting-for-parts-bg: #FCEFD2;
+  --oos-color-on-info-soft: #1a3daa;
+  --oos-color-on-danger-soft: #9e1a1a;
+
+  /* Estados das reparações (partilhados com a app) */
+  --oos-status-intake-bg: #e6edf6;
+  --oos-status-intake-fg: #2b4669;
+  --oos-status-intake-dot: #4f6f96;
+  --oos-status-waiting-for-parts-bg: #fcefd2;
   --oos-status-waiting-for-parts-fg: #764400;
-  --oos-status-waiting-for-parts-dot: #C27C0E;
-  --oos-status-in-repair-bg: #E2E9FF;
-  --oos-status-in-repair-fg: #1A3DAA;
-  --oos-status-in-repair-dot: #2F5BEA;
-  --oos-status-on-hold-bg: #F1E8FB;
-  --oos-status-on-hold-fg: #5A2A8A;
-  --oos-status-on-hold-dot: #8B5CC7;
-  --oos-status-done-bg: #DBF3E3;
-  --oos-status-done-fg: #0F5A31;
-  --oos-status-done-dot: #1F9D55;
-  --oos-status-delivered-bg: #ECEFF3;
-  --oos-status-delivered-fg: #3D4654;
-  --oos-status-delivered-dot: #7A8494;
-  --oos-status-returned-bg: #FDE3E3;
-  --oos-status-returned-fg: #9E1A1A;
-  --oos-status-returned-dot: #D93636;
-  --oos-status-cancelled-bg: #F1F2F4;
-  --oos-status-cancelled-fg: #575E6C;
-  --oos-status-cancelled-dot: #868D99;
+  --oos-status-waiting-for-parts-dot: #c27c0e;
+  --oos-status-in-repair-bg: #e2e9ff;
+  --oos-status-in-repair-fg: #1a3daa;
+  --oos-status-in-repair-dot: #2f5bea;
+  --oos-status-on-hold-bg: #f1e8fb;
+  --oos-status-on-hold-fg: #5a2a8a;
+  --oos-status-on-hold-dot: #8b5cc7;
+  --oos-status-done-bg: #dbf3e3;
+  --oos-status-done-fg: #0f5a31;
+  --oos-status-done-dot: #1f9d55;
+  --oos-status-delivered-bg: #eceff3;
+  --oos-status-delivered-fg: #3d4654;
+  --oos-status-delivered-dot: #7a8494;
+  --oos-status-returned-bg: #fde3e3;
+  --oos-status-returned-fg: #9e1a1a;
+  --oos-status-returned-dot: #d93636;
+  --oos-status-cancelled-bg: #f1f2f4;
+  --oos-status-cancelled-fg: #575e6c;
+  --oos-status-cancelled-dot: #868d99;
+
+  /* Sombras */
   --oos-shadow-sm: 0 1px 2px rgb(16 24 40 / .06), 0 1px 3px rgb(16 24 40 / .08);
   --oos-shadow-md: 0 4px 12px -2px rgb(16 24 40 / .10), 0 2px 4px -2px rgb(16 24 40 / .06);
   --oos-shadow-lg: 0 16px 40px -8px rgb(16 24 40 / .18);
+
+  /* Marca e acentos por produto (o mapeamento contextual data-product está em foundations.css) */
+  --oos-logo-mark: #2563eb;
+  --oos-product-os: #2563eb;
+  --oos-product-os-hover: #1d4ed8;
+  --oos-product-os-on: #ffffff;
+  --oos-product-os-soft: #dbeafe;
+  --oos-product-os-on-soft: #1e40af;
+  --oos-product-diag: #0e7490;
+  --oos-product-diag-hover: #155e75;
+  --oos-product-diag-on: #ffffff;
+  --oos-product-diag-soft: #ddf4f8;
+  --oos-product-diag-on-soft: #0b5567;
+  --oos-product-pro: #a14e00;
+  --oos-product-pro-hover: #853f00;
+  --oos-product-pro-on: #ffffff;
+  --oos-product-pro-soft: #fcefd9;
+  --oos-product-pro-on-soft: #7a3c00;
+  --oos-product-trade: #44700d;
+  --oos-product-trade-hover: #365a0b;
+  --oos-product-trade-on: #ffffff;
+  --oos-product-trade-soft: #e8f5d0;
+  --oos-product-trade-on-soft: #365314;
+
+  /* Grelha técnica (legado — o utilitário bg-tech-grid é hoje a matriz de micro-pontos) */
+  --oos-grid-minor: rgb(20 23 26 / 0.035);
+  --oos-grid-major: rgb(20 23 26 / 0.055);
+
+  /* Liquid Glass — claro */
+  --glass-bg: rgb(255 255 255 / 0.74);
+  --glass-bg-strong: rgb(255 255 255 / 0.88);
+  --glass-bg-subtle: rgb(255 255 255 / 0.58);
+  --glass-border: rgb(255 255 255 / 0.86);
+  --glass-rim: rgb(37 99 235 / 0.11);
+  --glass-specular:
+    inset 0 1px 0 rgb(255 255 255 / 0.95),
+    inset 0 -1px 0 rgb(15 23 42 / 0.03);
+  --glass-shadow:
+    0 1px 2px rgb(15 23 42 / 0.04),
+    0 10px 26px -8px rgb(37 99 235 / 0.1),
+    0 24px 48px -18px rgb(16 185 129 / 0.08);
+  --glass-shadow-lg:
+    0 2px 4px rgb(15 23 42 / 0.05),
+    0 18px 42px -10px rgb(37 99 235 / 0.16),
+    0 36px 72px -22px rgb(15 23 42 / 0.12);
+  --glass-blur: blur(22px) saturate(185%);
+  --glass-blur-sm: blur(14px) saturate(165%);
+
+  /* Luz ambiente (Azul Safira + Menta + Céu) + micro-pontos */
+  --aurora-a: rgb(37 99 235 / 0.16);
+  --aurora-b: rgb(16 185 129 / 0.15);
+  --aurora-c: rgb(56 189 248 / 0.14);
+  --dot-color: rgb(37 99 235 / 0.11);
+
+
+  /* Estáticos — os valores claros da marca, sem adaptação ao tema.
+     Para superfícies permanentemente claras por design: os ecrãs simulados de produto
+     nos heroes (mockups) — verde brilhante de dark mode sobre ecrã branco não tem contraste. */
+  --oos-static-accent: #047857;
+  --oos-static-mint: #10b981;
+  --oos-static-mint-soft: #d1fae5;
+  --oos-static-warning: #a15c00;
+  --oos-static-warning-soft: #fcefd2;
+
   color-scheme: light;
 }
 
+/* ─────────────── Escuro — sistema ─────────────── */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]):not(.light) {
-    --oos-color-bg: #0B1120;
-    --oos-color-surface: #121A2C;
-    --oos-color-surface-2: #1A2438;
-    --oos-color-border: #2A3650;
-    --oos-color-border-strong: #6B7894;
-    --oos-color-text: #E8EDF6;
-    --oos-color-text-muted: #A6B1C5;
-    --oos-color-text-subtle: #8E9AB0;
-    --oos-color-primary: #7DA0FF;
-    --oos-color-primary-hover: #9DB7FF;
-    --oos-color-on-primary: #0B1120;
-    --oos-color-primary-soft: #1A2552;
-    --oos-color-on-primary-soft: #B6C8FF;
-    --oos-color-accent: #2DD4BF;
-    --oos-color-focus: #9DB7FF;
-    --oos-color-success: #4ADE80;
-    --oos-color-warning: #FBBF24;
-    --oos-color-danger: #F87171;
-    --oos-color-info: #7DA0FF;
-    --oos-color-danger-soft: #3C1517;
-    --oos-color-on-danger: #1A0707;
-    --oos-color-surface-3: #222D44;
+    --oos-color-bg: #090d16;
+    --oos-color-surface: #111827;
+    --oos-color-surface-2: #182235;
+    --oos-color-surface-3: #202d45;
+    --oos-color-border: rgb(148 163 184 / 0.14);
+    --oos-color-border-strong: #7b889b;
+    --oos-color-text: #eef2f7;
+    --oos-color-text-muted: #9aa7b8;
+    --oos-color-text-subtle: #8b98aa;
+    --oos-color-primary: #3b82f6;
+    --oos-color-primary-hover: #60a5fa;
+    --oos-color-on-primary: #090d16;
+    --oos-color-primary-soft: #172554;
+    --oos-color-on-primary-soft: #bfdbfe;
+    --oos-color-accent: #34d399;
+    --oos-mint: #34d399;
+    --oos-mint-soft: rgb(52 211 153 / 0.16);
+    --oos-color-focus: #60a5fa;
+    --oos-color-link: #60a5fa;
+    --oos-color-selection: rgb(96 165 250 / 0.28);
+    --oos-color-inverse: #eef1f3;
+    --oos-color-on-inverse: #101316;
     --oos-color-overlay: rgb(0 0 0 / 0.6);
-    --oos-color-inverse: #E8EDF6;
-    --oos-color-on-inverse: #0B1120;
-    --oos-color-success-soft: #0E3220;
+
+    --oos-color-success: #4ade80;
+    --oos-color-warning: #fbbf24;
+    --oos-color-danger: #f87171;
+    --oos-color-info: #7da0ff;
+    --oos-color-success-soft: #0e3220;
     --oos-color-warning-soft: #382808;
-    --oos-color-info-soft: #1A2552;
-    --oos-color-on-success: #04210F;
+    --oos-color-info-soft: #1a2552;
+    --oos-color-danger-soft: #3c1517;
+    --oos-color-on-success: #04210f;
     --oos-color-on-warning: #241800;
-    --oos-color-selection: rgb(125 160 255 / 0.28);
-    --oos-color-on-success-soft: #86E2AC;
-    --oos-color-on-warning-soft: #F6C86A;
-    --oos-color-on-info-soft: #AEC1FF;
-    --oos-color-on-danger-soft: #FFB0B0;
-    --oos-color-link: #7DA0FF;
-    --oos-status-intake-bg: #1B2940;
-    --oos-status-intake-fg: #AFC6E6;
-    --oos-status-intake-dot: #6F93C2;
+    --oos-color-on-danger: #1a0707;
+    --oos-color-on-success-soft: #86e2ac;
+    --oos-color-on-warning-soft: #f6c86a;
+    --oos-color-on-info-soft: #aec1ff;
+    --oos-color-on-danger-soft: #ffb0b0;
+
+    --oos-status-intake-bg: #1b2940;
+    --oos-status-intake-fg: #afc6e6;
+    --oos-status-intake-dot: #6f93c2;
     --oos-status-waiting-for-parts-bg: #382808;
-    --oos-status-waiting-for-parts-fg: #F6C86A;
-    --oos-status-waiting-for-parts-dot: #D99A1E;
-    --oos-status-in-repair-bg: #1A2552;
-    --oos-status-in-repair-fg: #AEC1FF;
-    --oos-status-in-repair-dot: #6F8FFF;
-    --oos-status-on-hold-bg: #2B1B41;
-    --oos-status-on-hold-fg: #D6BBF3;
-    --oos-status-on-hold-dot: #A57FDB;
-    --oos-status-done-bg: #0E3220;
-    --oos-status-done-fg: #86E2AC;
-    --oos-status-done-dot: #34C474;
+    --oos-status-waiting-for-parts-fg: #f6c86a;
+    --oos-status-waiting-for-parts-dot: #d99a1e;
+    --oos-status-in-repair-bg: #1a2552;
+    --oos-status-in-repair-fg: #aec1ff;
+    --oos-status-in-repair-dot: #6f8fff;
+    --oos-status-on-hold-bg: #2b1b41;
+    --oos-status-on-hold-fg: #d6bbf3;
+    --oos-status-on-hold-dot: #a57fdb;
+    --oos-status-done-bg: #0e3220;
+    --oos-status-done-fg: #86e2ac;
+    --oos-status-done-dot: #34c474;
     --oos-status-delivered-bg: #222934;
-    --oos-status-delivered-fg: #BAC3D0;
-    --oos-status-delivered-dot: #7D8899;
-    --oos-status-returned-bg: #3C1517;
-    --oos-status-returned-fg: #FFB0B0;
-    --oos-status-returned-dot: #F05A5A;
-    --oos-status-cancelled-bg: #1D2129;
-    --oos-status-cancelled-fg: #9BA3B2;
-    --oos-status-cancelled-dot: #6B7383;
+    --oos-status-delivered-fg: #bac3d0;
+    --oos-status-delivered-dot: #7d8899;
+    --oos-status-returned-bg: #3c1517;
+    --oos-status-returned-fg: #ffb0b0;
+    --oos-status-returned-dot: #f05a5a;
+    --oos-status-cancelled-bg: #1d2129;
+    --oos-status-cancelled-fg: #9ba3b2;
+    --oos-status-cancelled-dot: #6b7383;
+
     --oos-shadow-sm: 0 1px 2px rgb(0 0 0 / .4);
     --oos-shadow-md: 0 4px 14px -2px rgb(0 0 0 / .5);
     --oos-shadow-lg: 0 18px 44px -8px rgb(0 0 0 / .65);
+
+    --oos-logo-mark: #3b82f6;
+    --oos-product-os: #60a5fa;
+    --oos-product-os-hover: #93c5fd;
+    --oos-product-os-on: #090d16;
+    --oos-product-os-soft: #172554;
+    --oos-product-os-on-soft: #bfdbfe;
+    --oos-product-diag: #22d3ee;
+    --oos-product-diag-hover: #67e8f9;
+    --oos-product-diag-on: #0b1120;
+    --oos-product-diag-soft: #0c2e38;
+    --oos-product-diag-on-soft: #a5f0fc;
+    --oos-product-pro: #fbbf24;
+    --oos-product-pro-hover: #fcd34d;
+    --oos-product-pro-on: #0b1120;
+    --oos-product-pro-soft: #33240a;
+    --oos-product-pro-on-soft: #fddc8a;
+    --oos-product-trade: #a3e635;
+    --oos-product-trade-hover: #bef264;
+    --oos-product-trade-on: #0b1120;
+    --oos-product-trade-soft: #1f2d0c;
+    --oos-product-trade-on-soft: #d4f7a0;
+
+    --oos-grid-minor: rgb(255 255 255 / 0.03);
+    --oos-grid-major: rgb(255 255 255 / 0.05);
+
+    --glass-bg: rgb(17 24 39 / 0.74);
+    --glass-bg-strong: rgb(17 24 39 / 0.88);
+    --glass-bg-subtle: rgb(17 24 39 / 0.56);
+    --glass-border: rgb(255 255 255 / 0.12);
+    --glass-rim: rgb(96 165 250 / 0.16);
+    --glass-specular:
+      inset 0 1px 0 rgb(255 255 255 / 0.14),
+      inset 0 -1px 0 rgb(0 0 0 / 0.25);
+    --glass-shadow:
+      0 1px 2px rgb(0 0 0 / 0.35),
+      0 10px 28px -8px rgb(0 0 0 / 0.5),
+      0 24px 48px -18px rgb(59 130 246 / 0.16);
+    --glass-shadow-lg:
+      0 2px 6px rgb(0 0 0 / 0.45),
+      0 20px 46px -12px rgb(0 0 0 / 0.65),
+      0 36px 72px -20px rgb(59 130 246 / 0.2);
+
+    --aurora-a: rgb(59 130 246 / 0.18);
+    --aurora-b: rgb(16 185 129 / 0.14);
+    --aurora-c: rgb(56 189 248 / 0.12);
+    --dot-color: rgb(148 163 184 / 0.09);
+
     color-scheme: dark;
   }
 }
 
+/* ─────────────── Escuro — forçado (tem de ser igual ao bloco de sistema) ─────────────── */
 :root[data-theme="dark"], :root.dark, [data-theme="dark"] {
-  --oos-color-bg: #0B1120;
-  --oos-color-surface: #121A2C;
-  --oos-color-surface-2: #1A2438;
-  --oos-color-border: #2A3650;
-  --oos-color-border-strong: #6B7894;
-  --oos-color-text: #E8EDF6;
-  --oos-color-text-muted: #A6B1C5;
-  --oos-color-text-subtle: #8E9AB0;
-  --oos-color-primary: #7DA0FF;
-  --oos-color-primary-hover: #9DB7FF;
-  --oos-color-on-primary: #0B1120;
-  --oos-color-primary-soft: #1A2552;
-  --oos-color-on-primary-soft: #B6C8FF;
-  --oos-color-accent: #2DD4BF;
-  --oos-color-focus: #9DB7FF;
-  --oos-color-success: #4ADE80;
-  --oos-color-warning: #FBBF24;
-  --oos-color-danger: #F87171;
-  --oos-color-info: #7DA0FF;
-  --oos-color-danger-soft: #3C1517;
-  --oos-color-on-danger: #1A0707;
-  --oos-color-surface-3: #222D44;
+  --oos-color-bg: #090d16;
+  --oos-color-surface: #111827;
+  --oos-color-surface-2: #182235;
+  --oos-color-surface-3: #202d45;
+  --oos-color-border: rgb(148 163 184 / 0.14);
+  --oos-color-border-strong: #7b889b;
+  --oos-color-text: #eef2f7;
+  --oos-color-text-muted: #9aa7b8;
+  --oos-color-text-subtle: #8b98aa;
+  --oos-color-primary: #3b82f6;
+  --oos-color-primary-hover: #60a5fa;
+  --oos-color-on-primary: #090d16;
+  --oos-color-primary-soft: #172554;
+  --oos-color-on-primary-soft: #bfdbfe;
+  --oos-color-accent: #34d399;
+  --oos-mint: #34d399;
+  --oos-mint-soft: rgb(52 211 153 / 0.16);
+  --oos-color-focus: #60a5fa;
+  --oos-color-link: #60a5fa;
+  --oos-color-selection: rgb(96 165 250 / 0.28);
+  --oos-color-inverse: #eef1f3;
+  --oos-color-on-inverse: #101316;
   --oos-color-overlay: rgb(0 0 0 / 0.6);
-  --oos-color-inverse: #E8EDF6;
-  --oos-color-on-inverse: #0B1120;
-  --oos-color-success-soft: #0E3220;
+
+  --oos-color-success: #4ade80;
+  --oos-color-warning: #fbbf24;
+  --oos-color-danger: #f87171;
+  --oos-color-info: #7da0ff;
+  --oos-color-success-soft: #0e3220;
   --oos-color-warning-soft: #382808;
-  --oos-color-info-soft: #1A2552;
-  --oos-color-on-success: #04210F;
+  --oos-color-info-soft: #1a2552;
+  --oos-color-danger-soft: #3c1517;
+  --oos-color-on-success: #04210f;
   --oos-color-on-warning: #241800;
-  --oos-color-selection: rgb(125 160 255 / 0.28);
-  --oos-color-on-success-soft: #86E2AC;
-  --oos-color-on-warning-soft: #F6C86A;
-  --oos-color-on-info-soft: #AEC1FF;
-  --oos-color-on-danger-soft: #FFB0B0;
-  --oos-color-link: #7DA0FF;
-  --oos-status-intake-bg: #1B2940;
-  --oos-status-intake-fg: #AFC6E6;
-  --oos-status-intake-dot: #6F93C2;
+  --oos-color-on-danger: #1a0707;
+  --oos-color-on-success-soft: #86e2ac;
+  --oos-color-on-warning-soft: #f6c86a;
+  --oos-color-on-info-soft: #aec1ff;
+  --oos-color-on-danger-soft: #ffb0b0;
+
+  --oos-status-intake-bg: #1b2940;
+  --oos-status-intake-fg: #afc6e6;
+  --oos-status-intake-dot: #6f93c2;
   --oos-status-waiting-for-parts-bg: #382808;
-  --oos-status-waiting-for-parts-fg: #F6C86A;
-  --oos-status-waiting-for-parts-dot: #D99A1E;
-  --oos-status-in-repair-bg: #1A2552;
-  --oos-status-in-repair-fg: #AEC1FF;
-  --oos-status-in-repair-dot: #6F8FFF;
-  --oos-status-on-hold-bg: #2B1B41;
-  --oos-status-on-hold-fg: #D6BBF3;
-  --oos-status-on-hold-dot: #A57FDB;
-  --oos-status-done-bg: #0E3220;
-  --oos-status-done-fg: #86E2AC;
-  --oos-status-done-dot: #34C474;
+  --oos-status-waiting-for-parts-fg: #f6c86a;
+  --oos-status-waiting-for-parts-dot: #d99a1e;
+  --oos-status-in-repair-bg: #1a2552;
+  --oos-status-in-repair-fg: #aec1ff;
+  --oos-status-in-repair-dot: #6f8fff;
+  --oos-status-on-hold-bg: #2b1b41;
+  --oos-status-on-hold-fg: #d6bbf3;
+  --oos-status-on-hold-dot: #a57fdb;
+  --oos-status-done-bg: #0e3220;
+  --oos-status-done-fg: #86e2ac;
+  --oos-status-done-dot: #34c474;
   --oos-status-delivered-bg: #222934;
-  --oos-status-delivered-fg: #BAC3D0;
-  --oos-status-delivered-dot: #7D8899;
-  --oos-status-returned-bg: #3C1517;
-  --oos-status-returned-fg: #FFB0B0;
-  --oos-status-returned-dot: #F05A5A;
-  --oos-status-cancelled-bg: #1D2129;
-  --oos-status-cancelled-fg: #9BA3B2;
-  --oos-status-cancelled-dot: #6B7383;
+  --oos-status-delivered-fg: #bac3d0;
+  --oos-status-delivered-dot: #7d8899;
+  --oos-status-returned-bg: #3c1517;
+  --oos-status-returned-fg: #ffb0b0;
+  --oos-status-returned-dot: #f05a5a;
+  --oos-status-cancelled-bg: #1d2129;
+  --oos-status-cancelled-fg: #9ba3b2;
+  --oos-status-cancelled-dot: #6b7383;
+
   --oos-shadow-sm: 0 1px 2px rgb(0 0 0 / .4);
   --oos-shadow-md: 0 4px 14px -2px rgb(0 0 0 / .5);
   --oos-shadow-lg: 0 18px 44px -8px rgb(0 0 0 / .65);
+
+  --oos-logo-mark: #3b82f6;
+  --oos-product-os: #60a5fa;
+  --oos-product-os-hover: #93c5fd;
+  --oos-product-os-on: #090d16;
+  --oos-product-os-soft: #172554;
+  --oos-product-os-on-soft: #bfdbfe;
+  --oos-product-diag: #22d3ee;
+  --oos-product-diag-hover: #67e8f9;
+  --oos-product-diag-on: #0b1120;
+  --oos-product-diag-soft: #0c2e38;
+  --oos-product-diag-on-soft: #a5f0fc;
+  --oos-product-pro: #fbbf24;
+  --oos-product-pro-hover: #fcd34d;
+  --oos-product-pro-on: #0b1120;
+  --oos-product-pro-soft: #33240a;
+  --oos-product-pro-on-soft: #fddc8a;
+  --oos-product-trade: #a3e635;
+  --oos-product-trade-hover: #bef264;
+  --oos-product-trade-on: #0b1120;
+  --oos-product-trade-soft: #1f2d0c;
+  --oos-product-trade-on-soft: #d4f7a0;
+
+  --oos-grid-minor: rgb(255 255 255 / 0.03);
+  --oos-grid-major: rgb(255 255 255 / 0.05);
+
+  --glass-bg: rgb(17 24 39 / 0.74);
+  --glass-bg-strong: rgb(17 24 39 / 0.88);
+  --glass-bg-subtle: rgb(17 24 39 / 0.56);
+  --glass-border: rgb(255 255 255 / 0.12);
+  --glass-rim: rgb(96 165 250 / 0.16);
+  --glass-specular:
+    inset 0 1px 0 rgb(255 255 255 / 0.14),
+    inset 0 -1px 0 rgb(0 0 0 / 0.25);
+  --glass-shadow:
+    0 1px 2px rgb(0 0 0 / 0.35),
+    0 10px 28px -8px rgb(0 0 0 / 0.5),
+    0 24px 48px -18px rgb(59 130 246 / 0.16);
+  --glass-shadow-lg:
+    0 2px 6px rgb(0 0 0 / 0.45),
+    0 20px 46px -12px rgb(0 0 0 / 0.65),
+    0 36px 72px -20px rgb(59 130 246 / 0.2);
+
+  --aurora-a: rgb(59 130 246 / 0.18);
+  --aurora-b: rgb(16 185 129 / 0.14);
+  --aurora-c: rgb(56 189 248 / 0.12);
+  --dot-color: rgb(148 163 184 / 0.09);
+
   color-scheme: dark;
 }
 
