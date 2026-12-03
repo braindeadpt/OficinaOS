@@ -464,6 +464,35 @@ requires `whatsapp-bot`).
 - **Approved roadmap (not implemented)**: `docs/internal/marketplace.md` — B2B classifieds between shops, post-beta; `oficinaos-diag/docs/roadmap.md` — scrcpy license (Apache-2.0, commercially OK) + deterministic auto-quote plan
 - **Recorded idea (not approved)**: `docs/internal/ai-counter.md` — WhatsApp "AI Counter": estimated quotes, scheduling, LLM fallback. Only moves forward with free traction + Pro interest
 
+## Brand & design tokens (SSOT + rebrand checklist)
+
+The brand is «Azul Safira + Menta» (sapphire `#2563eb` + mint, dark navy). The single source of
+truth is `oficinaos-website/src/styles/design-system/tokens.css` — **maintained by hand** (the
+original generator, `design-system/src/gen_tokens.py`, was lost in Nov/2026; do not recreate
+overrides, edit the SSOT). Two copies exist, synced manually until a shared pipeline exists:
+
+- `oficinaos-cloud/public/assets/tokens.css` — customer-facing Cloud pages (portal/sign/storefront/ecra/ponto)
+- `reparilo/design-system/tokens.css` — the shop app (consumed at runtime through Tailwind v4
+  `@theme inline` + `compat-app-material.css`; neither layer holds values)
+
+When changing any brand value, propagate to all three in the same PR series — the 2026-11
+incoherence (site redesigned 3× while app/Cloud/Facebook froze in October) happened because
+each surface was a fossil of whenever it was last touched. **Rebrand checklist:**
+
+1. tokens.css in the website (SSOT) → copy to Cloud + app copies, same commit series
+2. Website module pages/heroes read the tokens — never hardcode palette hex in `.astro`/CSS;
+   product mockups inside heroes use `--oos-static-*` (their screens never flip theme)
+3. Cloud customer pages: restart/redeploy — the tokens are baked into the Docker image
+4. App: no component work needed (runtime cascade), but verify top screens light+dark
+5. Facebook cover/avatar (`oficinaos-website/public/brand/`) — one upload command per asset
+   (DIRECT mode needs local `FB_PAGE_TOKEN`):
+   `python tools/fb-post.py cover <url-or-file>` and `python tools/fb-post.py avatar <url-or-file>`
+   (run in `oficinaos-cloud/`)
+6. OG images regenerate on the next `bun run deploy` — old ones retire automatically after 30 days
+7. Demo video + screenshots: re-record if the app UI changed (pipeline: website `tools/`)
+8. Transactional email copy lives in `oficinaos-cloud/src/mail.ts` — plain text by design;
+   cold outreach stays plain text (deliverability)
+
 ## Cross-cutting rules (apply to all repos)
 
 - **Bun only** in JS projects — never npm/pnpm/npx
