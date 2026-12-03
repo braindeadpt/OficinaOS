@@ -484,8 +484,10 @@ each surface was a fossil of whenever it was last touched. **Rebrand checklist:*
    product mockups inside heroes use `--oos-static-*` (their screens never flip theme)
 3. Cloud customer pages: restart/redeploy — the tokens are baked into the Docker image
 4. App: no component work needed (runtime cascade), but verify top screens light+dark
-5. Facebook cover/avatar (`oficinaos-website/public/brand/`) — upload via
-   `python oficinaos-cloud/tools/fb-post.py cover|avatar` (DIRECT mode needs local `FB_PAGE_TOKEN`)
+5. Facebook cover/avatar (`oficinaos-website/public/brand/`) — one upload command per asset
+   (DIRECT mode needs local `FB_PAGE_TOKEN`):
+   `python tools/fb-post.py cover <url-or-file>` and `python tools/fb-post.py avatar <url-or-file>`
+   (run in `oficinaos-cloud/`)
 6. OG images regenerate on the next `bun run deploy` — old ones retire automatically after 30 days
 7. Demo video + screenshots: re-record if the app UI changed (pipeline: website `tools/`)
 8. Transactional email copy lives in `oficinaos-cloud/src/mail.ts` — plain text by design;
