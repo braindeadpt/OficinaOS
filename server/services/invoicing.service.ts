@@ -747,6 +747,51 @@ function assertNoBalanceDue(
   }
 }
 
+function lineDiscountFromDocument(
+  reread: ExternalDocument
+): NonNullable<IssuedInvoice["adoptedDiscount"]> | null {
+  const rows = reread.lines ?? [];
+  const lineDiscounts = rows
+    .map((line) =>
+      line.discount === null ||
+      line.discount === undefined ||
+      line.discount === ""
+        ? Number.NaN
+        : Number(line.discount)
+    )
+    .filter((value) => Number.isFinite(value));
+  const first = lineDiscounts[0];
+  if (
+    rows.length > 0 &&
+    first !== undefined &&
+    lineDiscounts.length === rows.length &&
+    lineDiscounts.every((value) => Math.abs(value - first) <= 0.0001)
+  ) {
+    return { value: first, valueType: "percentage" };
+  }
+  // Leituras da Cloud atuais não trazem o desconto da linha; como o
+  // Moloni aplica a mesma percentagem a todas as linhas escritas pela
+  // app, o total líquido depois do desconto é prova suficiente para
+  // persistir o desconto do documento adotado.
+  const beforeTaxes = Number(reread.netTotal ?? Number.NaN);
+  const itemsSum = rows.reduce(
+    (sum, item) =>
+      sum + Number(item.unitPriceNet ?? 0) * Number(item.quantity ?? 0),
+    0
+  );
+  if (!(Number.isFinite(beforeTaxes) && rows.length > 0 && itemsSum > 0)) {
+    return null;
+  }
+  const inferred = (1 - beforeTaxes / itemsSum) * 100;
+  if (inferred < -0.0001) {
+    return null;
+  }
+  return {
+    value: Math.max(0, Math.round(inferred * 10_000) / 10_000),
+    valueType: "percentage",
+  };
+}
+
 /** Relê o documento adotado e extrai o desconto que ele realmente tem.
  * `null` = leitura impossível — proíbe gravar o desconto do pedido novo
  * como se pertencesse ao documento. */
@@ -768,6 +813,14 @@ async function readAdoptedDiscount(
     }
     if (reread.globalDiscount) {
       return reread.globalDiscount;
+    }
+    const usesLineDiscounts =
+      provider.capabilities.lineDiscounts ?? provider.provider === "moloni";
+    if (usesLineDiscounts) {
+      const lineDiscount = lineDiscountFromDocument(reread);
+      if (lineDiscount) {
+        return lineDiscount;
+      }
     }
     if (!reread.hasUnrecognizedGlobalDiscount) {
       // Campo ausente NÃO é prova de ausência de desconto: confirma-se
@@ -1098,6 +1151,61 @@ async function recoverOrRejectMissingMoloniTax(opts: {
   throw new AppError("INVOICING_TAX_NOT_SELECTED");
 }
 
+function documentLinesForProvider(input: {
+  lines: InvoiceLine[];
+  providerId: string;
+  ratePercent: number;
+  taxExternalId: string;
+  zeroRatedTaxName: string | null;
+}): CreateInvoiceLineInput[] {
+  return input.lines.map((line) => {
+    const lineRate = line.marginScheme ? 0 : input.ratePercent;
+    const itemCode = line.itemCode?.trim() || "ART-GENERICO";
+    const description = line.marginScheme
+      ? `${line.name} — ${MARGIN_EXEMPTION_MENTION}`.slice(0, 200)
+      : line.name.slice(0, 200);
+    const base = {
+      description,
+      itemCode,
+      lineType: line.lineType ?? "product",
+      quantity: line.quantity,
+      unitPriceNet: netUnitPriceEuros(line.unitPriceGrossCents, lineRate),
+    };
+    return line.marginScheme
+      ? {
+          ...base,
+          taxExemptionCode: MARGIN_EXEMPTION_CODE,
+          ...(input.providerId === "moloni"
+            ? {}
+            : { taxExternalId: input.zeroRatedTaxName ?? ZERO_RATED_TAX_NAME }),
+        }
+      : { ...base, taxExternalId: input.taxExternalId };
+  });
+}
+
+async function syncIssueDocumentCustomer(
+  prisma: PrismaClient,
+  provider: InvoicingProvider,
+  input: {
+    customer?: InvoiceCustomer | null;
+    draftPending?: boolean;
+    preferRecovery?: boolean;
+  },
+  log: FastifyBaseLogger
+): Promise<{ code: string; emailRefused: boolean }> {
+  if (!input.customer) {
+    return { code: "", emailRefused: false };
+  }
+  return await syncInvoicingCustomer(prisma, provider, input.customer).catch(
+    (err) =>
+      customerSyncFailure(
+        err,
+        log,
+        Boolean(input.preferRecovery) || Boolean(input.draftPending)
+      )
+  );
+}
+
 async function issueDocument(
   prisma: PrismaClient,
   log: FastifyBaseLogger,
@@ -1119,6 +1227,9 @@ async function issueDocument(
      * documento fiscal por resolver, por isso uma falha na sincronização
      * do cliente é outcome desconhecido e não falha definitiva. */
     draftPending?: boolean;
+    /** Rascunho já comparado linha a linha no pré-voo: finaliza-se e
+     * adota-se diretamente, sem novo create no serviço de faturação. */
+    matchedDraft?: ExternalDocument;
     /** O pré-voo saiu por falta de imposto sem reconciliar rascunhos: neste
      * pedido nenhum rascunho pode ser finalizado, mesmo que uma releitura
      * posterior já mostre o imposto escolhido. */
@@ -1159,40 +1270,15 @@ async function issueDocument(
     hasMarginLines
   );
 
-  const synced = input.customer
-    ? await syncInvoicingCustomer(prisma, provider, input.customer).catch(
-        (err) =>
-          customerSyncFailure(
-            err,
-            log,
-            Boolean(input.preferRecovery) || Boolean(input.draftPending)
-          )
-      )
-    : { code: "", emailRefused: false };
+  const synced = await syncIssueDocumentCustomer(prisma, provider, input, log);
   const clientCode = synced.code;
 
-  const documentLines: CreateInvoiceLineInput[] = input.lines.map((line) => {
-    const lineRate = line.marginScheme ? 0 : ratePercent;
-    const itemCode = line.itemCode?.trim() || "ART-GENERICO";
-    const description = line.marginScheme
-      ? `${line.name} — ${MARGIN_EXEMPTION_MENTION}`.slice(0, 200)
-      : line.name.slice(0, 200);
-    const base = {
-      description,
-      itemCode,
-      lineType: line.lineType ?? "product",
-      quantity: line.quantity,
-      unitPriceNet: netUnitPriceEuros(line.unitPriceGrossCents, lineRate),
-    };
-    return line.marginScheme
-      ? {
-          ...base,
-          taxExemptionCode: MARGIN_EXEMPTION_CODE,
-          ...(provider.provider === "moloni"
-            ? {}
-            : { taxExternalId: zeroRatedTaxName ?? ZERO_RATED_TAX_NAME }),
-        }
-      : { ...base, taxExternalId };
+  const documentLines = documentLinesForProvider({
+    lines: input.lines,
+    providerId: provider.provider,
+    ratePercent,
+    taxExternalId,
+    zeroRatedTaxName,
   });
 
   const createCall = (includeEmail = true) =>
@@ -1229,6 +1315,20 @@ async function issueDocument(
         reference: input.reference,
       })
     );
+
+  if (input.matchedDraft?.externalId) {
+    return await adoptFoundDocument({
+      createEmailRefused: false,
+      err: new AppError("INVOICING_PROVIDER_FAILED", { ambiguous: true }),
+      foundDocument: input.matchedDraft,
+      input,
+      kind,
+      log,
+      provider,
+      syncedEmailRefused: synced.emailRefused,
+      allowFinalize: !input.disallowDraftFinalization,
+    });
+  }
 
   if (input.preferRecovery) {
     // O retry de «Pendente» nunca começa por criar: primeiro lê pela
@@ -1973,31 +2073,48 @@ function taxRateName(config: { taxName?: string | null }): string {
  * IVA com 4 casas, por isso as linhas da reparação convertem-se antes de
  * comparar; o total admite 1 cêntimo de arredondamento. */
 function compareDraftLines(input: {
+  discount?: { value: number; valueType: "percentage" | "absolute" } | null;
   draftEntity: ExternalDocument | undefined;
   lines: InvoiceLine[];
   providerId: string;
   shopTaxName: string;
   shopTaxRatePercent: number;
+  useLineDiscounts: boolean;
   zeroRatedTaxName?: string | null;
 }): {
+  draftLineCount: number;
   draftNetTotal: number;
+  jobLineCount: number;
   jobNetTotal: number;
+  sameDiscount: boolean;
   sameLines: boolean;
+  sameTax: boolean;
   sameTotal: boolean;
 } {
   const {
+    discount,
     draftEntity,
     lines,
     providerId,
     shopTaxName,
     shopTaxRatePercent,
+    useLineDiscounts,
     zeroRatedTaxName,
   } = input;
-  const rate = shopTaxRatePercent / 100;
-  // Linhas em regime da margem saem a 0 % com o imposto de isenção — a
-  // assinatura tem de usar a mesma taxa e o mesmo código de artigo da
-  // emissão, senão qualquer rascunho correto era descartado como mudado.
-  const lineRate = (li: InvoiceLine) => (li.marginScheme ? 0 : rate);
+  const finite = (value: unknown): number | null => {
+    if (value === null || value === undefined || value === "") {
+      return null;
+    }
+    const n = Number(value);
+    return Number.isFinite(n) ? n : null;
+  };
+  const normalizedText = (value: unknown) =>
+    String(value ?? "")
+      .trim()
+      .replace(/\s+/g, " ")
+      .toLowerCase();
+  const lineRatePercent = (li: InvoiceLine) =>
+    li.marginScheme ? 0 : shopTaxRatePercent;
   const lineTax = (li: InvoiceLine) => {
     if (!li.marginScheme) {
       return shopTaxName;
@@ -2006,54 +2123,181 @@ function compareDraftLines(input: {
       ? ""
       : (zeroRatedTaxName ?? ZERO_RATED_TAX_NAME);
   };
-  const netUnit = (grossCents: number, rateFraction: number) =>
-    (
-      Math.round((grossCents / 100 / (1 + rateFraction)) * 10_000) / 10_000
-    ).toFixed(4);
-  const signature = (
-    name: string,
-    qty: number,
-    unitPrice: string,
-    tax: string
-  ) => `${name}|${qty}|${unitPrice}|${tax}`;
+  const lineDescription = (li: InvoiceLine) =>
+    (li.marginScheme
+      ? `${li.name} — ${MARGIN_EXEMPTION_MENTION}`
+      : li.name
+    ).slice(0, 200);
+  const jobRows = lines
+    .map((li) => {
+      const unitNet = netUnitPriceEuros(
+        li.unitPriceGrossCents,
+        lineRatePercent(li)
+      );
+      const identity = useLineDiscounts
+        ? lineDescription(li)
+        : li.itemCode?.trim() || "ART-GENERICO";
+      const base = [
+        normalizedText(identity),
+        String(li.quantity),
+        unitNet.toFixed(4),
+      ].join("|");
+      return {
+        base,
+        quantity: li.quantity,
+        taxName: lineTax(li),
+        taxRate: lineRatePercent(li),
+        unitNet,
+      };
+    })
+    .sort((a, b) => a.base.localeCompare(b.base));
   const draftItems = draftEntity?.lines ?? [];
-  const draftSignatures = draftItems
-    .map((item) =>
-      signature(
-        String(item.itemCode ?? ""),
-        Number(item.quantity ?? 0),
-        Number(item.unitPriceNet ?? 0).toFixed(4),
-        String(item.taxName ?? "")
-      )
-    )
-    .sort();
-  const jobSignatures = lines
-    .map((li) =>
-      signature(
-        li.itemCode?.trim() || "ART-GENERICO",
-        li.quantity,
-        netUnit(li.unitPriceGrossCents, lineRate(li)),
-        lineTax(li)
-      )
-    )
-    .sort();
-  const draftNetTotal = draftItems.reduce(
-    (sum, item) =>
-      sum + Number(item.unitPriceNet ?? 0) * Number(item.quantity ?? 0),
+  const draftRows = draftItems
+    .map((item) => {
+      const quantity = finite(item.quantity) ?? 0;
+      const unitNet = finite(item.unitPriceNet) ?? 0;
+      const identity = useLineDiscounts ? item.description : item.itemCode;
+      const base = [
+        normalizedText(identity),
+        String(quantity),
+        unitNet.toFixed(4),
+      ].join("|");
+      return {
+        base,
+        discount: finite(item.discount),
+        quantity,
+        taxName: String(item.taxName ?? ""),
+        taxRate: finite(item.taxRateValue),
+        unitNet,
+      };
+    })
+    .sort((a, b) => a.base.localeCompare(b.base));
+
+  const sameLines =
+    draftRows.length === jobRows.length &&
+    draftRows.every((row, index) => row.base === jobRows[index]?.base);
+  const taxMatches = (
+    draft: (typeof draftRows)[number],
+    job: (typeof jobRows)[number]
+  ) => {
+    if (!useLineDiscounts) {
+      // InvoiceXpress: mantém a comparação textual anterior — o imposto é
+      // gravado pelo nome na conta do serviço.
+      return draft.taxName === job.taxName;
+    }
+    // Moloni: o nome do imposto pode variar («IVA Normal», «IVA23», id
+    // numérico). A taxa devolvida na linha é a identidade fiscal estável;
+    // sem taxa, isenção e nome normalizado são o fallback.
+    if (draft.taxRate !== null) {
+      return Math.abs(draft.taxRate - job.taxRate) <= 0.0001;
+    }
+    if (job.taxRate === 0) {
+      return true;
+    }
+    return normalizedText(draft.taxName) === normalizedText(job.taxName);
+  };
+  const sameTax =
+    draftRows.length === jobRows.length &&
+    draftRows.every((row, index) => {
+      const job = jobRows[index];
+      return job !== undefined && taxMatches(row, job);
+    });
+
+  const jobNetTotal = jobRows.reduce(
+    (sum, row) => sum + row.unitNet * row.quantity,
     0
   );
-  const jobNetTotal = lines.reduce(
-    (sum, li) =>
-      sum + Number(netUnit(li.unitPriceGrossCents, lineRate(li))) * li.quantity,
+  const draftNetTotal = draftRows.reduce(
+    (sum, row) => sum + row.unitNet * row.quantity,
     0
   );
+  const expectedLineDiscountPercent = (() => {
+    if (!discount || discount.value <= 0) {
+      return 0;
+    }
+    if (discount.valueType === "percentage") {
+      return discount.value;
+    }
+    return jobNetTotal === 0 ? 0 : (discount.value / jobNetTotal) * 100;
+  })();
+  const sameDiscount = (() => {
+    if (!useLineDiscounts) {
+      return true;
+    }
+    if (draftRows.every((row) => row.discount !== null)) {
+      return draftRows.every(
+        (row) =>
+          Math.abs((row.discount ?? 0) - expectedLineDiscountPercent) <= 0.0001
+      );
+    }
+    // A Cloud ainda não expõe `products[].discount` na leitura normalizada.
+    // Como a app aplica sempre a mesma percentagem a todas as linhas no
+    // Moloni, o total líquido depois do desconto prova a percentagem sem
+    // adivinhar descontos linha a linha. A tolerância cobre o arredondamento
+    // por linha a cêntimos feito pelo serviço de faturação.
+    const documentNet = finite(draftEntity?.netTotal);
+    if (documentNet === null || draftNetTotal <= 0) {
+      return false;
+    }
+    if (expectedLineDiscountPercent === 0) {
+      return Math.abs(documentNet - draftNetTotal) <= 0.011;
+    }
+    const inferred = (1 - documentNet / draftNetTotal) * 100;
+    return Math.abs(inferred - expectedLineDiscountPercent) <= 0.02;
+  })();
+
+  const round2 = (value: number) =>
+    Math.round((value + Number.EPSILON) * 100) / 100;
+  const grossTotalCents = lines.reduce(
+    (sum, li) => sum + li.unitPriceGrossCents * li.quantity,
+    0
+  );
+  // Moloni desconta ANTES do IVA, linha a linha, com cada líquido
+  // arredondado a cêntimos. InvoiceXpress desconta no documento; aí o
+  // cálculo anterior do total com desconto mantém-se inalterado.
+  const expectedFinalTotal = useLineDiscounts
+    ? jobRows.reduce((sum, row) => {
+        const net = round2(
+          row.unitNet * row.quantity * (1 - expectedLineDiscountPercent / 100)
+        );
+        return sum + net + round2((net * row.taxRate) / 100);
+      }, 0)
+    : discountedTotalCents(grossTotalCents, discount ?? undefined) / 100;
+  const documentNet = finite(draftEntity?.netTotal);
+  const documentTax = finite(draftEntity?.taxTotal);
+  const sameTotal = (() => {
+    if (documentNet !== null && documentTax !== null) {
+      return Math.abs(documentNet + documentTax - expectedFinalTotal) <= 0.011;
+    }
+    if (useLineDiscounts) {
+      if (documentNet === null) {
+        return (
+          expectedLineDiscountPercent === 0 &&
+          Math.abs(draftNetTotal - jobNetTotal) <= 0.011
+        );
+      }
+      const expectedNet = jobRows.reduce(
+        (sum, row) =>
+          sum +
+          round2(
+            row.unitNet * row.quantity * (1 - expectedLineDiscountPercent / 100)
+          ),
+        0
+      );
+      return Math.abs(documentNet - expectedNet) <= 0.011;
+    }
+    return Math.abs(draftNetTotal - jobNetTotal) <= 0.011;
+  })();
+
   return {
+    draftLineCount: draftRows.length,
     draftNetTotal,
+    jobLineCount: jobRows.length,
     jobNetTotal,
-    sameLines:
-      draftSignatures.length === jobSignatures.length &&
-      draftSignatures.every((sig, idx) => sig === jobSignatures[idx]),
-    sameTotal: Math.abs(draftNetTotal - jobNetTotal) <= 0.011,
+    sameDiscount,
+    sameLines,
+    sameTax,
+    sameTotal,
   };
 }
 
@@ -2078,6 +2322,11 @@ async function auditDiscardedDraft(
   prisma: PrismaClient,
   jobId: string,
   draftId: string,
+  input: {
+    draftLineCount: number;
+    jobLineCount: number;
+    reason: "lines" | "total" | "discount" | "tax";
+  },
   userId?: string
 ): Promise<void> {
   if (!userId) {
@@ -2088,6 +2337,9 @@ async function auditDiscardedDraft(
     jobId,
     metadata: {
       draftId,
+      draftLineCount: input.draftLineCount,
+      jobLineCount: input.jobLineCount,
+      reason: input.reason,
       resolution: "discarded",
     },
     userId,
@@ -2103,6 +2355,47 @@ function missingMoloniTaxSelection(config: {
   return config.provider.provider === "moloni" && !config.taxExternalId;
 }
 
+async function zeroRatedTaxNameForDraft(
+  provider: InvoicingProvider,
+  lines: InvoiceLine[]
+): Promise<string | null> {
+  if (
+    !(
+      lines.some((line) => line.marginScheme) &&
+      provider.provider === "invoicexpress"
+    )
+  ) {
+    return null;
+  }
+  const zeroRatedTaxName = pickZeroRatedTaxName(
+    await callProvider(() => provider.listTaxes())
+  );
+  if (!zeroRatedTaxName) {
+    throw new AppError("INVOICING_REGION_TAX_MISSING", {
+      context: "zero",
+      taxName: "0 % (Isento)",
+    });
+  }
+  return zeroRatedTaxName;
+}
+
+function draftDiscardReason(input: {
+  sameDiscount: boolean;
+  sameLines: boolean;
+  sameTax: boolean;
+}): "lines" | "total" | "discount" | "tax" {
+  if (!input.sameLines) {
+    return "lines";
+  }
+  if (!input.sameDiscount) {
+    return "discount";
+  }
+  if (!input.sameTax) {
+    return "tax";
+  }
+  return "total";
+}
+
 async function discardStaleDraftIfLinesChanged(
   log: FastifyBaseLogger,
   input: {
@@ -2116,6 +2409,7 @@ async function discardStaleDraftIfLinesChanged(
   }
 ): Promise<{
   disallowDraftFinalization?: boolean;
+  matchedDraft?: ExternalDocument;
   matchedDraftId: string | null;
 }> {
   const { claimKey, discount, jobCode, jobId, lines, prisma, userId } = input;
@@ -2143,42 +2437,49 @@ async function discardStaleDraftIfLinesChanged(
       // No InvoiceXpress as linhas da margem foram escritas com o imposto
       // de 0 % da conta; no Moloni saem só com o motivo de isenção, sem
       // imposto, por isso a conta Moloni não precisa de um imposto de 0 %.
-      let zeroRatedTaxName: string | null = null;
-      if (
-        lines.some((line) => line.marginScheme) &&
-        preflightConfig.provider.provider === "invoicexpress"
-      ) {
-        zeroRatedTaxName = pickZeroRatedTaxName(
-          await callProvider(() => preflightConfig.provider.listTaxes())
-        );
-        if (!zeroRatedTaxName) {
-          throw new AppError("INVOICING_REGION_TAX_MISSING", {
-            context: "zero",
-            taxName: "0 % (Isento)",
-          });
-        }
-      }
-      const { draftNetTotal, jobNetTotal, sameLines, sameTotal } =
-        compareDraftLines({
-          draftEntity,
-          lines,
-          providerId: preflightConfig.provider.provider,
-          shopTaxName: taxRateName(preflightConfig),
-          shopTaxRatePercent: preflightConfig.ratePercent,
-          zeroRatedTaxName,
-        });
-
-      const sameDiscount = draftDiscountMatches(
-        draftEntity.globalDiscount ?? null,
-        discount ?? null
+      const zeroRatedTaxName = await zeroRatedTaxNameForDraft(
+        preflightConfig.provider,
+        lines
       );
+      const useLineDiscounts =
+        preflightConfig.provider.capabilities.lineDiscounts ??
+        preflightConfig.provider.provider === "moloni";
+      const comparison = compareDraftLines({
+        discount: discount ?? null,
+        draftEntity,
+        lines,
+        providerId: preflightConfig.provider.provider,
+        shopTaxName: taxRateName(preflightConfig),
+        shopTaxRatePercent: preflightConfig.ratePercent,
+        useLineDiscounts,
+        zeroRatedTaxName,
+      });
+      const {
+        draftLineCount,
+        draftNetTotal,
+        jobLineCount,
+        jobNetTotal,
+        sameLines,
+        sameTax,
+        sameTotal,
+      } = comparison;
 
-      if (sameLines && sameTotal && sameDiscount) {
+      const sameDiscount = useLineDiscounts
+        ? comparison.sameDiscount
+        : draftDiscountMatches(
+            draftEntity.globalDiscount ?? null,
+            discount ?? null
+          );
+
+      if (sameLines && sameTotal && sameDiscount && sameTax) {
         log.info(
           { docId: pending.externalId },
           "pending invoice draft matches the job — finalizing and adopting"
         );
-        return { matchedDraftId: String(pending.externalId) };
+        return {
+          matchedDraft: draftEntity,
+          matchedDraftId: String(pending.externalId),
+        };
       }
       // Linhas, total ou desconto diferentes — o rascunho TEM de ser
       // descartado antes de emitir (um documento final nunca se apaga, mas
@@ -2187,14 +2488,23 @@ async function discardStaleDraftIfLinesChanged(
       await callProvider(() =>
         preflightConfig.provider.discardDraftDocument(pending.externalId, kind)
       );
+      const reason = draftDiscardReason({ sameDiscount, sameLines, sameTax });
       log.warn(
-        { docId: pending.externalId, draftNetTotal, jobNetTotal },
-        "stale invoice draft discarded — lines changed since the interrupted issuance"
+        {
+          docId: pending.externalId,
+          draftLineCount,
+          draftNetTotal,
+          jobLineCount,
+          jobNetTotal,
+          reason,
+        },
+        "stale invoice draft discarded — draft no longer matches the job"
       );
       await auditDiscardedDraft(
         prisma,
         jobId,
         String(pending.externalId),
+        { draftLineCount, jobLineCount, reason },
         userId
       );
       return { matchedDraftId: null };
@@ -2389,6 +2699,7 @@ export async function issueInvoiceForJob(
       })),
       draftPending: Boolean(preflight.matchedDraftId),
       disallowDraftFinalization: preflight.disallowDraftFinalization,
+      matchedDraft: preflight.matchedDraft,
       preferRecovery: recoveryRetry,
       reference: job.jobCode,
       discount,

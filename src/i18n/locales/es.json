@@ -669,7 +669,7 @@
     "product_code_locked": "El código de artículo no se puede cambiar después de las ventas facturadas.",
     "duplicate_product_code": "Este código de artículo ya está en uso.",
     "invoicing_region_tax_missing": "Crea el impuesto {{taxName}} en el servicio de facturación antes de emitir documentos.",
-    "invoicing_tax_not_selected": "Elige el impuesto de facturación en Configuración antes de emitir documentos.",
+    "invoicing_tax_not_selected": "Elige el impuesto en Configuración → Facturación.",
     "invoicing_region_tax_missing_zero": "Cree un impuesto del 0 % (Isento) en InvoiceXpress antes de emitir documentos.",
     "supplier_invoice_duplicate": "Esta factura de proveedor ya ha sido importada.",
     "supplier_invoice_total_mismatch": "Las líneas de la factura no coinciden con los totales de QR.",
