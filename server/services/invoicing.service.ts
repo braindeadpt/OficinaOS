@@ -893,6 +893,24 @@ async function createWithEmailRetry({
 /** Adoção de documento em recuperação ambígua: procura pela chave de
  * emissão/referência, finaliza o rascunho se preciso, relê o desconto real
  * (reparações) e devolve o documento adotado. */
+async function settleAdoptedDocumentIfNeeded(
+  provider: InvoicingProvider,
+  kind: DocumentKind,
+  docId: string,
+  log: FastifyBaseLogger
+): Promise<boolean> {
+  if (kind !== "FS") {
+    return true;
+  }
+  try {
+    await callProvider(() => provider.settleDocument(docId, kind));
+    return true;
+  } catch (err) {
+    log.warn({ docId, err }, "FS adotada finalizada mas a liquidação falhou");
+    return false;
+  }
+}
+
 async function adoptFoundDocument({
   allowFinalize = true,
   createEmailRefused,
@@ -1000,9 +1018,14 @@ async function adoptFoundDocument({
       recoveredDetails?.permalink ??
       found.permalink ??
       null,
-    // Documento adotado — o estado de liquidação é desconhecido; se já
-    // foi recuperado finalizado, assume-se liquidável manualmente.
-    settled: kind !== "FS",
+    // Uma FS adotada segue a mesma regra de uma FS recém-criada: depois
+    // de finalizada, liquida-se explicitamente no serviço de faturação.
+    settled: await settleAdoptedDocumentIfNeeded(
+      provider,
+      kind,
+      String(found.externalId),
+      log
+    ),
     taxRate: recoveredTaxRatePercentFromSources(
       found,
       finalizedMeta,

@@ -3438,7 +3438,7 @@
     "email_send": "Enviar por email ao cliente",
     "email_sent": "Email enviado",
     "email_refused_warning": "Email do cliente recusado pelo InvoiceXpress — corrija-o na ficha.",
-    "settle_failed_warning": "O documento foi finalizado mas a liquidação no InvoiceXpress falhou — confirme no backoffice do InvoiceXpress.",
+    "settle_failed_warning": "O documento foi finalizado mas a liquidação no serviço de faturação falhou — confirme no backoffice do serviço.",
     "pdf_download": "Descarregar PDF",
     "mark_delivered_question": "Marcar a reparação como entregue?",
     "email_failed": "Não foi possível enviar o email — tente de novo ou verifique o endereço do cliente.",
