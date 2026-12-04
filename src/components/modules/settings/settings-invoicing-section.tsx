@@ -317,11 +317,18 @@ export default function SettingsInvoicingSection({
     },
     [t]
   );
+  const refreshSequence = useRef(0);
+  const appliedRefreshSequence = useRef(0);
 
   const refresh = useCallback(
     async (syncForm = true): Promise<InvoicingStatus | null> => {
+      const sequence = ++refreshSequence.current;
       try {
         const res = await api.get<InvoicingStatus>("/settings/invoicing");
+        if (sequence < appliedRefreshSequence.current) {
+          return null;
+        }
+        appliedRefreshSequence.current = sequence;
         setStatus(res.data);
         if (syncForm) {
           setEnabled(res.data.enabled);
@@ -339,7 +346,10 @@ export default function SettingsInvoicingSection({
         }
         return res.data;
       } catch {
-        setStatus(null);
+        if (sequence >= appliedRefreshSequence.current) {
+          appliedRefreshSequence.current = sequence;
+          setStatus(null);
+        }
         return null;
       }
     },
@@ -570,9 +580,15 @@ export default function SettingsInvoicingSection({
       await refresh();
       onToast(t("invoicing.moloni_company_saved"), "success");
     } catch (err) {
-      setMoloniError(
-        moloniErrorMessage(err, t("invoicing.moloni_company_failed"))
-      );
+      const next = await refresh(false);
+      if (next?.provider === "moloni" && next.status === "connected") {
+        setMoloniError(null);
+        onToast(t("invoicing.moloni_company_saved"), "success");
+      } else {
+        setMoloniError(
+          moloniErrorMessage(err, t("invoicing.moloni_company_failed"))
+        );
+      }
     } finally {
       setMoloniBusy(false);
     }

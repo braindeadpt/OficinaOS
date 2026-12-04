@@ -884,6 +884,7 @@ export default function FaturarDialog({
     } catch (err) {
       if (extractErrorCode(err) === "INVOICING_DOCUMENT_DRAFT") {
         setDocumentDraft(true);
+        setEmailError(false);
         setPdfErrorMessage(t("errors.invoicing_document_draft"));
       } else {
         setPdfErrorMessage(t("faturar.pdf_failed"));

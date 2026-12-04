@@ -1086,12 +1086,14 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
       }
       const credentialsProvided = Boolean(account && apiKey);
       if (credentialsProvided) {
+        // Conta/serviço novo: limpa antes da escrita possivelmente
+        // irreversível na Cloud. Se a Cloud recusar, a re-sincronização na
+        // próxima fatura é segura; se a resposta se perder, nenhum código
+        // da conta anterior pode atravessar.
+        await clearInvoicingCustomerCodes(app.prisma);
         // A chave vai uma vez para a Cloud, que a valida e guarda cifrada.
         // Nunca é copiada para a base de dados nem para logs desta loja.
         await saveCloudInvoicingCredentials(app.prisma, { account, apiKey });
-        // Conta/serviço novo: códigos sincronizados na conta anterior não
-        // podem atravessar para a próxima fatura.
-        await clearInvoicingCustomerCodes(app.prisma);
       }
       if (parsed.data.enabled === true) {
         await assertInvoicingConnected(app.prisma, credentialsProvided);
@@ -1112,11 +1114,12 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
     },
     async (_req, reply) => {
       assertNotDemoMode();
-      const started = await startCloudMoloni(app.prisma);
       // A autorização pode trocar a conta/serviço na Cloud sem outro pedido
-      // da app (empresa única auto-selecionada no callback). Limpar aqui é
-      // seguro: se a ligação for cancelada, a próxima fatura só re-sincroniza.
+      // da app (empresa única auto-selecionada no callback). Limpar antes do
+      // arranque é seguro: se a ligação for cancelada, a próxima fatura só
+      // re-sincroniza; se ela concluir, nenhum código antigo atravessa.
       await clearInvoicingCustomerCodes(app.prisma);
+      const started = await startCloudMoloni(app.prisma);
       return reply.send(started);
     }
   );
@@ -1180,8 +1183,8 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
       if (!parsed.success) {
         throw new AppError("VALIDATION_ERROR");
       }
-      await chooseCloudMoloniCompany(app.prisma, parsed.data);
       await clearInvoicingCustomerCodes(app.prisma);
+      await chooseCloudMoloniCompany(app.prisma, parsed.data);
       return reply.send({ ok: true });
     }
   );

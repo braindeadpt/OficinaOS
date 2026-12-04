@@ -144,11 +144,21 @@ function ambiguousProviderError(
   });
 }
 
+function recoveryEnvelopeDetails(
+  envelope: CloudErrorEnvelope | null
+): Record<string, boolean> {
+  return {
+    ...(envelope?.ambiguous === true ? { ambiguous: true } : {}),
+    ...(envelope?.conflict === true ? { conflict: true } : {}),
+  };
+}
+
 function appErrorForCloudResponse(
   status: number,
   envelope: CloudErrorEnvelope | null
 ): AppError | null {
   const code = typeof envelope?.code === "string" ? envelope.code : null;
+  const recoveryDetails = recoveryEnvelopeDetails(envelope);
   if (status === 401) {
     return new AppError("CLOUD_TOKEN_REJECTED");
   }
@@ -168,10 +178,11 @@ function appErrorForCloudResponse(
     return new AppError("INVOICING_NOT_CONFIGURED");
   }
   if (code === "INVOICING_NEEDS_REAUTH") {
-    return new AppError("INVOICING_NEEDS_REAUTH");
+    return new AppError("INVOICING_NEEDS_REAUTH", recoveryDetails);
   }
   if (code === "INVOICING_PENDING_ISSUANCE") {
     return new AppError("INVOICING_PENDING_ISSUANCE", {
+      ...recoveryDetails,
       references: envelopeReferences(envelope),
     });
   }

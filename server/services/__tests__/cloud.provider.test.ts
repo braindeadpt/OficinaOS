@@ -246,6 +246,30 @@ describe("CloudInvoicingProvider — mapeamento de erros", () => {
     ).toMatchObject({ conflict: true, kind: "provider" });
   });
 
+  it("409 INVOICING_PENDING_ISSUANCE preserva referências e recuperação", async () => {
+    fetchSpy.mockResolvedValueOnce(
+      await jsonRes(409, {
+        error: {
+          ambiguous: true,
+          code: "INVOICING_PENDING_ISSUANCE",
+          conflict: true,
+          references: ["VND-1", "REP-2"],
+        },
+      })
+    );
+
+    await expect(provider().createDocument(invoiceInput)).rejects.toMatchObject(
+      {
+        code: "INVOICING_PENDING_ISSUANCE",
+        details: {
+          ambiguous: true,
+          conflict: true,
+          references: ["VND-1", "REP-2"],
+        },
+      }
+    );
+  });
+
   it("409 INVOICING_NOT_CONNECTED vira INVOICING_NOT_CONFIGURED", async () => {
     fetchSpy.mockResolvedValueOnce(
       await jsonRes(409, { error: { code: "INVOICING_NOT_CONNECTED" } })

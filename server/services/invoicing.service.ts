@@ -1336,11 +1336,7 @@ function finishIssuanceClaim(
 }
 
 function isAmbiguousProviderFailure(err: unknown): boolean {
-  return (
-    err instanceof AppError &&
-    err.code === "INVOICING_PROVIDER_FAILED" &&
-    err.details?.ambiguous === true
-  );
+  return isAppError(err) && err.details?.ambiguous === true;
 }
 
 /**
@@ -1394,7 +1390,9 @@ async function recoverOrThrow(opts: {
   // por isso a recuperação procura antes de qualquer retry. Uma validação
   // normal NÃO tem documento para adotar: recuperar seria associar uma
   // fatura estranha ou esconder o erro verdadeiro.
-  const conflict = providerErrorCause(opts.err)?.conflict === true;
+  const conflict =
+    providerErrorCause(opts.err)?.conflict === true ||
+    (isAppError(opts.err) && opts.err.details?.conflict === true);
   if (!(ambiguous || conflict)) {
     return null;
   }
