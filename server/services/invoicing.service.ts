@@ -961,8 +961,6 @@ async function adoptFoundDocument({
     idempotencyKey: string;
     reference: string;
     trackDocumentDiscount?: boolean;
-    /** Pré-voo já provou que este rascunho tem o desconto do pedido. */
-    useRequestedDiscount?: boolean;
   };
   kind: DocumentKind;
   log: FastifyBaseLogger;
@@ -1035,7 +1033,7 @@ async function adoptFoundDocument({
     throw new AppError("INVOICING_PROVIDER_FAILED", { ambiguous: true });
   }
   let adoptedDiscount: IssuedInvoice["adoptedDiscount"];
-  if (input.trackDocumentDiscount && !input.useRequestedDiscount) {
+  if (input.trackDocumentDiscount) {
     adoptedDiscount = await readAdoptedDiscount(
       provider,
       kind,
@@ -1399,7 +1397,7 @@ async function issueDocument(
       createEmailRefused: false,
       err: new AppError("INVOICING_PROVIDER_FAILED", { ambiguous: true }),
       foundDocument: input.matchedDraft,
-      input: { ...input, useRequestedDiscount: true },
+      input,
       kind,
       log,
       provider,
