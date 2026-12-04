@@ -1,22 +1,35 @@
 // @vitest-environment jsdom
 
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("react-i18next", () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({
+    t: (key: string, opts?: Record<string, unknown>) =>
+      opts?.references ? `${key}:${String(opts.references)}` : key,
+  }),
 }));
+
+const PENDING_REFERENCES_TEXT =
+  /errors\.invoicing_pending_issuance_refs:VND-1, REP-2/;
 
 const mocks = vi.hoisted(() => ({
   delete: vi.fn(),
   demoMode: false,
   get: vi.fn(),
+  post: vi.fn(),
   put: vi.fn(),
 }));
 vi.mock("@/lib/demo", () => ({ useDemoMode: () => mocks.demoMode }));
 vi.mock("@/lib/api", () => ({
-  default: { delete: mocks.delete, get: mocks.get, put: mocks.put },
-  getErrorMessage: (_err: unknown, fallback: string) => fallback,
+  default: {
+    delete: mocks.delete,
+    get: mocks.get,
+    post: mocks.post,
+    put: mocks.put,
+  },
+  getErrorMessage: (err: unknown, fallback: string) =>
+    (err as { message?: string } | null)?.message ?? fallback,
 }));
 
 import SettingsInvoicingSection from "../settings-invoicing-section";
@@ -32,6 +45,7 @@ beforeEach(() => {
       hasApiKey: true,
       module: true,
       normalRatePercent: 23,
+      capabilities: { sendEmail: true },
       provider: "invoicexpress",
       status: "connected",
       taxName: "IVA23",
@@ -40,15 +54,16 @@ beforeEach(() => {
   });
 });
 
-function mockStatus(status: string) {
+function mockStatus(status: string, provider = "invoicexpress") {
   mocks.get.mockResolvedValue({
     data: {
       account: status === "disconnected" ? null : "conta",
+      capabilities: { sendEmail: provider !== "moloni" },
       enabled: status === "connected",
       fiscalRegion: "CONTINENTE",
       module: true,
       normalRatePercent: 23,
-      provider: "invoicexpress",
+      provider,
       status,
       taxName: "IVA23",
       tradeInAutoPurgeYears: 5,
@@ -109,6 +124,142 @@ describe("SettingsInvoicingSection", () => {
     button.click();
 
     expect(mocks.delete).toHaveBeenCalledWith("/settings/invoicing/connection");
+  });
+
+  it("Moloni está ativo na escolha do serviço de faturação", async () => {
+    mockStatus("disconnected", "moloni");
+    render(<SettingsInvoicingSection onToast={vi.fn()} />);
+
+    const select = await screen.findByLabelText("invoicing.provider");
+    expect(select).toHaveValue("moloni");
+    expect(screen.getByRole("option", { name: "Moloni" })).toBeEnabled();
+    expect(
+      screen.getByRole("button", { name: "invoicing.moloni_connect" })
+    ).toBeInTheDocument();
+  });
+
+  it("Ligar ao Moloni chama start e abre o URL de autorização", async () => {
+    mockStatus("disconnected", "moloni");
+    mocks.post.mockResolvedValue({
+      data: { authorizeUrl: "https://moloni.example.test/authorize" },
+    });
+    const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
+    render(<SettingsInvoicingSection onToast={vi.fn()} />);
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "invoicing.moloni_connect" })
+    );
+
+    await waitFor(() =>
+      expect(mocks.post).toHaveBeenCalledWith(
+        "/settings/invoicing/moloni/start"
+      )
+    );
+    expect(openSpy).toHaveBeenCalledWith(
+      "https://moloni.example.test/authorize",
+      "_blank",
+      "noopener,noreferrer"
+    );
+    expect(
+      await screen.findByRole("button", {
+        name: "invoicing.moloni_authorized",
+      })
+    ).toBeInTheDocument();
+    openSpy.mockRestore();
+  });
+
+  it("needs_company mostra empresa, série e método com opção única selecionada", async () => {
+    mocks.get.mockImplementation((url: string) => {
+      if (url === "/settings/invoicing/moloni/companies") {
+        return Promise.resolve({
+          data: { companies: [{ id: "10", name: "Empresa" }] },
+        });
+      }
+      if (url === "/settings/invoicing/moloni/options") {
+        return Promise.resolve({
+          data: {
+            documentSets: [{ id: "20", name: "Série A" }],
+            paymentMethods: [{ id: "30", name: "Numerário" }],
+          },
+        });
+      }
+      return Promise.resolve({
+        data: {
+          account: null,
+          capabilities: { sendEmail: false },
+          enabled: false,
+          fiscalRegion: "CONTINENTE",
+          module: true,
+          normalRatePercent: 23,
+          provider: "moloni",
+          status: "needs_company",
+          taxName: "IVA23",
+          tradeInAutoPurgeYears: 5,
+        },
+      });
+    });
+
+    render(<SettingsInvoicingSection onToast={vi.fn()} />);
+
+    await waitFor(() =>
+      expect(screen.getByLabelText("invoicing.moloni_company")).toHaveValue(
+        "10"
+      )
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByLabelText("invoicing.moloni_document_set")
+      ).toHaveValue("20")
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByLabelText("invoicing.moloni_payment_method")
+      ).toHaveValue("30")
+    );
+  });
+
+  it("needs_reauth mostra o botão Voltar a ligar", async () => {
+    mockStatus("needs_reauth", "moloni");
+    render(<SettingsInvoicingSection onToast={vi.fn()} />);
+
+    expect(
+      await screen.findByRole("button", { name: "invoicing.moloni_reconnect" })
+    ).toBeInTheDocument();
+  });
+
+  it("503 MOLONI_NOT_CONFIGURED mostra a mensagem traduzida", async () => {
+    mockStatus("disconnected", "moloni");
+    mocks.post.mockRejectedValue({
+      code: "MOLONI_NOT_CONFIGURED",
+      message: "errors.moloni_not_configured",
+    });
+    render(<SettingsInvoicingSection onToast={vi.fn()} />);
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "invoicing.moloni_connect" })
+    );
+
+    expect(
+      await screen.findByText("errors.moloni_not_configured")
+    ).toBeInTheDocument();
+  });
+
+  it("INVOICING_PENDING_ISSUANCE mostra as referências", async () => {
+    mockStatus("disconnected", "moloni");
+    mocks.post.mockRejectedValue({
+      code: "INVOICING_PENDING_ISSUANCE",
+      details: { references: ["VND-1", "REP-2"] },
+      message: "errors.invoicing_pending_issuance",
+    });
+    render(<SettingsInvoicingSection onToast={vi.fn()} />);
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "invoicing.moloni_connect" })
+    );
+
+    expect(
+      await screen.findByText(PENDING_REFERENCES_TEXT)
+    ).toBeInTheDocument();
   });
 
   it("associa a etiqueta e a ajuda da purga ao input de anos", async () => {

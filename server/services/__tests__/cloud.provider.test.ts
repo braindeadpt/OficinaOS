@@ -130,6 +130,53 @@ describe("CloudInvoicingProvider — endpoints", () => {
       });
     }
   });
+
+  it("métodos Moloni usam os caminhos e corpos do contrato Cloud", async () => {
+    fetchSpy.mockImplementation(async () =>
+      jsonRes(200, {
+        authorizeUrl: "https://moloni.example.test/authorize",
+        companies: [{ id: "10", name: "Empresa" }],
+        documentSets: [{ id: "20", name: "Série" }],
+        ok: true,
+        paymentMethods: [{ id: "30", name: "Numerário" }],
+      })
+    );
+    const p = provider();
+
+    await expect(p.startMoloni()).resolves.toEqual({
+      authorizeUrl: "https://moloni.example.test/authorize",
+    });
+    await expect(p.listMoloniCompanies()).resolves.toEqual([
+      { id: "10", name: "Empresa" },
+    ]);
+    await expect(p.listMoloniOptions("10")).resolves.toEqual({
+      documentSets: [{ id: "20", name: "Série" }],
+      paymentMethods: [{ id: "30", name: "Numerário" }],
+    });
+    await expect(
+      p.chooseMoloniCompany({
+        companyId: "10",
+        documentSetId: "20",
+        paymentMethodId: "30",
+      })
+    ).resolves.toBeUndefined();
+
+    const calls = fetchSpy.mock.calls as [string, RequestInit][];
+    expect(calls.map(([url, init]) => [init.method ?? "GET", url])).toEqual([
+      ["POST", "https://cloud.example.test/shops/invoicing/moloni/start"],
+      ["GET", "https://cloud.example.test/shops/invoicing/moloni/companies"],
+      [
+        "GET",
+        "https://cloud.example.test/shops/invoicing/moloni/options?companyId=10",
+      ],
+      ["POST", "https://cloud.example.test/shops/invoicing/moloni/company"],
+    ]);
+    expect(JSON.parse(String(calls[3][1].body))).toEqual({
+      companyId: "10",
+      documentSetId: "20",
+      paymentMethodId: "30",
+    });
+  });
 });
 
 describe("CloudInvoicingProvider — mapeamento de erros", () => {
@@ -278,5 +325,32 @@ describe("CloudInvoicingProvider — ligação", () => {
       })
     );
     await expect(provider().testConnection()).resolves.toEqual({ ok: false });
+  });
+
+  it.each([
+    [503, "MOLONI_NOT_CONFIGURED"],
+    [409, "INVOICING_NEEDS_REAUTH"],
+    [409, "INVOICING_CAPABILITY_UNAVAILABLE"],
+    [409, "INVOICING_DOCUMENT_DRAFT"],
+  ])("mapeia %i %s para AppError", async (status, code) => {
+    fetchSpy.mockResolvedValueOnce(await jsonRes(status, { error: { code } }));
+
+    await expect(provider().startMoloni()).rejects.toMatchObject({ code });
+  });
+
+  it("INVOICING_PENDING_ISSUANCE preserva as referências", async () => {
+    fetchSpy.mockResolvedValueOnce(
+      await jsonRes(409, {
+        error: {
+          code: "INVOICING_PENDING_ISSUANCE",
+          references: ["VND-1", "REP-2"],
+        },
+      })
+    );
+
+    await expect(provider().startMoloni()).rejects.toMatchObject({
+      code: "INVOICING_PENDING_ISSUANCE",
+      details: { references: ["VND-1", "REP-2"] },
+    });
   });
 });

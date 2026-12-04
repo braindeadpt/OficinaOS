@@ -21,6 +21,7 @@ const DOCUMENT_WRITE_TIMEOUT_MS = 60_000;
 
 type ConnectionStatus =
   | "connected"
+  | "needs_company"
   | "needs_reauth"
   | "revoked"
   | "disconnected";
@@ -32,12 +33,23 @@ export interface CloudInvoicingConnection {
   status: ConnectionStatus;
 }
 
+export interface CloudMoloniCompany {
+  id: string;
+  name: string;
+}
+
+export interface CloudMoloniOptions {
+  documentSets: CloudMoloniCompany[];
+  paymentMethods: CloudMoloniCompany[];
+}
+
 interface CloudErrorEnvelope {
   ambiguous?: unknown;
   code?: unknown;
   conflict?: unknown;
   fields?: unknown;
   kind?: unknown;
+  references?: unknown;
 }
 
 const PROVIDER_ERROR_KINDS = new Set<ProviderErrorKind>([
@@ -96,6 +108,14 @@ function envelopeFields(
   });
 }
 
+function envelopeReferences(envelope: CloudErrorEnvelope | null): string[] {
+  return Array.isArray(envelope?.references)
+    ? envelope.references.filter(
+        (reference): reference is string => typeof reference === "string"
+      )
+    : [];
+}
+
 function providerErrorFromEnvelope(
   status: number,
   body: unknown,
@@ -124,10 +144,11 @@ function ambiguousProviderError(
   });
 }
 
-function errorForCloudResponse(status: number, body: unknown): Error {
-  const envelope = errorEnvelope(body);
+function appErrorForCloudResponse(
+  status: number,
+  envelope: CloudErrorEnvelope | null
+): AppError | null {
   const code = typeof envelope?.code === "string" ? envelope.code : null;
-
   if (status === 401) {
     return new AppError("CLOUD_TOKEN_REJECTED");
   }
@@ -137,18 +158,41 @@ function errorForCloudResponse(status: number, body: unknown): Error {
   ) {
     return new AppError("CLOUD_MODULE_REQUIRED");
   }
-  if (status === 409 && code === "INVOICING_NOT_CONNECTED") {
+  if (status === 503 && code === "MOLONI_NOT_CONFIGURED") {
+    return new AppError("MOLONI_NOT_CONFIGURED");
+  }
+  if (status !== 409) {
+    return null;
+  }
+  if (code === "INVOICING_NOT_CONNECTED") {
     return new AppError("INVOICING_NOT_CONFIGURED");
   }
-  if (status === 409) {
-    return new ProviderError({
-      ambiguous: envelope?.ambiguous === true,
-      conflict: envelope?.conflict === true,
-      fields: envelopeFields(envelope),
-      kind: envelopeKind(envelope),
-      providerStatus: status,
-      upstream: envelope,
+  if (code === "INVOICING_NEEDS_REAUTH") {
+    return new AppError("INVOICING_NEEDS_REAUTH");
+  }
+  if (code === "INVOICING_PENDING_ISSUANCE") {
+    return new AppError("INVOICING_PENDING_ISSUANCE", {
+      references: envelopeReferences(envelope),
     });
+  }
+  if (code === "INVOICING_CAPABILITY_UNAVAILABLE") {
+    return new AppError("INVOICING_CAPABILITY_UNAVAILABLE");
+  }
+  if (code === "INVOICING_DOCUMENT_DRAFT") {
+    return new AppError("INVOICING_DOCUMENT_DRAFT");
+  }
+  return null;
+}
+
+function errorForCloudResponse(status: number, body: unknown): Error {
+  const envelope = errorEnvelope(body);
+  const code = typeof envelope?.code === "string" ? envelope.code : null;
+  const appError = appErrorForCloudResponse(status, envelope);
+  if (appError) {
+    return appError;
+  }
+  if (status === 409) {
+    return providerErrorFromEnvelope(status, body);
   }
   if (status === 429) {
     return new ProviderError({
@@ -213,6 +257,7 @@ function parseConnection(body: unknown): CloudInvoicingConnection {
     !(
       row &&
       (status === "connected" ||
+        status === "needs_company" ||
         status === "needs_reauth" ||
         status === "revoked" ||
         status === "disconnected")
@@ -226,6 +271,18 @@ function parseConnection(body: unknown): CloudInvoicingConnection {
     provider: provider === "moloni" ? "moloni" : "invoicexpress",
     status,
   };
+}
+
+function parseNamedRows(value: unknown): CloudMoloniCompany[] {
+  if (!Array.isArray(value)) {
+    throw new Error("missing named rows");
+  }
+  return value.flatMap((item) => {
+    const row = asObject(item);
+    return row && typeof row.id === "string" && typeof row.name === "string"
+      ? [{ id: row.id, name: row.name }]
+      : [];
+  });
 }
 
 function bytesToJson(bytes: Uint8Array | null): unknown {
@@ -303,6 +360,53 @@ export class CloudInvoicingProvider implements InvoicingProvider {
     this.currentCapabilities = connection.capabilities;
     this.currentProvider = connection.provider;
     return connection;
+  }
+
+  startMoloni(): Promise<{ authorizeUrl: string }> {
+    return this.request(
+      "/shops/invoicing/moloni/start",
+      { method: "POST" },
+      (body) => {
+        const authorizeUrl = asObject(body)?.authorizeUrl;
+        if (typeof authorizeUrl !== "string" || !authorizeUrl) {
+          throw new Error("missing authorizeUrl");
+        }
+        return { authorizeUrl };
+      }
+    );
+  }
+
+  listMoloniCompanies(): Promise<CloudMoloniCompany[]> {
+    return this.request("/shops/invoicing/moloni/companies", {}, (body) =>
+      parseNamedRows(asObject(body)?.companies)
+    );
+  }
+
+  listMoloniOptions(companyId: string): Promise<CloudMoloniOptions> {
+    const query = new URLSearchParams({ companyId });
+    return this.request(
+      `/shops/invoicing/moloni/options?${query.toString()}`,
+      {},
+      (body) => {
+        const row = asObject(body);
+        return {
+          documentSets: parseNamedRows(row?.documentSets),
+          paymentMethods: parseNamedRows(row?.paymentMethods),
+        };
+      }
+    );
+  }
+
+  async chooseMoloniCompany(input: {
+    companyId: string;
+    documentSetId: string;
+    paymentMethodId: string;
+  }): Promise<void> {
+    await this.request(
+      "/shops/invoicing/moloni/company",
+      { body: input, method: "POST", timeoutMs: WRITE_TIMEOUT_MS },
+      () => undefined
+    );
   }
 
   async testConnection(): Promise<ProviderConnectionResult> {

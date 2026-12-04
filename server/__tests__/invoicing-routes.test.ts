@@ -6,13 +6,19 @@ import { saleRoutes } from "../routes/sales.js";
 import { settingsRoutes } from "../routes/settings.js";
 
 const mocks = vi.hoisted(() => ({
+  fetchDocumentPdf: vi.fn(),
+  invoicingEmailAvailable: vi.fn().mockResolvedValue(true),
   issueInvoiceForJob: vi.fn(),
   issueInvoiceForSale: vi.fn(),
+  sendDocumentEmail: vi.fn(),
 }));
 
 vi.mock("../services/invoicing.service.js", () => ({
+  fetchDocumentPdf: mocks.fetchDocumentPdf,
+  invoicingEmailAvailable: mocks.invoicingEmailAvailable,
   issueInvoiceForJob: mocks.issueInvoiceForJob,
   issueInvoiceForSale: mocks.issueInvoiceForSale,
+  sendDocumentEmail: mocks.sendDocumentEmail,
 }));
 
 vi.mock("../lib/crypto.js", () => ({
@@ -49,6 +55,9 @@ function fakePrisma(overrides: Partial<SettingsRow> = {}) {
     row,
     upsert,
     prisma: {
+      customer: {
+        updateMany: vi.fn(async () => ({ count: 0 })),
+      },
       shopSettings: {
         findUnique: vi.fn(async () => ({ ...row })),
         upsert,
@@ -149,7 +158,11 @@ describe("GET /api/invoicing/status", () => {
       url: "/api/invoicing/status",
     });
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual({ enabled: true, module: true });
+    expect(res.json()).toEqual({
+      emailAvailable: true,
+      enabled: true,
+      module: true,
+    });
   });
 
   it("enabled=false when the module is disabled", async () => {

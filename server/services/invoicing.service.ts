@@ -12,6 +12,7 @@ import type { FastifyBaseLogger } from "fastify";
 import { resolveShopTimezone } from "../../shared/timezones";
 import { getAppInstance } from "../jobs/app-registry.js";
 import { decryptSecret } from "../lib/crypto.js";
+import { isEmailConfigured, sendEmail } from "../lib/email.js";
 import { getOrCreateShopSettings } from "../repositories/settings.repository.js";
 import type { DbClient } from "../repositories/types.js";
 import { ambiguousIssuingKeys, issuingKeys } from "../utils/issuing-claims.js";
@@ -122,6 +123,7 @@ export interface IssuedInvoice {
 
 interface InvoiceLine {
   itemCode?: string | null;
+  lineType?: "service" | "product";
   marginScheme?: boolean;
   name: string;
   quantity: number;
@@ -194,32 +196,29 @@ interface SettingsLike {
 
 const providerErrorCauses = new WeakMap<AppError, ProviderError>();
 
-/** Lista fechada de campos de faturação que podem chegar ao browser —
- * o nome do campo é metainformação estável; o texto do fornecedor não.
- * A ordem importa: o primeiro padrão que casa vence, o resto cai em other. */
-const PROVIDER_FIELD_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
-  [/fiscal|tax_id|vat|nif/, "customer_tax_id"],
-  [/email|mail/, "customer_email"],
-  [/postal|zip/, "customer_postal_code"],
-  [/address|morada/, "customer_address"],
-  [/country|pais/, "customer_country"],
-  [/series|serie/, "document_series"],
-  [/date/, "document_date"],
-  [/description|descricao/, "line_description"],
-  [/price|preco/, "line_price"],
-  [/quantity|qty/, "line_quantity"],
-  [/tax|iva/, "line_tax"],
-  [/name|nome/, "customer_name"],
-];
+/** Lista fechada de campos de faturação que podem chegar ao browser.
+ * A Cloud já envia os nomes normalizados; qualquer valor fora da lista é
+ * metainformação desconhecida e passa a `other` — nunca se adivinha por
+ * texto do fornecedor. */
+const CLOSED_PROVIDER_FIELDS = new Set([
+  "customer_name",
+  "customer_tax_id",
+  "customer_email",
+  "customer_address",
+  "customer_postal_code",
+  "customer_country",
+  "line_description",
+  "line_price",
+  "line_quantity",
+  "line_tax",
+  "document_date",
+  "document_series",
+  "other",
+]);
 
 function normalizeProviderField(field: string | null): string {
-  const f = (field ?? "").toLowerCase();
-  for (const [pattern, key] of PROVIDER_FIELD_PATTERNS) {
-    if (pattern.test(f)) {
-      return key;
-    }
-  }
-  return "other";
+  const normalized = (field ?? "").trim().toLowerCase();
+  return CLOSED_PROVIDER_FIELDS.has(normalized) ? normalized : "other";
 }
 
 /** Converte o erro neutro do adaptador no AppError estável. Os details que
@@ -449,12 +448,7 @@ function providerFieldErrors(err: unknown): IxFieldError[] {
   if (cause) {
     return cause.fields;
   }
-  if (!(isAppError(err) && err.code === "INVOICING_PROVIDER_FAILED")) {
-    return [];
-  }
-  return Array.isArray(err.details?.ixErrors)
-    ? (err.details.ixErrors as IxFieldError[])
-    : [];
+  return [];
 }
 
 /** Atualiza os dados de contacto (e o NIF, só quando gravável) se divergem. */
@@ -1108,6 +1102,7 @@ async function issueDocument(
     const base = {
       description,
       itemCode,
+      lineType: line.lineType ?? "product",
       quantity: line.quantity,
       unitPriceNet: netUnitPriceEuros(line.unitPriceGrossCents, lineRate),
     };
@@ -1228,7 +1223,6 @@ async function issueDocument(
           if (isAppError(err) && err.code === "INVOICING_PROVIDER_FAILED") {
             throw new AppError("INVOICING_PROVIDER_FAILED", {
               ambiguous: true,
-              providerStatus: err.details?.providerStatus,
             });
           }
           throw err;
@@ -1613,26 +1607,51 @@ export async function resettleJobIssuanceLock(
   return "invoiced";
 }
 
-/** Envia o documento por email através do fornecedor, quando essa
- * capacidade existe. */
+/** Envia o documento por email através do serviço de faturação quando essa
+ * capacidade existe; sem ela (Moloni), usa o email já configurado da loja
+ * com o PDF em anexo. Nunca chama o endpoint de email da Cloud nesse caso. */
 export async function sendDocumentEmail(
   prisma: PrismaClient,
   input: { docType: "FS" | "FR"; docId: string; email: string; name: string }
 ): Promise<void> {
   const { provider } = await loadInvoicingConfig(prisma);
-  const sendEmail = provider.sendDocumentByEmail;
-  if (!(provider.capabilities.sendEmail && sendEmail)) {
-    throw new AppError("INVOICING_NOT_CONFIGURED", {
-      detail: "O fornecedor configurado não envia documentos por email",
-    });
+  const providerSendEmail = provider.sendDocumentByEmail;
+  if (provider.capabilities.sendEmail && providerSendEmail) {
+    await callProvider(() =>
+      providerSendEmail.call(provider, input.docId, input.docType, {
+        body: "Segue em anexo o documento da sua compra. Obrigado pela preferência.",
+        email: input.email,
+        subject: "O seu documento",
+      })
+    );
+    return;
   }
-  await callProvider(() =>
-    sendEmail.call(provider, input.docId, input.docType, {
-      body: "Segue em anexo o documento da sua compra. Obrigado pela preferência.",
-      email: input.email,
-      subject: "O seu documento",
-    })
-  );
+  if (!isEmailConfigured()) {
+    throw new AppError("EMAIL_NOT_CONFIGURED");
+  }
+  const pdf = await fetchDocumentPdf(prisma, input.docId, input.docType);
+  await sendEmail({
+    attachments: [{ content: pdf, filename: "documento.pdf" }],
+    subject: "O seu documento",
+    text: "Segue em anexo o documento da sua compra. Obrigado pela preferência.",
+    to: input.email,
+  });
+}
+
+/** true quando o documento pode ser enviado por email — nativamente pelo
+ * serviço de faturação ou pelo SMTP já configurado da loja. */
+export async function invoicingEmailAvailable(
+  prisma: PrismaClient
+): Promise<boolean> {
+  try {
+    const { provider } = await loadInvoicingConfig(prisma);
+    return Boolean(
+      (provider.capabilities.sendEmail && provider.sendDocumentByEmail) ||
+        isEmailConfigured()
+    );
+  } catch {
+    return false;
+  }
 }
 
 /** Pede o PDF ao fornecedor na hora. Links temporários de PDF são sensíveis:
@@ -1730,6 +1749,7 @@ export async function issueInvoiceForSale(
     }
     const lines: InvoiceLine[] = sale.items.map((i) => ({
       itemCode: i.itemCode,
+      lineType: "product" as const,
       marginScheme: i.taxExemptionReason === "M13" || Boolean(i.tradeInId),
       name: i.name,
       quantity: i.quantity,
@@ -2162,12 +2182,14 @@ export async function issueInvoiceForJob(
     const lines: InvoiceLine[] = [
       ...repairs.map((r) => ({
         itemCode: r.itemCode ?? "SRV-REPARACAO",
+        lineType: "service" as const,
         name: r.repairName,
         quantity: 1,
         unitPriceGrossCents: Math.round(Number(r.price) * 100),
       })),
       ...parts.map((p) => ({
         itemCode: p.itemCode,
+        lineType: "product" as const,
         marginScheme: p.taxExemptionReason === "M13" || Boolean(p.tradeInId),
         name: p.partName,
         quantity: p.quantity,

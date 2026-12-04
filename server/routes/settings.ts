@@ -13,6 +13,10 @@ import {
   isPublicIpv6,
 } from "@shared/utils/ip-address.js";
 import type { FastifyPluginAsync } from "fastify";
+import { z } from "zod";
+
+const MOLONI_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
+
 import { resolveShopTimezone } from "../../shared/timezones";
 import { loadEnv } from "../config/env.js";
 import { decryptSecret } from "../lib/crypto.js";
@@ -51,9 +55,14 @@ import {
   setEvolutionWebhook,
 } from "../services/evolution.service.js";
 import {
+  chooseCloudMoloniCompany,
+  clearInvoicingCustomerCodes,
   deleteCloudInvoicingCredentials,
   getCloudInvoicingConnection,
+  listCloudMoloniCompanies,
+  listCloudMoloniOptions,
   saveCloudInvoicingCredentials,
+  startCloudMoloni,
 } from "../services/invoicing/cloud-credentials.service.js";
 import { pushPontoCloudConfig } from "../services/ponto/config-sync.js";
 import {
@@ -233,8 +242,21 @@ async function pushWhatsAppCredentialsAfterSave(
 
 interface InvoicingConnectionState {
   account: string | null;
+  capabilities: {
+    customers: boolean;
+    modifiedSince: boolean;
+    nativeIdempotency: boolean;
+    sendEmail: boolean;
+    stock: boolean;
+  } | null;
   provider: "invoicexpress" | "moloni";
-  status: "connected" | "needs_reauth" | "revoked" | "disconnected" | "unknown";
+  status:
+    | "connected"
+    | "needs_company"
+    | "needs_reauth"
+    | "revoked"
+    | "disconnected"
+    | "unknown";
 }
 
 async function readInvoicingConnectionState(
@@ -244,12 +266,14 @@ async function readInvoicingConnectionState(
     const connection = await getCloudInvoicingConnection(prisma);
     return {
       account: connection.account,
+      capabilities: connection.capabilities,
       provider: connection.provider,
       status: connection.status,
     };
   } catch (err) {
     return {
       account: null,
+      capabilities: null,
       provider: "invoicexpress",
       status:
         isAppError(err) && err.code === "CLOUD_NOT_PAIRED"
@@ -1065,12 +1089,100 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
         // A chave vai uma vez para a Cloud, que a valida e guarda cifrada.
         // Nunca é copiada para a base de dados nem para logs desta loja.
         await saveCloudInvoicingCredentials(app.prisma, { account, apiKey });
+        // Conta/serviço novo: códigos sincronizados na conta anterior não
+        // podem atravessar para a próxima fatura.
+        await clearInvoicingCustomerCodes(app.prisma);
       }
       if (parsed.data.enabled === true) {
         await assertInvoicingConnected(app.prisma, credentialsProvided);
       }
       const updated = await upsertInvoicingSettings(app.prisma, parsed.data);
       return reply.send({ ok: true, updated: Boolean(updated) });
+    }
+  );
+
+  app.post(
+    "/invoicing/moloni/start",
+    {
+      preHandler: [requirePermission({ settings: ["edit"] })],
+      schema: {
+        tags: ["settings"],
+        summary: "Start the Moloni OAuth connection in OficinaOS Cloud",
+      },
+    },
+    async (_req, reply) => {
+      assertNotDemoMode();
+      const started = await startCloudMoloni(app.prisma);
+      // A autorização pode trocar a conta/serviço na Cloud sem outro pedido
+      // da app (empresa única auto-selecionada no callback). Limpar aqui é
+      // seguro: se a ligação for cancelada, a próxima fatura só re-sincroniza.
+      await clearInvoicingCustomerCodes(app.prisma);
+      return reply.send(started);
+    }
+  );
+
+  app.get(
+    "/invoicing/moloni/companies",
+    {
+      schema: {
+        tags: ["settings"],
+        summary: "List Moloni companies available to the connected account",
+      },
+    },
+    async (_req, reply) => {
+      assertNotDemoMode();
+      return reply.send({
+        companies: await listCloudMoloniCompanies(app.prisma),
+      });
+    }
+  );
+
+  app.get(
+    "/invoicing/moloni/options",
+    {
+      schema: {
+        tags: ["settings"],
+        summary: "List Moloni document sets and payment methods",
+      },
+    },
+    async (req, reply) => {
+      assertNotDemoMode();
+      const parsed = z
+        .object({
+          companyId: z.string().regex(MOLONI_ID_PATTERN).max(100),
+        })
+        .safeParse(req.query);
+      if (!parsed.success) {
+        throw new AppError("VALIDATION_ERROR");
+      }
+      return reply.send(
+        await listCloudMoloniOptions(app.prisma, parsed.data.companyId)
+      );
+    }
+  );
+
+  app.post(
+    "/invoicing/moloni/company",
+    {
+      preHandler: [requirePermission({ settings: ["edit"] })],
+      schema: {
+        tags: ["settings"],
+        summary: "Choose the Moloni company, document set and payment method",
+        body: { type: "object", additionalProperties: true },
+      },
+    },
+    async (req, reply) => {
+      assertNotDemoMode();
+      const id = z.string().regex(MOLONI_ID_PATTERN).max(100);
+      const parsed = z
+        .object({ companyId: id, documentSetId: id, paymentMethodId: id })
+        .safeParse(req.body);
+      if (!parsed.success) {
+        throw new AppError("VALIDATION_ERROR");
+      }
+      await chooseCloudMoloniCompany(app.prisma, parsed.data);
+      await clearInvoicingCustomerCodes(app.prisma);
+      return reply.send({ ok: true });
     }
   );
 

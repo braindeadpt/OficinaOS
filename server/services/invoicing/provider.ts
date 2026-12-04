@@ -103,6 +103,8 @@ export interface ExternalDocument {
 export type CreateInvoiceLineInput = {
   description: string;
   itemCode: string;
+  /** Moloni usa artigos genéricos diferentes para serviço/produto. */
+  lineType?: "service" | "product";
   quantity: number;
   /** Preço unitário sem imposto, em euros, já arredondado às 4 casas exigidas no documento. */
   unitPriceNet: number;

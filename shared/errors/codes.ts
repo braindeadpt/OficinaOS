@@ -463,6 +463,26 @@ export const ERRORS = {
     status: 400,
     message: "errors.invoicing_region_tax_missing",
   },
+  MOLONI_NOT_CONFIGURED: {
+    status: 503,
+    message: "errors.moloni_not_configured",
+  },
+  INVOICING_NEEDS_REAUTH: {
+    status: 409,
+    message: "errors.invoicing_needs_reauth",
+  },
+  INVOICING_PENDING_ISSUANCE: {
+    status: 409,
+    message: "errors.invoicing_pending_issuance",
+  },
+  INVOICING_CAPABILITY_UNAVAILABLE: {
+    status: 409,
+    message: "errors.invoicing_capability_unavailable",
+  },
+  INVOICING_DOCUMENT_DRAFT: {
+    status: 409,
+    message: "errors.invoicing_document_draft",
+  },
   PASSWORD_CHANGE_REQUIRED: {
     status: 403,
     message: "errors.password_change_required",

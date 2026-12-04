@@ -39,11 +39,13 @@ export async function sendEmail({
   subject,
   text,
   html,
+  attachments,
 }: {
   to: string;
   subject: string;
   text?: string;
   html?: string;
+  attachments?: Array<{ content: Buffer; filename: string }>;
 }): Promise<void> {
   assertNotDemoMode();
   if (!isEmailConfigured()) {
@@ -56,7 +58,14 @@ export async function sendEmail({
   const env = loadEnv();
   const from = env.EMAIL_FROM || `"OficinaOS" <noreply@oficinaos.com>`;
 
-  await getTransporter().sendMail({ from, to, subject, text, html });
+  await getTransporter().sendMail({
+    attachments,
+    from,
+    html,
+    subject,
+    text,
+    to,
+  });
 }
 
 const RESET_EMAIL_COPY: Record<

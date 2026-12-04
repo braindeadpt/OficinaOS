@@ -5,12 +5,31 @@ import type { DbClient } from "../../repositories/types.js";
 import { cloudFetch } from "../cloud.service.js";
 import {
   type CloudInvoicingConnection,
+  type CloudMoloniCompany,
+  type CloudMoloniOptions,
   createCloudInvoicingProvider,
 } from "./cloud.provider.js";
+import { ProviderError } from "./provider.js";
+
+function cloudError(body: unknown): Record<string, unknown> | null {
+  const error = (body as { error?: unknown } | null)?.error;
+  return error && typeof error === "object" && !Array.isArray(error)
+    ? (error as Record<string, unknown>)
+    : null;
+}
 
 function cloudErrorCode(body: unknown): string | null {
-  const error = (body as { error?: { code?: unknown } } | null)?.error;
-  return typeof error?.code === "string" ? error.code : null;
+  const code = cloudError(body)?.code;
+  return typeof code === "string" ? code : null;
+}
+
+function cloudErrorReferences(body: unknown): string[] {
+  const references = cloudError(body)?.references;
+  return Array.isArray(references)
+    ? references.filter(
+        (reference): reference is string => typeof reference === "string"
+      )
+    : [];
 }
 
 async function cloudInvoicingAuth(prisma: DbClient): Promise<{
@@ -28,14 +47,73 @@ async function cloudInvoicingAuth(prisma: DbClient): Promise<{
   return { apiUrl: settings.cloudApiUrl, token };
 }
 
+async function cloudInvoicingProvider(prisma: DbClient) {
+  const { apiUrl, token } = await cloudInvoicingAuth(prisma);
+  return createCloudInvoicingProvider({ apiUrl, token });
+}
+
 export async function getCloudInvoicingConnection(
   prisma: DbClient
 ): Promise<CloudInvoicingConnection> {
-  const { apiUrl, token } = await cloudInvoicingAuth(prisma);
-  return await createCloudInvoicingProvider({
-    apiUrl,
-    token,
-  }).fetchConnection();
+  return await (await cloudInvoicingProvider(prisma)).fetchConnection();
+}
+
+async function callMoloniEndpoint<T>(call: () => Promise<T>): Promise<T> {
+  try {
+    return await call();
+  } catch (err) {
+    if (err instanceof ProviderError) {
+      throw new AppError(
+        err.kind === "network" ? "CLOUD_UNREACHABLE" : "CLOUD_REQUEST_FAILED"
+      );
+    }
+    throw err;
+  }
+}
+
+export async function startCloudMoloni(
+  prisma: DbClient
+): Promise<{ authorizeUrl: string }> {
+  return await callMoloniEndpoint(async () =>
+    (await cloudInvoicingProvider(prisma)).startMoloni()
+  );
+}
+
+export async function listCloudMoloniCompanies(
+  prisma: DbClient
+): Promise<CloudMoloniCompany[]> {
+  return await callMoloniEndpoint(async () =>
+    (await cloudInvoicingProvider(prisma)).listMoloniCompanies()
+  );
+}
+
+export async function listCloudMoloniOptions(
+  prisma: DbClient,
+  companyId: string
+): Promise<CloudMoloniOptions> {
+  return await callMoloniEndpoint(async () =>
+    (await cloudInvoicingProvider(prisma)).listMoloniOptions(companyId)
+  );
+}
+
+export async function chooseCloudMoloniCompany(
+  prisma: DbClient,
+  input: { companyId: string; documentSetId: string; paymentMethodId: string }
+): Promise<void> {
+  await callMoloniEndpoint(async () =>
+    (await cloudInvoicingProvider(prisma)).chooseMoloniCompany(input)
+  );
+}
+
+/** Códigos de cliente sincronizados pertencem à conta/serviço anterior —
+ * depois de uma mudança nunca podem ser enviados ao serviço novo. */
+export async function clearInvoicingCustomerCodes(
+  prisma: DbClient
+): Promise<void> {
+  await prisma.customer.updateMany({
+    data: { invoicingClientCode: null },
+    where: { invoicingClientCode: { not: null } },
+  });
 }
 
 function throwCloudCredentialError(status: number, body: unknown): never {
@@ -56,6 +134,20 @@ function throwCloudCredentialError(status: number, body: unknown): never {
     (code === "MODULE_NOT_ENTITLED" || code === "ACCOUNT_KIND_MODULE_DENIED")
   ) {
     throw new AppError("CLOUD_MODULE_REQUIRED");
+  }
+  if (status === 409 && code === "INVOICING_PENDING_ISSUANCE") {
+    throw new AppError("INVOICING_PENDING_ISSUANCE", {
+      references: cloudErrorReferences(body),
+    });
+  }
+  if (status === 409 && code === "INVOICING_NEEDS_REAUTH") {
+    throw new AppError("INVOICING_NEEDS_REAUTH");
+  }
+  if (status === 409 && code === "INVOICING_CAPABILITY_UNAVAILABLE") {
+    throw new AppError("INVOICING_CAPABILITY_UNAVAILABLE");
+  }
+  if (status === 503 && code === "MOLONI_NOT_CONFIGURED") {
+    throw new AppError("MOLONI_NOT_CONFIGURED");
   }
   if (status === 429) {
     throw new AppError("RATE_LIMITED");

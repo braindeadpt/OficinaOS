@@ -51,6 +51,8 @@ const BLOCKED_ALL_METHODS = [
   // Self-update reaches github.com and spawns a PowerShell that swaps the
   // install — unacceptable on a shared public demo.
   "/api/settings/update",
+  // Moloni OAuth/catalogues always hit the Cloud.
+  "/api/settings/invoicing/moloni",
   // Evolution (WhatsApp LAN bridge) status/pair/disconnect all hit the
   // gateway — nothing to pair on a hosted demo anyway.
   "/api/settings/whatsapp/evolution",
