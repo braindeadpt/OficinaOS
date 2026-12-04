@@ -39,7 +39,7 @@ export default function SettingsStorefrontSection({
   const [description, setDescription] = useState("");
   const [email, setEmail] = useState("");
   const [published, setPublished] = useState(false);
-  const [accentColor, setAccentColor] = useState("#0040a1");
+  const [accentColor, setAccentColor] = useState("#2563eb");
   const [template, setTemplate] = useState("vitrine");
   const [logoData, setLogoData] = useState<string | null>(null);
   const logoInput = useRef<HTMLInputElement>(null);
@@ -52,7 +52,7 @@ export default function SettingsStorefrontSection({
       setDescription(res.data.description ?? "");
       setEmail(res.data.email ?? "");
       setPublished(res.data.published);
-      setAccentColor(res.data.accentColor ?? "#0040a1");
+      setAccentColor(res.data.accentColor ?? "#2563eb");
       setTemplate(res.data.template ?? "vitrine");
       setLogoData(res.data.logoData);
     } catch {

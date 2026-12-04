@@ -135,7 +135,11 @@ function PendingMap({
             <circle
               cx={m.x}
               cy={m.y}
-              fill={m.distM <= (geo.radiusM ?? 100) ? "#16a34a" : "#d97706"}
+              fill={
+                m.distM <= (geo.radiusM ?? 100)
+                  ? "var(--color-success)"
+                  : "var(--color-warning)"
+              }
               r="6"
             />
             <title>{`${Math.round(m.distM)}m`}</title>
@@ -148,7 +152,7 @@ function PendingMap({
           {t("ponto.map_inside")}
         </span>
         <span className="flex items-center gap-1">
-          <span className="inline-block h-2.5 w-2.5 rounded-full bg-[#d97706]" />
+          <span className="inline-block h-2.5 w-2.5 rounded-full bg-warning" />
           {t("ponto.map_outside")}
         </span>
         <span>{t("ponto.map_radius", { radius: geo.radiusM ?? 100 })}</span>
