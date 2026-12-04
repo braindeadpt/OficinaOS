@@ -31,7 +31,7 @@
     "category": "Catégorie",
     "category_placeholder": "Sélectionnez la catégorie",
     "default_price": "Prix par défaut",
-    "supplier": "Service de facturation",
+    "supplier": "Fournisseur",
     "supplier_placeholder": "par ex. iFixit, MobileDefenders",
     "supplier_link": "Fiche fournisseur",
     "supplier_none": "Aucun fournisseur lié",

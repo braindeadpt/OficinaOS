@@ -1115,7 +1115,10 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
       if (parsed.data.enabled === true) {
         await assertInvoicingConnected(app.prisma, credentialsProvided);
       }
-      const updated = await upsertInvoicingSettings(app.prisma, parsed.data);
+      const settingsInput = credentialsProvided
+        ? { ...parsed.data, taxExternalId: "", taxName: "" }
+        : parsed.data;
+      const updated = await upsertInvoicingSettings(app.prisma, settingsInput);
       return reply.send({ ok: true, updated: Boolean(updated) });
     }
   );

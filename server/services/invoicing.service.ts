@@ -316,7 +316,9 @@ async function loadInvoicingConfig(prisma: PrismaClient): Promise<{
     provider,
     ratePercent: normalVatRatePercent(settings.fiscalRegion),
     taxExternalId,
-    taxName: norm(settings.invoicingTaxName) || taxExternalId,
+    taxName: configuredExternalId
+      ? norm(settings.invoicingTaxName) || taxExternalId
+      : legacyTaxName,
   };
 }
 

@@ -82,6 +82,25 @@ function chooseRegionalTax(input: {
   return regionalTaxes.length === 1 ? regionalTaxes[0] : null;
 }
 
+function taxFormBlockState(input: {
+  isDemo: boolean;
+  regionalCount: number;
+  status: InvoicingStatus["status"] | undefined;
+  taxExternalId: string;
+  taxes: InvoicingTax[] | null;
+  taxesLoadFailed: boolean;
+}) {
+  const connected = input.status === "connected";
+  return {
+    missing: connected && input.regionalCount > 0 && input.taxExternalId === "",
+    loading:
+      connected &&
+      !input.isDemo &&
+      input.taxes === null &&
+      !input.taxesLoadFailed,
+  };
+}
+
 function taxSelectionError(input: {
   ratePercent: number;
   regionalCount: number;
@@ -722,6 +741,16 @@ export default function SettingsInvoicingSection({
     taxes,
     taxesLoadFailed,
   });
+  const taxBlockState = taxFormBlockState({
+    isDemo,
+    regionalCount: regionalTaxes.length,
+    status: status?.status,
+    taxExternalId,
+    taxes,
+    taxesLoadFailed,
+  });
+  const taxesLoading = taxBlockState.loading;
+  const taxSelectionMissing = taxBlockState.missing;
 
   return (
     <div className="flex flex-col gap-4 rounded-2xl bg-surface-container-low p-4">
@@ -956,7 +985,11 @@ export default function SettingsInvoicingSection({
             {t("invoicing.disconnect")}
           </Button>
         )}
-        <Button disabled={busy || isDemo} icon="save" onClick={handleSave}>
+        <Button
+          disabled={busy || isDemo || taxesLoading || taxSelectionMissing}
+          icon="save"
+          onClick={handleSave}
+        >
           {t("save")}
         </Button>
       </div>

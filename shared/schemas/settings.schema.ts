@@ -386,7 +386,7 @@ export const updateInvoicingSettingsSchema = z
           .string()
           .trim()
           .max(64)
-          .regex(/^[a-z0-9_-]+$/i, { error: "validations.invalid_tax_name" }),
+          .regex(/^[^\r\n\t]+$/, { error: "validations.invalid_tax_name" }),
       ])
       .optional(),
     taxName: z.string().trim().max(128).optional(),
