@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
@@ -382,6 +382,20 @@ export default function SettingsInvoicingSection({
     provider === "moloni" &&
     status?.provider === "moloni" &&
     status.status === "needs_company";
+  const wasMoloniNeedsCompany = useRef(false);
+
+  useEffect(() => {
+    const enteredCompanySetup =
+      moloniNeedsCompany && !wasMoloniNeedsCompany.current;
+    wasMoloniNeedsCompany.current = moloniNeedsCompany;
+    if (enteredCompanySetup) {
+      setMoloniCompanies(null);
+      setMoloniOptions(null);
+      setMoloniCompanyId("");
+      setMoloniDocumentSetId("");
+      setMoloniPaymentMethodId("");
+    }
+  }, [moloniNeedsCompany]);
 
   useEffect(() => {
     if (!moloniNeedsCompany) {
