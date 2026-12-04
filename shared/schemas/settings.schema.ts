@@ -385,11 +385,11 @@ export const updateInvoicingSettingsSchema = z
         z
           .string()
           .trim()
-          .max(64)
+          .max(255)
           .regex(/^[^\r\n\t]+$/, { error: "validations.invalid_tax_name" }),
       ])
       .optional(),
-    taxName: z.string().trim().max(128).optional(),
+    taxName: z.string().trim().max(255).optional(),
   })
   .refine((data) => Object.values(data).some((v) => v !== undefined), {
     message: "validations.at_least_one_field",
