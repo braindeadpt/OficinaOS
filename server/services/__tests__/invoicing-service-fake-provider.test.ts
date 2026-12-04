@@ -441,6 +441,23 @@ describe("invoicing.service com fornecedor falso em memória", () => {
     expect(provider.createInputs).toHaveLength(0);
   });
 
+  it("Moloni sem imposto escolhido não finaliza um rascunho por reconciliar", async () => {
+    const prisma = fakeJobPrisma({ invoicingTaxExternalId: null });
+    provider.documents.push({
+      externalId: "draft-unchecked",
+      idempotencyKey: "job:j1",
+      kind: "FR",
+      reference: "JOB-77",
+      state: "draft",
+    });
+
+    await expect(issueInvoiceForJob(prisma, "j1", log)).rejects.toMatchObject({
+      code: "INVOICING_OUTCOME_UNKNOWN",
+    });
+    expect(provider.documents[0]?.state).toBe("draft");
+    expect(provider.createInputs).toHaveLength(0);
+  });
+
   it("a primeira fatura após mudar de serviço nunca envia código de cliente antigo", async () => {
     const sale = {
       ...saleFor({ id: "s-switch", saleCode: "VND-SWITCH" }),

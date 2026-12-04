@@ -1092,6 +1092,7 @@ async function recoverOrRejectMissingMoloniTax(opts: {
       log: opts.log,
       provider: opts.provider,
       syncedEmailRefused: false,
+      allowFinalize: false,
     });
   }
   throw new AppError("INVOICING_TAX_NOT_SELECTED");
