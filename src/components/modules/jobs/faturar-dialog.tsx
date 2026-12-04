@@ -567,6 +567,14 @@ function missingMoloniTaxSelection(
   );
 }
 
+function missingTaxBlocksNewIssuance(input: {
+  invoiceIssuingAt?: string | null;
+  invoicePending: boolean;
+  missingTax: boolean;
+}): boolean {
+  return input.missingTax && !input.invoicePending && !input.invoiceIssuingAt;
+}
+
 /**
  * Ecrã «Faturar» — o momento de fecho da reparação num só diálogo:
  * linhas → acessórios → desconto → pagamento → emissão. O botão Emitir só
@@ -920,12 +928,17 @@ export default function FaturarDialog({
     discountKind === "absolute" &&
     (normalRatePercent === null || rateRefresh !== "ok");
   const missingInvoicingTax = missingMoloniTaxSelection(invoicingSettings);
+  const missingTaxBlock = missingTaxBlocksNewIssuance({
+    invoiceIssuingAt: job.invoiceIssuingAt,
+    invoicePending,
+    missingTax: missingInvoicingTax,
+  });
   const canEmit =
     balanceCents <= 0 &&
     linesTotal > 0 &&
     !issued &&
     !absoluteDiscountWithoutRate &&
-    !missingInvoicingTax;
+    !missingTaxBlock;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
@@ -1072,16 +1085,18 @@ export default function FaturarDialog({
                 t,
               })}
             </button>
-            {missingInvoicingTax && (
-              <p className="mt-2 text-center text-on-surface-variant text-xs">
-                <Link
-                  className="underline underline-offset-2"
-                  to="/settings?tab=cloud"
-                >
-                  {t("errors.invoicing_tax_not_selected")}
-                </Link>
-              </p>
-            )}
+            {missingInvoicingTax &&
+              !invoicePending &&
+              !job.invoiceIssuingAt && (
+                <p className="mt-2 text-center text-on-surface-variant text-xs">
+                  <Link
+                    className="underline underline-offset-2"
+                    to="/settings?tab=cloud"
+                  >
+                    {t("errors.invoicing_tax_not_selected")}
+                  </Link>
+                </p>
+              )}
             {balanceCents > 0 && (
               <p className="mt-2 text-center text-on-surface-variant text-xs">
                 {t("faturar.issue_requires_zero")}

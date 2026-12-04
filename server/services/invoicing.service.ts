@@ -782,13 +782,29 @@ function lineDiscountFromDocument(
   if (!(Number.isFinite(beforeTaxes) && rows.length > 0 && itemsSum > 0)) {
     return null;
   }
-  const inferred = (1 - beforeTaxes / itemsSum) * 100;
-  if (inferred < -0.0001) {
+  const taxes = Number(reread.taxTotal ?? Number.NaN);
+  if (!Number.isFinite(taxes)) {
     return null;
   }
+  const undiscountedGross = rows.reduce((sum, item) => {
+    const rate = Number(item.taxRateValue ?? 0);
+    return (
+      sum +
+      Number(item.unitPriceNet ?? 0) *
+        Number(item.quantity ?? 0) *
+        (1 + (Number.isFinite(rate) ? rate : 0) / 100)
+    );
+  }, 0);
+  const reduction = undiscountedGross - (beforeTaxes + taxes);
+  if (reduction < -0.011) {
+    return null;
+  }
+  // O rácio líquido não é a taxa exata por causa do arredondamento de cada
+  // linha. Para a contabilidade local interessa a redução efetiva no total
+  // final com IVA — regista-se como desconto absoluto equivalente.
   return {
-    value: Math.max(0, Math.round(inferred * 10_000) / 10_000),
-    valueType: "percentage",
+    value: Math.max(0, Math.round(reduction * 100) / 100),
+    valueType: "absolute",
   };
 }
 
@@ -1020,12 +1036,14 @@ async function adoptFoundDocument({
       null,
     // Uma FS adotada segue a mesma regra de uma FS recém-criada: depois
     // de finalizada, liquida-se explicitamente no serviço de faturação.
-    settled: await settleAdoptedDocumentIfNeeded(
-      provider,
-      kind,
-      String(found.externalId),
-      log
-    ),
+    settled: allowFinalize
+      ? await settleAdoptedDocumentIfNeeded(
+          provider,
+          kind,
+          String(found.externalId),
+          log
+        )
+      : kind !== "FS",
     taxRate: recoveredTaxRatePercentFromSources(
       found,
       finalizedMeta,
@@ -1229,6 +1247,13 @@ async function syncIssueDocumentCustomer(
   );
 }
 
+function documentKindForIssue(
+  hasTaxId: boolean,
+  matchedDraftKind?: DocumentKind
+): DocumentKind {
+  return matchedDraftKind ?? (hasTaxId ? "FR" : "FS");
+}
+
 async function issueDocument(
   prisma: PrismaClient,
   log: FastifyBaseLogger,
@@ -1253,6 +1278,9 @@ async function issueDocument(
     /** Rascunho já comparado linha a linha no pré-voo: finaliza-se e
      * adota-se diretamente, sem novo create no serviço de faturação. */
     matchedDraft?: ExternalDocument;
+    /** Coleção FR/FS onde o pré-voo encontrou o rascunho — não se deriva
+     * do NIF atual nem do corpo normalizado da Cloud. */
+    matchedDraftKind?: DocumentKind;
     /** O pré-voo saiu por falta de imposto sem reconciliar rascunhos: neste
      * pedido nenhum rascunho pode ser finalizado, mesmo que uma releitura
      * posterior já mostre o imposto escolhido. */
@@ -1274,7 +1302,7 @@ async function issueDocument(
     return recoveredBeforeTaxSelection;
   }
   const hasTaxId = Boolean(input.customer?.taxId?.trim());
-  const kind: DocumentKind = hasTaxId ? "FR" : "FS";
+  const kind = documentKindForIssue(hasTaxId, input.matchedDraftKind);
   const settings = await getOrCreateShopSettings(prisma);
   const date = toIsoDateString(new Date(), resolveShopTimezone(settings));
 
@@ -2243,6 +2271,8 @@ function compareDraftLines(input: {
     }
     return jobNetTotal === 0 ? 0 : (discount.value / jobNetTotal) * 100;
   })();
+  const round2 = (value: number) =>
+    Math.round((value + Number.EPSILON) * 100) / 100;
   const sameDiscount = (() => {
     if (!useLineDiscounts) {
       return true;
@@ -2265,12 +2295,17 @@ function compareDraftLines(input: {
     if (expectedLineDiscountPercent === 0) {
       return Math.abs(documentNet - draftNetTotal) <= 0.011;
     }
-    const inferred = (1 - documentNet / draftNetTotal) * 100;
-    return Math.abs(inferred - expectedLineDiscountPercent) <= 0.02;
+    const expectedNet = jobRows.reduce(
+      (sum, row) =>
+        sum +
+        round2(
+          row.unitNet * row.quantity * (1 - expectedLineDiscountPercent / 100)
+        ),
+      0
+    );
+    return Math.abs(documentNet - expectedNet) <= 0.011;
   })();
 
-  const round2 = (value: number) =>
-    Math.round((value + Number.EPSILON) * 100) / 100;
   const grossTotalCents = lines.reduce(
     (sum, li) => sum + li.unitPriceGrossCents * li.quantity,
     0
@@ -2433,6 +2468,7 @@ async function discardStaleDraftIfLinesChanged(
 ): Promise<{
   disallowDraftFinalization?: boolean;
   matchedDraft?: ExternalDocument;
+  matchedDraftKind?: DocumentKind;
   matchedDraftId: string | null;
 }> {
   const { claimKey, discount, jobCode, jobId, lines, prisma, userId } = input;
@@ -2502,6 +2538,7 @@ async function discardStaleDraftIfLinesChanged(
         return {
           matchedDraft: draftEntity,
           matchedDraftId: String(pending.externalId),
+          matchedDraftKind: kind,
         };
       }
       // Linhas, total ou desconto diferentes — o rascunho TEM de ser
@@ -2723,6 +2760,7 @@ export async function issueInvoiceForJob(
       draftPending: Boolean(preflight.matchedDraftId),
       disallowDraftFinalization: preflight.disallowDraftFinalization,
       matchedDraft: preflight.matchedDraft,
+      matchedDraftKind: preflight.matchedDraftKind,
       preferRecovery: recoveryRetry,
       reference: job.jobCode,
       discount,

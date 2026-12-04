@@ -1046,7 +1046,9 @@ describe("recuperação de rascunho Moloni", () => {
 
   it("FS adotada de rascunho equivalente também é liquidada", async () => {
     provider.documents.push(draftT1({ kind: "FS" }));
-    const prisma = prismaT1(90, null);
+    // O cliente ganhou NIF depois do rascunho FS: a adoção tem de usar a
+    // coleção FS encontrada no pré-voo, não o tipo FR calculado agora.
+    const prisma = prismaT1(90);
 
     const issued = await issueInvoiceForJob(prisma as never, "j1", log, {
       discount: { value: 10, valueType: "percentage" },
