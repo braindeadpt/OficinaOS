@@ -304,14 +304,13 @@ async function loadInvoicingConfig(prisma: PrismaClient): Promise<{
     }
   }
   const configuredExternalId = norm(settings.invoicingTaxExternalId);
-  if (provider.provider === "moloni" && !configuredExternalId) {
-    throw new AppError("INVOICING_TAX_NOT_SELECTED");
-  }
   const legacyTaxName = expectedInvoicingTaxName(
     settings.fiscalRegion,
     settings.invoicingTaxName
   );
-  const taxExternalId = configuredExternalId || legacyTaxName;
+  const taxExternalId =
+    configuredExternalId ||
+    (provider.provider === "moloni" ? "" : legacyTaxName);
   return {
     provider,
     ratePercent: normalVatRatePercent(settings.fiscalRegion),
@@ -1058,6 +1057,42 @@ async function readDocumentTaxesBeforeCreate(
   }
 }
 
+async function recoverOrRejectMissingMoloniTax(opts: {
+  input: {
+    idempotencyKey: string;
+    reference: string;
+    trackDocumentDiscount?: boolean;
+  };
+  log: FastifyBaseLogger;
+  missingMoloniTax: boolean;
+  provider: InvoicingProvider;
+}): Promise<IssuedInvoice | null> {
+  if (!opts.missingMoloniTax) {
+    return null;
+  }
+  // Mesmo quando a configuração está incompleta, a recuperação é uma
+  // leitura e tem de acontecer antes de falhar: depois de um crash/restart
+  // pode já existir documento com esta referência/chave.
+  const located = await searchBothDocumentKinds(
+    opts.provider,
+    opts.input.idempotencyKey,
+    opts.input.reference
+  );
+  if (located.found?.externalId) {
+    return await adoptFoundDocument({
+      createEmailRefused: false,
+      err: new AppError("INVOICING_PROVIDER_FAILED", { ambiguous: true }),
+      foundDocument: located.found,
+      input: opts.input,
+      kind: located.kind,
+      log: opts.log,
+      provider: opts.provider,
+      syncedEmailRefused: false,
+    });
+  }
+  throw new AppError("INVOICING_TAX_NOT_SELECTED");
+}
+
 async function issueDocument(
   prisma: PrismaClient,
   log: FastifyBaseLogger,
@@ -1086,6 +1121,15 @@ async function issueDocument(
 ): Promise<IssuedInvoice> {
   const { provider, ratePercent, taxExternalId, taxName } =
     await loadInvoicingConfig(prisma);
+  const recoveredBeforeTaxSelection = await recoverOrRejectMissingMoloniTax({
+    input,
+    log,
+    missingMoloniTax: provider.provider === "moloni" && !taxExternalId,
+    provider,
+  });
+  if (recoveredBeforeTaxSelection) {
+    return recoveredBeforeTaxSelection;
+  }
   const hasTaxId = Boolean(input.customer?.taxId?.trim());
   const kind: DocumentKind = hasTaxId ? "FR" : "FS";
   const settings = await getOrCreateShopSettings(prisma);

@@ -309,7 +309,7 @@ function saleFor(input: { id: string; saleCode: string; margin?: boolean }) {
   };
 }
 
-function fakeJobPrisma() {
+function fakeJobPrisma(settingsPatch: Record<string, unknown> = {}) {
   return {
     customer: { update: vi.fn(async () => ({})) },
     job: {
@@ -352,6 +352,7 @@ function fakeJobPrisma() {
         invoicingProvider: "memory",
         invoicingTaxExternalId: "3967793",
         invoicingTaxName: "IVA Normal",
+        ...settingsPatch,
       })),
     },
   } as never;
@@ -421,6 +422,22 @@ describe("invoicing.service com fornecedor falso em memória", () => {
     await expect(
       issueInvoiceForSale(prisma, "s-no-tax", log)
     ).rejects.toMatchObject({ code: "INVOICING_TAX_NOT_SELECTED" });
+    expect(provider.createInputs).toHaveLength(0);
+  });
+
+  it("Moloni sem imposto escolhido recupera primeiro um documento da emissão interrompida", async () => {
+    const prisma = fakeJobPrisma({ invoicingTaxExternalId: null });
+    provider.documents.push({
+      externalId: "doc-recovered",
+      idempotencyKey: "job:j1",
+      kind: "FR",
+      reference: "JOB-77",
+      state: "final",
+    });
+
+    const issued = await issueInvoiceForJob(prisma, "j1", log);
+
+    expect(issued.docId).toBe("doc-recovered");
     expect(provider.createInputs).toHaveLength(0);
   });
 
