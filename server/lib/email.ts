@@ -1,10 +1,21 @@
+import { isIPv4 } from "node:net";
 import type { Transporter } from "nodemailer";
 import nodemailer from "nodemailer";
 import { loadEnv } from "../config/env.js";
 import { logger } from "../utils/logger.js";
 import { assertNotDemoMode } from "./demo.js";
 
-let _transporter: Transporter | null = null;
+const transporters = new Map<string, Transporter>();
+const LOOPBACK_SMTP_HOSTS = new Set(["localhost", "::1", "[::1]"]);
+
+function isLoopbackSmtpHost(host: string | undefined): boolean {
+  const normalized = host?.trim().toLowerCase();
+  return Boolean(
+    normalized &&
+      (LOOPBACK_SMTP_HOSTS.has(normalized) ||
+        (isIPv4(normalized) && normalized.startsWith("127.")))
+  );
+}
 
 export function isEmailConfigured(): boolean {
   const env = loadEnv();
@@ -13,25 +24,36 @@ export function isEmailConfigured(): boolean {
   );
 }
 
-function getTransporter(): Transporter {
-  if (!_transporter) {
-    const env = loadEnv();
-    _transporter = nodemailer.createTransport({
-      host: env.SMTP_HOST,
-      port: env.SMTP_PORT ?? 587,
-      secure: env.SMTP_PORT === 465,
-      // Never let a dead SMTP server hang a request past Fastify's own
-      // 30s request timeout.
-      connectionTimeout: 10_000,
-      greetingTimeout: 10_000,
-      socketTimeout: 15_000,
-      auth: {
-        user: env.SMTP_USER,
-        pass: env.SMTP_PASS,
-      },
-    });
+function getTransporter(requireTls: boolean): Transporter {
+  const key = requireTls ? "tls" : "standard";
+  const cached = transporters.get(key);
+  if (cached) {
+    return cached;
   }
-  return _transporter;
+  const env = loadEnv();
+  const implicitTls = env.SMTP_PORT === 465;
+  const transporter = nodemailer.createTransport({
+    host: env.SMTP_HOST,
+    port: env.SMTP_PORT ?? 587,
+    secure: implicitTls,
+    // Anexos fiscais não podem sair em claro para um relay fora desta
+    // máquina. SMTP loopback de teste/local continua permitido porque
+    // não atravessa a rede; fora isso, STARTTLS é obrigatório em 587/25.
+    ...(requireTls && !implicitTls && !isLoopbackSmtpHost(env.SMTP_HOST)
+      ? { requireTLS: true }
+      : {}),
+    // Never let a dead SMTP server hang a request past Fastify's own
+    // 30s request timeout.
+    connectionTimeout: 10_000,
+    greetingTimeout: 10_000,
+    socketTimeout: 15_000,
+    auth: {
+      user: env.SMTP_USER,
+      pass: env.SMTP_PASS,
+    },
+  });
+  transporters.set(key, transporter);
+  return transporter;
 }
 
 export async function sendEmail({
@@ -39,11 +61,13 @@ export async function sendEmail({
   subject,
   text,
   html,
+  attachments,
 }: {
   to: string;
   subject: string;
   text?: string;
   html?: string;
+  attachments?: Array<{ content: Buffer; filename: string }>;
 }): Promise<void> {
   assertNotDemoMode();
   if (!isEmailConfigured()) {
@@ -56,7 +80,14 @@ export async function sendEmail({
   const env = loadEnv();
   const from = env.EMAIL_FROM || `"OficinaOS" <noreply@oficinaos.com>`;
 
-  await getTransporter().sendMail({ from, to, subject, text, html });
+  await getTransporter(Boolean(attachments?.length)).sendMail({
+    attachments,
+    from,
+    html,
+    subject,
+    text,
+    to,
+  });
 }
 
 const RESET_EMAIL_COPY: Record<

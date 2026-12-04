@@ -4,6 +4,7 @@ import { z } from "zod";
 import { requirePermission } from "../middlewares/rbac.js";
 import {
   fetchDocumentPdf,
+  invoicingEmailAvailable,
   sendDocumentEmail,
 } from "../services/invoicing.service.js";
 import { isModuleEnabled } from "../utils/modules.js";
@@ -59,6 +60,7 @@ export const invoicingRoutes: FastifyPluginAsync = async (app) => {
         where: { id: "default" },
       });
       return reply.send({
+        emailAvailable: await invoicingEmailAvailable(app.prisma),
         enabled: Boolean(row?.invoicingEnabled),
         module: isModuleEnabled(row, "invoicing"),
       });

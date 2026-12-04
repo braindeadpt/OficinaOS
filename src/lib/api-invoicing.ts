@@ -15,11 +15,16 @@ export interface InvoiceDiscount {
 }
 
 export async function fetchInvoicingStatus(): Promise<{
+  emailAvailable: boolean;
   enabled: boolean;
   module: boolean;
 }> {
   const res = await api.get("/invoicing/status");
-  return res.data as { enabled: boolean; module: boolean };
+  return res.data as {
+    emailAvailable: boolean;
+    enabled: boolean;
+    module: boolean;
+  };
 }
 
 export async function issueSaleInvoice(saleId: string): Promise<IssuedInvoice> {
@@ -49,10 +54,14 @@ export async function sendInvoiceEmail(
   email: string,
   name: string
 ): Promise<void> {
-  await api.post(`/invoicing/documents/${docType}/${docId}/email`, {
-    email,
-    name,
-  });
+  await api.post(
+    `/invoicing/documents/${docType}/${docId}/email`,
+    {
+      email,
+      name,
+    },
+    { timeout: 75_000 }
+  );
 }
 
 export async function downloadInvoicePdf(

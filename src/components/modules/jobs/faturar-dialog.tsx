@@ -14,6 +14,7 @@ import {
 } from "@/lib/api";
 import {
   downloadInvoicePdf,
+  fetchInvoicingStatus,
   type IssuedInvoice,
   issueJobInvoice,
   sendInvoiceEmail,
@@ -97,8 +98,10 @@ interface IssuedPanelProps {
   onRequestDeliver: () => void;
   onSendEmail: () => void;
   pdfBusy: boolean;
-  pdfError: boolean;
+  pdfErrorMessage: string | null;
   showDeliver: boolean;
+  showDocumentActions: boolean;
+  showEmail: boolean;
 }
 
 function IssuedPanel({
@@ -112,8 +115,10 @@ function IssuedPanel({
   onRequestDeliver,
   onSendEmail,
   pdfBusy,
-  pdfError,
+  pdfErrorMessage,
   showDeliver,
+  showDocumentActions,
+  showEmail,
 }: IssuedPanelProps) {
   const { t } = useTranslation();
   return (
@@ -137,7 +142,7 @@ function IssuedPanel({
         )}
       </div>
       <div className="mt-3 flex flex-wrap gap-2">
-        {job.customerEmail && (
+        {showDocumentActions && showEmail && job.customerEmail && (
           <button
             className="min-h-[44px] flex-1 rounded-lg border border-outline px-3 font-bold text-primary text-xs disabled:opacity-50"
             disabled={emailBusy || emailSent}
@@ -147,18 +152,20 @@ function IssuedPanel({
             {emailSent ? t("faturar.email_sent") : t("faturar.email_send")}
           </button>
         )}
-        <button
-          className="min-h-[44px] flex-1 rounded-lg border border-outline px-3 font-bold text-primary text-xs disabled:opacity-50"
-          disabled={pdfBusy}
-          onClick={onDownloadPdf}
-          type="button"
-        >
-          {t("faturar.pdf_download")}
-        </button>
+        {showDocumentActions && (
+          <button
+            className="min-h-[44px] flex-1 rounded-lg border border-outline px-3 font-bold text-primary text-xs disabled:opacity-50"
+            disabled={pdfBusy}
+            onClick={onDownloadPdf}
+            type="button"
+          >
+            {t("faturar.pdf_download")}
+          </button>
+        )}
       </div>
-      {(emailError || pdfError) && (
+      {(emailError || pdfErrorMessage) && (
         <p className="mt-2 rounded-lg bg-error-container px-3 py-2 text-on-error-container text-xs">
-          {emailError ? t("faturar.email_failed") : t("faturar.pdf_failed")}
+          {emailError ? t("faturar.email_failed") : pdfErrorMessage}
         </p>
       )}
       {job.status !== "DELIVERED" && !showDeliver && (
@@ -603,7 +610,9 @@ export default function FaturarDialog({
   const [emailSent, setEmailSent] = useState(false);
   const [emailError, setEmailError] = useState(false);
   const [pdfBusy, setPdfBusy] = useState(false);
-  const [pdfError, setPdfError] = useState(false);
+  const [pdfErrorMessage, setPdfErrorMessage] = useState<string | null>(null);
+  const [documentDraft, setDocumentDraft] = useState(false);
+  const [emailAvailable, setEmailAvailable] = useState<boolean | null>(null);
   const [showDeliver, setShowDeliver] = useState(false);
   useEffect(() => {
     showDeliverRef.current = showDeliver;
@@ -674,6 +683,11 @@ export default function FaturarDialog({
       return;
     }
     refreshPayments();
+    fetchInvoicingStatus()
+      .then((invoicingStatus) => {
+        setEmailAvailable(invoicingStatus.emailAvailable === true);
+      })
+      .catch(() => setEmailAvailable(false));
     document.body.style.overflow = "hidden";
     return () => {
       document.body.style.overflow = "";
@@ -841,28 +855,44 @@ export default function FaturarDialog({
         job.customerName
       );
       setEmailSent(true);
-    } catch {
+    } catch (err) {
+      const code = extractErrorCode(err);
+      if (code === "EMAIL_NOT_CONFIGURED") {
+        setEmailAvailable(false);
+      }
+      if (code === "INVOICING_DOCUMENT_DRAFT") {
+        setDocumentDraft(true);
+        setPdfErrorMessage(t("errors.invoicing_document_draft"));
+        setEmailError(false);
+      } else {
+        setEmailError(true);
+      }
       setEmailSent(false);
-      setEmailError(true);
     } finally {
       setEmailBusy(false);
     }
-  }, [issued, job.customerEmail, job.customerName]);
+  }, [issued, job.customerEmail, job.customerName, t]);
 
   const handleDownloadPdf = useCallback(async () => {
     if (!issued) {
       return;
     }
     setPdfBusy(true);
-    setPdfError(false);
+    setPdfErrorMessage(null);
     try {
       await downloadInvoicePdf(issued.docType, issued.docId);
-    } catch {
-      setPdfError(true);
+    } catch (err) {
+      if (extractErrorCode(err) === "INVOICING_DOCUMENT_DRAFT") {
+        setDocumentDraft(true);
+        setEmailError(false);
+        setPdfErrorMessage(t("errors.invoicing_document_draft"));
+      } else {
+        setPdfErrorMessage(t("faturar.pdf_failed"));
+      }
     } finally {
       setPdfBusy(false);
     }
-  }, [issued]);
+  }, [issued, t]);
 
   if (!open) {
     return null;
@@ -1033,8 +1063,10 @@ export default function FaturarDialog({
             onRequestDeliver={() => setShowDeliver(true)}
             onSendEmail={handleSendEmail}
             pdfBusy={pdfBusy}
-            pdfError={pdfError}
+            pdfErrorMessage={pdfErrorMessage}
             showDeliver={showDeliver}
+            showDocumentActions={!documentDraft}
+            showEmail={emailAvailable === true}
           />
         )}
 

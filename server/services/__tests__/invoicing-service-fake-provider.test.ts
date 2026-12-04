@@ -11,11 +11,18 @@ import { ProviderError } from "../invoicing/provider.js";
 
 const mocks = vi.hoisted(() => ({
   decryptSecret: vi.fn(),
+  emailConfigured: false,
   provider: null as InvoicingProvider | null,
+  sendEmail: vi.fn(),
 }));
 
 vi.mock("../../lib/crypto.js", () => ({
   decryptSecret: mocks.decryptSecret,
+}));
+
+vi.mock("../../lib/email.js", () => ({
+  isEmailConfigured: () => mocks.emailConfigured,
+  sendEmail: mocks.sendEmail,
 }));
 
 vi.mock("../invoicing/factory.js", () => ({
@@ -33,6 +40,8 @@ import {
   sendDocumentEmail,
 } from "../invoicing.service.js";
 
+const SWITCHED_CUSTOMER_CODE_PATTERN = /^OFX-c1/;
+
 const log = {
   debug: vi.fn(),
   error: vi.fn(),
@@ -41,13 +50,18 @@ const log = {
 } as never;
 
 class MemoryProvider implements InvoicingProvider {
-  readonly capabilities = {
-    customers: true,
-    modifiedSince: false,
-    nativeIdempotency: false,
-    sendEmail: true,
-    stock: false,
-  } as const;
+  sendEmailCapability = true;
+
+  get capabilities() {
+    return {
+      customers: true,
+      modifiedSince: false,
+      nativeIdempotency: false,
+      sendEmail: this.sendEmailCapability,
+      stock: false,
+    } as const;
+  }
+
   readonly provider = "moloni" as const;
 
   createInputs: CreateInvoiceInput[] = [];
@@ -379,6 +393,29 @@ describe("invoicing.service com fornecedor falso em memória", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it("a primeira fatura após mudar de serviço nunca envia código de cliente antigo", async () => {
+    const sale = {
+      ...saleFor({ id: "s-switch", saleCode: "VND-SWITCH" }),
+      customer: {
+        email: "ana@example.com",
+        id: "c1",
+        invoicingClientCode: "IX-OLD-CUSTOMER",
+        name: "Ana",
+        taxId: "123456789",
+      },
+    };
+    const prisma = fakePrisma(sale);
+
+    await issueInvoiceForSale(prisma, "s-switch", log);
+
+    expect(provider.createInputs[0]?.customer?.code).not.toBe(
+      "IX-OLD-CUSTOMER"
+    );
+    expect(provider.createInputs[0]?.customer?.code).toMatch(
+      SWITCHED_CUSTOMER_CODE_PATTERN
+    );
+  });
+
   it("timeout na sincronização do cliente é definitivo e permite retry imediato", async () => {
     const sale = {
       ...saleFor({ id: "s-customer-timeout", saleCode: "VND-CUST-T" }),
@@ -640,6 +677,8 @@ describe("invoicing.service com fornecedor falso em memória", () => {
     const prisma = fakePrisma(
       saleFor({ id: "s-email", saleCode: "VND-EMAIL" })
     );
+    provider.sendEmailCapability = true;
+    mocks.emailConfigured = false;
 
     await sendDocumentEmail(prisma, {
       docId: "doc-1",
@@ -651,5 +690,50 @@ describe("invoicing.service com fornecedor falso em memória", () => {
     expect(provider.emailInputs).toEqual([
       { docId: "doc-1", email: "cliente@example.com", receiverOk: true },
     ]);
+  });
+
+  it("com sendEmail:false nunca chama o email do fornecedor e usa o email da loja", async () => {
+    const prisma = fakePrisma(
+      saleFor({ id: "s-email-local", saleCode: "VND-EMAIL-LOCAL" })
+    );
+    provider.sendEmailCapability = false;
+    mocks.emailConfigured = true;
+    mocks.sendEmail.mockResolvedValue(undefined);
+
+    await sendDocumentEmail(prisma, {
+      docId: "doc-1",
+      docType: "FS",
+      email: "cliente@example.com",
+      name: "Cliente",
+    });
+
+    expect(provider.emailInputs).toEqual([]);
+    expect(mocks.sendEmail).toHaveBeenCalledWith(
+      expect.objectContaining({
+        attachments: [
+          { content: expect.any(Buffer), filename: "documento.pdf" },
+        ],
+        to: "cliente@example.com",
+      })
+    );
+  });
+
+  it("com sendEmail:false e sem email da loja falha sem chamar o fornecedor", async () => {
+    const prisma = fakePrisma(
+      saleFor({ id: "s-email-off", saleCode: "VND-EMAIL-OFF" })
+    );
+    provider.sendEmailCapability = false;
+    mocks.emailConfigured = false;
+
+    await expect(
+      sendDocumentEmail(prisma, {
+        docId: "doc-1",
+        docType: "FS",
+        email: "cliente@example.com",
+        name: "Cliente",
+      })
+    ).rejects.toMatchObject({ code: "EMAIL_NOT_CONFIGURED" });
+
+    expect(provider.emailInputs).toEqual([]);
   });
 });

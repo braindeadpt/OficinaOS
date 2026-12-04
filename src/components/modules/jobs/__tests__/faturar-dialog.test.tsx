@@ -60,6 +60,11 @@ vi.mock("@/stores/jobs", () => ({
 }));
 vi.mock("@/lib/api-invoicing", () => ({
   downloadInvoicePdf: vi.fn(),
+  fetchInvoicingStatus: vi.fn().mockResolvedValue({
+    emailAvailable: true,
+    enabled: true,
+    module: true,
+  }),
   issueJobInvoice: vi.fn(),
   sendInvoiceEmail: vi.fn(),
 }));

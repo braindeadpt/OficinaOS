@@ -1,30 +1,58 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import api, { type ApiError, getErrorMessage } from "@/lib/api";
+import api, {
+  type ApiError,
+  getErrorMessage,
+  isResponselessRequestError,
+} from "@/lib/api";
 import { useDemoMode } from "@/lib/demo";
+
+type InvoicingProviderId = "invoicexpress" | "moloni";
 
 interface InvoicingStatus {
   account: string | null;
+  capabilities: { sendEmail: boolean } | null;
   enabled: boolean;
   fiscalRegion: "ACORES" | "CONTINENTE" | "MADEIRA";
   module: boolean;
   normalRatePercent: number;
-  provider: "invoicexpress" | "moloni";
-  status: "connected" | "needs_reauth" | "revoked" | "disconnected" | "unknown";
+  provider: InvoicingProviderId;
+  status:
+    | "connected"
+    | "needs_company"
+    | "needs_reauth"
+    | "revoked"
+    | "disconnected"
+    | "unknown";
   taxName: string;
   tradeInAutoPurgeYears: number | null;
 }
 
+interface MoloniNamedOption {
+  id: string;
+  name: string;
+}
+
+interface MoloniOptions {
+  documentSets: MoloniNamedOption[];
+  paymentMethods: MoloniNamedOption[];
+}
+
 const TAX_NAMES = ["IVA23", "IVA22", "IVA16"] as const;
+const MOLONI_POLL_INTERVAL_MS = 3000;
+const MOLONI_POLL_TIMEOUT_MS = 120_000;
 
 function statusKey(status: InvoicingStatus["status"]): string {
   if (status === "connected") {
     return "invoicing.status_connected";
+  }
+  if (status === "needs_company") {
+    return "invoicing.status_needs_company";
   }
   if (status === "needs_reauth" || status === "revoked") {
     return "invoicing.status_needs_reauth";
@@ -50,6 +78,197 @@ function apiKeyErrorFrom(err: unknown): string | null {
     : null;
 }
 
+function errorCode(err: unknown): string | null {
+  const code = (err as ApiError | null)?.code;
+  return typeof code === "string" ? code : null;
+}
+
+function pendingReferences(err: unknown): string[] {
+  const details = (err as ApiError | null)?.details;
+  if (!(details && typeof details === "object" && !Array.isArray(details))) {
+    return [];
+  }
+  const references = (details as Record<string, unknown>).references;
+  return Array.isArray(references)
+    ? references.filter(
+        (reference): reference is string => typeof reference === "string"
+      )
+    : [];
+}
+
+interface MoloniPanelProps {
+  authorizeUrl: string | null;
+  busy: boolean;
+  companies: MoloniNamedOption[] | null;
+  company: string | null;
+  companyId: string;
+  connected: boolean;
+  documentSetId: string;
+  documentSets: MoloniNamedOption[] | null;
+  error: string | null;
+  isDemo: boolean;
+  moloniBusy: boolean;
+  needsCompany: boolean;
+  onAuthorized: () => void;
+  onCompanyChange: (value: string) => void;
+  onCompanySave: () => void;
+  onDocumentSetChange: (value: string) => void;
+  onPaymentMethodChange: (value: string) => void;
+  onStart: () => void;
+  paymentMethodId: string;
+  paymentMethods: MoloniNamedOption[] | null;
+  reconnect: boolean;
+  waiting: boolean;
+}
+
+function MoloniPanel({
+  authorizeUrl,
+  busy,
+  company,
+  companyId,
+  companies,
+  connected,
+  documentSetId,
+  documentSets,
+  error,
+  isDemo,
+  moloniBusy,
+  needsCompany,
+  onAuthorized,
+  onCompanyChange,
+  onCompanySave,
+  onDocumentSetChange,
+  onPaymentMethodChange,
+  onStart,
+  paymentMethodId,
+  paymentMethods,
+  reconnect,
+  waiting,
+}: MoloniPanelProps) {
+  const { t } = useTranslation();
+  const companyOptions = companies ?? [];
+  const documentSetOptions = documentSets ?? [];
+  const paymentMethodOptions = paymentMethods ?? [];
+  const saveDisabled =
+    busy ||
+    isDemo ||
+    moloniBusy ||
+    !(documentSetId && paymentMethodId && companyId);
+
+  return (
+    <div className="flex flex-col gap-3 rounded-xl bg-surface-container px-3 py-3">
+      <p className="text-on-surface-variant text-xs">
+        {t("invoicing.moloni_consent")}
+      </p>
+      {connected && company && (
+        <p className="text-on-surface text-sm">
+          {t("invoicing.moloni_company_current", { company })}
+        </p>
+      )}
+
+      {needsCompany ? (
+        <div className="flex flex-col gap-3">
+          <Field label={t("invoicing.moloni_company")}>
+            <Select
+              disabled={isDemo || !companies}
+              onChange={(e) => onCompanyChange(e.target.value)}
+              value={companyId}
+            >
+              <option value="">{t("invoicing.moloni_choose_company")}</option>
+              {companyOptions.map((option) => (
+                <option key={option.id} value={option.id}>
+                  {option.name}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <Field label={t("invoicing.moloni_document_set")}>
+            <Select
+              disabled={isDemo || !documentSets}
+              onChange={(e) => onDocumentSetChange(e.target.value)}
+              value={documentSetId}
+            >
+              <option value="">
+                {t("invoicing.moloni_choose_document_set")}
+              </option>
+              {documentSetOptions.map((option) => (
+                <option key={option.id} value={option.id}>
+                  {option.name}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <Field label={t("invoicing.moloni_payment_method")}>
+            <Select
+              disabled={isDemo || !paymentMethods}
+              onChange={(e) => onPaymentMethodChange(e.target.value)}
+              value={paymentMethodId}
+            >
+              <option value="">
+                {t("invoicing.moloni_choose_payment_method")}
+              </option>
+              {paymentMethodOptions.map((option) => (
+                <option key={option.id} value={option.id}>
+                  {option.name}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <div className="flex justify-end">
+            <Button
+              disabled={saveDisabled}
+              loading={moloniBusy}
+              onClick={onCompanySave}
+            >
+              {t("invoicing.moloni_company_save")}
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <div className="flex flex-wrap gap-2">
+          {!connected && (
+            <Button
+              disabled={busy || isDemo || moloniBusy}
+              icon="link"
+              loading={moloniBusy}
+              onClick={onStart}
+            >
+              {reconnect
+                ? t("invoicing.moloni_reconnect")
+                : t("invoicing.moloni_connect")}
+            </Button>
+          )}
+          {waiting && authorizeUrl && (
+            <a
+              className="inline-flex min-h-[44px] items-center rounded-lg px-3 font-bold text-primary text-xs underline"
+              href={authorizeUrl}
+              rel="noopener noreferrer"
+              target="_blank"
+            >
+              {t("invoicing.moloni_open_authorization")}
+            </a>
+          )}
+          {waiting && (
+            <Button
+              disabled={isDemo}
+              onClick={onAuthorized}
+              variant="secondary"
+            >
+              {t("invoicing.moloni_authorized")}
+            </Button>
+          )}
+        </div>
+      )}
+
+      {error && (
+        <p className="rounded-lg bg-error-container px-3 py-2 text-on-error-container text-xs">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
 export default function SettingsInvoicingSection({
   onDirtyChange,
   onToast,
@@ -62,7 +281,8 @@ export default function SettingsInvoicingSection({
   const [status, setStatus] = useState<InvoicingStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [enabled, setEnabled] = useState(false);
-  const [provider, setProvider] = useState("invoicexpress");
+  const [provider, setProvider] =
+    useState<InvoicingProviderId>("invoicexpress");
   const [account, setAccount] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [apiKeyError, setApiKeyError] = useState<string | null>(null);
@@ -71,31 +291,208 @@ export default function SettingsInvoicingSection({
     "ACORES" | "CONTINENTE" | "MADEIRA"
   >("CONTINENTE");
   const [autoPurgeYears, setAutoPurgeYears] = useState("");
+  const [pendingSwitchProvider, setPendingSwitchProvider] =
+    useState<InvoicingProviderId | null>(null);
+  const [moloniBusy, setMoloniBusy] = useState(false);
+  const [moloniError, setMoloniError] = useState<string | null>(null);
+  const [moloniWaiting, setMoloniWaiting] = useState(false);
+  const [moloniAuthorizeUrl, setMoloniAuthorizeUrl] = useState<string | null>(
+    null
+  );
+  const [moloniCompanies, setMoloniCompanies] = useState<
+    MoloniNamedOption[] | null
+  >(null);
+  const [moloniCompanyId, setMoloniCompanyId] = useState("");
+  const [moloniOptions, setMoloniOptions] = useState<MoloniOptions | null>(
+    null
+  );
+  const [moloniDocumentSetId, setMoloniDocumentSetId] = useState("");
+  const [moloniPaymentMethodId, setMoloniPaymentMethodId] = useState("");
 
-  const refresh = useCallback(async () => {
-    try {
-      const res = await api.get<InvoicingStatus>("/settings/invoicing");
-      setStatus(res.data);
-      setEnabled(res.data.enabled);
-      setProvider(res.data.provider ?? "invoicexpress");
-      setAccount(res.data.account ?? "");
-      setTaxName(res.data.taxName || "IVA23");
-      setFiscalRegion(res.data.fiscalRegion || "CONTINENTE");
-      setAutoPurgeYears(
-        res.data.tradeInAutoPurgeYears
-          ? String(res.data.tradeInAutoPurgeYears)
-          : ""
-      );
-      setApiKey("");
-      setApiKeyError(null);
-    } catch {
-      setStatus(null);
-    }
-  }, []);
+  const moloniErrorMessage = useCallback(
+    (err: unknown, fallback: string) => {
+      const references = pendingReferences(err);
+      if (errorCode(err) === "INVOICING_PENDING_ISSUANCE") {
+        return t("errors.invoicing_pending_issuance_refs", {
+          references: references.join(", "),
+        });
+      }
+      return getErrorMessage(err, fallback);
+    },
+    [t]
+  );
+  const refreshSequence = useRef(0);
+  const appliedRefreshSequence = useRef(0);
+
+  const refresh = useCallback(
+    async (syncForm = true): Promise<InvoicingStatus | null> => {
+      const sequence = ++refreshSequence.current;
+      try {
+        const res = await api.get<InvoicingStatus>("/settings/invoicing");
+        if (sequence < appliedRefreshSequence.current) {
+          return null;
+        }
+        appliedRefreshSequence.current = sequence;
+        setStatus(res.data);
+        if (syncForm) {
+          setEnabled(res.data.enabled);
+          setProvider(res.data.provider ?? "invoicexpress");
+          setAccount(res.data.account ?? "");
+          setTaxName(res.data.taxName || "IVA23");
+          setFiscalRegion(res.data.fiscalRegion || "CONTINENTE");
+          setAutoPurgeYears(
+            res.data.tradeInAutoPurgeYears
+              ? String(res.data.tradeInAutoPurgeYears)
+              : ""
+          );
+          setApiKey("");
+          setApiKeyError(null);
+        }
+        return res.data;
+      } catch {
+        if (sequence >= appliedRefreshSequence.current) {
+          appliedRefreshSequence.current = sequence;
+        }
+        return null;
+      }
+    },
+    []
+  );
 
   useEffect(() => {
     refresh().catch(() => null);
   }, [refresh]);
+
+  useEffect(() => {
+    if (!moloniWaiting) {
+      return;
+    }
+    let cancelled = false;
+    const deadline = Date.now() + MOLONI_POLL_TIMEOUT_MS;
+    const poll = async () => {
+      const next = await refresh(false);
+      if (cancelled) {
+        return;
+      }
+      const finished =
+        next?.provider === "moloni" &&
+        (next.status === "connected" || next.status === "needs_company");
+      if (finished || Date.now() >= deadline) {
+        setMoloniWaiting(false);
+      }
+    };
+    poll().catch(() => null);
+    const interval = window.setInterval(() => {
+      poll().catch(() => null);
+    }, MOLONI_POLL_INTERVAL_MS);
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+    };
+  }, [moloniWaiting, refresh]);
+
+  const moloniNeedsCompany =
+    provider === "moloni" &&
+    status?.provider === "moloni" &&
+    status.status === "needs_company";
+  const wasMoloniNeedsCompany = useRef(false);
+
+  useEffect(() => {
+    const enteredCompanySetup =
+      moloniNeedsCompany && !wasMoloniNeedsCompany.current;
+    wasMoloniNeedsCompany.current = moloniNeedsCompany;
+    if (enteredCompanySetup) {
+      setMoloniCompanies(null);
+      setMoloniOptions(null);
+      setMoloniCompanyId("");
+      setMoloniDocumentSetId("");
+      setMoloniPaymentMethodId("");
+    }
+  }, [moloniNeedsCompany]);
+
+  useEffect(() => {
+    if (!moloniNeedsCompany) {
+      setMoloniCompanies(null);
+      return;
+    }
+    let cancelled = false;
+    api
+      .get<{ companies: MoloniNamedOption[] }>(
+        "/settings/invoicing/moloni/companies"
+      )
+      .then((res) => {
+        if (cancelled) {
+          return;
+        }
+        setMoloniCompanies(res.data.companies);
+        if (res.data.companies.length === 1) {
+          setMoloniCompanyId(res.data.companies[0].id);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setMoloniError(
+            moloniErrorMessage(err, t("invoicing.moloni_companies_failed"))
+          );
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [moloniNeedsCompany, moloniErrorMessage, t]);
+
+  useEffect(() => {
+    if (!(moloniNeedsCompany && moloniCompanyId)) {
+      setMoloniOptions(null);
+      return;
+    }
+    let cancelled = false;
+    api
+      .get<MoloniOptions>("/settings/invoicing/moloni/options", {
+        params: { companyId: moloniCompanyId },
+      })
+      .then((res) => {
+        if (cancelled) {
+          return;
+        }
+        setMoloniOptions(res.data);
+        if (res.data.documentSets.length === 1) {
+          setMoloniDocumentSetId(res.data.documentSets[0].id);
+        }
+        if (res.data.paymentMethods.length === 1) {
+          setMoloniPaymentMethodId(res.data.paymentMethods[0].id);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setMoloniError(
+            moloniErrorMessage(err, t("invoicing.moloni_options_failed"))
+          );
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [moloniCompanyId, moloniErrorMessage, moloniNeedsCompany, t]);
+
+  function handleProviderChange(next: InvoicingProviderId) {
+    const currentProvider = status?.provider ?? "invoicexpress";
+    const connectedLike =
+      status &&
+      status.provider !== next &&
+      (status.status === "connected" ||
+        status.status === "needs_company" ||
+        status.status === "needs_reauth");
+    setProvider(next);
+    if (connectedLike) {
+      setPendingSwitchProvider(next);
+    } else {
+      setPendingSwitchProvider(null);
+    }
+    if (next === currentProvider) {
+      setPendingSwitchProvider(null);
+    }
+  }
 
   async function handleSave() {
     setBusy(true);
@@ -107,7 +504,8 @@ export default function SettingsInvoicingSection({
         taxName,
         tradeInAutoPurgeYears:
           autoPurgeYears.trim() === "" ? null : Number(autoPurgeYears),
-        ...(apiKey.trim() || account.trim() !== (status?.account ?? "")
+        ...(provider === "invoicexpress" &&
+        (apiKey.trim() || account.trim() !== (status?.account ?? ""))
           ? { account: account.trim(), apiKey: apiKey.trim() }
           : {}),
       });
@@ -119,7 +517,7 @@ export default function SettingsInvoicingSection({
       if (fieldError) {
         setApiKeyError(t(fieldError));
       }
-      onToast(getErrorMessage(err, t("invoicing.save_failed")), "error");
+      onToast(moloniErrorMessage(err, t("invoicing.save_failed")), "error");
     } finally {
       setBusy(false);
     }
@@ -129,6 +527,7 @@ export default function SettingsInvoicingSection({
     setBusy(true);
     try {
       await api.delete("/settings/invoicing/connection");
+      setMoloniWaiting(false);
       await refresh();
       onDirtyChange?.(false);
       onToast(t("invoicing.disconnected"), "success");
@@ -139,9 +538,72 @@ export default function SettingsInvoicingSection({
     }
   }
 
+  async function handleMoloniStart() {
+    setMoloniBusy(true);
+    setMoloniError(null);
+    try {
+      const res = await api.post<{ authorizeUrl: string }>(
+        "/settings/invoicing/moloni/start"
+      );
+      window.open(res.data.authorizeUrl, "_blank", "noopener,noreferrer");
+      setMoloniAuthorizeUrl(res.data.authorizeUrl);
+      setMoloniWaiting(true);
+    } catch (err) {
+      setMoloniError(
+        moloniErrorMessage(err, t("invoicing.moloni_connect_failed"))
+      );
+    } finally {
+      setMoloniBusy(false);
+    }
+  }
+
+  async function handleMoloniAuthorized() {
+    const next = await refresh(false);
+    if (
+      next?.provider === "moloni" &&
+      (next.status === "connected" || next.status === "needs_company")
+    ) {
+      setMoloniWaiting(false);
+      setMoloniAuthorizeUrl(null);
+    }
+  }
+
+  async function handleMoloniCompanySave() {
+    if (!(moloniCompanyId && moloniDocumentSetId && moloniPaymentMethodId)) {
+      return;
+    }
+    setMoloniBusy(true);
+    setMoloniError(null);
+    try {
+      await api.post("/settings/invoicing/moloni/company", {
+        companyId: moloniCompanyId,
+        documentSetId: moloniDocumentSetId,
+        paymentMethodId: moloniPaymentMethodId,
+      });
+      await refresh();
+      onToast(t("invoicing.moloni_company_saved"), "success");
+    } catch (err) {
+      await refresh(false);
+      setMoloniError(
+        isResponselessRequestError(err)
+          ? t("invoicing.moloni_company_unconfirmed")
+          : moloniErrorMessage(err, t("invoicing.moloni_company_failed"))
+      );
+    } finally {
+      setMoloniBusy(false);
+    }
+  }
+
   if (!(status?.module || isDemo)) {
     return null;
   }
+
+  const currentServiceName =
+    status?.provider === "moloni" ? "Moloni" : "InvoiceXpress";
+  const moloniConnected =
+    status?.provider === "moloni" && status.status === "connected";
+  const moloniReconnect =
+    status?.provider === "moloni" && status.status === "needs_reauth";
 
   return (
     <div className="flex flex-col gap-4 rounded-2xl bg-surface-container-low p-4">
@@ -174,51 +636,116 @@ export default function SettingsInvoicingSection({
       <Field label={t("invoicing.provider")}>
         <Select
           disabled={isDemo}
-          onChange={(e) => setProvider(e.target.value)}
+          onChange={(e) =>
+            handleProviderChange(e.target.value as InvoicingProviderId)
+          }
           value={provider}
         >
           <option value="invoicexpress">InvoiceXpress</option>
-          <option disabled value="moloni">
-            {t("invoicing.provider_moloni_soon")}
-          </option>
+          <option value="moloni">Moloni</option>
         </Select>
       </Field>
 
-      <Field label={t("invoicing.account")}>
-        <Input
-          autoComplete="off"
-          disabled={isDemo}
-          onChange={(e) => {
-            setAccount(e.target.value);
-            onDirtyChange?.(true);
-          }}
-          placeholder={t("invoicing.account_placeholder")}
-          value={account}
-        />
-      </Field>
+      {pendingSwitchProvider && (
+        <div className="rounded-xl border border-warning/40 bg-warning/10 px-3 py-3">
+          <p className="text-on-surface text-sm">
+            {t("invoicing.switch_warning", {
+              currentService: currentServiceName,
+            })}
+          </p>
+          <div className="mt-2 flex gap-2">
+            <Button
+              onClick={() => setPendingSwitchProvider(null)}
+              size="sm"
+              variant="secondary"
+            >
+              {t("invoicing.switch_confirm")}
+            </Button>
+            <Button
+              onClick={() => {
+                setProvider(status?.provider ?? "invoicexpress");
+                setPendingSwitchProvider(null);
+              }}
+              size="sm"
+              variant="ghost"
+            >
+              {t("cancel")}
+            </Button>
+          </div>
+        </div>
+      )}
 
-      <Field
-        error={apiKeyError}
-        hint={t("invoicing.credentials_consent")}
-        label={t("invoicing.api_key")}
-      >
-        <Input
-          autoComplete="off"
-          disabled={isDemo}
-          onChange={(e) => {
-            setApiKey(e.target.value);
-            setApiKeyError(null);
-            onDirtyChange?.(true);
+      {!pendingSwitchProvider && provider === "moloni" && (
+        <MoloniPanel
+          authorizeUrl={moloniAuthorizeUrl}
+          busy={busy}
+          companies={moloniCompanies}
+          company={status?.account ?? null}
+          companyId={moloniCompanyId}
+          connected={moloniConnected}
+          documentSetId={moloniDocumentSetId}
+          documentSets={moloniOptions?.documentSets ?? null}
+          error={moloniError}
+          isDemo={isDemo}
+          moloniBusy={moloniBusy}
+          needsCompany={moloniNeedsCompany}
+          onAuthorized={handleMoloniAuthorized}
+          onCompanyChange={(value) => {
+            setMoloniCompanyId(value);
+            setMoloniOptions(null);
+            setMoloniDocumentSetId("");
+            setMoloniPaymentMethodId("");
           }}
-          placeholder={
-            status?.status === "connected"
-              ? t("invoicing.api_key_set")
-              : t("invoicing.api_key_placeholder")
-          }
-          type="password"
-          value={apiKey}
+          onCompanySave={handleMoloniCompanySave}
+          onDocumentSetChange={setMoloniDocumentSetId}
+          onPaymentMethodChange={setMoloniPaymentMethodId}
+          onStart={handleMoloniStart}
+          paymentMethodId={moloniPaymentMethodId}
+          paymentMethods={moloniOptions?.paymentMethods ?? null}
+          reconnect={moloniReconnect}
+          waiting={moloniWaiting}
         />
-      </Field>
+      )}
+
+      {!pendingSwitchProvider && provider === "invoicexpress" && (
+        <>
+          <Field label={t("invoicing.account")}>
+            <Input
+              autoComplete="off"
+              disabled={isDemo}
+              onChange={(e) => {
+                setAccount(e.target.value);
+                onDirtyChange?.(true);
+              }}
+              placeholder={t("invoicing.account_placeholder")}
+              value={account}
+            />
+          </Field>
+
+          <Field
+            error={apiKeyError}
+            hint={t("invoicing.credentials_consent")}
+            label={t("invoicing.api_key")}
+          >
+            <Input
+              autoComplete="off"
+              disabled={isDemo}
+              onChange={(e) => {
+                setApiKey(e.target.value);
+                setApiKeyError(null);
+                onDirtyChange?.(true);
+              }}
+              placeholder={
+                status?.status === "connected"
+                  ? t("invoicing.api_key_set")
+                  : t("invoicing.api_key_placeholder")
+              }
+              type="password"
+              value={apiKey}
+            />
+          </Field>
+        </>
+      )}
 
       <Field label={t("invoicing.fiscal_region")}>
         <Select

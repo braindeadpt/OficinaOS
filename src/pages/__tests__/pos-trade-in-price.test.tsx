@@ -224,6 +224,7 @@ describe("POS trade-in price refresh", () => {
 
   it("com o modal de venda concluída aberto, um clique na ação emite a fatura", async () => {
     vi.mocked(fetchInvoicingStatus).mockResolvedValue({
+      emailAvailable: true,
       enabled: true,
       module: true,
     });
@@ -281,6 +282,7 @@ describe("POS trade-in price refresh", () => {
 
   it("mantém o retry de uma fatura pendente sem expiração automática", async () => {
     vi.mocked(fetchInvoicingStatus).mockResolvedValue({
+      emailAvailable: true,
       enabled: true,
       module: true,
     });

@@ -196,9 +196,7 @@ describe("POST /api/sales/:id/invoice — erros sem conteúdo do fornecedor (#27
       saleId: "s-c1",
     });
     expect(body.code).toBe("INVOICING_PROVIDER_FAILED");
-    expect((body.details as { fields?: string[] }).fields).toEqual([
-      "customer_tax_id",
-    ]);
+    expect((body.details as { fields?: string[] }).fields).toEqual(["other"]);
     expect(serialized).not.toContain(SENTINEL_FIELDS);
     expect(serialized).not.toContain(SENTINEL_UPSTREAM);
     expect(serialized).not.toContain("504");
