@@ -841,6 +841,7 @@ async function createWithEmailRetry({
  * emissão/referência, finaliza o rascunho se preciso, relê o desconto real
  * (reparações) e devolve o documento adotado. */
 async function adoptFoundDocument({
+  allowFinalize = true,
   createEmailRefused,
   err,
   foundDocument,
@@ -850,6 +851,7 @@ async function adoptFoundDocument({
   provider,
   syncedEmailRefused,
 }: {
+  allowFinalize?: boolean;
   createEmailRefused: boolean;
   err: unknown;
   foundDocument?: ExternalDocument;
@@ -885,15 +887,17 @@ async function adoptFoundDocument({
   // finalizado, por isso a resposta do finalize é a fonte certa (com
   // fallback para o que o rascunho tiver).
   let finalizedMeta: ExternalDocument | null = null;
-  try {
-    finalizedMeta = await callProvider(() =>
-      provider.finalizeDocument(found.externalId, kind)
-    );
-  } catch (finalizeErr) {
-    log.info(
-      { docId: found.externalId, err: finalizeErr },
-      "recovered invoice finalize attempt failed — likely already finalized"
-    );
+  if (allowFinalize) {
+    try {
+      finalizedMeta = await callProvider(() =>
+        provider.finalizeDocument(found.externalId, kind)
+      );
+    } catch (finalizeErr) {
+      log.info(
+        { docId: found.externalId, err: finalizeErr },
+        "recovered invoice finalize attempt failed — likely already finalized"
+      );
+    }
   }
   // O documento adotado pode ter sido criado por uma tentativa com um
   // desconto diferente do pedido atual — gravar o desconto do pedido novo
@@ -1124,7 +1128,7 @@ async function issueDocument(
   const recoveredBeforeTaxSelection = await recoverOrRejectMissingMoloniTax({
     input,
     log,
-    missingMoloniTax: provider.provider === "moloni" && !taxExternalId,
+    missingMoloniTax: missingMoloniTaxSelection({ provider, taxExternalId }),
     provider,
   });
   if (recoveredBeforeTaxSelection) {
@@ -1624,6 +1628,7 @@ export async function resettleJobIssuanceLock(
     log: log ?? (console as unknown as FastifyBaseLogger),
     provider,
     syncedEmailRefused: false,
+    allowFinalize: false,
   });
   const [repairs, parts] = await Promise.all([
     prisma.jobRepair.findMany({ where: { jobId: job.id } }),
@@ -2052,6 +2057,35 @@ function draftDiscountMatches(
   );
 }
 
+async function auditDiscardedDraft(
+  prisma: PrismaClient,
+  jobId: string,
+  draftId: string,
+  userId?: string
+): Promise<void> {
+  if (!userId) {
+    return;
+  }
+  await createAuditLog(prisma, {
+    action: AuditAction.INVOICE_DRAFT_RESOLVED,
+    jobId,
+    metadata: {
+      draftId,
+      resolution: "discarded",
+    },
+    userId,
+  }).catch(() => {
+    // auditoria best-effort
+  });
+}
+
+function missingMoloniTaxSelection(config: {
+  provider: InvoicingProvider;
+  taxExternalId: string;
+}): boolean {
+  return config.provider.provider === "moloni" && !config.taxExternalId;
+}
+
 async function discardStaleDraftIfLinesChanged(
   log: FastifyBaseLogger,
   input: {
@@ -2067,6 +2101,11 @@ async function discardStaleDraftIfLinesChanged(
   const { claimKey, discount, jobCode, jobId, lines, prisma, userId } = input;
   try {
     const preflightConfig = await loadInvoicingConfig(prisma);
+    if (missingMoloniTaxSelection(preflightConfig)) {
+      // Sem imposto escolhido a tentativa vai falhar antes do create; não
+      // pode descartar um rascunho que o operador ainda pode reconciliar.
+      return { matchedDraftId: null };
+    }
     const kinds: DocumentKind[] = ["FR", "FS"];
     for (const kind of kinds) {
       const pending = await findIssuedDocument(
@@ -2132,19 +2171,12 @@ async function discardStaleDraftIfLinesChanged(
         { docId: pending.externalId, draftNetTotal, jobNetTotal },
         "stale invoice draft discarded — lines changed since the interrupted issuance"
       );
-      if (userId) {
-        await createAuditLog(prisma, {
-          action: AuditAction.INVOICE_DRAFT_RESOLVED,
-          jobId,
-          metadata: {
-            draftId: String(pending.externalId),
-            resolution: "discarded",
-          },
-          userId,
-        }).catch(() => {
-          // auditoria best-effort
-        });
-      }
+      await auditDiscardedDraft(
+        prisma,
+        jobId,
+        String(pending.externalId),
+        userId
+      );
       return { matchedDraftId: null };
     }
   } catch (preflightErr) {
