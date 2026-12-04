@@ -786,6 +786,9 @@ function lineDiscountFromDocument(
   if (!Number.isFinite(taxes)) {
     return null;
   }
+  if (taxes !== 0 && rows.some((item) => item.taxRateValue == null)) {
+    return null;
+  }
   const undiscountedGross = rows.reduce((sum, item) => {
     const rate = Number(item.taxRateValue ?? 0);
     return (
