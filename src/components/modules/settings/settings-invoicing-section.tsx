@@ -5,7 +5,11 @@ import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import api, { type ApiError, getErrorMessage } from "@/lib/api";
+import api, {
+  type ApiError,
+  getErrorMessage,
+  isResponselessRequestError,
+} from "@/lib/api";
 import { useDemoMode } from "@/lib/demo";
 
 type InvoicingProviderId = "invoicexpress" | "moloni";
@@ -579,9 +583,9 @@ export default function SettingsInvoicingSection({
       await refresh();
       onToast(t("invoicing.moloni_company_saved"), "success");
     } catch (err) {
-      const next = await refresh(false);
+      await refresh(false);
       setMoloniError(
-        next
+        isResponselessRequestError(err)
           ? t("invoicing.moloni_company_unconfirmed")
           : moloniErrorMessage(err, t("invoicing.moloni_company_failed"))
       );

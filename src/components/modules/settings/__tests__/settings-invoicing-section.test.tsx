@@ -29,6 +29,9 @@ vi.mock("@/lib/api", () => ({
   },
   getErrorMessage: (err: unknown, fallback: string) =>
     (err as { message?: string } | null)?.message ?? fallback,
+  isResponselessRequestError: (err: unknown) =>
+    (err as { code?: unknown } | null)?.code === "ECONNABORTED" ||
+    (err as { code?: unknown } | null)?.code === "ERR_NETWORK",
 }));
 
 import SettingsInvoicingSection from "../settings-invoicing-section";
@@ -347,7 +350,7 @@ describe("SettingsInvoicingSection", () => {
     mocks.post.mockImplementation((url: string) => {
       if (url === "/settings/invoicing/moloni/company") {
         connectionStatus = "connected";
-        return Promise.reject(new Error("resposta perdida"));
+        return Promise.reject({ code: "ERR_NETWORK" });
       }
       return Promise.resolve({ data: {} });
     });
@@ -382,6 +385,56 @@ describe("SettingsInvoicingSection", () => {
       "invoicing.moloni_company_saved",
       "success"
     );
+  });
+
+  it("rejeição do servidor ao gravar empresa mostra o erro devolvido", async () => {
+    mocks.get.mockImplementation((url: string) => {
+      if (url === "/settings/invoicing/moloni/companies") {
+        return Promise.resolve({
+          data: { companies: [{ id: "10", name: "Empresa" }] },
+        });
+      }
+      if (url === "/settings/invoicing/moloni/options") {
+        return Promise.resolve({
+          data: {
+            documentSets: [{ id: "20", name: "Série A" }],
+            paymentMethods: [{ id: "30", name: "Numerário" }],
+          },
+        });
+      }
+      return Promise.resolve({ data: moloniStatus("needs_company") });
+    });
+    mocks.post.mockImplementation((url: string) => {
+      if (url === "/settings/invoicing/moloni/company") {
+        return Promise.reject({
+          code: "VALIDATION_ERROR",
+          message: "erro devolvido pelo servidor",
+        });
+      }
+      return Promise.resolve({ data: {} });
+    });
+    render(<SettingsInvoicingSection onToast={vi.fn()} />);
+
+    await waitFor(() =>
+      expect(screen.getByLabelText("invoicing.moloni_company")).toHaveValue(
+        "10"
+      )
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByLabelText("invoicing.moloni_payment_method")
+      ).toHaveValue("30")
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "invoicing.moloni_company_save" })
+    );
+
+    expect(
+      await screen.findByText("erro devolvido pelo servidor")
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("invoicing.moloni_company_unconfirmed")
+    ).not.toBeInTheDocument();
   });
 
   it("needs_reauth mostra o botão Voltar a ligar", async () => {
