@@ -100,6 +100,31 @@ function taxesForAccount(
   return taxes;
 }
 
+function replacingCredentials(
+  provider: InvoicingProviderId,
+  account: string,
+  apiKey: string,
+  connectedAccount: string
+) {
+  if (provider !== "invoicexpress") {
+    return false;
+  }
+  return Boolean(apiKey.trim() || account.trim() !== connectedAccount);
+}
+
+function saveDisabled(input: {
+  busy: boolean;
+  isDemo: boolean;
+  replacingCredentials: boolean;
+  taxSelectionMissing: boolean;
+  taxesLoading: boolean;
+}) {
+  if (input.busy || input.isDemo || input.taxesLoading) {
+    return true;
+  }
+  return input.taxSelectionMissing && !input.replacingCredentials;
+}
+
 function taxFormBlockState(input: {
   isDemo: boolean;
   regionalCount: number;
@@ -786,6 +811,12 @@ export default function SettingsInvoicingSection({
   });
   const taxesLoading = taxBlockState.loading;
   const taxSelectionMissing = taxBlockState.missing;
+  const replacingInvoicingCredentials = replacingCredentials(
+    provider,
+    account,
+    apiKey,
+    status?.account ?? ""
+  );
 
   return (
     <div className="flex flex-col gap-4 rounded-2xl bg-surface-container-low p-4">
@@ -1021,7 +1052,13 @@ export default function SettingsInvoicingSection({
           </Button>
         )}
         <Button
-          disabled={busy || isDemo || taxesLoading || taxSelectionMissing}
+          disabled={saveDisabled({
+            busy,
+            isDemo,
+            replacingCredentials: replacingInvoicingCredentials,
+            taxSelectionMissing,
+            taxesLoading,
+          })}
           icon="save"
           onClick={handleSave}
         >

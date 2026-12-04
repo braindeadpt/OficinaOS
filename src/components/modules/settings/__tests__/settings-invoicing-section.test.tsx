@@ -572,6 +572,37 @@ describe("SettingsInvoicingSection", () => {
     expect(screen.getByLabelText("invoicing.tax_name")).toBeDisabled();
   });
 
+  it("permite substituir credenciais sem escolher um imposto da conta antiga", async () => {
+    mocks.get.mockImplementation((url: string) => {
+      if (url === "/settings/invoicing/taxes") {
+        return Promise.resolve({
+          data: {
+            taxes: [
+              { externalId: "101", name: "IVA Normal A", value: 23 },
+              { externalId: "102", name: "IVA Normal B", value: 23 },
+            ],
+          },
+        });
+      }
+      return Promise.resolve({
+        data: {
+          ...invoicingStatusData(),
+          taxExternalId: null,
+          taxName: "",
+        },
+      });
+    });
+    render(<SettingsInvoicingSection onToast={vi.fn()} />);
+
+    await screen.findByLabelText("invoicing.tax_name");
+    const saveButton = screen.getByRole("button", { name: "save" });
+    await waitFor(() => expect(saveButton).toBeDisabled());
+    fireEvent.change(screen.getByLabelText("invoicing.account"), {
+      target: { value: "conta-nova" },
+    });
+    expect(saveButton).toBeEnabled();
+  });
+
   it("ao trocar de conta não reutiliza o imposto antigo se a nova leitura falhar", async () => {
     let account = "conta-a";
     mocks.get.mockImplementation((url: string) => {
