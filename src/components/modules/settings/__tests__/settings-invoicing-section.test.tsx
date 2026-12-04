@@ -572,6 +572,37 @@ describe("SettingsInvoicingSection", () => {
     expect(screen.getByLabelText("invoicing.tax_name")).toBeDisabled();
   });
 
+  it("se a leitura dos impostos falhar não apaga a seleção ao gravar", async () => {
+    const status = {
+      ...invoicingStatusData(),
+      taxExternalId: "101",
+      taxName: "IVA Normal",
+    };
+    mocks.get.mockImplementation((url: string) => {
+      if (url === "/settings/invoicing/taxes") {
+        return Promise.reject(new Error("falha"));
+      }
+      return Promise.resolve({ data: status });
+    });
+    mocks.put.mockResolvedValue({ data: {} });
+    render(<SettingsInvoicingSection onToast={vi.fn()} />);
+
+    expect(
+      await screen.findByText("invoicing.taxes_load_failed")
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "save" }));
+
+    await waitFor(() =>
+      expect(mocks.put).toHaveBeenCalledWith(
+        "/settings/invoicing",
+        expect.objectContaining({
+          taxExternalId: "101",
+          taxName: "IVA Normal",
+        })
+      )
+    );
+  });
+
   it("associa a etiqueta e a ajuda da purga ao input de anos", async () => {
     render(<SettingsInvoicingSection onToast={vi.fn()} />);
 

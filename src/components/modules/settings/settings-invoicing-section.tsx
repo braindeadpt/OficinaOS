@@ -82,6 +82,13 @@ function chooseRegionalTax(input: {
   return regionalTaxes.length === 1 ? regionalTaxes[0] : null;
 }
 
+function connectedAccountFor(status: InvoicingStatus | null) {
+  if (status?.status !== "connected") {
+    return "";
+  }
+  return status.account ?? "";
+}
+
 function taxFormBlockState(input: {
   isDemo: boolean;
   regionalCount: number;
@@ -437,8 +444,10 @@ export default function SettingsInvoicingSection({
     refresh().catch(() => null);
   }, [refresh]);
 
+  const connectedAccount = connectedAccountFor(status);
+
   useEffect(() => {
-    if (!(status?.status === "connected") || isDemo) {
+    if (!connectedAccount || isDemo) {
       setTaxes(null);
       setTaxesLoadFailed(false);
       return;
@@ -462,10 +471,10 @@ export default function SettingsInvoicingSection({
     return () => {
       cancelled = true;
     };
-  }, [isDemo, status?.status]);
+  }, [connectedAccount, isDemo]);
 
   useEffect(() => {
-    if (!taxes) {
+    if (!taxes || taxesLoadFailed) {
       return;
     }
     const regionalTaxes = taxesAtRate(taxes, RATE_BY_REGION[fiscalRegion]);
@@ -488,7 +497,15 @@ export default function SettingsInvoicingSection({
       setTaxName(nextName);
       onDirtyChange?.(true);
     }
-  }, [fiscalRegion, onDirtyChange, provider, taxExternalId, taxName, taxes]);
+  }, [
+    fiscalRegion,
+    onDirtyChange,
+    provider,
+    taxExternalId,
+    taxName,
+    taxes,
+    taxesLoadFailed,
+  ]);
 
   useEffect(() => {
     if (!moloniWaiting) {
