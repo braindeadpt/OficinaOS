@@ -304,14 +304,13 @@ async function loadInvoicingConfig(prisma: PrismaClient): Promise<{
     }
   }
   const configuredExternalId = norm(settings.invoicingTaxExternalId);
-  if (provider.provider === "moloni" && !configuredExternalId) {
-    throw new AppError("INVOICING_TAX_NOT_SELECTED");
-  }
   const legacyTaxName = expectedInvoicingTaxName(
     settings.fiscalRegion,
     settings.invoicingTaxName
   );
-  const taxExternalId = configuredExternalId || legacyTaxName;
+  const taxExternalId =
+    configuredExternalId ||
+    (provider.provider === "moloni" ? "" : legacyTaxName);
   return {
     provider,
     ratePercent: normalVatRatePercent(settings.fiscalRegion),
@@ -842,6 +841,7 @@ async function createWithEmailRetry({
  * emissão/referência, finaliza o rascunho se preciso, relê o desconto real
  * (reparações) e devolve o documento adotado. */
 async function adoptFoundDocument({
+  allowFinalize = true,
   createEmailRefused,
   err,
   foundDocument,
@@ -851,6 +851,7 @@ async function adoptFoundDocument({
   provider,
   syncedEmailRefused,
 }: {
+  allowFinalize?: boolean;
   createEmailRefused: boolean;
   err: unknown;
   foundDocument?: ExternalDocument;
@@ -886,15 +887,17 @@ async function adoptFoundDocument({
   // finalizado, por isso a resposta do finalize é a fonte certa (com
   // fallback para o que o rascunho tiver).
   let finalizedMeta: ExternalDocument | null = null;
-  try {
-    finalizedMeta = await callProvider(() =>
-      provider.finalizeDocument(found.externalId, kind)
-    );
-  } catch (finalizeErr) {
-    log.info(
-      { docId: found.externalId, err: finalizeErr },
-      "recovered invoice finalize attempt failed — likely already finalized"
-    );
+  if (allowFinalize) {
+    try {
+      finalizedMeta = await callProvider(() =>
+        provider.finalizeDocument(found.externalId, kind)
+      );
+    } catch (finalizeErr) {
+      log.info(
+        { docId: found.externalId, err: finalizeErr },
+        "recovered invoice finalize attempt failed — likely already finalized"
+      );
+    }
   }
   // O documento adotado pode ter sido criado por uma tentativa com um
   // desconto diferente do pedido atual — gravar o desconto do pedido novo
@@ -1058,6 +1061,43 @@ async function readDocumentTaxesBeforeCreate(
   }
 }
 
+async function recoverOrRejectMissingMoloniTax(opts: {
+  input: {
+    idempotencyKey: string;
+    reference: string;
+    trackDocumentDiscount?: boolean;
+  };
+  log: FastifyBaseLogger;
+  missingMoloniTax: boolean;
+  provider: InvoicingProvider;
+}): Promise<IssuedInvoice | null> {
+  if (!opts.missingMoloniTax) {
+    return null;
+  }
+  // Mesmo quando a configuração está incompleta, a recuperação é uma
+  // leitura e tem de acontecer antes de falhar: depois de um crash/restart
+  // pode já existir documento com esta referência/chave.
+  const located = await searchBothDocumentKinds(
+    opts.provider,
+    opts.input.idempotencyKey,
+    opts.input.reference
+  );
+  if (located.found?.externalId) {
+    return await adoptFoundDocument({
+      createEmailRefused: false,
+      err: new AppError("INVOICING_PROVIDER_FAILED", { ambiguous: true }),
+      foundDocument: located.found,
+      input: opts.input,
+      kind: located.kind,
+      log: opts.log,
+      provider: opts.provider,
+      syncedEmailRefused: false,
+      allowFinalize: false,
+    });
+  }
+  throw new AppError("INVOICING_TAX_NOT_SELECTED");
+}
+
 async function issueDocument(
   prisma: PrismaClient,
   log: FastifyBaseLogger,
@@ -1079,6 +1119,10 @@ async function issueDocument(
      * documento fiscal por resolver, por isso uma falha na sincronização
      * do cliente é outcome desconhecido e não falha definitiva. */
     draftPending?: boolean;
+    /** O pré-voo saiu por falta de imposto sem reconciliar rascunhos: neste
+     * pedido nenhum rascunho pode ser finalizado, mesmo que uma releitura
+     * posterior já mostre o imposto escolhido. */
+    disallowDraftFinalization?: boolean;
     /** Reparações persistem o desconto do documento — a adoção relê-o e
      * uma leitura impossível falha como ambíguo. Vendas não o usam. */
     trackDocumentDiscount?: boolean;
@@ -1086,6 +1130,15 @@ async function issueDocument(
 ): Promise<IssuedInvoice> {
   const { provider, ratePercent, taxExternalId, taxName } =
     await loadInvoicingConfig(prisma);
+  const recoveredBeforeTaxSelection = await recoverOrRejectMissingMoloniTax({
+    input,
+    log,
+    missingMoloniTax: missingMoloniTaxSelection({ provider, taxExternalId }),
+    provider,
+  });
+  if (recoveredBeforeTaxSelection) {
+    return recoveredBeforeTaxSelection;
+  }
   const hasTaxId = Boolean(input.customer?.taxId?.trim());
   const kind: DocumentKind = hasTaxId ? "FR" : "FS";
   const settings = await getOrCreateShopSettings(prisma);
@@ -1199,6 +1252,7 @@ async function issueDocument(
         log,
         provider,
         syncedEmailRefused: synced.emailRefused,
+        allowFinalize: !input.disallowDraftFinalization,
       });
     }
   }
@@ -1227,6 +1281,7 @@ async function issueDocument(
       log,
       provider,
       syncedEmailRefused: synced.emailRefused,
+      allowFinalize: !input.disallowDraftFinalization,
     });
   }
 
@@ -1243,6 +1298,16 @@ async function issueDocument(
   // finalize a um documento final — o provider recusa e a emissão caía em
   // ambíguo sem gravar o documento existente.
   const alreadyFinal = created.state === "final" || created.state === "settled";
+  if (input.disallowDraftFinalization && !alreadyFinal) {
+    // O pré-voo não conseguiu reconciliar rascunhos por falta de imposto.
+    // Mesmo que o create/replay devolva um rascunho existente, este pedido
+    // não o pode finalizar sem comparação de linhas/total/desconto.
+    log.warn(
+      { docId, reference: input.reference },
+      "document create replayed an unreconciled draft — leaving it pending"
+    );
+    throw new AppError("INVOICING_PROVIDER_FAILED", { ambiguous: true });
+  }
   const finalized = alreadyFinal
     ? created
     : await callProvider(() => provider.finalizeDocument(docId, kind)).catch(
@@ -1580,6 +1645,7 @@ export async function resettleJobIssuanceLock(
     log: log ?? (console as unknown as FastifyBaseLogger),
     provider,
     syncedEmailRefused: false,
+    allowFinalize: false,
   });
   const [repairs, parts] = await Promise.all([
     prisma.jobRepair.findMany({ where: { jobId: job.id } }),
@@ -2008,6 +2074,35 @@ function draftDiscountMatches(
   );
 }
 
+async function auditDiscardedDraft(
+  prisma: PrismaClient,
+  jobId: string,
+  draftId: string,
+  userId?: string
+): Promise<void> {
+  if (!userId) {
+    return;
+  }
+  await createAuditLog(prisma, {
+    action: AuditAction.INVOICE_DRAFT_RESOLVED,
+    jobId,
+    metadata: {
+      draftId,
+      resolution: "discarded",
+    },
+    userId,
+  }).catch(() => {
+    // auditoria best-effort
+  });
+}
+
+function missingMoloniTaxSelection(config: {
+  provider: InvoicingProvider;
+  taxExternalId: string;
+}): boolean {
+  return config.provider.provider === "moloni" && !config.taxExternalId;
+}
+
 async function discardStaleDraftIfLinesChanged(
   log: FastifyBaseLogger,
   input: {
@@ -2019,10 +2114,18 @@ async function discardStaleDraftIfLinesChanged(
     prisma: PrismaClient;
     userId?: string;
   }
-): Promise<{ matchedDraftId: string | null }> {
+): Promise<{
+  disallowDraftFinalization?: boolean;
+  matchedDraftId: string | null;
+}> {
   const { claimKey, discount, jobCode, jobId, lines, prisma, userId } = input;
   try {
     const preflightConfig = await loadInvoicingConfig(prisma);
+    if (missingMoloniTaxSelection(preflightConfig)) {
+      // Sem imposto escolhido a tentativa vai falhar antes do create; não
+      // pode descartar um rascunho que o operador ainda pode reconciliar.
+      return { disallowDraftFinalization: true, matchedDraftId: null };
+    }
     const kinds: DocumentKind[] = ["FR", "FS"];
     for (const kind of kinds) {
       const pending = await findIssuedDocument(
@@ -2088,19 +2191,12 @@ async function discardStaleDraftIfLinesChanged(
         { docId: pending.externalId, draftNetTotal, jobNetTotal },
         "stale invoice draft discarded — lines changed since the interrupted issuance"
       );
-      if (userId) {
-        await createAuditLog(prisma, {
-          action: AuditAction.INVOICE_DRAFT_RESOLVED,
-          jobId,
-          metadata: {
-            draftId: String(pending.externalId),
-            resolution: "discarded",
-          },
-          userId,
-        }).catch(() => {
-          // auditoria best-effort
-        });
-      }
+      await auditDiscardedDraft(
+        prisma,
+        jobId,
+        String(pending.externalId),
+        userId
+      );
       return { matchedDraftId: null };
     }
   } catch (preflightErr) {
@@ -2292,6 +2388,7 @@ export async function issueInvoiceForJob(
         method: pay.method,
       })),
       draftPending: Boolean(preflight.matchedDraftId),
+      disallowDraftFinalization: preflight.disallowDraftFinalization,
       preferRecovery: recoveryRetry,
       reference: job.jobCode,
       discount,

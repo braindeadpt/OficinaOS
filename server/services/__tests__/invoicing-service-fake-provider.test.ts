@@ -68,10 +68,14 @@ class MemoryProvider implements InvoicingProvider {
   documents: ExternalDocument[] = [];
   emailInputs: Array<{ docId: string; email: string; receiverOk: boolean }> =
     [];
+  emptyFirstLookupAfterCreateOnce = false;
+  failCreateAmbiguousOnce = false;
   failFindCustomerOnce = false;
   failTaxesOnce = false;
   finalizeDocumentPatch: Partial<ExternalDocument> | null = null;
   findDocumentPatch: Partial<ExternalDocument> | null = null;
+  finalizeCalls = 0;
+  replayExistingCreateOnce = false;
   failFindCustomerNonAmbiguousOnce = false;
   findReferences: string[] = [];
   getDocumentPatch: Partial<ExternalDocument> | null = null;
@@ -133,6 +137,18 @@ class MemoryProvider implements InvoicingProvider {
   async createDocument(input: CreateInvoiceInput): Promise<ExternalDocument> {
     await Promise.resolve();
     this.createInputs.push(structuredClone(input));
+    if (this.replayExistingCreateOnce) {
+      const existing = this.documents.find(
+        (doc) =>
+          doc.kind === input.kind &&
+          doc.reference === input.reference &&
+          doc.idempotencyKey === input.idempotencyKey
+      );
+      if (existing) {
+        this.replayExistingCreateOnce = false;
+        return { ...existing };
+      }
+    }
     const doc: ExternalDocument = {
       externalId: `doc-${this.documents.length + 1}`,
       kind: input.kind,
@@ -147,6 +163,14 @@ class MemoryProvider implements InvoicingProvider {
       state: "draft",
     };
     this.documents.push(doc);
+    if (this.failCreateAmbiguousOnce) {
+      this.failCreateAmbiguousOnce = false;
+      throw new ProviderError({
+        ambiguous: true,
+        kind: "network",
+        providerStatus: 504,
+      });
+    }
     if (input.reference.includes("RECOVER")) {
       throw new ProviderError({
         ambiguous: true,
@@ -167,6 +191,10 @@ class MemoryProvider implements InvoicingProvider {
     this.findReferences.push(reference);
     if (this.recoveryEmptyOnce) {
       this.recoveryEmptyOnce = false;
+      return [];
+    }
+    if (this.emptyFirstLookupAfterCreateOnce && this.createInputs.length > 0) {
+      this.emptyFirstLookupAfterCreateOnce = false;
       return [];
     }
     return this.documents
@@ -193,6 +221,7 @@ class MemoryProvider implements InvoicingProvider {
     kind: DocumentKind
   ): Promise<ExternalDocument> {
     await Promise.resolve();
+    this.finalizeCalls += 1;
     const doc = this.documents.find(
       (d) => d.externalId === externalId && d.kind === kind
     );
@@ -309,7 +338,7 @@ function saleFor(input: { id: string; saleCode: string; margin?: boolean }) {
   };
 }
 
-function fakeJobPrisma() {
+function fakeJobPrisma(settingsPatch: Record<string, unknown> = {}) {
   return {
     customer: { update: vi.fn(async () => ({})) },
     job: {
@@ -352,6 +381,7 @@ function fakeJobPrisma() {
         invoicingProvider: "memory",
         invoicingTaxExternalId: "3967793",
         invoicingTaxName: "IVA Normal",
+        ...settingsPatch,
       })),
     },
   } as never;
@@ -422,6 +452,143 @@ describe("invoicing.service com fornecedor falso em memória", () => {
       issueInvoiceForSale(prisma, "s-no-tax", log)
     ).rejects.toMatchObject({ code: "INVOICING_TAX_NOT_SELECTED" });
     expect(provider.createInputs).toHaveLength(0);
+  });
+
+  it("Moloni sem imposto escolhido recupera primeiro um documento da emissão interrompida", async () => {
+    const prisma = fakeJobPrisma({ invoicingTaxExternalId: null });
+    provider.documents.push({
+      externalId: "doc-recovered",
+      idempotencyKey: "job:j1",
+      kind: "FR",
+      reference: "JOB-77",
+      state: "final",
+    });
+
+    const issued = await issueInvoiceForJob(prisma, "j1", log);
+
+    expect(issued.docId).toBe("doc-recovered");
+    expect(provider.createInputs).toHaveLength(0);
+  });
+
+  it("Moloni sem imposto escolhido não finaliza um rascunho por reconciliar", async () => {
+    const prisma = fakeJobPrisma({ invoicingTaxExternalId: null });
+    provider.documents.push({
+      externalId: "draft-unchecked",
+      idempotencyKey: "job:j1",
+      kind: "FR",
+      reference: "JOB-77",
+      state: "draft",
+    });
+
+    await expect(issueInvoiceForJob(prisma, "j1", log)).rejects.toMatchObject({
+      code: "INVOICING_OUTCOME_UNKNOWN",
+    });
+    expect(provider.documents[0]?.state).toBe("draft");
+    expect(provider.createInputs).toHaveLength(0);
+  });
+
+  it("pré-voo sem imposto e releitura com imposto nunca finaliza o rascunho", async () => {
+    const prisma = fakeJobPrisma();
+    provider.failCreateAmbiguousOnce = true;
+    provider.emptyFirstLookupAfterCreateOnce = true;
+
+    await expect(issueInvoiceForJob(prisma, "j1", log)).rejects.toMatchObject({
+      code: "INVOICING_OUTCOME_UNKNOWN",
+    });
+    expect(provider.documents[0]?.state).toBe("draft");
+
+    let retrySettingsReads = 0;
+    const settingsMock = (
+      prisma as unknown as {
+        shopSettings: { findUnique: ReturnType<typeof vi.fn> };
+      }
+    ).shopSettings.findUnique;
+    settingsMock.mockImplementation(() => {
+      retrySettingsReads += 1;
+      return Promise.resolve({
+        cloudEntitlements: ["invoicing"],
+        cloudSyncedAt: new Date(),
+        fiscalRegion: "CONTINENTE",
+        cloudApiUrl: "https://cloud.example.test",
+        cloudShopTokenEncrypted: "enc-cloud-token",
+        invoicingEnabled: true,
+        invoicingProvider: "memory",
+        invoicingTaxExternalId: retrySettingsReads === 2 ? null : "3967793",
+        invoicingTaxName: "IVA Normal",
+      });
+    });
+    const finalizeCallsBefore = provider.finalizeCalls;
+
+    await expect(issueInvoiceForJob(prisma, "j1", log)).rejects.toMatchObject({
+      code: "INVOICING_OUTCOME_UNKNOWN",
+    });
+
+    expect(retrySettingsReads).toBeGreaterThanOrEqual(3);
+    expect(provider.finalizeCalls).toBe(finalizeCallsBefore);
+    expect(provider.documents[0]?.state).toBe("draft");
+    expect(provider.createInputs).toHaveLength(1);
+  });
+
+  it("replay de create sem reconciliação também não finaliza o rascunho", async () => {
+    const prisma = fakeJobPrisma();
+    const jobMock = (
+      prisma as unknown as { job: { findUnique: ReturnType<typeof vi.fn> } }
+    ).job.findUnique;
+    jobMock.mockImplementation(async () => ({
+      customer: {
+        email: "ana@example.com",
+        id: "c1",
+        invoicingClientCode: null,
+        name: "Ana",
+        taxId: "123456789",
+      },
+      depositAmount: 0,
+      id: "j-restart",
+      invoiceDocId: null,
+      jobCode: "JOB-RESTART",
+      payments: [{ amount: 129, method: "CARD" }],
+      status: "IN_PROGRESS",
+    }));
+    provider.documents.push({
+      externalId: "draft-replay",
+      idempotencyKey: "job:j-restart",
+      kind: "FR",
+      reference: "JOB-RESTART",
+      state: "draft",
+    });
+    provider.replayExistingCreateOnce = true;
+
+    let settingsReads = 0;
+    const settingsMock = (
+      prisma as unknown as {
+        shopSettings: { findUnique: ReturnType<typeof vi.fn> };
+      }
+    ).shopSettings.findUnique;
+    settingsMock.mockImplementation(() => {
+      settingsReads += 1;
+      return Promise.resolve({
+        cloudEntitlements: ["invoicing"],
+        cloudSyncedAt: new Date(),
+        fiscalRegion: "CONTINENTE",
+        cloudApiUrl: "https://cloud.example.test",
+        cloudShopTokenEncrypted: "enc-cloud-token",
+        invoicingEnabled: true,
+        invoicingProvider: "memory",
+        invoicingTaxExternalId: settingsReads === 2 ? null : "3967793",
+        invoicingTaxName: "IVA Normal",
+      });
+    });
+
+    await expect(
+      issueInvoiceForJob(prisma, "j-restart", log)
+    ).rejects.toMatchObject({
+      code: "INVOICING_OUTCOME_UNKNOWN",
+    });
+
+    expect(provider.finalizeCalls).toBe(0);
+    expect(provider.documents).toHaveLength(1);
+    expect(provider.documents[0]?.state).toBe("draft");
+    expect(provider.createInputs).toHaveLength(1);
   });
 
   it("a primeira fatura após mudar de serviço nunca envia código de cliente antigo", async () => {
