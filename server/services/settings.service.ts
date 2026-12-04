@@ -971,7 +971,10 @@ export async function getInvoicingSettings(prisma: PrismaClient) {
     fiscalRegion,
     module: isModuleEnabled(row, "invoicing"),
     normalRatePercent: normalVatRatePercent(fiscalRegion),
-    taxName: expectedInvoicingTaxName(fiscalRegion, row?.invoicingTaxName),
+    taxExternalId: row?.invoicingTaxExternalId ?? null,
+    taxName: row
+      ? row.invoicingTaxName
+      : expectedInvoicingTaxName(fiscalRegion, null),
     tradeInAutoPurgeYears: row?.tradeInAutoPurgeYears ?? null,
   };
 }
@@ -983,14 +986,18 @@ export async function upsertInvoicingSettings(
   const data: {
     fiscalRegion?: "ACORES" | "CONTINENTE" | "MADEIRA";
     invoicingEnabled?: boolean;
+    invoicingTaxExternalId?: string | null;
     invoicingTaxName?: string;
     tradeInAutoPurgeYears?: number | null;
   } = {};
   if (input.enabled !== undefined) {
     data.invoicingEnabled = input.enabled;
   }
+  if (input.taxExternalId !== undefined) {
+    data.invoicingTaxExternalId = input.taxExternalId.trim() || null;
+  }
   if (input.taxName !== undefined) {
-    data.invoicingTaxName = input.taxName.trim() || "IVA23";
+    data.invoicingTaxName = input.taxName.trim();
   }
   if (input.fiscalRegion !== undefined) {
     data.fiscalRegion = input.fiscalRegion;
@@ -1004,11 +1011,22 @@ export async function upsertInvoicingSettings(
       id: "default",
       fiscalRegion: data.fiscalRegion ?? "CONTINENTE",
       invoicingEnabled: data.invoicingEnabled ?? false,
+      invoicingTaxExternalId: data.invoicingTaxExternalId ?? null,
       invoicingTaxName: data.invoicingTaxName ?? "IVA23",
       tradeInAutoPurgeYears: data.tradeInAutoPurgeYears ?? null,
       shopName: "",
     },
     update: data,
     where: { id: "default" },
+  });
+}
+
+/** Uma conta/serviço de faturação novo nunca herda o imposto escolhido na
+ * conta anterior. O nome fica vazio (configurações antigas continuam com o
+ * valor legado); o identificador externo volta sempre a null. */
+export async function clearInvoicingTaxSelection(prisma: PrismaClient) {
+  return await upsertInvoicingSettings(prisma, {
+    taxExternalId: "",
+    taxName: "",
   });
 }

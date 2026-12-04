@@ -59,6 +59,7 @@ import {
   clearInvoicingCustomerCodes,
   deleteCloudInvoicingCredentials,
   getCloudInvoicingConnection,
+  listCloudInvoicingTaxes,
   listCloudMoloniCompanies,
   listCloudMoloniOptions,
   saveCloudInvoicingCredentials,
@@ -66,6 +67,7 @@ import {
 } from "../services/invoicing/cloud-credentials.service.js";
 import { pushPontoCloudConfig } from "../services/ponto/config-sync.js";
 import {
+  clearInvoicingTaxSelection,
   getAiSettings,
   getInvoicingSettings,
   getShopSettings,
@@ -1054,6 +1056,20 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
     }
   );
 
+  app.get(
+    "/invoicing/taxes",
+    {
+      schema: {
+        tags: ["settings"],
+        summary: "List taxes available in the connected invoicing account",
+      },
+    },
+    async (_req, reply) => {
+      assertNotDemoMode();
+      return reply.send({ taxes: await listCloudInvoicingTaxes(app.prisma) });
+    }
+  );
+
   app.put(
     "/invoicing",
     {
@@ -1091,6 +1107,7 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
         // próxima fatura é segura; se a resposta se perder, nenhum código
         // da conta anterior pode atravessar.
         await clearInvoicingCustomerCodes(app.prisma);
+        await clearInvoicingTaxSelection(app.prisma);
         // A chave vai uma vez para a Cloud, que a valida e guarda cifrada.
         // Nunca é copiada para a base de dados nem para logs desta loja.
         await saveCloudInvoicingCredentials(app.prisma, { account, apiKey });
@@ -1119,6 +1136,7 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
       // arranque é seguro: se a ligação for cancelada, a próxima fatura só
       // re-sincroniza; se ela concluir, nenhum código antigo atravessa.
       await clearInvoicingCustomerCodes(app.prisma);
+      await clearInvoicingTaxSelection(app.prisma);
       const started = await startCloudMoloni(app.prisma);
       return reply.send(started);
     }
@@ -1184,6 +1202,7 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
         throw new AppError("VALIDATION_ERROR");
       }
       await clearInvoicingCustomerCodes(app.prisma);
+      await clearInvoicingTaxSelection(app.prisma);
       await chooseCloudMoloniCompany(app.prisma, parsed.data);
       return reply.send({ ok: true });
     }
@@ -1201,7 +1220,11 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
     async (_req, reply) => {
       assertNotDemoMode();
       await deleteCloudInvoicingCredentials(app.prisma);
-      await upsertInvoicingSettings(app.prisma, { enabled: false });
+      await upsertInvoicingSettings(app.prisma, {
+        enabled: false,
+        taxExternalId: "",
+        taxName: "",
+      });
       return reply.send({ ok: true });
     }
   );

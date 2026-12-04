@@ -463,6 +463,12 @@ export const ERRORS = {
     status: 400,
     message: "errors.invoicing_region_tax_missing",
   },
+  // Nenhum imposto real escolhido para a conta de faturação ligada — a
+  // emissão falha antes de chamar o create do serviço.
+  INVOICING_TAX_NOT_SELECTED: {
+    status: 400,
+    message: "errors.invoicing_tax_not_selected",
+  },
   MOLONI_NOT_CONFIGURED: {
     status: 503,
     message: "errors.moloni_not_configured",

@@ -34,6 +34,7 @@ interface SettingsRow {
   cloudShopTokenEncrypted: string | null;
   cloudSyncedAt: Date | null;
   invoicingEnabled: boolean;
+  invoicingTaxExternalId: string | null;
   invoicingTaxName: string;
 }
 
@@ -44,6 +45,7 @@ function fakePrisma(overrides: Partial<SettingsRow> = {}) {
     cloudShopTokenEncrypted: "enc-cloud-token",
     cloudSyncedAt: new Date(),
     invoicingEnabled: true,
+    invoicingTaxExternalId: null,
     invoicingTaxName: "IVA23",
     ...overrides,
   };
@@ -272,7 +274,7 @@ describe("PUT /api/settings/invoicing — credenciais na Cloud", () => {
     });
 
     expect(upsert).toHaveBeenCalled();
-    const persisted = JSON.stringify(upsert.mock.calls[0][0]);
+    const persisted = JSON.stringify(upsert.mock.calls);
     expect(persisted).not.toContain("plain-secret-key");
     expect(persisted).not.toContain("loja-fix");
     expect(persisted).not.toContain("invoicingApiKeyEncrypted");
@@ -304,7 +306,10 @@ describe("PUT /api/settings/invoicing — credenciais na Cloud", () => {
     expect(res.json().details.errors.apiKey).toEqual([
       "validations.invoicing_credentials_rejected",
     ]);
-    expect(upsert).not.toHaveBeenCalled();
+    expect(upsert).toHaveBeenCalled();
+    expect(JSON.stringify(upsert.mock.calls)).toContain(
+      '"invoicingTaxExternalId":null'
+    );
   });
 
   it("conta sem chave (ou chave sem conta) é validação local", async () => {
@@ -345,6 +350,33 @@ describe("PUT /api/settings/invoicing — credenciais na Cloud", () => {
     expect(res.statusCode).toBe(400);
     expect(res.json().code).toBe("INVOICING_NOT_CONFIGURED");
     expect(upsert).not.toHaveBeenCalled();
+  });
+});
+
+describe("GET /api/settings/invoicing/taxes", () => {
+  it("devolve os impostos reais lidos pela Cloud", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string | URL) => {
+        if (String(url).endsWith("/invoicing/taxes")) {
+          return jsonResponsePromise(200, {
+            taxes: [{ externalId: "101", name: "IVA Normal", value: 23 }],
+          });
+        }
+        return jsonResponsePromise(200, {});
+      })
+    );
+    const { prisma } = fakePrisma();
+    const app = buildApp(prisma);
+    const res = await app.inject({
+      method: "GET",
+      url: "/api/settings/invoicing/taxes",
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json().taxes).toEqual([
+      { externalId: "101", name: "IVA Normal", value: 23 },
+    ]);
   });
 });
 

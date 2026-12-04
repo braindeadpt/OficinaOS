@@ -191,6 +191,7 @@ interface SettingsLike {
   cloudShopTokenEncrypted: string | null;
   fiscalRegion?: string | null;
   invoicingEnabled: boolean;
+  invoicingTaxExternalId?: string | null;
   invoicingTaxName: string;
 }
 
@@ -274,6 +275,7 @@ async function callProvider<T>(call: () => Promise<T>): Promise<T> {
 async function loadInvoicingConfig(prisma: PrismaClient): Promise<{
   provider: InvoicingProvider;
   ratePercent: number;
+  taxExternalId: string;
   taxName: string;
 }> {
   const settings = (await getOrCreateShopSettings(
@@ -301,19 +303,21 @@ async function loadInvoicingConfig(prisma: PrismaClient): Promise<{
       throw new AppError("INVOICING_NOT_CONFIGURED");
     }
   }
+  const configuredExternalId = norm(settings.invoicingTaxExternalId);
+  if (provider.provider === "moloni" && !configuredExternalId) {
+    throw new AppError("INVOICING_TAX_NOT_SELECTED");
+  }
+  const legacyTaxName = expectedInvoicingTaxName(
+    settings.fiscalRegion,
+    settings.invoicingTaxName
+  );
+  const taxExternalId = configuredExternalId || legacyTaxName;
   return {
     provider,
     ratePercent: normalVatRatePercent(settings.fiscalRegion),
-    taxName: expectedInvoicingTaxName(
-      settings.fiscalRegion,
-      settings.invoicingTaxName
-    ),
+    taxExternalId,
+    taxName: norm(settings.invoicingTaxName) || taxExternalId,
   };
-}
-
-/** "IVA23" → 0.23 (fração). Nomes desconhecidos usam a taxa continental. */
-function taxRate(taxName: string): number {
-  return taxRatePercentFromName(taxName) / 100;
 }
 
 // A data fiscal de emissão é a do dia civil da loja, não a do fuso do
@@ -352,21 +356,36 @@ function pickZeroRatedTaxName(taxes: ExternalTax[]): string | null {
 
 async function assertRegionalTaxExists(
   provider: InvoicingProvider,
+  taxExternalId: string,
   taxName: string,
   ratePercent: number,
   requireZeroRated = false
 ): Promise<string | null> {
   const taxes = await callProvider(() => provider.listTaxes());
-  const found = taxes.find(
-    (tax) => norm(tax.name).toLowerCase() === taxName.toLowerCase()
+  const externalId = norm(taxExternalId);
+  const byExternalId = taxes.find(
+    (tax) => norm(tax.externalId).toLowerCase() === externalId.toLowerCase()
   );
+  // O fallback por nome existe para configurações InvoiceXpress antigas, em
+  // que ainda não havia id externo gravado. No Moloni o id é a identidade.
+  const found =
+    byExternalId ??
+    (provider.provider === "invoicexpress"
+      ? taxes.find(
+          (tax) =>
+            norm(tax.name).toLowerCase() ===
+            (norm(taxName) || externalId).toLowerCase()
+        )
+      : undefined);
   const value = Number(found?.value);
   if (
     !(found && Number.isFinite(value) && Math.abs(value - ratePercent) < 0.001)
   ) {
-    throw new AppError("INVOICING_REGION_TAX_MISSING", { taxName });
+    throw new AppError("INVOICING_REGION_TAX_MISSING", {
+      taxName: norm(taxName) || externalId,
+    });
   }
-  if (!requireZeroRated) {
+  if (!(requireZeroRated && provider.provider === "invoicexpress")) {
     return null;
   }
   const zeroRated = pickZeroRatedTaxName(taxes);
@@ -1006,6 +1025,7 @@ function itemTaxRatePercent(doc: ExternalDocument): number | null {
 
 async function readDocumentTaxesBeforeCreate(
   provider: InvoicingProvider,
+  taxExternalId: string,
   taxName: string,
   ratePercent: number,
   hasMarginLines: boolean
@@ -1013,6 +1033,7 @@ async function readDocumentTaxesBeforeCreate(
   try {
     return await assertRegionalTaxExists(
       provider,
+      taxExternalId,
       taxName,
       ratePercent,
       hasMarginLines
@@ -1061,7 +1082,8 @@ async function issueDocument(
     trackDocumentDiscount?: boolean;
   }
 ): Promise<IssuedInvoice> {
-  const { provider, ratePercent, taxName } = await loadInvoicingConfig(prisma);
+  const { provider, ratePercent, taxExternalId, taxName } =
+    await loadInvoicingConfig(prisma);
   const hasTaxId = Boolean(input.customer?.taxId?.trim());
   const kind: DocumentKind = hasTaxId ? "FR" : "FS";
   const settings = await getOrCreateShopSettings(prisma);
@@ -1076,6 +1098,7 @@ async function issueDocument(
   const discount = input.discount;
   const zeroRatedTaxName = await readDocumentTaxesBeforeCreate(
     provider,
+    taxExternalId,
     taxName,
     ratePercent,
     hasMarginLines
@@ -1110,9 +1133,11 @@ async function issueDocument(
       ? {
           ...base,
           taxExemptionCode: MARGIN_EXEMPTION_CODE,
-          taxExternalId: zeroRatedTaxName ?? ZERO_RATED_TAX_NAME,
+          ...(provider.provider === "moloni"
+            ? {}
+            : { taxExternalId: zeroRatedTaxName ?? ZERO_RATED_TAX_NAME }),
         }
-      : { ...base, taxExternalId: taxName };
+      : { ...base, taxExternalId };
   });
 
   const createCall = (includeEmail = true) =>
@@ -1882,7 +1907,9 @@ function taxRateName(config: { taxName?: string | null }): string {
 function compareDraftLines(input: {
   draftEntity: ExternalDocument | undefined;
   lines: InvoiceLine[];
+  providerId: string;
   shopTaxName: string;
+  shopTaxRatePercent: number;
   zeroRatedTaxName?: string | null;
 }): {
   draftNetTotal: number;
@@ -1890,14 +1917,27 @@ function compareDraftLines(input: {
   sameLines: boolean;
   sameTotal: boolean;
 } {
-  const { draftEntity, lines, shopTaxName, zeroRatedTaxName } = input;
-  const rate = taxRate(shopTaxName);
+  const {
+    draftEntity,
+    lines,
+    providerId,
+    shopTaxName,
+    shopTaxRatePercent,
+    zeroRatedTaxName,
+  } = input;
+  const rate = shopTaxRatePercent / 100;
   // Linhas em regime da margem saem a 0 % com o imposto de isenção — a
   // assinatura tem de usar a mesma taxa e o mesmo código de artigo da
   // emissão, senão qualquer rascunho correto era descartado como mudado.
   const lineRate = (li: InvoiceLine) => (li.marginScheme ? 0 : rate);
-  const lineTax = (li: InvoiceLine) =>
-    li.marginScheme ? (zeroRatedTaxName ?? ZERO_RATED_TAX_NAME) : shopTaxName;
+  const lineTax = (li: InvoiceLine) => {
+    if (!li.marginScheme) {
+      return shopTaxName;
+    }
+    return providerId === "moloni"
+      ? ""
+      : (zeroRatedTaxName ?? ZERO_RATED_TAX_NAME);
+  };
   const netUnit = (grossCents: number, rateFraction: number) =>
     (
       Math.round((grossCents / 100 / (1 + rateFraction)) * 10_000) / 10_000
@@ -1995,16 +2035,14 @@ async function discardStaleDraftIfLinesChanged(
       const draftEntity = await callProvider(() =>
         preflightConfig.provider.getDocument(pending.externalId, kind)
       );
-      // As linhas da margem foram escritas no rascunho com o imposto de
-      // 0 % da conta («Isento», «IVA0» ou outro) — a comparação usa o mesmo
-      // nome resolvido, senão todo o rascunho correto era descartado.
-      // Se a consulta falhar, o AppError aborta o preflight ANTES da
-      // comparação e de qualquer remoção — caso contrário um rascunho
-      // válido escrito com o «Isento» da conta divergia do fallback
-      // «IVA0» e era apagado sem razão. Sem imposto de 0 % a emissão
-      // falha sempre mais à frente, por isso falha já aqui com o mesmo erro.
+      // No InvoiceXpress as linhas da margem foram escritas com o imposto
+      // de 0 % da conta; no Moloni saem só com o motivo de isenção, sem
+      // imposto, por isso a conta Moloni não precisa de um imposto de 0 %.
       let zeroRatedTaxName: string | null = null;
-      if (lines.some((line) => line.marginScheme)) {
+      if (
+        lines.some((line) => line.marginScheme) &&
+        preflightConfig.provider.provider === "invoicexpress"
+      ) {
         zeroRatedTaxName = pickZeroRatedTaxName(
           await callProvider(() => preflightConfig.provider.listTaxes())
         );
@@ -2019,7 +2057,9 @@ async function discardStaleDraftIfLinesChanged(
         compareDraftLines({
           draftEntity,
           lines,
+          providerId: preflightConfig.provider.provider,
           shopTaxName: taxRateName(preflightConfig),
+          shopTaxRatePercent: preflightConfig.ratePercent,
           zeroRatedTaxName,
         });
 

@@ -92,7 +92,7 @@ class MemoryProvider implements InvoicingProvider {
       });
     }
     return [
-      { externalId: "IVA23", name: "IVA23", value: 23 },
+      { externalId: "3967793", name: "IVA Normal", value: 23 },
       { externalId: "Isento", name: "Isento", value: 0 },
     ];
   }
@@ -247,7 +247,10 @@ class MemoryProvider implements InvoicingProvider {
   }
 }
 
-function fakePrisma(sale: Record<string, unknown>) {
+function fakePrisma(
+  sale: Record<string, unknown>,
+  settingsPatch: Record<string, unknown> = {}
+) {
   return {
     customer: { update: vi.fn(async () => ({})) },
     job: {
@@ -270,7 +273,9 @@ function fakePrisma(sale: Record<string, unknown>) {
         cloudShopTokenEncrypted: "enc-cloud-token",
         invoicingEnabled: true,
         invoicingProvider: "memory",
-        invoicingTaxName: "IVA23",
+        invoicingTaxExternalId: "3967793",
+        invoicingTaxName: "IVA Normal",
+        ...settingsPatch,
       })),
     },
   } as never;
@@ -345,7 +350,8 @@ function fakeJobPrisma() {
         cloudShopTokenEncrypted: "enc-cloud-token",
         invoicingEnabled: true,
         invoicingProvider: "memory",
-        invoicingTaxName: "IVA23",
+        invoicingTaxExternalId: "3967793",
+        invoicingTaxName: "IVA Normal",
       })),
     },
   } as never;
@@ -370,6 +376,9 @@ beforeEach(() => {
 
 describe("invoicing.service com fornecedor falso em memória", () => {
   it("emite M13 com imposto explícito e pagamentos sem uma chamada InvoiceXpress", async () => {
+    vi.spyOn(provider, "listTaxes").mockResolvedValue([
+      { externalId: "3967793", name: "IVA Normal", value: 23 },
+    ]);
     const prisma = fakePrisma(
       saleFor({ id: "s-m13", saleCode: "VND-M13", margin: true })
     );
@@ -387,10 +396,32 @@ describe("invoicing.service com fornecedor falso em memória", () => {
     });
     expect(input.lines[0]).toMatchObject({
       taxExemptionCode: "M13",
-      taxExternalId: "Isento",
       unitPriceNet: 223,
     });
+    expect(input.lines[0].taxExternalId).toBeUndefined();
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("usa o tax_id escolhido mesmo com nomes de imposto livres", async () => {
+    const prisma = fakePrisma(
+      saleFor({ id: "s-normal", saleCode: "VND-NORMAL" })
+    );
+
+    await issueInvoiceForSale(prisma, "s-normal", log);
+
+    expect(provider.createInputs[0]?.lines[0]?.taxExternalId).toBe("3967793");
+  });
+
+  it("Moloni sem imposto escolhido falha antes de criar o documento", async () => {
+    const prisma = fakePrisma(
+      saleFor({ id: "s-no-tax", saleCode: "VND-NO-TAX" }),
+      { invoicingTaxExternalId: null }
+    );
+
+    await expect(
+      issueInvoiceForSale(prisma, "s-no-tax", log)
+    ).rejects.toMatchObject({ code: "INVOICING_TAX_NOT_SELECTED" });
+    expect(provider.createInputs).toHaveLength(0);
   });
 
   it("a primeira fatura após mudar de serviço nunca envia código de cliente antigo", async () => {
@@ -528,7 +559,7 @@ describe("invoicing.service com fornecedor falso em memória", () => {
         {
           itemCode: "SRV-REPARACAO",
           quantity: 1,
-          taxName: "IVA23",
+          taxName: "IVA Normal",
           unitPriceNet: 104.878,
         },
       ],
