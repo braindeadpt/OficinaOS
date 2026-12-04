@@ -769,7 +769,36 @@ function lineDiscountFromDocument(
   ) {
     return { value: first, valueType: "percentage" };
   }
-  return null;
+  const beforeTaxes = Number(reread.netTotal ?? Number.NaN);
+  const taxes = Number(reread.taxTotal ?? Number.NaN);
+  if (!(Number.isFinite(beforeTaxes) && Number.isFinite(taxes))) {
+    return null;
+  }
+  if (taxes !== 0 && rows.some((item) => item.taxRateValue == null)) {
+    return null;
+  }
+  const round2 = (value: number) =>
+    Math.round((value + Number.EPSILON) * 100) / 100;
+  // Moloni arredonda cada linha a cêntimos antes do imposto. A comparação
+  // tem de usar esse mesmo modelo: somar os preços de 4 casas sem arredondar
+  // confunde o arredondamento normal de uma linha com um desconto inexistente.
+  const undiscountedGross = rows.reduce((sum, item) => {
+    const rate = Number(item.taxRateValue ?? 0);
+    const net = round2(
+      Number(item.unitPriceNet ?? 0) * Number(item.quantity ?? 0)
+    );
+    return sum + net + round2((net * (Number.isFinite(rate) ? rate : 0)) / 100);
+  }, 0);
+  const reduction = undiscountedGross - (beforeTaxes + taxes);
+  if (reduction < -0.011) {
+    return null;
+  }
+  // Persiste a redução efetiva no total final, não uma percentagem inferida
+  // do rácio líquido — essa percentagem ficava deslocada pelo arredondamento.
+  return {
+    value: Math.max(0, Math.round(reduction * 100) / 100),
+    valueType: "absolute",
+  };
 }
 
 /** Relê o documento adotado e extrai o desconto que ele realmente tem.
@@ -889,6 +918,28 @@ async function settleAdoptedDocumentIfNeeded(
     log.warn({ docId, err }, "FS adotada finalizada mas a liquidação falhou");
     return false;
   }
+}
+
+async function adoptedSettlementState(input: {
+  allowFinalize: boolean;
+  docId: string;
+  kind: DocumentKind;
+  log: FastifyBaseLogger;
+  observedState: string | null;
+  provider: InvoicingProvider;
+}): Promise<boolean> {
+  if (input.kind !== "FS" || input.observedState === "settled") {
+    return true;
+  }
+  if (!input.allowFinalize) {
+    return false;
+  }
+  return await settleAdoptedDocumentIfNeeded(
+    input.provider,
+    input.kind,
+    input.docId,
+    input.log
+  );
 }
 
 async function adoptFoundDocument({
@@ -1012,14 +1063,14 @@ async function adoptFoundDocument({
       null,
     // Uma FS adotada segue a mesma regra de uma FS recém-criada: depois
     // de finalizada, liquida-se explicitamente no serviço de faturação.
-    settled: allowFinalize
-      ? await settleAdoptedDocumentIfNeeded(
-          provider,
-          kind,
-          String(found.externalId),
-          log
-        )
-      : kind !== "FS",
+    settled: await adoptedSettlementState({
+      allowFinalize,
+      docId: String(found.externalId),
+      kind,
+      log,
+      observedState,
+      provider,
+    }),
     taxRate: recoveredTaxRatePercentFromSources(
       found,
       finalizedMeta,

@@ -953,13 +953,20 @@ describe("invoicing.service com fornecedor falso em memória", () => {
 
 describe("recuperação de rascunho Moloni", () => {
   interface MutableJobPrisma {
-    job: { findUnique: ReturnType<typeof vi.fn> };
+    job: {
+      findUnique: ReturnType<typeof vi.fn>;
+      update: ReturnType<typeof vi.fn>;
+    };
     jobPart: { findMany: ReturnType<typeof vi.fn> };
     jobRepair: { findMany: ReturnType<typeof vi.fn> };
   }
 
-  function prismaT1(paidAmount = 90, taxId: string | null = "999999990") {
-    const prisma = fakeJobPrisma() as unknown as MutableJobPrisma;
+  function prismaT1(
+    paidAmount = 90,
+    taxId: string | null = "999999990",
+    settingsPatch: Record<string, unknown> = {}
+  ) {
+    const prisma = fakeJobPrisma(settingsPatch) as unknown as MutableJobPrisma;
     prisma.job.findUnique.mockResolvedValue({
       customer: {
         email: "cliente@example.test",
@@ -1057,6 +1064,28 @@ describe("recuperação de rascunho Moloni", () => {
     expect(provider.createInputs).toHaveLength(0);
     expect(provider.finalizeCalls).toBe(1);
     expect(discardSpy).not.toHaveBeenCalled();
+  });
+
+  it("releitura de documento final recupera o desconto efetivo pelos totais", async () => {
+    provider.documents.push(draftT1({ state: "final" }));
+    const prisma = prismaT1(90, "999999990", {
+      invoicingTaxExternalId: null,
+    });
+
+    const issued = await issueInvoiceForJob(prisma as never, "j1", log, {
+      discount: { value: 10, valueType: "percentage" },
+    });
+
+    expect(issued).toMatchObject({
+      adoptedDiscount: { value: 10, valueType: "absolute" },
+      docId: "draft-moloni-t1",
+    });
+    expect(provider.createInputs).toHaveLength(0);
+    expect(prisma.job.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ invoiceDiscountCents: 1000 }),
+      })
+    );
   });
 
   it("FS adotada de rascunho equivalente também é liquidada", async () => {
