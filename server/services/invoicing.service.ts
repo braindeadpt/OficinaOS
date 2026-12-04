@@ -1298,6 +1298,16 @@ async function issueDocument(
   // finalize a um documento final — o provider recusa e a emissão caía em
   // ambíguo sem gravar o documento existente.
   const alreadyFinal = created.state === "final" || created.state === "settled";
+  if (input.disallowDraftFinalization && !alreadyFinal) {
+    // O pré-voo não conseguiu reconciliar rascunhos por falta de imposto.
+    // Mesmo que o create/replay devolva um rascunho existente, este pedido
+    // não o pode finalizar sem comparação de linhas/total/desconto.
+    log.warn(
+      { docId, reference: input.reference },
+      "document create replayed an unreconciled draft — leaving it pending"
+    );
+    throw new AppError("INVOICING_PROVIDER_FAILED", { ambiguous: true });
+  }
   const finalized = alreadyFinal
     ? created
     : await callProvider(() => provider.finalizeDocument(docId, kind)).catch(

@@ -75,6 +75,7 @@ class MemoryProvider implements InvoicingProvider {
   finalizeDocumentPatch: Partial<ExternalDocument> | null = null;
   findDocumentPatch: Partial<ExternalDocument> | null = null;
   finalizeCalls = 0;
+  replayExistingCreateOnce = false;
   failFindCustomerNonAmbiguousOnce = false;
   findReferences: string[] = [];
   getDocumentPatch: Partial<ExternalDocument> | null = null;
@@ -136,6 +137,18 @@ class MemoryProvider implements InvoicingProvider {
   async createDocument(input: CreateInvoiceInput): Promise<ExternalDocument> {
     await Promise.resolve();
     this.createInputs.push(structuredClone(input));
+    if (this.replayExistingCreateOnce) {
+      const existing = this.documents.find(
+        (doc) =>
+          doc.kind === input.kind &&
+          doc.reference === input.reference &&
+          doc.idempotencyKey === input.idempotencyKey
+      );
+      if (existing) {
+        this.replayExistingCreateOnce = false;
+        return { ...existing };
+      }
+    }
     const doc: ExternalDocument = {
       externalId: `doc-${this.documents.length + 1}`,
       kind: input.kind,
@@ -512,6 +525,68 @@ describe("invoicing.service com fornecedor falso em memória", () => {
 
     expect(retrySettingsReads).toBeGreaterThanOrEqual(3);
     expect(provider.finalizeCalls).toBe(finalizeCallsBefore);
+    expect(provider.documents[0]?.state).toBe("draft");
+    expect(provider.createInputs).toHaveLength(1);
+  });
+
+  it("replay de create sem reconciliação também não finaliza o rascunho", async () => {
+    const prisma = fakeJobPrisma();
+    const jobMock = (
+      prisma as unknown as { job: { findUnique: ReturnType<typeof vi.fn> } }
+    ).job.findUnique;
+    jobMock.mockImplementation(async () => ({
+      customer: {
+        email: "ana@example.com",
+        id: "c1",
+        invoicingClientCode: null,
+        name: "Ana",
+        taxId: "123456789",
+      },
+      depositAmount: 0,
+      id: "j-restart",
+      invoiceDocId: null,
+      jobCode: "JOB-RESTART",
+      payments: [{ amount: 129, method: "CARD" }],
+      status: "IN_PROGRESS",
+    }));
+    provider.documents.push({
+      externalId: "draft-replay",
+      idempotencyKey: "job:j-restart",
+      kind: "FR",
+      reference: "JOB-RESTART",
+      state: "draft",
+    });
+    provider.replayExistingCreateOnce = true;
+
+    let settingsReads = 0;
+    const settingsMock = (
+      prisma as unknown as {
+        shopSettings: { findUnique: ReturnType<typeof vi.fn> };
+      }
+    ).shopSettings.findUnique;
+    settingsMock.mockImplementation(() => {
+      settingsReads += 1;
+      return Promise.resolve({
+        cloudEntitlements: ["invoicing"],
+        cloudSyncedAt: new Date(),
+        fiscalRegion: "CONTINENTE",
+        cloudApiUrl: "https://cloud.example.test",
+        cloudShopTokenEncrypted: "enc-cloud-token",
+        invoicingEnabled: true,
+        invoicingProvider: "memory",
+        invoicingTaxExternalId: settingsReads === 2 ? null : "3967793",
+        invoicingTaxName: "IVA Normal",
+      });
+    });
+
+    await expect(
+      issueInvoiceForJob(prisma, "j-restart", log)
+    ).rejects.toMatchObject({
+      code: "INVOICING_OUTCOME_UNKNOWN",
+    });
+
+    expect(provider.finalizeCalls).toBe(0);
+    expect(provider.documents).toHaveLength(1);
     expect(provider.documents[0]?.state).toBe("draft");
     expect(provider.createInputs).toHaveLength(1);
   });
