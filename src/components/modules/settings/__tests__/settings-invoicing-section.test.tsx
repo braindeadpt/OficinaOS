@@ -137,6 +137,18 @@ describe("SettingsInvoicingSection", () => {
     ).toBeInTheDocument();
   });
 
+  it("Moloni ligado não repete o botão de ligação", async () => {
+    mockStatus("connected", "moloni");
+    render(<SettingsInvoicingSection onToast={vi.fn()} />);
+
+    expect(
+      await screen.findByText("invoicing.status_connected")
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "invoicing.moloni_connect" })
+    ).not.toBeInTheDocument();
+  });
+
   it("Ligar ao Moloni chama start e abre o URL de autorização", async () => {
     mockStatus("disconnected", "moloni");
     mocks.post.mockResolvedValue({

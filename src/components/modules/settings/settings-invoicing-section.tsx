@@ -222,16 +222,18 @@ function MoloniPanel({
         </div>
       ) : (
         <div className="flex flex-wrap gap-2">
-          <Button
-            disabled={busy || isDemo || moloniBusy}
-            icon="link"
-            loading={moloniBusy}
-            onClick={onStart}
-          >
-            {reconnect
-              ? t("invoicing.moloni_reconnect")
-              : t("invoicing.moloni_connect")}
-          </Button>
+          {!connected && (
+            <Button
+              disabled={busy || isDemo || moloniBusy}
+              icon="link"
+              loading={moloniBusy}
+              onClick={onStart}
+            >
+              {reconnect
+                ? t("invoicing.moloni_reconnect")
+                : t("invoicing.moloni_connect")}
+            </Button>
+          )}
           {waiting && authorizeUrl && (
             <a
               className="inline-flex min-h-[44px] items-center rounded-lg px-3 font-bold text-primary text-xs underline"
