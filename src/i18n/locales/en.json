@@ -2362,6 +2362,7 @@
     "disclaimer_required": "You must accept the disclaimer to enable local WhatsApp",
     "invalid_account": "Enter a valid InvoiceXpress account name",
     "invalid_tax_name": "Enter a valid VAT rate name (e.g. IVA23)",
+    "tax_selection_incomplete": "Choose the tax name and identifier together.",
     "valid_quantity": "Enter a valid quantity",
     "max_value": "Must be at most {{max}}",
     "invalid_value": "Invalid value",

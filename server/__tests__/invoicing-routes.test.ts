@@ -253,6 +253,7 @@ describe("PUT /api/settings/invoicing — credenciais na Cloud", () => {
         apiKey: "plain-secret-key",
         enabled: true,
         fiscalRegion: "CONTINENTE",
+        taxExternalId: "IVA23",
         taxName: "IVA23",
       },
     });

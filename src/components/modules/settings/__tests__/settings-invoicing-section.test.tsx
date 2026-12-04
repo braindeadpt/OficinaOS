@@ -572,6 +572,58 @@ describe("SettingsInvoicingSection", () => {
     expect(screen.getByLabelText("invoicing.tax_name")).toBeDisabled();
   });
 
+  it("ao trocar de conta não reutiliza o imposto antigo se a nova leitura falhar", async () => {
+    let account = "conta-a";
+    mocks.get.mockImplementation((url: string) => {
+      if (url === "/settings/invoicing/taxes") {
+        if (account === "conta-a") {
+          return Promise.resolve({
+            data: {
+              taxes: [{ externalId: "101", name: "IVA Normal A", value: 23 }],
+            },
+          });
+        }
+        return Promise.reject(new Error("falha"));
+      }
+      return Promise.resolve({
+        data: {
+          ...invoicingStatusData(),
+          account,
+          taxExternalId: null,
+          taxName: "",
+        },
+      });
+    });
+    mocks.put.mockImplementation(
+      (_url: string, payload: { account?: string }) => {
+        if (payload.account === "conta-b") {
+          account = "conta-b";
+        }
+        return Promise.resolve({ data: {} });
+      }
+    );
+    render(<SettingsInvoicingSection onToast={vi.fn()} />);
+
+    const select = await screen.findByLabelText("invoicing.tax_name");
+    await waitFor(() => expect(select).toHaveValue("101"));
+    fireEvent.change(screen.getByLabelText("invoicing.account"), {
+      target: { value: "conta-b" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "save" }));
+
+    expect(
+      await screen.findByText("invoicing.taxes_load_failed")
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "save" }));
+
+    await waitFor(() =>
+      expect(mocks.put).toHaveBeenLastCalledWith(
+        "/settings/invoicing",
+        expect.objectContaining({ taxExternalId: "", taxName: "" })
+      )
+    );
+  });
+
   it("se a leitura dos impostos falhar não apaga a seleção ao gravar", async () => {
     const status = {
       ...invoicingStatusData(),

@@ -89,6 +89,17 @@ function connectedAccountFor(status: InvoicingStatus | null) {
   return status.account ?? "";
 }
 
+function taxesForAccount(
+  taxes: InvoicingTax[] | null,
+  taxesAccount: string | null,
+  connectedAccount: string
+) {
+  if (!(taxes && taxesAccount === connectedAccount)) {
+    return null;
+  }
+  return taxes;
+}
+
 function taxFormBlockState(input: {
   isDemo: boolean;
   regionalCount: number;
@@ -366,6 +377,7 @@ export default function SettingsInvoicingSection({
   const [taxExternalId, setTaxExternalId] = useState("");
   const [taxName, setTaxName] = useState("");
   const [taxes, setTaxes] = useState<InvoicingTax[] | null>(null);
+  const [taxesAccount, setTaxesAccount] = useState<string | null>(null);
   const [taxesLoadFailed, setTaxesLoadFailed] = useState(false);
   const [fiscalRegion, setFiscalRegion] = useState<
     "ACORES" | "CONTINENTE" | "MADEIRA"
@@ -449,6 +461,7 @@ export default function SettingsInvoicingSection({
   useEffect(() => {
     if (!connectedAccount || isDemo) {
       setTaxes(null);
+      setTaxesAccount(null);
       setTaxesLoadFailed(false);
       return;
     }
@@ -460,11 +473,13 @@ export default function SettingsInvoicingSection({
       .then((res) => {
         if (!cancelled) {
           setTaxes(res.data.taxes);
+          setTaxesAccount(connectedAccount);
         }
       })
       .catch(() => {
         if (!cancelled) {
           setTaxes([]);
+          setTaxesAccount(connectedAccount);
           setTaxesLoadFailed(true);
         }
       });
@@ -474,7 +489,7 @@ export default function SettingsInvoicingSection({
   }, [connectedAccount, isDemo]);
 
   useEffect(() => {
-    if (!taxes || taxesLoadFailed) {
+    if (!taxes || taxesLoadFailed || taxesAccount !== connectedAccount) {
       return;
     }
     const regionalTaxes = taxesAtRate(taxes, RATE_BY_REGION[fiscalRegion]);
@@ -498,12 +513,14 @@ export default function SettingsInvoicingSection({
       onDirtyChange?.(true);
     }
   }, [
+    connectedAccount,
     fiscalRegion,
     onDirtyChange,
     provider,
     taxExternalId,
     taxName,
     taxes,
+    taxesAccount,
     taxesLoadFailed,
   ]);
 
@@ -749,13 +766,14 @@ export default function SettingsInvoicingSection({
     status?.provider === "moloni" && status.status === "connected";
   const moloniReconnect =
     status?.provider === "moloni" && status.status === "needs_reauth";
+  const accountTaxes = taxesForAccount(taxes, taxesAccount, connectedAccount);
   const regionalRatePercent = RATE_BY_REGION[fiscalRegion];
-  const regionalTaxes = taxesAtRate(taxes ?? [], regionalRatePercent);
+  const regionalTaxes = taxesAtRate(accountTaxes ?? [], regionalRatePercent);
   const taxError = taxSelectionError({
     ratePercent: regionalRatePercent,
     regionalCount: regionalTaxes.length,
     t,
-    taxes,
+    taxes: accountTaxes,
     taxesLoadFailed,
   });
   const taxBlockState = taxFormBlockState({
@@ -763,7 +781,7 @@ export default function SettingsInvoicingSection({
     regionalCount: regionalTaxes.length,
     status: status?.status,
     taxExternalId,
-    taxes,
+    taxes: accountTaxes,
     taxesLoadFailed,
   });
   const taxesLoading = taxBlockState.loading;
@@ -935,7 +953,7 @@ export default function SettingsInvoicingSection({
 
       <Field error={taxError} label={t("invoicing.tax_name")}>
         <Select
-          disabled={isDemo || !taxes || regionalTaxes.length === 0}
+          disabled={isDemo || !accountTaxes || regionalTaxes.length === 0}
           onChange={(e) => {
             const nextExternalId = e.target.value;
             const selected = regionalTaxes.find(

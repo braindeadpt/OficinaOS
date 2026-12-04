@@ -2362,6 +2362,7 @@
     "disclaimer_required": "Debes aceptar el aviso para activar WhatsApp local",
     "invalid_account": "Ingrese un nombre de cuenta válido de InvoiceXpress",
     "invalid_tax_name": "Ingrese un nombre de tasa de IVA válido (por ejemplo, IVA23)",
+    "tax_selection_incomplete": "Elige el nombre y el identificador del impuesto juntos.",
     "valid_quantity": "Introduzca una cantidad válida",
     "max_value": "Debe ser como máximo {{max}}",
     "invalid_value": "Valor no válido",
