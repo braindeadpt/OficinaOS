@@ -2818,6 +2818,7 @@
     "moloni_companies_failed": "Impossible de charger les sociétés Moloni",
     "moloni_options_failed": "Impossible de charger les options Moloni",
     "moloni_company_failed": "Impossible de sauver la société Moloni",
+    "moloni_company_unconfirmed": "Impossible de confirmer si la société Moloni a été sauvée. ",
     "moloni_open_authorization": "Ouvrir l’autorisation"
   },
   "channels_settings": "Canaux",

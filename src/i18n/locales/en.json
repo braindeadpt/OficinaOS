@@ -2818,6 +2818,7 @@
     "moloni_companies_failed": "Could not load Moloni companies",
     "moloni_options_failed": "Could not load Moloni options",
     "moloni_company_failed": "Could not save the Moloni company",
+    "moloni_company_unconfirmed": "Could not confirm whether the Moloni company was saved. Check the connection status before trying again.",
     "moloni_open_authorization": "Open authorization"
   },
   "channels_settings": "Channels",

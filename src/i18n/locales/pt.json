@@ -2818,6 +2818,7 @@
     "moloni_companies_failed": "Não foi possível carregar as empresas do Moloni",
     "moloni_options_failed": "Não foi possível carregar as opções do Moloni",
     "moloni_company_failed": "Não foi possível gravar a empresa do Moloni",
+    "moloni_company_unconfirmed": "Não foi possível confirmar se a empresa do Moloni ficou gravada. Verifica o estado da ligação antes de tentar novamente.",
     "moloni_open_authorization": "Abrir autorização"
   },
   "channels_settings": "Canais",

@@ -348,7 +348,6 @@ export default function SettingsInvoicingSection({
       } catch {
         if (sequence >= appliedRefreshSequence.current) {
           appliedRefreshSequence.current = sequence;
-          setStatus(null);
         }
         return null;
       }
@@ -581,14 +580,11 @@ export default function SettingsInvoicingSection({
       onToast(t("invoicing.moloni_company_saved"), "success");
     } catch (err) {
       const next = await refresh(false);
-      if (next?.provider === "moloni" && next.status === "connected") {
-        setMoloniError(null);
-        onToast(t("invoicing.moloni_company_saved"), "success");
-      } else {
-        setMoloniError(
-          moloniErrorMessage(err, t("invoicing.moloni_company_failed"))
-        );
-      }
+      setMoloniError(
+        next
+          ? t("invoicing.moloni_company_unconfirmed")
+          : moloniErrorMessage(err, t("invoicing.moloni_company_failed"))
+      );
     } finally {
       setMoloniBusy(false);
     }

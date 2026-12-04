@@ -1,3 +1,4 @@
+import { isIPv4 } from "node:net";
 import type { Transporter } from "nodemailer";
 import nodemailer from "nodemailer";
 import { loadEnv } from "../config/env.js";
@@ -8,8 +9,11 @@ const transporters = new Map<string, Transporter>();
 const LOOPBACK_SMTP_HOSTS = new Set(["localhost", "::1", "[::1]"]);
 
 function isLoopbackSmtpHost(host: string | undefined): boolean {
+  const normalized = host?.trim().toLowerCase();
   return Boolean(
-    host && (LOOPBACK_SMTP_HOSTS.has(host) || host.startsWith("127."))
+    normalized &&
+      (LOOPBACK_SMTP_HOSTS.has(normalized) ||
+        (isIPv4(normalized) && normalized.startsWith("127.")))
   );
 }
 

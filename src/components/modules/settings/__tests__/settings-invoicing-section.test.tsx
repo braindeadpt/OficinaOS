@@ -315,7 +315,7 @@ describe("SettingsInvoicingSection", () => {
     ).toBeInTheDocument();
   });
 
-  it("resposta perdida ao gravar empresa reconcilia o estado ligado", async () => {
+  it("resposta perdida ao gravar empresa fica por confirmar", async () => {
     let connectionStatus = "needs_company";
     mocks.get.mockImplementation((url: string) => {
       if (url === "/settings/invoicing/moloni/companies") {
@@ -372,15 +372,16 @@ describe("SettingsInvoicingSection", () => {
       screen.getByRole("button", { name: "invoicing.moloni_company_save" })
     );
 
-    await waitFor(() =>
-      expect(onToast).toHaveBeenCalledWith(
-        "invoicing.moloni_company_saved",
-        "success"
-      )
-    );
+    expect(
+      await screen.findByText("invoicing.moloni_company_unconfirmed")
+    ).toBeInTheDocument();
     expect(
       await screen.findByText("invoicing.status_connected")
     ).toBeInTheDocument();
+    expect(onToast).not.toHaveBeenCalledWith(
+      "invoicing.moloni_company_saved",
+      "success"
+    );
   });
 
   it("needs_reauth mostra o botão Voltar a ligar", async () => {
