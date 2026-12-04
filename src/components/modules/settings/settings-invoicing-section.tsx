@@ -29,8 +29,15 @@ interface InvoicingStatus {
     | "revoked"
     | "disconnected"
     | "unknown";
+  taxExternalId: string | null;
   taxName: string;
   tradeInAutoPurgeYears: number | null;
+}
+
+interface InvoicingTax {
+  externalId: string;
+  name: string;
+  value: number | string;
 }
 
 interface MoloniNamedOption {
@@ -43,9 +50,115 @@ interface MoloniOptions {
   paymentMethods: MoloniNamedOption[];
 }
 
-const TAX_NAMES = ["IVA23", "IVA22", "IVA16"] as const;
+const RATE_BY_REGION = { ACORES: 16, CONTINENTE: 23, MADEIRA: 22 } as const;
 const MOLONI_POLL_INTERVAL_MS = 3000;
 const MOLONI_POLL_TIMEOUT_MS = 120_000;
+
+function taxesAtRate(taxes: InvoicingTax[], ratePercent: number) {
+  return taxes.filter((tax) => {
+    const value = Number(tax.value);
+    return Number.isFinite(value) && Math.abs(value - ratePercent) < 0.001;
+  });
+}
+
+function chooseRegionalTax(input: {
+  provider: InvoicingProviderId;
+  regionalTaxes: InvoicingTax[];
+  taxExternalId: string;
+  taxName: string;
+}) {
+  const { provider, regionalTaxes, taxExternalId, taxName } = input;
+  const current = regionalTaxes.find((tax) => tax.externalId === taxExternalId);
+  if (current) {
+    return current;
+  }
+  const legacyMatches =
+    provider === "invoicexpress" && taxName
+      ? regionalTaxes.filter((tax) => tax.name === taxName)
+      : [];
+  if (legacyMatches.length === 1) {
+    return legacyMatches[0];
+  }
+  return regionalTaxes.length === 1 ? regionalTaxes[0] : null;
+}
+
+function connectedAccountFor(status: InvoicingStatus | null) {
+  if (status?.status !== "connected") {
+    return "";
+  }
+  return status.account ?? "";
+}
+
+function taxesForAccount(
+  taxes: InvoicingTax[] | null,
+  taxesAccount: string | null,
+  connectedAccount: string
+) {
+  if (!(taxes && taxesAccount === connectedAccount)) {
+    return null;
+  }
+  return taxes;
+}
+
+function replacingCredentials(
+  provider: InvoicingProviderId,
+  account: string,
+  apiKey: string,
+  connectedAccount: string
+) {
+  if (provider !== "invoicexpress") {
+    return false;
+  }
+  return Boolean(apiKey.trim() || account.trim() !== connectedAccount);
+}
+
+function saveDisabled(input: {
+  busy: boolean;
+  isDemo: boolean;
+  replacingCredentials: boolean;
+  taxSelectionMissing: boolean;
+  taxesLoading: boolean;
+}) {
+  if (input.busy || input.isDemo || input.taxesLoading) {
+    return true;
+  }
+  return input.taxSelectionMissing && !input.replacingCredentials;
+}
+
+function taxFormBlockState(input: {
+  isDemo: boolean;
+  regionalCount: number;
+  status: InvoicingStatus["status"] | undefined;
+  taxExternalId: string;
+  taxes: InvoicingTax[] | null;
+  taxesLoadFailed: boolean;
+}) {
+  const connected = input.status === "connected";
+  return {
+    missing: connected && input.regionalCount > 0 && input.taxExternalId === "",
+    loading:
+      connected &&
+      !input.isDemo &&
+      input.taxes === null &&
+      !input.taxesLoadFailed,
+  };
+}
+
+function taxSelectionError(input: {
+  ratePercent: number;
+  regionalCount: number;
+  t: (key: string, opts?: Record<string, unknown>) => string;
+  taxes: InvoicingTax[] | null;
+  taxesLoadFailed: boolean;
+}) {
+  if (input.taxesLoadFailed) {
+    return input.t("invoicing.taxes_load_failed");
+  }
+  if (input.taxes && input.regionalCount === 0) {
+    return input.t("invoicing.tax_none_for_rate", { rate: input.ratePercent });
+  }
+  return;
+}
 
 function statusKey(status: InvoicingStatus["status"]): string {
   if (status === "connected") {
@@ -286,7 +399,11 @@ export default function SettingsInvoicingSection({
   const [account, setAccount] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [apiKeyError, setApiKeyError] = useState<string | null>(null);
-  const [taxName, setTaxName] = useState("IVA23");
+  const [taxExternalId, setTaxExternalId] = useState("");
+  const [taxName, setTaxName] = useState("");
+  const [taxes, setTaxes] = useState<InvoicingTax[] | null>(null);
+  const [taxesAccount, setTaxesAccount] = useState<string | null>(null);
+  const [taxesLoadFailed, setTaxesLoadFailed] = useState(false);
   const [fiscalRegion, setFiscalRegion] = useState<
     "ACORES" | "CONTINENTE" | "MADEIRA"
   >("CONTINENTE");
@@ -338,7 +455,8 @@ export default function SettingsInvoicingSection({
           setEnabled(res.data.enabled);
           setProvider(res.data.provider ?? "invoicexpress");
           setAccount(res.data.account ?? "");
-          setTaxName(res.data.taxName || "IVA23");
+          setTaxExternalId(res.data.taxExternalId ?? "");
+          setTaxName(res.data.taxName || "");
           setFiscalRegion(res.data.fiscalRegion || "CONTINENTE");
           setAutoPurgeYears(
             res.data.tradeInAutoPurgeYears
@@ -362,6 +480,74 @@ export default function SettingsInvoicingSection({
   useEffect(() => {
     refresh().catch(() => null);
   }, [refresh]);
+
+  const connectedAccount = connectedAccountFor(status);
+
+  useEffect(() => {
+    if (!connectedAccount || isDemo) {
+      setTaxes(null);
+      setTaxesAccount(null);
+      setTaxesLoadFailed(false);
+      return;
+    }
+    let cancelled = false;
+    setTaxes(null);
+    setTaxesLoadFailed(false);
+    api
+      .get<{ taxes: InvoicingTax[] }>("/settings/invoicing/taxes")
+      .then((res) => {
+        if (!cancelled) {
+          setTaxes(res.data.taxes);
+          setTaxesAccount(connectedAccount);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setTaxes([]);
+          setTaxesAccount(connectedAccount);
+          setTaxesLoadFailed(true);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [connectedAccount, isDemo]);
+
+  useEffect(() => {
+    if (!taxes || taxesLoadFailed || taxesAccount !== connectedAccount) {
+      return;
+    }
+    const regionalTaxes = taxesAtRate(taxes, RATE_BY_REGION[fiscalRegion]);
+    const selected = chooseRegionalTax({
+      provider,
+      regionalTaxes,
+      taxExternalId,
+      taxName,
+    });
+    if (selected?.externalId === taxExternalId) {
+      if (selected && taxName !== selected.name) {
+        setTaxName(selected.name);
+      }
+      return;
+    }
+    const nextExternalId = selected?.externalId ?? "";
+    const nextName = selected?.name ?? "";
+    if (nextExternalId !== taxExternalId || nextName !== taxName) {
+      setTaxExternalId(nextExternalId);
+      setTaxName(nextName);
+      onDirtyChange?.(true);
+    }
+  }, [
+    connectedAccount,
+    fiscalRegion,
+    onDirtyChange,
+    provider,
+    taxExternalId,
+    taxName,
+    taxes,
+    taxesAccount,
+    taxesLoadFailed,
+  ]);
 
   useEffect(() => {
     if (!moloniWaiting) {
@@ -501,6 +687,7 @@ export default function SettingsInvoicingSection({
       await api.put("/settings/invoicing", {
         enabled,
         fiscalRegion,
+        taxExternalId,
         taxName,
         tradeInAutoPurgeYears:
           autoPurgeYears.trim() === "" ? null : Number(autoPurgeYears),
@@ -604,6 +791,32 @@ export default function SettingsInvoicingSection({
     status?.provider === "moloni" && status.status === "connected";
   const moloniReconnect =
     status?.provider === "moloni" && status.status === "needs_reauth";
+  const accountTaxes = taxesForAccount(taxes, taxesAccount, connectedAccount);
+  const regionalRatePercent = RATE_BY_REGION[fiscalRegion];
+  const regionalTaxes = taxesAtRate(accountTaxes ?? [], regionalRatePercent);
+  const taxError = taxSelectionError({
+    ratePercent: regionalRatePercent,
+    regionalCount: regionalTaxes.length,
+    t,
+    taxes: accountTaxes,
+    taxesLoadFailed,
+  });
+  const taxBlockState = taxFormBlockState({
+    isDemo,
+    regionalCount: regionalTaxes.length,
+    status: status?.status,
+    taxExternalId,
+    taxes: accountTaxes,
+    taxesLoadFailed,
+  });
+  const taxesLoading = taxBlockState.loading;
+  const taxSelectionMissing = taxBlockState.missing;
+  const replacingInvoicingCredentials = replacingCredentials(
+    provider,
+    account,
+    apiKey,
+    status?.account ?? ""
+  );
 
   return (
     <div className="flex flex-col gap-4 rounded-2xl bg-surface-container-low p-4">
@@ -753,9 +966,8 @@ export default function SettingsInvoicingSection({
           onChange={(e) => {
             const region = e.target.value as typeof fiscalRegion;
             setFiscalRegion(region);
-            setTaxName(
-              { ACORES: "IVA16", CONTINENTE: "IVA23", MADEIRA: "IVA22" }[region]
-            );
+            setTaxExternalId("");
+            setTaxName("");
             onDirtyChange?.(true);
           }}
           value={fiscalRegion}
@@ -770,18 +982,24 @@ export default function SettingsInvoicingSection({
         </Select>
       </Field>
 
-      <Field label={t("invoicing.tax_name")}>
+      <Field error={taxError} label={t("invoicing.tax_name")}>
         <Select
-          disabled={isDemo}
+          disabled={isDemo || !accountTaxes || regionalTaxes.length === 0}
           onChange={(e) => {
-            setTaxName(e.target.value);
+            const nextExternalId = e.target.value;
+            const selected = regionalTaxes.find(
+              (tax) => tax.externalId === nextExternalId
+            );
+            setTaxExternalId(nextExternalId);
+            setTaxName(selected?.name ?? "");
             onDirtyChange?.(true);
           }}
-          value={taxName}
+          value={taxExternalId}
         >
-          {TAX_NAMES.map((rate) => (
-            <option key={rate} value={rate}>
-              {rate}
+          <option value="">{t("invoicing.tax_choose")}</option>
+          {regionalTaxes.map((tax) => (
+            <option key={tax.externalId} value={tax.externalId}>
+              {tax.name}
             </option>
           ))}
         </Select>
@@ -833,7 +1051,17 @@ export default function SettingsInvoicingSection({
             {t("invoicing.disconnect")}
           </Button>
         )}
-        <Button disabled={busy || isDemo} icon="save" onClick={handleSave}>
+        <Button
+          disabled={saveDisabled({
+            busy,
+            isDemo,
+            replacingCredentials: replacingInvoicingCredentials,
+            taxSelectionMissing,
+            taxesLoading,
+          })}
+          icon="save"
+          onClick={handleSave}
+        >
           {t("save")}
         </Button>
       </div>

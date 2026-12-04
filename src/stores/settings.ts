@@ -31,6 +31,7 @@ interface InvoicingSettings {
   hasApiKey: boolean;
   module: boolean;
   normalRatePercent?: number;
+  taxExternalId?: string | null;
   taxName: string;
 }
 
@@ -154,6 +155,7 @@ interface SettingsState {
     account?: string;
     apiKey?: string;
     enabled?: boolean;
+    taxExternalId?: string;
     taxName?: string;
   }) => Promise<void>;
   saveShopSettings: (data: {

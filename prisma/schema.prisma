@@ -1508,6 +1508,9 @@ model ShopSettings {
   invoicingEnabled            Boolean     @default(false)
   invoicingProvider           String      @default("invoicexpress")
   invoicingTaxName            String      @default("IVA23")
+  // Identificador estável do imposto no serviço de faturação (Moloni: tax_id;
+  // InvoiceXpress: o próprio nome). Nulo só em configurações antigas/limpas.
+  invoicingTaxExternalId      String?
   // Região fiscal da loja — a taxa normal aplicada às linhas tributadas
   // sai da tabela única em shared/fiscal.ts, nunca de parsing livre.
   fiscalRegion                FiscalRegion @default(CONTINENTE)

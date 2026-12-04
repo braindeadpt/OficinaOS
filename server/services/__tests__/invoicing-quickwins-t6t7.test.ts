@@ -341,6 +341,24 @@ describe("T7 — definições do InvoiceXpress à prova de engano", () => {
     }
   });
 
+  it("nome e identificador externo do imposto só podem mudar em conjunto", async () => {
+    const { updateInvoicingSettingsSchema } = await import(
+      "../../../shared/schemas/settings.schema.js"
+    );
+    expect(
+      updateInvoicingSettingsSchema.safeParse({ taxName: "IVA Normal" }).success
+    ).toBe(false);
+    expect(
+      updateInvoicingSettingsSchema.safeParse({ taxExternalId: "101" }).success
+    ).toBe(false);
+    expect(
+      updateInvoicingSettingsSchema.safeParse({
+        taxExternalId: "101",
+        taxName: "IVA Normal",
+      }).success
+    ).toBe(true);
+  });
+
   it("chave com formato impossível (url/espaços/barras) → recusada", async () => {
     const { updateInvoicingSettingsSchema } = await import(
       "../../../shared/schemas/settings.schema.js"

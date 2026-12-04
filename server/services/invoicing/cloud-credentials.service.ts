@@ -9,6 +9,7 @@ import {
   type CloudMoloniOptions,
   createCloudInvoicingProvider,
 } from "./cloud.provider.js";
+import type { ExternalTax } from "./provider.js";
 import { ProviderError } from "./provider.js";
 
 function cloudError(body: unknown): Record<string, unknown> | null {
@@ -93,6 +94,14 @@ export async function listCloudMoloniOptions(
 ): Promise<CloudMoloniOptions> {
   return await callMoloniEndpoint(async () =>
     (await cloudInvoicingProvider(prisma)).listMoloniOptions(companyId)
+  );
+}
+
+export async function listCloudInvoicingTaxes(
+  prisma: DbClient
+): Promise<ExternalTax[]> {
+  return await callMoloniEndpoint(async () =>
+    (await cloudInvoicingProvider(prisma)).listTaxes()
   );
 }
 

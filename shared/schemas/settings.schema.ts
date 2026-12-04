@@ -379,17 +379,26 @@ export const updateInvoicingSettingsSchema = z
       .max(20)
       .nullable()
       .optional(),
-    taxName: z
+    taxExternalId: z
       .union([
         z.literal(""),
         z
           .string()
           .trim()
-          .max(32)
-          .regex(/^[a-z0-9]+$/i, { error: "validations.invalid_tax_name" }),
+          .max(255)
+          .regex(/^[^\r\n\t]+$/, { error: "validations.invalid_tax_name" }),
       ])
       .optional(),
+    taxName: z.string().trim().max(255).optional(),
   })
+  .refine(
+    (data) =>
+      (data.taxExternalId === undefined) === (data.taxName === undefined),
+    {
+      message: "validations.tax_selection_incomplete",
+      path: ["taxExternalId"],
+    }
+  )
   .refine((data) => Object.values(data).some((v) => v !== undefined), {
     message: "validations.at_least_one_field",
   });

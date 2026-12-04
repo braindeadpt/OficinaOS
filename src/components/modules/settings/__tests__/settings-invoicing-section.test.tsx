@@ -36,23 +36,35 @@ vi.mock("@/lib/api", () => ({
 
 import SettingsInvoicingSection from "../settings-invoicing-section";
 
+function invoicingStatusData(status = "connected", provider = "invoicexpress") {
+  return {
+    account: status === "disconnected" ? null : "conta",
+    capabilities: { sendEmail: provider !== "moloni" },
+    enabled: status === "connected",
+    fiscalRegion: "CONTINENTE",
+    hasApiKey: true,
+    module: true,
+    normalRatePercent: 23,
+    provider,
+    status,
+    taxExternalId: null,
+    taxName: "IVA23",
+    tradeInAutoPurgeYears: 5,
+  };
+}
+
+function defaultTaxes() {
+  return [{ externalId: "IVA23", name: "IVA23", value: 23 }];
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.demoMode = false;
-  mocks.get.mockResolvedValue({
-    data: {
-      account: "conta",
-      enabled: true,
-      fiscalRegion: "CONTINENTE",
-      hasApiKey: true,
-      module: true,
-      normalRatePercent: 23,
-      capabilities: { sendEmail: true },
-      provider: "invoicexpress",
-      status: "connected",
-      taxName: "IVA23",
-      tradeInAutoPurgeYears: 5,
-    },
+  mocks.get.mockImplementation((url: string) => {
+    if (url === "/settings/invoicing/taxes") {
+      return Promise.resolve({ data: { taxes: defaultTaxes() } });
+    }
+    return Promise.resolve({ data: invoicingStatusData() });
   });
 });
 
@@ -483,6 +495,195 @@ describe("SettingsInvoicingSection", () => {
     expect(
       await screen.findByText(PENDING_REFERENCES_TEXT)
     ).toBeInTheDocument();
+  });
+
+  it("com dois impostos da taxa da região não escolhe automaticamente", async () => {
+    mocks.get.mockImplementation((url: string) => {
+      if (url === "/settings/invoicing/taxes") {
+        return Promise.resolve({
+          data: {
+            taxes: [
+              { externalId: "101", name: "IVA Normal", value: 23 },
+              { externalId: "102", name: "Normal (Continente)", value: 23 },
+            ],
+          },
+        });
+      }
+      return Promise.resolve({ data: invoicingStatusData() });
+    });
+    render(<SettingsInvoicingSection onToast={vi.fn()} />);
+
+    const select = await screen.findByLabelText("invoicing.tax_name");
+    await waitFor(() => expect(select).toBeEnabled());
+    expect(select).toHaveValue("");
+    expect(
+      screen.getByRole("option", { name: "IVA Normal" })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("option", { name: "Normal (Continente)" })
+    ).toBeInTheDocument();
+  });
+
+  it("com um só imposto da taxa fica escolhido e grava o identificador", async () => {
+    mocks.get.mockImplementation((url: string) => {
+      if (url === "/settings/invoicing/taxes") {
+        return Promise.resolve({
+          data: {
+            taxes: [{ externalId: "101", name: "IVA Normal", value: 23 }],
+          },
+        });
+      }
+      return Promise.resolve({ data: invoicingStatusData() });
+    });
+    mocks.put.mockResolvedValue({ data: {} });
+    render(<SettingsInvoicingSection onToast={vi.fn()} />);
+
+    const select = await screen.findByLabelText("invoicing.tax_name");
+    await waitFor(() => expect(select).toHaveValue("101"));
+    fireEvent.click(screen.getByRole("button", { name: "save" }));
+
+    await waitFor(() =>
+      expect(mocks.put).toHaveBeenCalledWith(
+        "/settings/invoicing",
+        expect.objectContaining({
+          taxExternalId: "101",
+          taxName: "IVA Normal",
+        })
+      )
+    );
+  });
+
+  it("sem imposto da taxa da região mostra a mensagem e bloqueia a escolha", async () => {
+    mocks.get.mockImplementation((url: string) => {
+      if (url === "/settings/invoicing/taxes") {
+        return Promise.resolve({
+          data: {
+            taxes: [{ externalId: "101", name: "IVA Reduzido", value: 6 }],
+          },
+        });
+      }
+      return Promise.resolve({ data: invoicingStatusData() });
+    });
+    render(<SettingsInvoicingSection onToast={vi.fn()} />);
+
+    expect(
+      await screen.findByText("invoicing.tax_none_for_rate")
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText("invoicing.tax_name")).toBeDisabled();
+  });
+
+  it("permite substituir credenciais sem escolher um imposto da conta antiga", async () => {
+    mocks.get.mockImplementation((url: string) => {
+      if (url === "/settings/invoicing/taxes") {
+        return Promise.resolve({
+          data: {
+            taxes: [
+              { externalId: "101", name: "IVA Normal A", value: 23 },
+              { externalId: "102", name: "IVA Normal B", value: 23 },
+            ],
+          },
+        });
+      }
+      return Promise.resolve({
+        data: {
+          ...invoicingStatusData(),
+          taxExternalId: null,
+          taxName: "",
+        },
+      });
+    });
+    render(<SettingsInvoicingSection onToast={vi.fn()} />);
+
+    await screen.findByLabelText("invoicing.tax_name");
+    const saveButton = screen.getByRole("button", { name: "save" });
+    await waitFor(() => expect(saveButton).toBeDisabled());
+    fireEvent.change(screen.getByLabelText("invoicing.account"), {
+      target: { value: "conta-nova" },
+    });
+    expect(saveButton).toBeEnabled();
+  });
+
+  it("ao trocar de conta não reutiliza o imposto antigo se a nova leitura falhar", async () => {
+    let account = "conta-a";
+    mocks.get.mockImplementation((url: string) => {
+      if (url === "/settings/invoicing/taxes") {
+        if (account === "conta-a") {
+          return Promise.resolve({
+            data: {
+              taxes: [{ externalId: "101", name: "IVA Normal A", value: 23 }],
+            },
+          });
+        }
+        return Promise.reject(new Error("falha"));
+      }
+      return Promise.resolve({
+        data: {
+          ...invoicingStatusData(),
+          account,
+          taxExternalId: null,
+          taxName: "",
+        },
+      });
+    });
+    mocks.put.mockImplementation(
+      (_url: string, payload: { account?: string }) => {
+        if (payload.account === "conta-b") {
+          account = "conta-b";
+        }
+        return Promise.resolve({ data: {} });
+      }
+    );
+    render(<SettingsInvoicingSection onToast={vi.fn()} />);
+
+    const select = await screen.findByLabelText("invoicing.tax_name");
+    await waitFor(() => expect(select).toHaveValue("101"));
+    fireEvent.change(screen.getByLabelText("invoicing.account"), {
+      target: { value: "conta-b" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "save" }));
+
+    expect(
+      await screen.findByText("invoicing.taxes_load_failed")
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "save" }));
+
+    await waitFor(() =>
+      expect(mocks.put).toHaveBeenLastCalledWith(
+        "/settings/invoicing",
+        expect.objectContaining({ taxExternalId: "", taxName: "" })
+      )
+    );
+  });
+
+  it("se a leitura dos impostos falhar não apaga a seleção ao gravar", async () => {
+    const status = {
+      ...invoicingStatusData(),
+      taxExternalId: "101",
+      taxName: "IVA Normal",
+    };
+    mocks.get.mockImplementation((url: string) => {
+      if (url === "/settings/invoicing/taxes") {
+        return Promise.reject(new Error("falha"));
+      }
+      return Promise.resolve({ data: status });
+    });
+    mocks.put.mockResolvedValue({ data: {} });
+    render(<SettingsInvoicingSection onToast={vi.fn()} />);
+
+    expect(
+      await screen.findByText("invoicing.taxes_load_failed")
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "save" }));
+
+    await waitFor(() =>
+      expect(mocks.put).toHaveBeenCalledWith(
+        "/settings/invoicing",
+        expect.objectContaining({
+          taxExternalId: "101",
+          taxName: "IVA Normal",
+        })
+      )
+    );
   });
 
   it("associa a etiqueta e a ajuda da purga ao input de anos", async () => {
