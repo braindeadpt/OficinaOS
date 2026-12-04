@@ -93,6 +93,7 @@ function pendingReferences(err: unknown): string[] {
 }
 
 interface MoloniPanelProps {
+  authorizeUrl: string | null;
   busy: boolean;
   companies: MoloniNamedOption[] | null;
   company: string | null;
@@ -117,6 +118,7 @@ interface MoloniPanelProps {
 }
 
 function MoloniPanel({
+  authorizeUrl,
   busy,
   company,
   companyId,
@@ -230,6 +232,16 @@ function MoloniPanel({
               ? t("invoicing.moloni_reconnect")
               : t("invoicing.moloni_connect")}
           </Button>
+          {waiting && authorizeUrl && (
+            <a
+              className="inline-flex min-h-[44px] items-center rounded-lg px-3 font-bold text-primary text-xs underline"
+              href={authorizeUrl}
+              rel="noopener noreferrer"
+              target="_blank"
+            >
+              {t("invoicing.moloni_open_authorization")}
+            </a>
+          )}
           {waiting && (
             <Button
               disabled={isDemo}
@@ -278,6 +290,9 @@ export default function SettingsInvoicingSection({
   const [moloniBusy, setMoloniBusy] = useState(false);
   const [moloniError, setMoloniError] = useState<string | null>(null);
   const [moloniWaiting, setMoloniWaiting] = useState(false);
+  const [moloniAuthorizeUrl, setMoloniAuthorizeUrl] = useState<string | null>(
+    null
+  );
   const [moloniCompanies, setMoloniCompanies] = useState<
     MoloniNamedOption[] | null
   >(null);
@@ -502,6 +517,7 @@ export default function SettingsInvoicingSection({
         "/settings/invoicing/moloni/start"
       );
       window.open(res.data.authorizeUrl, "_blank", "noopener,noreferrer");
+      setMoloniAuthorizeUrl(res.data.authorizeUrl);
       setMoloniWaiting(true);
     } catch (err) {
       setMoloniError(
@@ -519,6 +535,7 @@ export default function SettingsInvoicingSection({
       (next.status === "connected" || next.status === "needs_company")
     ) {
       setMoloniWaiting(false);
+      setMoloniAuthorizeUrl(null);
     }
   }
 
@@ -628,6 +645,7 @@ export default function SettingsInvoicingSection({
 
       {!pendingSwitchProvider && provider === "moloni" && (
         <MoloniPanel
+          authorizeUrl={moloniAuthorizeUrl}
           busy={busy}
           companies={moloniCompanies}
           company={status?.account ?? null}
@@ -642,6 +660,7 @@ export default function SettingsInvoicingSection({
           onAuthorized={handleMoloniAuthorized}
           onCompanyChange={(value) => {
             setMoloniCompanyId(value);
+            setMoloniOptions(null);
             setMoloniDocumentSetId("");
             setMoloniPaymentMethodId("");
           }}

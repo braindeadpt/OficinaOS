@@ -2766,7 +2766,7 @@
   },
   "customer_edit_tax_id": "Tax number (NIF)",
   "invoicing": {
-    "title": "Invoicing (InvoiceXpress)",
+    "title": "Invoicing",
     "subtitle": "Issue certified fiscal documents from sales and repairs",
     "account": "InvoiceXpress account",
     "account_placeholder": "your-account (the subdomain in account.app.invoicexpress.com)",
@@ -2817,7 +2817,8 @@
     "moloni_connect_failed": "Could not start the Moloni connection",
     "moloni_companies_failed": "Could not load Moloni companies",
     "moloni_options_failed": "Could not load Moloni options",
-    "moloni_company_failed": "Could not save the Moloni company"
+    "moloni_company_failed": "Could not save the Moloni company",
+    "moloni_open_authorization": "Open authorization"
   },
   "channels_settings": "Channels",
   "errors.sms_not_configured": "SMS gateway is not configured",

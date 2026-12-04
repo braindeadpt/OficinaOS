@@ -2766,7 +2766,7 @@
   },
   "customer_edit_tax_id": "Número fiscal (NIF)",
   "invoicing": {
-    "title": "Faturação (InvoiceXpress)",
+    "title": "Faturação",
     "subtitle": "Emitir documentos fiscais certificados de vendas e reparações",
     "account": "Conta InvoiceXpress",
     "account_placeholder": "a sua conta (o subdomínio em account.app.invoicexpress.com)",
@@ -2817,7 +2817,8 @@
     "moloni_connect_failed": "Não foi possível iniciar a ligação ao Moloni",
     "moloni_companies_failed": "Não foi possível carregar as empresas do Moloni",
     "moloni_options_failed": "Não foi possível carregar as opções do Moloni",
-    "moloni_company_failed": "Não foi possível gravar a empresa do Moloni"
+    "moloni_company_failed": "Não foi possível gravar a empresa do Moloni",
+    "moloni_open_authorization": "Abrir autorização"
   },
   "channels_settings": "Canais",
   "errors.sms_not_configured": "O gateway SMS não está configurado",

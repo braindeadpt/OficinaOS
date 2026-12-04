@@ -2766,7 +2766,7 @@
   },
   "customer_edit_tax_id": "Número fiscal (NIF)",
   "invoicing": {
-    "title": "Facturación (InvoiceXpress)",
+    "title": "Facturación",
     "subtitle": "Emitir documentos fiscales certificados de ventas y reparaciones.",
     "account": "Cuenta de InvoiceXpress",
     "account_placeholder": "tu-cuenta (el subdominio en account.app.invoicexpress.com)",
@@ -2801,7 +2801,7 @@
     "status_needs_company": "Elige la empresa",
     "switch_warning": "Desconectarás el {{currentService}}.",
     "switch_confirm": "Continuar",
-    "moloni_consent": "La autorización Moloni se almacena cifrada en OficinaOS Cloud y no se almacena en esta tienda. ",
+    "moloni_consent": "La autorización de Moloni se guarda cifrada en OficinaOS Cloud y no se guarda en esta tienda. Los datos de cada documento (cliente, NIF, líneas, importes) pasan por la Cloud en el momento de la emisión. Para emitir facturas, OficinaOS crea en tu Moloni dos artículos genéricos (“OficinaOS – Serviço” y “OficinaOS – Artigo”, sin stock). El stock permanece en OficinaOS.",
     "moloni_company_current": "Empresa: {{company}}",
     "moloni_company": "Compañía",
     "moloni_choose_company": "Elige la empresa",
@@ -2817,7 +2817,8 @@
     "moloni_connect_failed": "No se pudo iniciar la conexión Moloni",
     "moloni_companies_failed": "No se pudieron cargar las empresas de Moloni",
     "moloni_options_failed": "No se pudieron cargar las opciones de Moloni",
-    "moloni_company_failed": "No se pudo salvar la empresa Moloni"
+    "moloni_company_failed": "No se pudo salvar la empresa Moloni",
+    "moloni_open_authorization": "Abrir autorización"
   },
   "channels_settings": "Canales",
   "errors.sms_not_configured": "La puerta de enlace SMS no está configurada",

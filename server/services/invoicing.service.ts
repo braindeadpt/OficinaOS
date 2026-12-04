@@ -1219,13 +1219,8 @@ async function issueDocument(
   const finalized = alreadyFinal
     ? created
     : await callProvider(() => provider.finalizeDocument(docId, kind)).catch(
-        (err) => {
-          if (isAppError(err) && err.code === "INVOICING_PROVIDER_FAILED") {
-            throw new AppError("INVOICING_PROVIDER_FAILED", {
-              ambiguous: true,
-            });
-          }
-          throw err;
+        () => {
+          throw new AppError("INVOICING_PROVIDER_FAILED", { ambiguous: true });
         }
       );
 

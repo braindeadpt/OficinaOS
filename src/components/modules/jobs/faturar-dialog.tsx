@@ -856,15 +856,22 @@ export default function FaturarDialog({
       );
       setEmailSent(true);
     } catch (err) {
-      if (extractErrorCode(err) === "EMAIL_NOT_CONFIGURED") {
+      const code = extractErrorCode(err);
+      if (code === "EMAIL_NOT_CONFIGURED") {
         setEmailAvailable(false);
       }
+      if (code === "INVOICING_DOCUMENT_DRAFT") {
+        setDocumentDraft(true);
+        setPdfErrorMessage(t("errors.invoicing_document_draft"));
+        setEmailError(false);
+      } else {
+        setEmailError(true);
+      }
       setEmailSent(false);
-      setEmailError(true);
     } finally {
       setEmailBusy(false);
     }
-  }, [issued, job.customerEmail, job.customerName]);
+  }, [issued, job.customerEmail, job.customerName, t]);
 
   const handleDownloadPdf = useCallback(async () => {
     if (!issued) {

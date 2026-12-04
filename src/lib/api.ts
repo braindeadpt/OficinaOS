@@ -204,9 +204,28 @@ function errorInterpolation(details: unknown): Record<string, unknown> {
     : {};
 }
 
+async function decodeJsonErrorBlob(error: {
+  response?: { data?: unknown };
+}): Promise<void> {
+  const response = error.response;
+  const data = response?.data;
+  if (
+    response &&
+    data instanceof Blob &&
+    data.type.toLowerCase().includes("application/json")
+  ) {
+    try {
+      response.data = JSON.parse(await data.text());
+    } catch {
+      // Erro não JSON — mantém o Blob original.
+    }
+  }
+}
+
 api.interceptors.response.use(
   (response) => response,
   async (error) => {
+    await decodeJsonErrorBlob(error);
     if (error.response?.status === 429) {
       const retryAfter = retryAfterFrom(error.response);
       const message = rateLimitMessage(retryAfter);

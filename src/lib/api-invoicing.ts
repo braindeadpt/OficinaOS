@@ -54,10 +54,14 @@ export async function sendInvoiceEmail(
   email: string,
   name: string
 ): Promise<void> {
-  await api.post(`/invoicing/documents/${docType}/${docId}/email`, {
-    email,
-    name,
-  });
+  await api.post(
+    `/invoicing/documents/${docType}/${docId}/email`,
+    {
+      email,
+      name,
+    },
+    { timeout: 75_000 }
+  );
 }
 
 export async function downloadInvoicePdf(

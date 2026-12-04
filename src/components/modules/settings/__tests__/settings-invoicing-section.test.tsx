@@ -3,12 +3,11 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("react-i18next", () => ({
-  useTranslation: () => ({
-    t: (key: string, opts?: Record<string, unknown>) =>
-      opts?.references ? `${key}:${String(opts.references)}` : key,
-  }),
-}));
+vi.mock("react-i18next", () => {
+  const t = (key: string, opts?: Record<string, unknown>) =>
+    opts?.references ? `${key}:${String(opts.references)}` : key;
+  return { useTranslation: () => ({ t }) };
+});
 
 const PENDING_REFERENCES_TEXT =
   /errors\.invoicing_pending_issuance_refs:VND-1, REP-2/;
@@ -165,6 +164,11 @@ describe("SettingsInvoicingSection", () => {
         name: "invoicing.moloni_authorized",
       })
     ).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", {
+        name: "invoicing.moloni_open_authorization",
+      })
+    ).toHaveAttribute("href", "https://moloni.example.test/authorize");
     openSpy.mockRestore();
   });
 
