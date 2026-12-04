@@ -357,7 +357,11 @@ describe("SettingsInvoicingSection", () => {
     const onToast = vi.fn();
     render(<SettingsInvoicingSection onToast={onToast} />);
 
-    fireEvent.change(await screen.findByLabelText("invoicing.moloni_company"), {
+    const companySelect = await screen.findByLabelText(
+      "invoicing.moloni_company"
+    );
+    await waitFor(() => expect(companySelect).toBeEnabled());
+    fireEvent.change(companySelect, {
       target: { value: "10" },
     });
     await waitFor(() =>
