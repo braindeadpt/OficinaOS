@@ -769,46 +769,7 @@ function lineDiscountFromDocument(
   ) {
     return { value: first, valueType: "percentage" };
   }
-  // Leituras da Cloud atuais não trazem o desconto da linha; como o
-  // Moloni aplica a mesma percentagem a todas as linhas escritas pela
-  // app, o total líquido depois do desconto é prova suficiente para
-  // persistir o desconto do documento adotado.
-  const beforeTaxes = Number(reread.netTotal ?? Number.NaN);
-  const itemsSum = rows.reduce(
-    (sum, item) =>
-      sum + Number(item.unitPriceNet ?? 0) * Number(item.quantity ?? 0),
-    0
-  );
-  if (!(Number.isFinite(beforeTaxes) && rows.length > 0 && itemsSum > 0)) {
-    return null;
-  }
-  const taxes = Number(reread.taxTotal ?? Number.NaN);
-  if (!Number.isFinite(taxes)) {
-    return null;
-  }
-  if (taxes !== 0 && rows.some((item) => item.taxRateValue == null)) {
-    return null;
-  }
-  const undiscountedGross = rows.reduce((sum, item) => {
-    const rate = Number(item.taxRateValue ?? 0);
-    return (
-      sum +
-      Number(item.unitPriceNet ?? 0) *
-        Number(item.quantity ?? 0) *
-        (1 + (Number.isFinite(rate) ? rate : 0) / 100)
-    );
-  }, 0);
-  const reduction = undiscountedGross - (beforeTaxes + taxes);
-  if (reduction < -0.011) {
-    return null;
-  }
-  // O rácio líquido não é a taxa exata por causa do arredondamento de cada
-  // linha. Para a contabilidade local interessa a redução efetiva no total
-  // final com IVA — regista-se como desconto absoluto equivalente.
-  return {
-    value: Math.max(0, Math.round(reduction * 100) / 100),
-    valueType: "absolute",
-  };
+  return null;
 }
 
 /** Relê o documento adotado e extrai o desconto que ele realmente tem.
@@ -949,6 +910,8 @@ async function adoptFoundDocument({
     idempotencyKey: string;
     reference: string;
     trackDocumentDiscount?: boolean;
+    /** Pré-voo já provou que este rascunho tem o desconto do pedido. */
+    useRequestedDiscount?: boolean;
   };
   kind: DocumentKind;
   log: FastifyBaseLogger;
@@ -1020,9 +983,19 @@ async function adoptFoundDocument({
     );
     throw new AppError("INVOICING_PROVIDER_FAILED", { ambiguous: true });
   }
-  const adoptedDiscount = input.trackDocumentDiscount
-    ? await readAdoptedDiscount(provider, kind, found.externalId, log)
-    : undefined;
+  let adoptedDiscount: IssuedInvoice["adoptedDiscount"];
+  if (input.trackDocumentDiscount && !input.useRequestedDiscount) {
+    adoptedDiscount = await readAdoptedDiscount(
+      provider,
+      kind,
+      found.externalId,
+      log
+    );
+    if (adoptedDiscount === null) {
+      throw new AppError("INVOICING_PROVIDER_FAILED", { ambiguous: true });
+    }
+  }
+
   return {
     adoptedDiscount,
     docId: String(found.externalId),
@@ -1375,7 +1348,7 @@ async function issueDocument(
       createEmailRefused: false,
       err: new AppError("INVOICING_PROVIDER_FAILED", { ambiguous: true }),
       foundDocument: input.matchedDraft,
-      input,
+      input: { ...input, useRequestedDiscount: true },
       kind,
       log,
       provider,

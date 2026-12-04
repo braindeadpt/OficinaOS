@@ -460,8 +460,19 @@ describe("invoicing.service com fornecedor falso em memória", () => {
       externalId: "doc-recovered",
       idempotencyKey: "job:j1",
       kind: "FR",
+      lines: [
+        {
+          description: "Ecrã",
+          quantity: 1,
+          taxName: "IVA",
+          taxRateValue: 23,
+          unitPriceNet: 104.878,
+        },
+      ],
+      netTotal: 104.88,
       reference: "JOB-77",
       state: "final",
+      taxTotal: 24.12,
     });
 
     const issued = await issueInvoiceForJob(prisma, "j1", log);
@@ -724,15 +735,19 @@ describe("invoicing.service com fornecedor falso em memória", () => {
       kind: "FR",
       lines: [
         {
-          itemCode: "SRV-REPARACAO",
+          description: "Ecrã",
+          itemCode: "OOS-SERVICO",
           quantity: 1,
-          taxName: "IVA Normal",
+          taxName: "IVA",
+          taxRateValue: 23,
           unitPriceNet: 104.878,
         },
       ],
+      netTotal: 104.88,
       reference: "JOB-77",
       state: "draft",
-    } as never);
+      taxTotal: 24.12,
+    });
     const prisma = fakeJobPrisma();
     provider.failFindCustomerOnce = true;
 
