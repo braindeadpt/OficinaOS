@@ -68,10 +68,13 @@ class MemoryProvider implements InvoicingProvider {
   documents: ExternalDocument[] = [];
   emailInputs: Array<{ docId: string; email: string; receiverOk: boolean }> =
     [];
+  emptyFirstLookupAfterCreateOnce = false;
+  failCreateAmbiguousOnce = false;
   failFindCustomerOnce = false;
   failTaxesOnce = false;
   finalizeDocumentPatch: Partial<ExternalDocument> | null = null;
   findDocumentPatch: Partial<ExternalDocument> | null = null;
+  finalizeCalls = 0;
   failFindCustomerNonAmbiguousOnce = false;
   findReferences: string[] = [];
   getDocumentPatch: Partial<ExternalDocument> | null = null;
@@ -147,6 +150,14 @@ class MemoryProvider implements InvoicingProvider {
       state: "draft",
     };
     this.documents.push(doc);
+    if (this.failCreateAmbiguousOnce) {
+      this.failCreateAmbiguousOnce = false;
+      throw new ProviderError({
+        ambiguous: true,
+        kind: "network",
+        providerStatus: 504,
+      });
+    }
     if (input.reference.includes("RECOVER")) {
       throw new ProviderError({
         ambiguous: true,
@@ -167,6 +178,10 @@ class MemoryProvider implements InvoicingProvider {
     this.findReferences.push(reference);
     if (this.recoveryEmptyOnce) {
       this.recoveryEmptyOnce = false;
+      return [];
+    }
+    if (this.emptyFirstLookupAfterCreateOnce && this.createInputs.length > 0) {
+      this.emptyFirstLookupAfterCreateOnce = false;
       return [];
     }
     return this.documents
@@ -193,6 +208,7 @@ class MemoryProvider implements InvoicingProvider {
     kind: DocumentKind
   ): Promise<ExternalDocument> {
     await Promise.resolve();
+    this.finalizeCalls += 1;
     const doc = this.documents.find(
       (d) => d.externalId === externalId && d.kind === kind
     );
@@ -456,6 +472,48 @@ describe("invoicing.service com fornecedor falso em memória", () => {
     });
     expect(provider.documents[0]?.state).toBe("draft");
     expect(provider.createInputs).toHaveLength(0);
+  });
+
+  it("pré-voo sem imposto e releitura com imposto nunca finaliza o rascunho", async () => {
+    const prisma = fakeJobPrisma();
+    provider.failCreateAmbiguousOnce = true;
+    provider.emptyFirstLookupAfterCreateOnce = true;
+
+    await expect(issueInvoiceForJob(prisma, "j1", log)).rejects.toMatchObject({
+      code: "INVOICING_OUTCOME_UNKNOWN",
+    });
+    expect(provider.documents[0]?.state).toBe("draft");
+
+    let retrySettingsReads = 0;
+    const settingsMock = (
+      prisma as unknown as {
+        shopSettings: { findUnique: ReturnType<typeof vi.fn> };
+      }
+    ).shopSettings.findUnique;
+    settingsMock.mockImplementation(() => {
+      retrySettingsReads += 1;
+      return Promise.resolve({
+        cloudEntitlements: ["invoicing"],
+        cloudSyncedAt: new Date(),
+        fiscalRegion: "CONTINENTE",
+        cloudApiUrl: "https://cloud.example.test",
+        cloudShopTokenEncrypted: "enc-cloud-token",
+        invoicingEnabled: true,
+        invoicingProvider: "memory",
+        invoicingTaxExternalId: retrySettingsReads === 2 ? null : "3967793",
+        invoicingTaxName: "IVA Normal",
+      });
+    });
+    const finalizeCallsBefore = provider.finalizeCalls;
+
+    await expect(issueInvoiceForJob(prisma, "j1", log)).rejects.toMatchObject({
+      code: "INVOICING_OUTCOME_UNKNOWN",
+    });
+
+    expect(retrySettingsReads).toBeGreaterThanOrEqual(3);
+    expect(provider.finalizeCalls).toBe(finalizeCallsBefore);
+    expect(provider.documents[0]?.state).toBe("draft");
+    expect(provider.createInputs).toHaveLength(1);
   });
 
   it("a primeira fatura após mudar de serviço nunca envia código de cliente antigo", async () => {

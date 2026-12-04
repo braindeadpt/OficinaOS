@@ -1119,6 +1119,10 @@ async function issueDocument(
      * documento fiscal por resolver, por isso uma falha na sincronização
      * do cliente é outcome desconhecido e não falha definitiva. */
     draftPending?: boolean;
+    /** O pré-voo saiu por falta de imposto sem reconciliar rascunhos: neste
+     * pedido nenhum rascunho pode ser finalizado, mesmo que uma releitura
+     * posterior já mostre o imposto escolhido. */
+    disallowDraftFinalization?: boolean;
     /** Reparações persistem o desconto do documento — a adoção relê-o e
      * uma leitura impossível falha como ambíguo. Vendas não o usam. */
     trackDocumentDiscount?: boolean;
@@ -1248,6 +1252,7 @@ async function issueDocument(
         log,
         provider,
         syncedEmailRefused: synced.emailRefused,
+        allowFinalize: !input.disallowDraftFinalization,
       });
     }
   }
@@ -1276,6 +1281,7 @@ async function issueDocument(
       log,
       provider,
       syncedEmailRefused: synced.emailRefused,
+      allowFinalize: !input.disallowDraftFinalization,
     });
   }
 
@@ -2098,14 +2104,17 @@ async function discardStaleDraftIfLinesChanged(
     prisma: PrismaClient;
     userId?: string;
   }
-): Promise<{ matchedDraftId: string | null }> {
+): Promise<{
+  disallowDraftFinalization?: boolean;
+  matchedDraftId: string | null;
+}> {
   const { claimKey, discount, jobCode, jobId, lines, prisma, userId } = input;
   try {
     const preflightConfig = await loadInvoicingConfig(prisma);
     if (missingMoloniTaxSelection(preflightConfig)) {
       // Sem imposto escolhido a tentativa vai falhar antes do create; não
       // pode descartar um rascunho que o operador ainda pode reconciliar.
-      return { matchedDraftId: null };
+      return { disallowDraftFinalization: true, matchedDraftId: null };
     }
     const kinds: DocumentKind[] = ["FR", "FS"];
     for (const kind of kinds) {
@@ -2369,6 +2378,7 @@ export async function issueInvoiceForJob(
         method: pay.method,
       })),
       draftPending: Boolean(preflight.matchedDraftId),
+      disallowDraftFinalization: preflight.disallowDraftFinalization,
       preferRecovery: recoveryRetry,
       reference: job.jobCode,
       discount,
