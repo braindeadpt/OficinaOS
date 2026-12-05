@@ -275,6 +275,7 @@ describe("emissão em curso bloqueia mutações (revisão — race das linhas)",
         } as Response);
       })
     );
+    const staleIssuingAt = new Date(Date.now() - 6 * 60 * 1000);
     const prisma = {
       job: {
         findUnique: vi.fn(async () => ({
@@ -282,7 +283,7 @@ describe("emissão em curso bloqueia mutações (revisão — race das linhas)",
           jobCode: "JOB-QW-LOCK",
           status: "IN_PROGRESS",
           invoiceDocId: null,
-          invoiceIssuingAt: new Date(Date.now() - 6 * 60 * 1000),
+          invoiceIssuingAt: staleIssuingAt,
           technicianId: null,
         })),
         update: vi.fn(async () => ({})),
