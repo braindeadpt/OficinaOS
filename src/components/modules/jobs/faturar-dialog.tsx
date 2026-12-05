@@ -16,11 +16,11 @@ import {
 import {
   fetchInvoicingStatus,
   type IssuedInvoice,
-  invoicePdfUrl,
   issueJobInvoice,
   openInvoicePdf,
   sendInvoiceEmail,
 } from "@/lib/api-invoicing";
+import { replacePdfObjectUrl } from "@/lib/open-pdf";
 import { useJobsStore } from "@/stores/jobs";
 import { usePartsCatalogStore } from "@/stores/parts-catalog";
 import { useSettingsStore } from "@/stores/settings";
@@ -89,6 +89,20 @@ function extractErrorCode(err: unknown): string | undefined {
   );
 }
 
+async function invoicePdfFallbackUrl(
+  docType: "FS" | "FR",
+  docId: string,
+  onError: () => void
+): Promise<string | null> {
+  try {
+    const result = await openInvoicePdf(docType, docId);
+    return result.opened ? null : result.url;
+  } catch {
+    onError();
+    return null;
+  }
+}
+
 interface IssuedPanelProps {
   emailBusy: boolean;
   emailError: boolean;
@@ -99,9 +113,8 @@ interface IssuedPanelProps {
   onDownloadPdf: () => void;
   onRequestDeliver: () => void;
   onSendEmail: () => void;
-  pdfBlocked: boolean;
   pdfErrorMessage: string | null;
-  pdfUrl: string;
+  pdfUrl: string | null;
   showDeliver: boolean;
   showDocumentActions: boolean;
   showEmail: boolean;
@@ -117,7 +130,6 @@ function IssuedPanel({
   onDownloadPdf,
   onRequestDeliver,
   onSendEmail,
-  pdfBlocked,
   pdfErrorMessage,
   pdfUrl,
   showDeliver,
@@ -166,7 +178,7 @@ function IssuedPanel({
           </button>
         )}
       </div>
-      {pdfBlocked && (
+      {pdfUrl && (
         <a
           className="mt-2 inline-flex min-h-[44px] items-center rounded-lg border border-outline px-3 font-bold text-primary text-xs"
           href={pdfUrl}
@@ -644,7 +656,7 @@ export default function FaturarDialog({
   const [emailSent, setEmailSent] = useState(false);
   const [emailError, setEmailError] = useState(false);
   const [pdfErrorMessage, setPdfErrorMessage] = useState<string | null>(null);
-  const [pdfBlocked, setPdfBlocked] = useState(false);
+  const [pdfFallbackUrl, setPdfFallbackUrl] = useState<string | null>(null);
   const [documentDraft, setDocumentDraft] = useState(false);
   const [emailAvailable, setEmailAvailable] = useState<boolean | null>(null);
   const [showDeliver, setShowDeliver] = useState(false);
@@ -900,6 +912,7 @@ export default function FaturarDialog({
       }
       if (code === "INVOICING_DOCUMENT_DRAFT") {
         setDocumentDraft(true);
+        setPdfFallbackUrl((current) => replacePdfObjectUrl(current, null));
         setPdfErrorMessage(t("errors.invoicing_document_draft"));
         setEmailError(false);
       } else {
@@ -911,13 +924,19 @@ export default function FaturarDialog({
     }
   }, [issued, job.customerEmail, job.customerName, t]);
 
-  const handleDownloadPdf = useCallback(() => {
+  const handleDownloadPdf = useCallback(async () => {
     if (!issued) {
       return;
     }
     setPdfErrorMessage(null);
-    setPdfBlocked(!openInvoicePdf(issued.docType, issued.docId).opened);
-  }, [issued]);
+    setPdfFallbackUrl((current) => replacePdfObjectUrl(current, null));
+    const nextUrl = await invoicePdfFallbackUrl(
+      issued.docType,
+      issued.docId,
+      () => setPdfErrorMessage(t("faturar.pdf_failed"))
+    );
+    setPdfFallbackUrl((current) => replacePdfObjectUrl(current, nextUrl));
+  }, [issued, t]);
 
   if (!open) {
     return null;
@@ -1115,9 +1134,8 @@ export default function FaturarDialog({
             onDownloadPdf={handleDownloadPdf}
             onRequestDeliver={() => setShowDeliver(true)}
             onSendEmail={handleSendEmail}
-            pdfBlocked={pdfBlocked}
             pdfErrorMessage={pdfErrorMessage}
-            pdfUrl={invoicePdfUrl(issued.docType, issued.docId)}
+            pdfUrl={pdfFallbackUrl}
             showDeliver={showDeliver}
             showDocumentActions={!documentDraft}
             showEmail={emailAvailable === true}

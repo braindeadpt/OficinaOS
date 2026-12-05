@@ -79,9 +79,7 @@ vi.mock("@/stores/jobs", () => ({
   ),
 }));
 vi.mock("@/lib/api-invoicing", () => ({
-  invoicePdfUrl: (docType: string, docId: string) =>
-    `/api/invoicing/documents/${docType}/${docId}/pdf`,
-  openInvoicePdf: vi.fn(() => ({ opened: true, url: "" })),
+  openInvoicePdf: vi.fn().mockResolvedValue({ opened: true, url: "" }),
   fetchInvoicingStatus: vi.fn().mockResolvedValue({
     emailAvailable: true,
     enabled: true,
@@ -437,5 +435,39 @@ describe("FaturarDialog — PDF da fatura", () => {
 
     expect(openInvoicePdf).toHaveBeenCalledWith("FR", "doc-1");
     expect(container.querySelector("a[download]")).toBeNull();
+  });
+
+  it("mostra pdf_failed quando o pedido do PDF falha", async () => {
+    vi.mocked(issueJobInvoice).mockResolvedValueOnce({
+      docId: "doc-1",
+      docType: "FR",
+      emailRefused: false,
+      number: "FR 1",
+      permalink: null,
+      settled: true,
+    });
+    mocks.fetchPayments.mockResolvedValueOnce({
+      payments: [{ amount: 123, id: "p1", method: "CASH" }],
+    });
+    vi.mocked(openInvoicePdf).mockRejectedValueOnce(new Error("provider down"));
+    render(
+      <FaturarDialog
+        job={{ ...job, balanceDue: 0 }}
+        onChanged={vi.fn()}
+        onClose={vi.fn()}
+        open
+      />
+    );
+
+    const issueButton = await screen.findByRole("button", {
+      name: "faturar.issue_button",
+    });
+    await waitFor(() => expect(issueButton).toBeEnabled());
+    fireEvent.click(issueButton);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "faturar.pdf_view" })
+    );
+
+    expect(await screen.findByText("faturar.pdf_failed")).toBeInTheDocument();
   });
 });

@@ -1,4 +1,5 @@
 import api from "@/lib/api";
+import { openPdfBlob } from "@/lib/open-pdf";
 
 export interface IssuedInvoice {
   docId: string;
@@ -64,22 +65,16 @@ export async function sendInvoiceEmail(
   );
 }
 
-export function invoicePdfUrl(docType: "FS" | "FR", docId: string): string {
-  const base = api.defaults.baseURL ?? "/api";
-  return `${base}/invoicing/documents/${encodeURIComponent(docType)}/${encodeURIComponent(docId)}/pdf`;
-}
-
-/** Abre o PDF inline no visualizador do browser. A navegação same-origin
- * leva o cookie de sessão; não se força uma transferência com `<a download>`
+/** Abre o PDF inline no visualizador do browser. O pedido passa pelo cliente
+ * autenticado da app (inclui Android/WebView); o blob abre sem `<a download>`
  * porque o Chrome bloqueia essa transferência em HTTP de rede local. */
-export function openInvoicePdf(
+export async function openInvoicePdf(
   docType: "FS" | "FR",
   docId: string
-): { opened: boolean; url: string } {
-  const url = invoicePdfUrl(docType, docId);
-  const win = window.open(url, "_blank");
-  if (win) {
-    win.opener = null;
-  }
-  return { opened: win !== null, url };
+): Promise<{ opened: boolean; url: string }> {
+  const res = await api.get(`/invoicing/documents/${docType}/${docId}/pdf`, {
+    responseType: "blob",
+    timeout: 45_000,
+  });
+  return openPdfBlob(res.data as Blob);
 }
