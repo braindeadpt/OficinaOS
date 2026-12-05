@@ -2,6 +2,7 @@ import { PAYMENT_METHODS } from "@shared/constants";
 import type { PartsCatalog } from "@shared/types";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { Link } from "react-router";
 import DeliverJobDialog from "@/components/modules/jobs/deliver-job-dialog";
 import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
@@ -554,6 +555,26 @@ function issueButtonLabel({
   return t("faturar.issue_button", { total: fmt(Math.max(0, effectiveTotal)) });
 }
 
+function missingMoloniTaxSelection(
+  settings: ReturnType<typeof useSettingsStore.getState>["invoicingSettings"]
+): boolean {
+  return (
+    settings?.enabled === true &&
+    settings.module === true &&
+    settings.provider === "moloni" &&
+    settings.status === "connected" &&
+    !(settings.taxExternalId ?? "").trim()
+  );
+}
+
+function missingTaxBlocksNewIssuance(input: {
+  invoiceIssuingAt?: string | null;
+  invoicePending: boolean;
+  missingTax: boolean;
+}): boolean {
+  return input.missingTax && !input.invoicePending && !input.invoiceIssuingAt;
+}
+
 /**
  * Ecrã «Faturar» — o momento de fecho da reparação num só diálogo:
  * linhas → acessórios → desconto → pagamento → emissão. O botão Emitir só
@@ -593,6 +614,7 @@ export default function FaturarDialog({
   // ── emissão ──
   const [issueBusy, setIssueBusy] = useState(false);
   const [issueError, setIssueError] = useState<string | null>(null);
+  const [issueErrorCode, setIssueErrorCode] = useState<string | null>(null);
   const [invoicePending, setInvoicePending] = useState(false);
   const [invoiceFields, setInvoiceFields] = useState<string[]>([]);
   const [issued, setIssued] = useState<IssuedInvoice | null>(null);
@@ -794,6 +816,7 @@ export default function FaturarDialog({
   const handleIssue = useCallback(async () => {
     setIssueBusy(true);
     setIssueError(null);
+    setIssueErrorCode(null);
     setInvoiceFields([]);
     try {
       const rawValue = Number.parseFloat(discountValue.replace(",", "."));
@@ -815,6 +838,7 @@ export default function FaturarDialog({
       const found = extractInvoiceFields(err);
       setInvoiceFields(found);
       const code = extractErrorCode(err);
+      setIssueErrorCode(code ?? null);
       const outcomeUnknown = code === "INVOICING_OUTCOME_UNKNOWN";
       // Um timeout/erro de rede do cliente pode acontecer depois de o
       // servidor ter recebido a emissão: sem resposta não há prova de falha.
@@ -824,6 +848,8 @@ export default function FaturarDialog({
       let issueErrorMessage = t("faturar.issue_failed");
       if (pending) {
         issueErrorMessage = t("errors.invoice_outcome_unknown");
+      } else if (code === "INVOICING_TAX_NOT_SELECTED") {
+        issueErrorMessage = t("errors.invoicing_tax_not_selected");
       } else if (isInvoicingCustomerSyncError(err)) {
         issueErrorMessage = t("errors.invoice_customer_sync_failed");
       }
@@ -901,11 +927,18 @@ export default function FaturarDialog({
   const absoluteDiscountWithoutRate =
     discountKind === "absolute" &&
     (normalRatePercent === null || rateRefresh !== "ok");
+  const missingInvoicingTax = missingMoloniTaxSelection(invoicingSettings);
+  const missingTaxBlock = missingTaxBlocksNewIssuance({
+    invoiceIssuingAt: job.invoiceIssuingAt,
+    invoicePending,
+    missingTax: missingInvoicingTax,
+  });
   const canEmit =
     balanceCents <= 0 &&
     linesTotal > 0 &&
     !issued &&
-    !absoluteDiscountWithoutRate;
+    !absoluteDiscountWithoutRate &&
+    !missingTaxBlock;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
@@ -1021,7 +1054,16 @@ export default function FaturarDialog({
           <div className="mt-6">
             {issueError && (
               <div className="mb-3 rounded-lg bg-error-container px-3 py-2 text-on-error-container text-sm">
-                <p>{issueError}</p>
+                {issueErrorCode === "INVOICING_TAX_NOT_SELECTED" ? (
+                  <Link
+                    className="underline underline-offset-2"
+                    to="/settings?tab=cloud"
+                  >
+                    {issueError}
+                  </Link>
+                ) : (
+                  <p>{issueError}</p>
+                )}
                 {invoiceFields.map((field) => (
                   <p className="mt-1 text-xs" key={field}>
                     {t(`invoice_field_error.${field}`)}
@@ -1043,6 +1085,18 @@ export default function FaturarDialog({
                 t,
               })}
             </button>
+            {missingInvoicingTax &&
+              !invoicePending &&
+              !job.invoiceIssuingAt && (
+                <p className="mt-2 text-center text-on-surface-variant text-xs">
+                  <Link
+                    className="underline underline-offset-2"
+                    to="/settings?tab=cloud"
+                  >
+                    {t("errors.invoicing_tax_not_selected")}
+                  </Link>
+                </p>
+              )}
             {balanceCents > 0 && (
               <p className="mt-2 text-center text-on-surface-variant text-xs">
                 {t("faturar.issue_requires_zero")}

@@ -4,6 +4,8 @@ export type DocumentKind = "FR" | "FS" | "FT";
 
 export interface ProviderCapabilities {
   customers: boolean;
+  /** O serviço aplica o desconto do documento linha a linha (Moloni). */
+  lineDiscounts?: boolean;
   modifiedSince: boolean;
   nativeIdempotency: boolean;
   sendEmail: boolean;
@@ -74,6 +76,8 @@ export interface ExternalTax {
 
 export interface ExternalDocumentLine {
   description?: string | null;
+  /** Desconto percentual da linha, quando o serviço de faturação o expõe. */
+  discount?: number | string | null;
   itemCode?: string | null;
   quantity?: number | string | null;
   taxName?: string | null;

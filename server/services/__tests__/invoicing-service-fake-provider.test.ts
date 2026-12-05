@@ -460,8 +460,19 @@ describe("invoicing.service com fornecedor falso em memória", () => {
       externalId: "doc-recovered",
       idempotencyKey: "job:j1",
       kind: "FR",
+      lines: [
+        {
+          description: "Ecrã",
+          quantity: 1,
+          taxName: "IVA",
+          taxRateValue: 23,
+          unitPriceNet: 104.878,
+        },
+      ],
+      netTotal: 104.88,
       reference: "JOB-77",
       state: "final",
+      taxTotal: 24.12,
     });
 
     const issued = await issueInvoiceForJob(prisma, "j1", log);
@@ -724,15 +735,19 @@ describe("invoicing.service com fornecedor falso em memória", () => {
       kind: "FR",
       lines: [
         {
-          itemCode: "SRV-REPARACAO",
+          description: "Ecrã",
+          itemCode: "OOS-SERVICO",
           quantity: 1,
-          taxName: "IVA Normal",
+          taxName: "IVA",
+          taxRateValue: 23,
           unitPriceNet: 104.878,
         },
       ],
+      netTotal: 104.88,
       reference: "JOB-77",
       state: "draft",
-    } as never);
+      taxTotal: 24.12,
+    });
     const prisma = fakeJobPrisma();
     provider.failFindCustomerOnce = true;
 
@@ -748,6 +763,63 @@ describe("invoicing.service com fornecedor falso em memória", () => {
     const issued = await issueInvoiceForJob(prisma, "j1", log);
     expect(provider.createInputs).toHaveLength(0);
     expect(issued).toMatchObject({ docId: "draft-1" });
+  });
+
+  it("retry de recuperação não finaliza um rascunho com preço divergente", async () => {
+    provider.documents.push({
+      externalId: "draft-mismatch-retry",
+      idempotencyKey: "job:j1",
+      kind: "FR",
+      lines: [
+        {
+          description: "Ecrã",
+          itemCode: "OOS-SERVICO",
+          quantity: 1,
+          taxName: "IVA",
+          taxRateValue: 23,
+          unitPriceNet: 104.878,
+        },
+      ],
+      netTotal: 104.88,
+      reference: "JOB-77",
+      state: "draft",
+      taxTotal: 24.12,
+    });
+    const prisma = fakeJobPrisma();
+    provider.failFindCustomerOnce = true;
+
+    await expect(issueInvoiceForJob(prisma, "j1", log)).rejects.toMatchObject({
+      code: "INVOICING_OUTCOME_UNKNOWN",
+    });
+    expect(provider.createInputs).toHaveLength(0);
+
+    const draft = provider.documents[0];
+    if (!draft) {
+      throw new Error("draft em falta no fornecedor falso");
+    }
+    draft.lines = [
+      {
+        description: "Ecrã",
+        itemCode: "OOS-SERVICO",
+        quantity: 1,
+        taxName: "IVA",
+        taxRateValue: 23,
+        unitPriceNet: 100,
+      },
+    ];
+    draft.netTotal = 100;
+    draft.taxTotal = 23;
+    // O pré-voo falha esta leitura uma vez; o retry de recuperação encontra o
+    // mesmo rascunho logo a seguir e tem de o validar antes de qualquer finalize.
+    provider.recoveryEmptyOnce = true;
+
+    await expect(issueInvoiceForJob(prisma, "j1", log)).rejects.toMatchObject({
+      code: "INVOICING_OUTCOME_UNKNOWN",
+    });
+
+    expect(provider.finalizeCalls).toBe(0);
+    expect(provider.createInputs).toHaveLength(0);
+    expect(provider.documents[0]?.state).toBe("draft");
   });
 
   it("recupera uma emissão ambígua pela referência sem repetir o create", async () => {
@@ -933,5 +1005,228 @@ describe("invoicing.service com fornecedor falso em memória", () => {
     ).rejects.toMatchObject({ code: "EMAIL_NOT_CONFIGURED" });
 
     expect(provider.emailInputs).toEqual([]);
+  });
+});
+
+describe("recuperação de rascunho Moloni", () => {
+  interface MutableJobPrisma {
+    job: {
+      findUnique: ReturnType<typeof vi.fn>;
+      update: ReturnType<typeof vi.fn>;
+    };
+    jobPart: { findMany: ReturnType<typeof vi.fn> };
+    jobRepair: { findMany: ReturnType<typeof vi.fn> };
+  }
+
+  function prismaT1(
+    paidAmount = 90,
+    taxId: string | null = "999999990",
+    settingsPatch: Record<string, unknown> = {},
+    jobId = "j1"
+  ) {
+    const prisma = fakeJobPrisma(settingsPatch) as unknown as MutableJobPrisma;
+    prisma.job.findUnique.mockResolvedValue({
+      customer: {
+        email: "cliente@example.test",
+        id: "c1",
+        invoicingClientCode: null,
+        name: "Cliente de teste",
+        taxId,
+      },
+      depositAmount: 0,
+      id: jobId,
+      invoiceDocId: null,
+      jobCode: "JOB-77",
+      payments: [{ amount: paidAmount, method: "CARD" }],
+      status: "IN_PROGRESS",
+    });
+    prisma.jobRepair.findMany.mockResolvedValue([
+      {
+        itemCode: "SRV-TESTE",
+        price: 60,
+        repairName: "Serviço de teste",
+      },
+    ]);
+    prisma.jobPart.findMany.mockResolvedValue([
+      {
+        itemCode: "PRT-TESTE",
+        partName: "Artigo de teste",
+        quantity: 1,
+        taxExemptionReason: null,
+        totalCost: 40,
+        tradeInId: null,
+        unitPrice: 40,
+      },
+    ]);
+    return prisma;
+  }
+
+  function draftT1(
+    overrides: Partial<ExternalDocument> = {}
+  ): ExternalDocument {
+    // Forma real normalizada pela Cloud: preço antes do desconto, sem campo
+    // `discount`; o imposto vem pelo valor numérico mesmo quando o nome difere.
+    const line = {
+      quantity: 1,
+      taxName: "IVA",
+      taxRateValue: 23,
+    };
+    return {
+      externalId: "draft-moloni-t1",
+      idempotencyKey: "job:j1",
+      kind: "FR",
+      lines: [
+        {
+          ...line,
+          description: "Serviço de teste",
+          itemCode: "OOS-SERVICO",
+          unitPriceNet: 48.7805,
+        },
+        {
+          ...line,
+          description: "Artigo de teste",
+          itemCode: "OOS-ARTIGO",
+          unitPriceNet: 32.5203,
+        },
+      ],
+      netTotal: 73.17,
+      reference: "JOB-77",
+      state: "draft",
+      taxTotal: 16.83,
+      ...overrides,
+    };
+  }
+
+  function warnWithReason(reason: string) {
+    const warn = (log as unknown as { warn: ReturnType<typeof vi.fn> }).warn;
+    return warn.mock.calls.some((call) => {
+      const meta = call[0] as unknown;
+      return (
+        typeof meta === "object" &&
+        meta !== null &&
+        (meta as Record<string, unknown>).reason === reason
+      );
+    });
+  }
+
+  it("artigos genéricos, descrição/IVA/desconto por linha iguais → adota e finaliza sem create/discard", async () => {
+    provider.documents.push(draftT1());
+    const prisma = prismaT1();
+    const discardSpy = vi.spyOn(provider, "discardDraftDocument");
+
+    const issued = await issueInvoiceForJob(prisma as never, "j1", log, {
+      discount: { value: 10, valueType: "percentage" },
+    });
+
+    expect(issued.docId).toBe("draft-moloni-t1");
+    expect(provider.createInputs).toHaveLength(0);
+    expect(provider.finalizeCalls).toBe(1);
+    expect(discardSpy).not.toHaveBeenCalled();
+  });
+
+  it("releitura de documento final recupera o desconto efetivo pelos totais", async () => {
+    provider.documents.push(draftT1({ state: "final" }));
+    const prisma = prismaT1(90, "999999990", {
+      invoicingTaxExternalId: null,
+    });
+
+    const issued = await issueInvoiceForJob(prisma as never, "j1", log, {
+      discount: { value: 10, valueType: "percentage" },
+    });
+
+    expect(issued).toMatchObject({
+      adoptedDiscount: { value: 10, valueType: "absolute" },
+      docId: "draft-moloni-t1",
+    });
+    expect(provider.createInputs).toHaveLength(0);
+    expect(prisma.job.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ invoiceDiscountCents: 1000 }),
+      })
+    );
+  });
+
+  it("FS adotada de rascunho equivalente também é liquidada", async () => {
+    provider.documents.push(draftT1({ kind: "FS" }));
+    // O cliente ganhou NIF depois do rascunho FS: a adoção tem de usar a
+    // coleção FS encontrada no pré-voo, não o tipo FR calculado agora.
+    const prisma = prismaT1(90);
+
+    const issued = await issueInvoiceForJob(prisma as never, "j1", log, {
+      discount: { value: 10, valueType: "percentage" },
+    });
+
+    expect(issued).toMatchObject({
+      docId: "draft-moloni-t1",
+      docType: "FS",
+      settled: true,
+    });
+    expect(provider.createInputs).toHaveLength(0);
+    expect(provider.finalizeCalls).toBe(1);
+    expect(
+      provider.documents.find((doc) => doc.externalId === "draft-moloni-t1")
+        ?.state
+    ).toBe("settled");
+  });
+
+  it("preço diferente numa linha → descarta com reason lines", async () => {
+    const draft = draftT1();
+    const [firstLine, secondLine] = draft.lines ?? [];
+    if (!(firstLine && secondLine)) {
+      throw new Error("draft de teste sem linhas");
+    }
+    draft.lines = [{ ...firstLine, unitPriceNet: 48 }, secondLine];
+    provider.documents.push(draft);
+    const prisma = prismaT1();
+
+    await issueInvoiceForJob(prisma as never, "j1", log, {
+      discount: { value: 10, valueType: "percentage" },
+    });
+
+    expect(warnWithReason("lines")).toBe(true);
+    expect(provider.createInputs).toHaveLength(1);
+  });
+
+  it("recovery encontra rascunho sem o desconto pedido → não finaliza nem cria", async () => {
+    const jobId = "j-recovery-discount";
+    provider.documents.push(draftT1({ idempotencyKey: `job:${jobId}` }));
+    const prisma = prismaT1(90, "999999990", {}, jobId);
+    provider.failFindCustomerOnce = true;
+    const options = {
+      discount: { value: 10, valueType: "percentage" as const },
+    };
+
+    await expect(
+      issueInvoiceForJob(prisma as never, jobId, log, options)
+    ).rejects.toMatchObject({ code: "INVOICING_OUTCOME_UNKNOWN" });
+
+    const draft = provider.documents[0];
+    if (!draft) {
+      throw new Error("draft em falta no fornecedor falso");
+    }
+    draft.netTotal = 81.3;
+    draft.taxTotal = 18.7;
+    provider.recoveryEmptyOnce = true;
+
+    await expect(
+      issueInvoiceForJob(prisma as never, jobId, log, options)
+    ).rejects.toMatchObject({ code: "INVOICING_OUTCOME_UNKNOWN" });
+
+    expect(provider.finalizeCalls).toBe(0);
+    expect(provider.createInputs).toHaveLength(0);
+    expect(provider.documents[0]?.state).toBe("draft");
+    expect(warnWithReason("discount")).toBe(true);
+  });
+
+  it("desconto da reparação mudado → descarta com reason discount", async () => {
+    provider.documents.push(draftT1());
+    const prisma = prismaT1(100);
+
+    await issueInvoiceForJob(prisma as never, "j1", log, {
+      discount: { value: 0, valueType: "percentage" },
+    });
+
+    expect(warnWithReason("discount")).toBe(true);
+    expect(provider.createInputs).toHaveLength(1);
   });
 });

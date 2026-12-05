@@ -747,14 +747,64 @@ function assertNoBalanceDue(
   }
 }
 
+function lineDiscountFromDocument(
+  reread: ExternalDocument,
+  originalGrossTotal: number
+): NonNullable<IssuedInvoice["adoptedDiscount"]> | null {
+  const rows = reread.lines ?? [];
+  const lineDiscounts = rows
+    .map((line) =>
+      line.discount === null ||
+      line.discount === undefined ||
+      line.discount === ""
+        ? Number.NaN
+        : Number(line.discount)
+    )
+    .filter((value) => Number.isFinite(value));
+  const first = lineDiscounts[0];
+  if (
+    rows.length > 0 &&
+    first !== undefined &&
+    lineDiscounts.length === rows.length &&
+    lineDiscounts.every((value) => Math.abs(value - first) <= 0.0001)
+  ) {
+    return { value: first, valueType: "percentage" };
+  }
+  const beforeTaxes = Number(reread.netTotal ?? Number.NaN);
+  const taxes = Number(reread.taxTotal ?? Number.NaN);
+  if (!(Number.isFinite(beforeTaxes) && Number.isFinite(taxes))) {
+    return null;
+  }
+  const reduction = originalGrossTotal - (beforeTaxes + taxes);
+  if (reduction < -0.011) {
+    return null;
+  }
+  // Persiste a redução efetiva no total final, não uma percentagem inferida
+  // do rácio líquido — essa percentagem ficava deslocada pelo arredondamento.
+  return {
+    value: Math.max(0, Math.round(reduction * 100) / 100),
+    valueType: "absolute",
+  };
+}
+
 /** Relê o documento adotado e extrai o desconto que ele realmente tem.
  * `null` = leitura impossível — proíbe gravar o desconto do pedido novo
  * como se pertencesse ao documento. */
+function originalGrossTotalFromLines(lines?: InvoiceLine[]): number {
+  return (
+    (lines ?? []).reduce(
+      (sum, line) => sum + line.unitPriceGrossCents * line.quantity,
+      0
+    ) / 100
+  );
+}
+
 async function readAdoptedDiscount(
   provider: InvoicingProvider,
   kind: DocumentKind,
   docId: string,
-  log: FastifyBaseLogger
+  log: FastifyBaseLogger,
+  originalGrossTotal: number
 ): Promise<IssuedInvoice["adoptedDiscount"]> {
   try {
     // A releitura acontece segundos depois do finalize — uma falha aqui é
@@ -768,6 +818,14 @@ async function readAdoptedDiscount(
     }
     if (reread.globalDiscount) {
       return reread.globalDiscount;
+    }
+    const usesLineDiscounts =
+      provider.capabilities.lineDiscounts ?? provider.provider === "moloni";
+    if (usesLineDiscounts) {
+      const lineDiscount = lineDiscountFromDocument(reread, originalGrossTotal);
+      if (lineDiscount) {
+        return lineDiscount;
+      }
     }
     if (!reread.hasUnrecognizedGlobalDiscount) {
       // Campo ausente NÃO é prova de ausência de desconto: confirma-se
@@ -840,6 +898,163 @@ async function createWithEmailRetry({
 /** Adoção de documento em recuperação ambígua: procura pela chave de
  * emissão/referência, finaliza o rascunho se preciso, relê o desconto real
  * (reparações) e devolve o documento adotado. */
+async function settleAdoptedDocumentIfNeeded(
+  provider: InvoicingProvider,
+  kind: DocumentKind,
+  docId: string,
+  log: FastifyBaseLogger
+): Promise<boolean> {
+  if (kind !== "FS") {
+    return true;
+  }
+  try {
+    await callProvider(() => provider.settleDocument(docId, kind));
+    return true;
+  } catch (err) {
+    try {
+      const reread = await callProvider(() =>
+        provider.getDocument(docId, kind)
+      );
+      if (reread.state === "settled") {
+        return true;
+      }
+    } catch {
+      // A falha original já distingue a liquidação incerta; sem releitura
+      // mantemos o aviso operacional conservador.
+    }
+    log.warn({ docId, err }, "FS adotada finalizada mas a liquidação falhou");
+    return false;
+  }
+}
+
+function assertRecoveredDocumentMatchesJob(input: {
+  discount?: { valueType: "percentage" | "absolute"; value: number };
+  document: ExternalDocument;
+  lines?: InvoiceLine[];
+  log: FastifyBaseLogger;
+  provider: InvoicingProvider;
+  requireCompleteMatch?: boolean;
+  shopTaxName?: string;
+  shopTaxRatePercent?: number;
+  trackDocumentDiscount?: boolean;
+  zeroRatedTaxName?: string | null;
+}): void {
+  if (
+    !(
+      input.trackDocumentDiscount &&
+      input.lines?.length &&
+      input.document.lines?.length &&
+      typeof input.shopTaxRatePercent === "number"
+    )
+  ) {
+    // Sem taxa configurada ou sem linhas na releitura não há prova suficiente
+    // para comparar valores; mantém-se a recuperação histórica por chave/ref.
+    return;
+  }
+  const comparison = compareDraftLines({
+    discount: input.discount ?? null,
+    draftEntity: input.document,
+    lines: input.lines,
+    providerId: input.provider.provider,
+    shopTaxName: input.shopTaxName ?? "",
+    shopTaxRatePercent: input.shopTaxRatePercent ?? 0,
+    useLineDiscounts:
+      input.provider.capabilities.lineDiscounts ??
+      input.provider.provider === "moloni",
+    zeroRatedTaxName: input.zeroRatedTaxName,
+  });
+  const useLineDiscounts =
+    input.provider.capabilities.lineDiscounts ??
+    input.provider.provider === "moloni";
+  const sameDiscount = useLineDiscounts
+    ? comparison.sameDiscount
+    : draftDiscountMatches(
+        input.document.globalDiscount ?? null,
+        input.discount ?? null
+      );
+  const matches = input.requireCompleteMatch
+    ? comparison.sameLines &&
+      comparison.sameTax &&
+      comparison.sameTotal &&
+      sameDiscount
+    : comparison.sameLines && comparison.sameTax;
+  if (!matches) {
+    input.log.warn(
+      {
+        docId: input.document.externalId,
+        draftLineCount: comparison.draftLineCount,
+        jobLineCount: comparison.jobLineCount,
+        reason: draftDiscardReason({
+          sameDiscount,
+          sameLines: comparison.sameLines,
+          sameTax: comparison.sameTax,
+        }),
+      },
+      "recovered document lines differ from the current job — refusing adoption"
+    );
+    throw new AppError("INVOICING_PROVIDER_FAILED", { ambiguous: true });
+  }
+}
+
+function assertDraftBeforeFinalize(input: {
+  found: ExternalDocument;
+  adoptionInput: {
+    discount?: { valueType: "percentage" | "absolute"; value: number };
+    lines?: InvoiceLine[];
+    shopTaxName?: string;
+    shopTaxRatePercent?: number;
+    trackDocumentDiscount?: boolean;
+    zeroRatedTaxName?: string | null;
+  };
+  log: FastifyBaseLogger;
+  provider: InvoicingProvider;
+}): void {
+  const { found, adoptionInput, log, provider } = input;
+  const foundIsFinal = found.state === "final" || found.state === "settled";
+  if (
+    !(
+      (found.state === "draft" || (!foundIsFinal && found.lines?.length)) &&
+      adoptionInput.lines?.length
+    )
+  ) {
+    return;
+  }
+  assertRecoveredDocumentMatchesJob({
+    discount: adoptionInput.discount,
+    document: found,
+    lines: adoptionInput.lines,
+    log,
+    provider,
+    shopTaxName: adoptionInput.shopTaxName,
+    shopTaxRatePercent: adoptionInput.shopTaxRatePercent,
+    trackDocumentDiscount: adoptionInput.trackDocumentDiscount,
+    zeroRatedTaxName: adoptionInput.zeroRatedTaxName,
+    requireCompleteMatch: true,
+  });
+}
+
+async function adoptedSettlementState(input: {
+  allowFinalize: boolean;
+  docId: string;
+  kind: DocumentKind;
+  log: FastifyBaseLogger;
+  observedState: string | null;
+  provider: InvoicingProvider;
+}): Promise<boolean> {
+  if (input.kind !== "FS" || input.observedState === "settled") {
+    return true;
+  }
+  if (!input.allowFinalize) {
+    return false;
+  }
+  return await settleAdoptedDocumentIfNeeded(
+    input.provider,
+    input.kind,
+    input.docId,
+    input.log
+  );
+}
+
 async function adoptFoundDocument({
   allowFinalize = true,
   createEmailRefused,
@@ -858,7 +1073,12 @@ async function adoptFoundDocument({
   input: {
     idempotencyKey: string;
     reference: string;
+    discount?: { valueType: "percentage" | "absolute"; value: number };
+    lines?: InvoiceLine[];
+    shopTaxName?: string;
+    shopTaxRatePercent?: number;
     trackDocumentDiscount?: boolean;
+    zeroRatedTaxName?: string | null;
   };
   kind: DocumentKind;
   log: FastifyBaseLogger;
@@ -878,6 +1098,16 @@ async function adoptFoundDocument({
   if (!found) {
     throw err;
   }
+  // Um rascunho divergente NUNCA pode ser finalizado para só depois ser
+  // recusado — isso deixava um documento fiscal final sem registo local.
+  // Quando já há linhas para comparar, a verificação corre antes da escrita;
+  // se falhar, o rascunho fica pendente para o pré-voo seguinte o descartar.
+  assertDraftBeforeFinalize({
+    adoptionInput: input,
+    found,
+    log,
+    provider,
+  });
   // O documento adotado pode ser um RASCUNHO (se a falha aconteceu no
   // create): sem o finalizar, a app registava uma «fatura emitida» que
   // não vale fiscalmente e já não podia ser finalizada na app. Tenta
@@ -930,9 +1160,31 @@ async function adoptFoundDocument({
     );
     throw new AppError("INVOICING_PROVIDER_FAILED", { ambiguous: true });
   }
-  const adoptedDiscount = input.trackDocumentDiscount
-    ? await readAdoptedDiscount(provider, kind, found.externalId, log)
-    : undefined;
+  assertRecoveredDocumentMatchesJob({
+    discount: input.discount,
+    document: recoveredDetails ?? finalizedMeta ?? found,
+    lines: input.lines,
+    log,
+    provider,
+    shopTaxName: input.shopTaxName,
+    shopTaxRatePercent: input.shopTaxRatePercent,
+    trackDocumentDiscount: input.trackDocumentDiscount,
+    zeroRatedTaxName: input.zeroRatedTaxName,
+  });
+  let adoptedDiscount: IssuedInvoice["adoptedDiscount"];
+  if (input.trackDocumentDiscount) {
+    adoptedDiscount = await readAdoptedDiscount(
+      provider,
+      kind,
+      found.externalId,
+      log,
+      originalGrossTotalFromLines(input.lines)
+    );
+    if (adoptedDiscount === null) {
+      throw new AppError("INVOICING_PROVIDER_FAILED", { ambiguous: true });
+    }
+  }
+
   return {
     adoptedDiscount,
     docId: String(found.externalId),
@@ -947,9 +1199,16 @@ async function adoptFoundDocument({
       recoveredDetails?.permalink ??
       found.permalink ??
       null,
-    // Documento adotado — o estado de liquidação é desconhecido; se já
-    // foi recuperado finalizado, assume-se liquidável manualmente.
-    settled: kind !== "FS",
+    // Uma FS adotada segue a mesma regra de uma FS recém-criada: depois
+    // de finalizada, liquida-se explicitamente no serviço de faturação.
+    settled: await adoptedSettlementState({
+      allowFinalize,
+      docId: String(found.externalId),
+      kind,
+      log,
+      observedState,
+      provider,
+    }),
     taxRate: recoveredTaxRatePercentFromSources(
       found,
       finalizedMeta,
@@ -1098,6 +1357,68 @@ async function recoverOrRejectMissingMoloniTax(opts: {
   throw new AppError("INVOICING_TAX_NOT_SELECTED");
 }
 
+function documentLinesForProvider(input: {
+  lines: InvoiceLine[];
+  providerId: string;
+  ratePercent: number;
+  taxExternalId: string;
+  zeroRatedTaxName: string | null;
+}): CreateInvoiceLineInput[] {
+  return input.lines.map((line) => {
+    const lineRate = line.marginScheme ? 0 : input.ratePercent;
+    const itemCode = line.itemCode?.trim() || "ART-GENERICO";
+    const description = line.marginScheme
+      ? `${line.name} — ${MARGIN_EXEMPTION_MENTION}`.slice(0, 200)
+      : line.name.slice(0, 200);
+    const base = {
+      description,
+      itemCode,
+      lineType: line.lineType ?? "product",
+      quantity: line.quantity,
+      unitPriceNet: netUnitPriceEuros(line.unitPriceGrossCents, lineRate),
+    };
+    return line.marginScheme
+      ? {
+          ...base,
+          taxExemptionCode: MARGIN_EXEMPTION_CODE,
+          ...(input.providerId === "moloni"
+            ? {}
+            : { taxExternalId: input.zeroRatedTaxName ?? ZERO_RATED_TAX_NAME }),
+        }
+      : { ...base, taxExternalId: input.taxExternalId };
+  });
+}
+
+async function syncIssueDocumentCustomer(
+  prisma: PrismaClient,
+  provider: InvoicingProvider,
+  input: {
+    customer?: InvoiceCustomer | null;
+    draftPending?: boolean;
+    preferRecovery?: boolean;
+  },
+  log: FastifyBaseLogger
+): Promise<{ code: string; emailRefused: boolean }> {
+  if (!input.customer) {
+    return { code: "", emailRefused: false };
+  }
+  return await syncInvoicingCustomer(prisma, provider, input.customer).catch(
+    (err) =>
+      customerSyncFailure(
+        err,
+        log,
+        Boolean(input.preferRecovery) || Boolean(input.draftPending)
+      )
+  );
+}
+
+function documentKindForIssue(
+  hasTaxId: boolean,
+  matchedDraftKind?: DocumentKind
+): DocumentKind {
+  return matchedDraftKind ?? (hasTaxId ? "FR" : "FS");
+}
+
 async function issueDocument(
   prisma: PrismaClient,
   log: FastifyBaseLogger,
@@ -1119,6 +1440,12 @@ async function issueDocument(
      * documento fiscal por resolver, por isso uma falha na sincronização
      * do cliente é outcome desconhecido e não falha definitiva. */
     draftPending?: boolean;
+    /** Rascunho já comparado linha a linha no pré-voo: finaliza-se e
+     * adota-se diretamente, sem novo create no serviço de faturação. */
+    matchedDraft?: ExternalDocument;
+    /** Coleção FR/FS onde o pré-voo encontrou o rascunho — não se deriva
+     * do NIF atual nem do corpo normalizado da Cloud. */
+    matchedDraftKind?: DocumentKind;
     /** O pré-voo saiu por falta de imposto sem reconciliar rascunhos: neste
      * pedido nenhum rascunho pode ser finalizado, mesmo que uma releitura
      * posterior já mostre o imposto escolhido. */
@@ -1140,7 +1467,7 @@ async function issueDocument(
     return recoveredBeforeTaxSelection;
   }
   const hasTaxId = Boolean(input.customer?.taxId?.trim());
-  const kind: DocumentKind = hasTaxId ? "FR" : "FS";
+  const kind = documentKindForIssue(hasTaxId, input.matchedDraftKind);
   const settings = await getOrCreateShopSettings(prisma);
   const date = toIsoDateString(new Date(), resolveShopTimezone(settings));
 
@@ -1158,41 +1485,22 @@ async function issueDocument(
     ratePercent,
     hasMarginLines
   );
+  const adoptionInput = {
+    ...input,
+    shopTaxName: taxName,
+    shopTaxRatePercent: ratePercent,
+    zeroRatedTaxName,
+  };
 
-  const synced = input.customer
-    ? await syncInvoicingCustomer(prisma, provider, input.customer).catch(
-        (err) =>
-          customerSyncFailure(
-            err,
-            log,
-            Boolean(input.preferRecovery) || Boolean(input.draftPending)
-          )
-      )
-    : { code: "", emailRefused: false };
+  const synced = await syncIssueDocumentCustomer(prisma, provider, input, log);
   const clientCode = synced.code;
 
-  const documentLines: CreateInvoiceLineInput[] = input.lines.map((line) => {
-    const lineRate = line.marginScheme ? 0 : ratePercent;
-    const itemCode = line.itemCode?.trim() || "ART-GENERICO";
-    const description = line.marginScheme
-      ? `${line.name} — ${MARGIN_EXEMPTION_MENTION}`.slice(0, 200)
-      : line.name.slice(0, 200);
-    const base = {
-      description,
-      itemCode,
-      lineType: line.lineType ?? "product",
-      quantity: line.quantity,
-      unitPriceNet: netUnitPriceEuros(line.unitPriceGrossCents, lineRate),
-    };
-    return line.marginScheme
-      ? {
-          ...base,
-          taxExemptionCode: MARGIN_EXEMPTION_CODE,
-          ...(provider.provider === "moloni"
-            ? {}
-            : { taxExternalId: zeroRatedTaxName ?? ZERO_RATED_TAX_NAME }),
-        }
-      : { ...base, taxExternalId };
+  const documentLines = documentLinesForProvider({
+    lines: input.lines,
+    providerId: provider.provider,
+    ratePercent,
+    taxExternalId,
+    zeroRatedTaxName,
   });
 
   const createCall = (includeEmail = true) =>
@@ -1230,6 +1538,20 @@ async function issueDocument(
       })
     );
 
+  if (input.matchedDraft?.externalId) {
+    return await adoptFoundDocument({
+      createEmailRefused: false,
+      err: new AppError("INVOICING_PROVIDER_FAILED", { ambiguous: true }),
+      foundDocument: input.matchedDraft,
+      input: adoptionInput,
+      kind,
+      log,
+      provider,
+      syncedEmailRefused: synced.emailRefused,
+      allowFinalize: !input.disallowDraftFinalization,
+    });
+  }
+
   if (input.preferRecovery) {
     // O retry de «Pendente» nunca começa por criar: primeiro lê pela
     // referência/chave. Se a leitura falhar, pára como ambíguo; se não
@@ -1247,7 +1569,7 @@ async function issueDocument(
         createEmailRefused: false,
         err: new AppError("INVOICING_PROVIDER_FAILED", { ambiguous: true }),
         foundDocument: located.found,
-        input,
+        input: adoptionInput,
         kind: located.kind,
         log,
         provider,
@@ -1276,7 +1598,7 @@ async function issueDocument(
     return adoptFoundDocument({
       createEmailRefused,
       err,
-      input,
+      input: adoptionInput,
       kind,
       log,
       provider,
@@ -1536,6 +1858,46 @@ async function searchBothDocumentKinds(
   return { found: null, kind: kinds[0] };
 }
 
+interface InvoiceRepairRow {
+  itemCode: string | null;
+  price: unknown;
+  repairName: string;
+}
+
+interface InvoicePartRow {
+  itemCode: string | null;
+  partName: string;
+  quantity: number;
+  taxExemptionReason: string | null;
+  totalCost: unknown;
+  tradeInId: string | null;
+  unitPrice: unknown;
+}
+
+function invoiceLinesFromJobRows(
+  repairs: InvoiceRepairRow[],
+  parts: InvoicePartRow[]
+): InvoiceLine[] {
+  return [
+    ...repairs.map((repair) => ({
+      itemCode: repair.itemCode ?? "SRV-REPARACAO",
+      lineType: "service" as const,
+      name: repair.repairName,
+      quantity: 1,
+      unitPriceGrossCents: Math.round(Number(repair.price) * 100),
+    })),
+    ...parts.map((part) => ({
+      itemCode: part.itemCode,
+      lineType: "product" as const,
+      marginScheme:
+        part.taxExemptionReason === "M13" || Boolean(part.tradeInId),
+      name: part.partName,
+      quantity: part.quantity,
+      unitPriceGrossCents: Math.round(Number(part.unitPrice) * 100),
+    })),
+  ];
+}
+
 export type IssuanceLockResettle = "mutable" | "invoiced" | "unknown";
 
 export async function resettleJobIssuanceLock(
@@ -1582,8 +1944,12 @@ export async function resettleJobIssuanceLock(
     return "unknown";
   }
   let provider: InvoicingProvider;
+  let ratePercent: number;
+  let taxName: string;
   try {
-    ({ provider } = await loadInvoicingConfig(prisma as PrismaClient));
+    ({ provider, ratePercent, taxName } = await loadInvoicingConfig(
+      prisma as PrismaClient
+    ));
   } catch {
     // Sem configuração não há como confirmar — manter o bloqueio.
     return "unknown";
@@ -1628,6 +1994,29 @@ export async function resettleJobIssuanceLock(
     }
     return "mutable";
   }
+  const [recoveryRepairs, recoveryParts] = await Promise.all([
+    prisma.jobRepair.findMany({
+      select: { itemCode: true, price: true, repairName: true },
+      where: { jobId: job.id },
+    }),
+    prisma.jobPart.findMany({
+      select: {
+        itemCode: true,
+        partName: true,
+        quantity: true,
+        taxExemptionReason: true,
+        totalCost: true,
+        tradeInId: true,
+        unitPrice: true,
+      },
+      where: { jobId: job.id },
+    }),
+  ]);
+  const recoveryLines = invoiceLinesFromJobRows(recoveryRepairs, recoveryParts);
+  const zeroRatedTaxName = await zeroRatedTaxNameForDraft(
+    provider,
+    recoveryLines
+  );
   // O documento existe — adotá-lo com o mesmo mecanismo da recuperação.
   // O erro sintético de conflito só serve para o recoverOrThrow interno
   // prosseguir; o documento já foi confirmado acima.
@@ -1639,7 +2028,11 @@ export async function resettleJobIssuanceLock(
     input: {
       idempotencyKey: `job:${job.id}`,
       reference: full.jobCode,
+      lines: recoveryLines,
+      shopTaxName: taxName,
+      shopTaxRatePercent: ratePercent,
       trackDocumentDiscount: true,
+      zeroRatedTaxName,
     },
     kind,
     log: log ?? (console as unknown as FastifyBaseLogger),
@@ -1973,31 +2366,48 @@ function taxRateName(config: { taxName?: string | null }): string {
  * IVA com 4 casas, por isso as linhas da reparação convertem-se antes de
  * comparar; o total admite 1 cêntimo de arredondamento. */
 function compareDraftLines(input: {
+  discount?: { value: number; valueType: "percentage" | "absolute" } | null;
   draftEntity: ExternalDocument | undefined;
   lines: InvoiceLine[];
   providerId: string;
   shopTaxName: string;
   shopTaxRatePercent: number;
+  useLineDiscounts: boolean;
   zeroRatedTaxName?: string | null;
 }): {
+  draftLineCount: number;
   draftNetTotal: number;
+  jobLineCount: number;
   jobNetTotal: number;
+  sameDiscount: boolean;
   sameLines: boolean;
+  sameTax: boolean;
   sameTotal: boolean;
 } {
   const {
+    discount,
     draftEntity,
     lines,
     providerId,
     shopTaxName,
     shopTaxRatePercent,
+    useLineDiscounts,
     zeroRatedTaxName,
   } = input;
-  const rate = shopTaxRatePercent / 100;
-  // Linhas em regime da margem saem a 0 % com o imposto de isenção — a
-  // assinatura tem de usar a mesma taxa e o mesmo código de artigo da
-  // emissão, senão qualquer rascunho correto era descartado como mudado.
-  const lineRate = (li: InvoiceLine) => (li.marginScheme ? 0 : rate);
+  const finite = (value: unknown): number | null => {
+    if (value === null || value === undefined || value === "") {
+      return null;
+    }
+    const n = Number(value);
+    return Number.isFinite(n) ? n : null;
+  };
+  const normalizedText = (value: unknown) =>
+    String(value ?? "")
+      .trim()
+      .replace(/\s+/g, " ")
+      .toLowerCase();
+  const lineRatePercent = (li: InvoiceLine) =>
+    li.marginScheme ? 0 : shopTaxRatePercent;
   const lineTax = (li: InvoiceLine) => {
     if (!li.marginScheme) {
       return shopTaxName;
@@ -2006,54 +2416,191 @@ function compareDraftLines(input: {
       ? ""
       : (zeroRatedTaxName ?? ZERO_RATED_TAX_NAME);
   };
-  const netUnit = (grossCents: number, rateFraction: number) =>
-    (
-      Math.round((grossCents / 100 / (1 + rateFraction)) * 10_000) / 10_000
-    ).toFixed(4);
-  const signature = (
-    name: string,
-    qty: number,
-    unitPrice: string,
-    tax: string
-  ) => `${name}|${qty}|${unitPrice}|${tax}`;
+  const lineDescription = (li: InvoiceLine) =>
+    (li.marginScheme
+      ? `${li.name} — ${MARGIN_EXEMPTION_MENTION}`
+      : li.name
+    ).slice(0, 200);
+  const jobRows = lines
+    .map((li) => {
+      const unitNet = netUnitPriceEuros(
+        li.unitPriceGrossCents,
+        lineRatePercent(li)
+      );
+      const identity = useLineDiscounts
+        ? lineDescription(li)
+        : li.itemCode?.trim() || "ART-GENERICO";
+      const base = [
+        normalizedText(identity),
+        String(li.quantity),
+        unitNet.toFixed(4),
+      ].join("|");
+      return {
+        base,
+        quantity: li.quantity,
+        taxName: lineTax(li),
+        taxRate: lineRatePercent(li),
+        unitNet,
+      };
+    })
+    .sort((a, b) => a.base.localeCompare(b.base));
   const draftItems = draftEntity?.lines ?? [];
-  const draftSignatures = draftItems
-    .map((item) =>
-      signature(
-        String(item.itemCode ?? ""),
-        Number(item.quantity ?? 0),
-        Number(item.unitPriceNet ?? 0).toFixed(4),
-        String(item.taxName ?? "")
-      )
-    )
-    .sort();
-  const jobSignatures = lines
-    .map((li) =>
-      signature(
-        li.itemCode?.trim() || "ART-GENERICO",
-        li.quantity,
-        netUnit(li.unitPriceGrossCents, lineRate(li)),
-        lineTax(li)
-      )
-    )
-    .sort();
-  const draftNetTotal = draftItems.reduce(
-    (sum, item) =>
-      sum + Number(item.unitPriceNet ?? 0) * Number(item.quantity ?? 0),
+  const draftRows = draftItems
+    .map((item) => {
+      const quantity = finite(item.quantity) ?? 0;
+      const unitNet = finite(item.unitPriceNet) ?? 0;
+      const identity = useLineDiscounts ? item.description : item.itemCode;
+      const base = [
+        normalizedText(identity),
+        String(quantity),
+        unitNet.toFixed(4),
+      ].join("|");
+      return {
+        base,
+        discount: finite(item.discount),
+        quantity,
+        taxName: String(item.taxName ?? ""),
+        taxRate: finite(item.taxRateValue),
+        unitNet,
+      };
+    })
+    .sort((a, b) => a.base.localeCompare(b.base));
+
+  const sameLines =
+    draftRows.length === jobRows.length &&
+    draftRows.every((row, index) => row.base === jobRows[index]?.base);
+  const taxMatches = (
+    draft: (typeof draftRows)[number],
+    job: (typeof jobRows)[number]
+  ) => {
+    if (!useLineDiscounts) {
+      // InvoiceXpress: mantém a comparação textual anterior — o imposto é
+      // gravado pelo nome na conta do serviço.
+      return draft.taxName === job.taxName;
+    }
+    // Moloni: o nome do imposto pode variar («IVA Normal», «IVA23», id
+    // numérico). A taxa devolvida na linha é a identidade fiscal estável;
+    // sem taxa, isenção e nome normalizado são o fallback.
+    if (draft.taxRate !== null) {
+      return Math.abs(draft.taxRate - job.taxRate) <= 0.0001;
+    }
+    if (job.taxRate === 0) {
+      return true;
+    }
+    return normalizedText(draft.taxName) === normalizedText(job.taxName);
+  };
+  const sameTax =
+    draftRows.length === jobRows.length &&
+    draftRows.every((row, index) => {
+      const job = jobRows[index];
+      return job !== undefined && taxMatches(row, job);
+    });
+
+  const jobNetTotal = jobRows.reduce(
+    (sum, row) => sum + row.unitNet * row.quantity,
     0
   );
-  const jobNetTotal = lines.reduce(
-    (sum, li) =>
-      sum + Number(netUnit(li.unitPriceGrossCents, lineRate(li))) * li.quantity,
+  const draftNetTotal = draftRows.reduce(
+    (sum, row) => sum + row.unitNet * row.quantity,
     0
   );
+  const expectedLineDiscountPercent = (() => {
+    if (!discount || discount.value <= 0) {
+      return 0;
+    }
+    if (discount.valueType === "percentage") {
+      return discount.value;
+    }
+    return jobNetTotal === 0 ? 0 : (discount.value / jobNetTotal) * 100;
+  })();
+  const round2 = (value: number) =>
+    Math.round((value + Number.EPSILON) * 100) / 100;
+  const sameDiscount = (() => {
+    if (!useLineDiscounts) {
+      return true;
+    }
+    if (draftRows.every((row) => row.discount !== null)) {
+      return draftRows.every(
+        (row) =>
+          Math.abs((row.discount ?? 0) - expectedLineDiscountPercent) <= 0.0001
+      );
+    }
+    // A Cloud ainda não expõe `products[].discount` na leitura normalizada.
+    // Como a app aplica sempre a mesma percentagem a todas as linhas no
+    // Moloni, o total líquido depois do desconto prova a percentagem sem
+    // adivinhar descontos linha a linha. A tolerância cobre o arredondamento
+    // por linha a cêntimos feito pelo serviço de faturação.
+    const documentNet = finite(draftEntity?.netTotal);
+    if (documentNet === null || draftNetTotal <= 0) {
+      return false;
+    }
+    const expectedNet = jobRows.reduce(
+      (sum, row) =>
+        sum +
+        round2(
+          row.unitNet * row.quantity * (1 - expectedLineDiscountPercent / 100)
+        ),
+      0
+    );
+    return Math.abs(documentNet - expectedNet) <= 0.011;
+  })();
+
+  const grossTotalCents = lines.reduce(
+    (sum, li) => sum + li.unitPriceGrossCents * li.quantity,
+    0
+  );
+  // Moloni desconta ANTES do IVA, linha a linha, com cada líquido
+  // arredondado a cêntimos. InvoiceXpress desconta no documento; aí o
+  // cálculo anterior do total com desconto mantém-se inalterado.
+  const expectedFinalTotal = useLineDiscounts
+    ? jobRows.reduce((sum, row) => {
+        const net = round2(
+          row.unitNet * row.quantity * (1 - expectedLineDiscountPercent / 100)
+        );
+        return sum + net + round2((net * row.taxRate) / 100);
+      }, 0)
+    : discountedTotalCents(grossTotalCents, discount ?? undefined) / 100;
+  const documentNet = finite(draftEntity?.netTotal);
+  const documentTax = finite(draftEntity?.taxTotal);
+  const sameTotal = (() => {
+    if (documentNet !== null && documentTax !== null) {
+      return Math.abs(documentNet + documentTax - expectedFinalTotal) <= 0.011;
+    }
+    if (useLineDiscounts) {
+      // Com desconto, sem `taxTotal` não há como reconstruir o total final
+      // depois da adoção. É melhor descartar este rascunho parcial do que
+      // finalizar um documento que a releitura nunca conseguiria ligar.
+      if (expectedLineDiscountPercent !== 0 && documentTax === null) {
+        return false;
+      }
+      if (documentNet === null) {
+        return (
+          expectedLineDiscountPercent === 0 &&
+          Math.abs(draftNetTotal - jobNetTotal) <= 0.011
+        );
+      }
+      const expectedNet = jobRows.reduce(
+        (sum, row) =>
+          sum +
+          round2(
+            row.unitNet * row.quantity * (1 - expectedLineDiscountPercent / 100)
+          ),
+        0
+      );
+      return Math.abs(documentNet - expectedNet) <= 0.011;
+    }
+    return Math.abs(draftNetTotal - jobNetTotal) <= 0.011;
+  })();
+
   return {
+    draftLineCount: draftRows.length,
     draftNetTotal,
+    jobLineCount: jobRows.length,
     jobNetTotal,
-    sameLines:
-      draftSignatures.length === jobSignatures.length &&
-      draftSignatures.every((sig, idx) => sig === jobSignatures[idx]),
-    sameTotal: Math.abs(draftNetTotal - jobNetTotal) <= 0.011,
+    sameDiscount,
+    sameLines,
+    sameTax,
+    sameTotal,
   };
 }
 
@@ -2078,6 +2625,11 @@ async function auditDiscardedDraft(
   prisma: PrismaClient,
   jobId: string,
   draftId: string,
+  input: {
+    draftLineCount: number;
+    jobLineCount: number;
+    reason: "lines" | "total" | "discount" | "tax";
+  },
   userId?: string
 ): Promise<void> {
   if (!userId) {
@@ -2088,6 +2640,9 @@ async function auditDiscardedDraft(
     jobId,
     metadata: {
       draftId,
+      draftLineCount: input.draftLineCount,
+      jobLineCount: input.jobLineCount,
+      reason: input.reason,
       resolution: "discarded",
     },
     userId,
@@ -2103,6 +2658,47 @@ function missingMoloniTaxSelection(config: {
   return config.provider.provider === "moloni" && !config.taxExternalId;
 }
 
+async function zeroRatedTaxNameForDraft(
+  provider: InvoicingProvider,
+  lines: InvoiceLine[]
+): Promise<string | null> {
+  if (
+    !(
+      lines.some((line) => line.marginScheme) &&
+      provider.provider === "invoicexpress"
+    )
+  ) {
+    return null;
+  }
+  const zeroRatedTaxName = pickZeroRatedTaxName(
+    await callProvider(() => provider.listTaxes())
+  );
+  if (!zeroRatedTaxName) {
+    throw new AppError("INVOICING_REGION_TAX_MISSING", {
+      context: "zero",
+      taxName: "0 % (Isento)",
+    });
+  }
+  return zeroRatedTaxName;
+}
+
+function draftDiscardReason(input: {
+  sameDiscount: boolean;
+  sameLines: boolean;
+  sameTax: boolean;
+}): "lines" | "total" | "discount" | "tax" {
+  if (!input.sameLines) {
+    return "lines";
+  }
+  if (!input.sameDiscount) {
+    return "discount";
+  }
+  if (!input.sameTax) {
+    return "tax";
+  }
+  return "total";
+}
+
 async function discardStaleDraftIfLinesChanged(
   log: FastifyBaseLogger,
   input: {
@@ -2116,6 +2712,8 @@ async function discardStaleDraftIfLinesChanged(
   }
 ): Promise<{
   disallowDraftFinalization?: boolean;
+  matchedDraft?: ExternalDocument;
+  matchedDraftKind?: DocumentKind;
   matchedDraftId: string | null;
 }> {
   const { claimKey, discount, jobCode, jobId, lines, prisma, userId } = input;
@@ -2143,42 +2741,50 @@ async function discardStaleDraftIfLinesChanged(
       // No InvoiceXpress as linhas da margem foram escritas com o imposto
       // de 0 % da conta; no Moloni saem só com o motivo de isenção, sem
       // imposto, por isso a conta Moloni não precisa de um imposto de 0 %.
-      let zeroRatedTaxName: string | null = null;
-      if (
-        lines.some((line) => line.marginScheme) &&
-        preflightConfig.provider.provider === "invoicexpress"
-      ) {
-        zeroRatedTaxName = pickZeroRatedTaxName(
-          await callProvider(() => preflightConfig.provider.listTaxes())
-        );
-        if (!zeroRatedTaxName) {
-          throw new AppError("INVOICING_REGION_TAX_MISSING", {
-            context: "zero",
-            taxName: "0 % (Isento)",
-          });
-        }
-      }
-      const { draftNetTotal, jobNetTotal, sameLines, sameTotal } =
-        compareDraftLines({
-          draftEntity,
-          lines,
-          providerId: preflightConfig.provider.provider,
-          shopTaxName: taxRateName(preflightConfig),
-          shopTaxRatePercent: preflightConfig.ratePercent,
-          zeroRatedTaxName,
-        });
-
-      const sameDiscount = draftDiscountMatches(
-        draftEntity.globalDiscount ?? null,
-        discount ?? null
+      const zeroRatedTaxName = await zeroRatedTaxNameForDraft(
+        preflightConfig.provider,
+        lines
       );
+      const useLineDiscounts =
+        preflightConfig.provider.capabilities.lineDiscounts ??
+        preflightConfig.provider.provider === "moloni";
+      const comparison = compareDraftLines({
+        discount: discount ?? null,
+        draftEntity,
+        lines,
+        providerId: preflightConfig.provider.provider,
+        shopTaxName: taxRateName(preflightConfig),
+        shopTaxRatePercent: preflightConfig.ratePercent,
+        useLineDiscounts,
+        zeroRatedTaxName,
+      });
+      const {
+        draftLineCount,
+        draftNetTotal,
+        jobLineCount,
+        jobNetTotal,
+        sameLines,
+        sameTax,
+        sameTotal,
+      } = comparison;
 
-      if (sameLines && sameTotal && sameDiscount) {
+      const sameDiscount = useLineDiscounts
+        ? comparison.sameDiscount
+        : draftDiscountMatches(
+            draftEntity.globalDiscount ?? null,
+            discount ?? null
+          );
+
+      if (sameLines && sameTotal && sameDiscount && sameTax) {
         log.info(
           { docId: pending.externalId },
           "pending invoice draft matches the job — finalizing and adopting"
         );
-        return { matchedDraftId: String(pending.externalId) };
+        return {
+          matchedDraft: draftEntity,
+          matchedDraftId: String(pending.externalId),
+          matchedDraftKind: kind,
+        };
       }
       // Linhas, total ou desconto diferentes — o rascunho TEM de ser
       // descartado antes de emitir (um documento final nunca se apaga, mas
@@ -2187,14 +2793,23 @@ async function discardStaleDraftIfLinesChanged(
       await callProvider(() =>
         preflightConfig.provider.discardDraftDocument(pending.externalId, kind)
       );
+      const reason = draftDiscardReason({ sameDiscount, sameLines, sameTax });
       log.warn(
-        { docId: pending.externalId, draftNetTotal, jobNetTotal },
-        "stale invoice draft discarded — lines changed since the interrupted issuance"
+        {
+          docId: pending.externalId,
+          draftLineCount,
+          draftNetTotal,
+          jobLineCount,
+          jobNetTotal,
+          reason,
+        },
+        "stale invoice draft discarded — draft no longer matches the job"
       );
       await auditDiscardedDraft(
         prisma,
         jobId,
         String(pending.externalId),
+        { draftLineCount, jobLineCount, reason },
         userId
       );
       return { matchedDraftId: null };
@@ -2310,23 +2925,7 @@ export async function issueInvoiceForJob(
         where: { jobId },
       }),
     ]);
-    const lines: InvoiceLine[] = [
-      ...repairs.map((r) => ({
-        itemCode: r.itemCode ?? "SRV-REPARACAO",
-        lineType: "service" as const,
-        name: r.repairName,
-        quantity: 1,
-        unitPriceGrossCents: Math.round(Number(r.price) * 100),
-      })),
-      ...parts.map((p) => ({
-        itemCode: p.itemCode,
-        lineType: "product" as const,
-        marginScheme: p.taxExemptionReason === "M13" || Boolean(p.tradeInId),
-        name: p.partName,
-        quantity: p.quantity,
-        unitPriceGrossCents: Math.round(Number(p.unitPrice) * 100),
-      })),
-    ];
+    const lines = invoiceLinesFromJobRows(repairs, parts);
     if (lines.length === 0) {
       throw new AppError("VALIDATION_ERROR");
     }
@@ -2389,6 +2988,8 @@ export async function issueInvoiceForJob(
       })),
       draftPending: Boolean(preflight.matchedDraftId),
       disallowDraftFinalization: preflight.disallowDraftFinalization,
+      matchedDraft: preflight.matchedDraft,
+      matchedDraftKind: preflight.matchedDraftKind,
       preferRecovery: recoveryRetry,
       reference: job.jobCode,
       discount,

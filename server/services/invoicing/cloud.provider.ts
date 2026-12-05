@@ -252,6 +252,9 @@ function errorForCloudResponse(status: number, body: unknown): Error {
 function parseCapabilities(value: unknown): ProviderCapabilities {
   const row = asObject(value);
   return {
+    ...(typeof row?.lineDiscounts === "boolean"
+      ? { lineDiscounts: row.lineDiscounts }
+      : {}),
     customers: row?.customers === true,
     modifiedSince: row?.modifiedSince === true,
     nativeIdempotency: row?.nativeIdempotency === true,

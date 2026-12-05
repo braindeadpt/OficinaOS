@@ -60,8 +60,15 @@ function fakePrisma(jobRow: object | null = LOCKED_JOB) {
 function mockCloud(opts: {
   down?: boolean;
   draft?: boolean;
+  unknownDraftWithLines?: boolean;
   withDoc?: boolean;
 }) {
+  const documentState = () => {
+    if (opts.unknownDraftWithLines) {
+      return;
+    }
+    return opts.draft ? "draft" : "final";
+  };
   fetchSpy.mockImplementation((url: string | URL) => {
     const u = String(url);
     if (opts.down) {
@@ -86,8 +93,23 @@ function mockCloud(opts: {
                 kind: "FR",
                 number: "FR 2026/9",
                 permalink: "https://provider.example/lnk",
+                ...(opts.unknownDraftWithLines
+                  ? {
+                      lines: [
+                        {
+                          itemCode: "ART-GENERICO",
+                          quantity: 1,
+                          taxName: "IVA23",
+                          taxRateValue: 23,
+                          unitPriceNet: 100,
+                        },
+                      ],
+                      netTotal: 100,
+                      taxTotal: 23,
+                    }
+                  : {}),
                 reference: "JOB-77",
-                state: opts.draft ? "draft" : "final",
+                state: documentState(),
               },
             ]
           : [],
@@ -189,6 +211,41 @@ describe("resettleJobIssuanceLock — janela de ambiguidade sem expiração", ()
       String(c[0]).endsWith("/finalize")
     );
     expect(finalizeCalls).toHaveLength(0);
+    expect(
+      (prisma.job.update as ReturnType<typeof vi.fn>).mock.calls
+    ).toHaveLength(0);
+  });
+
+  it("rascunho divergente com estado desconhecido → erro ambíguo antes de finalizar", async () => {
+    mockCloud({ unknownDraftWithLines: true, withDoc: true });
+    const prisma = fakePrisma();
+    prisma.jobRepair.findMany = vi.fn(async () => [
+      { itemCode: null, price: 129, repairName: "Ecrã" },
+    ]);
+    prisma.jobPart.findMany = vi.fn(async () => []);
+
+    await expect(
+      resettleJobIssuanceLock(prisma as never, {
+        id: "j1",
+        invoiceDocId: null,
+        invoiceIssuingAt: LOCKED_JOB.invoiceIssuingAt,
+      })
+    ).rejects.toMatchObject({
+      code: "INVOICING_PROVIDER_FAILED",
+      details: { ambiguous: true },
+    });
+
+    const finalizeCalls = fetchSpy.mock.calls.filter((c) =>
+      String(c[0]).endsWith("/finalize")
+    );
+    const createCalls = fetchSpy.mock.calls.filter(
+      (c) =>
+        String(c[0]).includes("/invoicing/documents") &&
+        (c[1] as RequestInit | undefined)?.method === "POST" &&
+        !String(c[0]).endsWith("/finalize")
+    );
+    expect(finalizeCalls).toHaveLength(0);
+    expect(createCalls).toHaveLength(0);
     expect(
       (prisma.job.update as ReturnType<typeof vi.fn>).mock.calls
     ).toHaveLength(0);

@@ -31,6 +31,14 @@ interface InvoicingSettings {
   hasApiKey: boolean;
   module: boolean;
   normalRatePercent?: number;
+  provider?: "invoicexpress" | "moloni";
+  status?:
+    | "connected"
+    | "disconnected"
+    | "needs_company"
+    | "needs_reauth"
+    | "revoked"
+    | "unknown";
   taxExternalId?: string | null;
   taxName: string;
 }

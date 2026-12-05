@@ -26,16 +26,36 @@ vi.mock("@/hooks/use-modal-effects", () => ({
 
 const mocks = vi.hoisted(() => ({
   fetchInvoicingSettings: vi.fn().mockResolvedValue(true),
+  invoicingSettings: { normalRatePercent: 23 } as Record<string, unknown>,
   fetchParts: vi.fn().mockResolvedValue({}),
   fetchPayments: vi.fn().mockResolvedValue({ payments: [] }),
 }));
+
+vi.mock("react-router", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("react-router")>();
+  return {
+    ...actual,
+    Link: ({
+      children,
+      to,
+      ...props
+    }: {
+      children: React.ReactNode;
+      to: string;
+    }) => (
+      <a href={to} {...props}>
+        {children}
+      </a>
+    ),
+  };
+});
 
 vi.mock("@/stores/settings", () => ({
   useSettingsStore: Object.assign(
     (selector: (state: Record<string, unknown>) => unknown) =>
       selector({
         fetchInvoicingSettings: mocks.fetchInvoicingSettings,
-        invoicingSettings: { normalRatePercent: 23 },
+        invoicingSettings: mocks.invoicingSettings,
       }),
     {
       getState: () => ({ error: null }),
@@ -103,6 +123,7 @@ const job = {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.fetchInvoicingSettings.mockResolvedValue(true);
+  mocks.invoicingSettings = { normalRatePercent: 23 };
 });
 
 describe("FaturarDialog — fatura pendente", () => {
@@ -315,5 +336,67 @@ describe("FaturarDialog — teto do desconto absoluto", () => {
       ).not.toBeInTheDocument()
     );
     expect(screen.getByText("faturar.payment_register")).toBeEnabled();
+  });
+});
+
+describe("FaturarDialog — imposto de faturação em falta", () => {
+  it("desativa Emitir e liga o motivo a Definições → Faturação", async () => {
+    mocks.invoicingSettings = {
+      enabled: true,
+      module: true,
+      normalRatePercent: 23,
+      provider: "moloni",
+      status: "connected",
+      taxExternalId: "",
+    };
+    mocks.fetchPayments.mockResolvedValueOnce({
+      payments: [{ amount: 123, id: "p1", method: "CASH" }],
+    });
+    render(
+      <FaturarDialog
+        job={{ ...job, balanceDue: 0 }}
+        onChanged={vi.fn()}
+        onClose={vi.fn()}
+        open
+      />
+    );
+
+    const issueButton = await screen.findByRole("button", {
+      name: "faturar.issue_button",
+    });
+    expect(issueButton).toBeDisabled();
+    const links = screen.getAllByRole("link", {
+      name: "errors.invoicing_tax_not_selected",
+    });
+    expect(links[0]).toHaveAttribute("href", "/settings?tab=cloud");
+  });
+
+  it("o erro do servidor mostra a mensagem com link para a secção", async () => {
+    vi.mocked(issueJobInvoice).mockRejectedValueOnce({
+      code: "INVOICING_TAX_NOT_SELECTED",
+      message: "errors.invoicing_tax_not_selected",
+    });
+    mocks.fetchPayments.mockResolvedValueOnce({
+      payments: [{ amount: 123, id: "p1", method: "CASH" }],
+    });
+    render(
+      <FaturarDialog
+        job={{ ...job, balanceDue: 0 }}
+        onChanged={vi.fn()}
+        onClose={vi.fn()}
+        open
+      />
+    );
+
+    const issueButton = await screen.findByRole("button", {
+      name: "faturar.issue_button",
+    });
+    await waitFor(() => expect(issueButton).toBeEnabled());
+    fireEvent.click(issueButton);
+
+    const link = await screen.findByRole("link", {
+      name: "errors.invoicing_tax_not_selected",
+    });
+    expect(link).toHaveAttribute("href", "/settings?tab=cloud");
   });
 });
