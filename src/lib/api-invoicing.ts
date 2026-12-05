@@ -64,20 +64,18 @@ export async function sendInvoiceEmail(
   );
 }
 
-export async function downloadInvoicePdf(
+export function invoicePdfUrl(docType: "FS" | "FR", docId: string): string {
+  return `/api/invoicing/documents/${encodeURIComponent(docType)}/${encodeURIComponent(docId)}/pdf`;
+}
+
+/** Abre o PDF inline no visualizador do browser. A navegação same-origin
+ * leva o cookie de sessão; não se força uma transferência com `<a download>`
+ * porque o Chrome bloqueia essa transferência em HTTP de rede local. */
+export function openInvoicePdf(
   docType: "FS" | "FR",
   docId: string
-): Promise<void> {
-  const res = await api.get(`/invoicing/documents/${docType}/${docId}/pdf`, {
-    responseType: "blob",
-    // O servidor faz polling ao 202 assíncrono do provider até 30 s — o
-    // timeout global de 15 s abortava downloads perfeitamente válidos.
-    timeout: 45_000,
-  });
-  const url = URL.createObjectURL(res.data as Blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = "documento.pdf";
-  a.click();
-  URL.revokeObjectURL(url);
+): { opened: boolean; url: string } {
+  const url = invoicePdfUrl(docType, docId);
+  const win = window.open(url, "_blank", "noopener,noreferrer");
+  return { opened: win !== null, url };
 }

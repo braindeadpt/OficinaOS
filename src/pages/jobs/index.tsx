@@ -22,6 +22,7 @@ import { useUiStore } from "@/stores/ui";
 const JOBS_PAGE_SIZE = 50;
 
 export default function JobsPage() {
+  const [pdfFallbackUrl, setPdfFallbackUrl] = useState<string | null>(null);
   const { t } = useTranslation();
   const {
     jobs,
@@ -146,7 +147,8 @@ export default function JobsPage() {
   }, []);
 
   const handleExport = useCallback(async () => {
-    await exportJobsPdf({
+    setPdfFallbackUrl(null);
+    const result = await exportJobsPdf({
       columns: [
         { key: "id", label: t("job_id") },
         { key: "customer", label: t("customer") },
@@ -156,8 +158,10 @@ export default function JobsPage() {
       ],
       rows: filteredJobs,
       title: t("open_repairs"),
-      filename: "jobs.pdf",
     });
+    if (!result.opened) {
+      setPdfFallbackUrl(result.url);
+    }
   }, [filteredJobs, t]);
 
   if (isLoadingJobs && jobs.length === 0) {
@@ -204,6 +208,17 @@ export default function JobsPage() {
           </Button>
         </div>
       </div>
+
+      {pdfFallbackUrl && (
+        <a
+          className="mb-4 inline-flex min-h-11 items-center rounded-xl border border-outline px-4 font-medium text-primary text-sm"
+          href={pdfFallbackUrl}
+          rel="noopener noreferrer"
+          target="_blank"
+        >
+          {t("faturar.pdf_open_link")}
+        </a>
+      )}
 
       <section className="flex flex-col gap-4">
         <UnifiedJobsFilter
