@@ -927,6 +927,51 @@ async function settleAdoptedDocumentIfNeeded(
   }
 }
 
+function assertRecoveredDocumentMatchesJob(input: {
+  discount?: { valueType: "percentage" | "absolute"; value: number };
+  document: ExternalDocument;
+  lines?: InvoiceLine[];
+  log: FastifyBaseLogger;
+  provider: InvoicingProvider;
+  shopTaxName?: string;
+  shopTaxRatePercent?: number;
+  trackDocumentDiscount?: boolean;
+}): void {
+  if (
+    !(
+      input.trackDocumentDiscount &&
+      input.lines?.length &&
+      input.document.lines?.length &&
+      typeof input.shopTaxRatePercent === "number"
+    )
+  ) {
+    // Sem taxa configurada ou sem linhas na releitura não há prova suficiente
+    // para comparar valores; mantém-se a recuperação histórica por chave/ref.
+    return;
+  }
+  const comparison = compareDraftLines({
+    discount: input.discount ?? null,
+    draftEntity: input.document,
+    lines: input.lines,
+    providerId: input.provider.provider,
+    shopTaxName: input.shopTaxName ?? "",
+    shopTaxRatePercent: input.shopTaxRatePercent ?? 0,
+    useLineDiscounts:
+      input.provider.capabilities.lineDiscounts ??
+      input.provider.provider === "moloni",
+  });
+  if (!(comparison.sameLines && comparison.sameTax)) {
+    input.log.warn(
+      {
+        draftLineCount: comparison.draftLineCount,
+        jobLineCount: comparison.jobLineCount,
+      },
+      "recovered final document lines differ from the current job — refusing adoption"
+    );
+    throw new AppError("INVOICING_PROVIDER_FAILED", { ambiguous: true });
+  }
+}
+
 async function adoptedSettlementState(input: {
   allowFinalize: boolean;
   docId: string;
@@ -967,7 +1012,10 @@ async function adoptFoundDocument({
   input: {
     idempotencyKey: string;
     reference: string;
+    discount?: { valueType: "percentage" | "absolute"; value: number };
     lines?: InvoiceLine[];
+    shopTaxName?: string;
+    shopTaxRatePercent?: number;
     trackDocumentDiscount?: boolean;
   };
   kind: DocumentKind;
@@ -1040,6 +1088,16 @@ async function adoptFoundDocument({
     );
     throw new AppError("INVOICING_PROVIDER_FAILED", { ambiguous: true });
   }
+  assertRecoveredDocumentMatchesJob({
+    discount: input.discount,
+    document: recoveredDetails ?? finalizedMeta ?? found,
+    lines: input.lines,
+    log,
+    provider,
+    shopTaxName: input.shopTaxName,
+    shopTaxRatePercent: input.shopTaxRatePercent,
+    trackDocumentDiscount: input.trackDocumentDiscount,
+  });
   let adoptedDiscount: IssuedInvoice["adoptedDiscount"];
   if (input.trackDocumentDiscount) {
     adoptedDiscount = await readAdoptedDiscount(
@@ -1354,6 +1412,11 @@ async function issueDocument(
     ratePercent,
     hasMarginLines
   );
+  const adoptionInput = {
+    ...input,
+    shopTaxName: taxName,
+    shopTaxRatePercent: ratePercent,
+  };
 
   const synced = await syncIssueDocumentCustomer(prisma, provider, input, log);
   const clientCode = synced.code;
@@ -1406,7 +1469,7 @@ async function issueDocument(
       createEmailRefused: false,
       err: new AppError("INVOICING_PROVIDER_FAILED", { ambiguous: true }),
       foundDocument: input.matchedDraft,
-      input,
+      input: adoptionInput,
       kind,
       log,
       provider,
@@ -1432,7 +1495,7 @@ async function issueDocument(
         createEmailRefused: false,
         err: new AppError("INVOICING_PROVIDER_FAILED", { ambiguous: true }),
         foundDocument: located.found,
-        input,
+        input: adoptionInput,
         kind: located.kind,
         log,
         provider,
@@ -1461,7 +1524,7 @@ async function issueDocument(
     return adoptFoundDocument({
       createEmailRefused,
       err,
-      input,
+      input: adoptionInput,
       kind,
       log,
       provider,
@@ -1721,6 +1784,46 @@ async function searchBothDocumentKinds(
   return { found: null, kind: kinds[0] };
 }
 
+interface InvoiceRepairRow {
+  itemCode: string | null;
+  price: unknown;
+  repairName: string;
+}
+
+interface InvoicePartRow {
+  itemCode: string | null;
+  partName: string;
+  quantity: number;
+  taxExemptionReason: string | null;
+  totalCost: unknown;
+  tradeInId: string | null;
+  unitPrice: unknown;
+}
+
+function invoiceLinesFromJobRows(
+  repairs: InvoiceRepairRow[],
+  parts: InvoicePartRow[]
+): InvoiceLine[] {
+  return [
+    ...repairs.map((repair) => ({
+      itemCode: repair.itemCode ?? "SRV-REPARACAO",
+      lineType: "service" as const,
+      name: repair.repairName,
+      quantity: 1,
+      unitPriceGrossCents: Math.round(Number(repair.price) * 100),
+    })),
+    ...parts.map((part) => ({
+      itemCode: part.itemCode,
+      lineType: "product" as const,
+      marginScheme:
+        part.taxExemptionReason === "M13" || Boolean(part.tradeInId),
+      name: part.partName,
+      quantity: part.quantity,
+      unitPriceGrossCents: Math.round(Number(part.unitPrice) * 100),
+    })),
+  ];
+}
+
 export type IssuanceLockResettle = "mutable" | "invoiced" | "unknown";
 
 export async function resettleJobIssuanceLock(
@@ -1767,8 +1870,12 @@ export async function resettleJobIssuanceLock(
     return "unknown";
   }
   let provider: InvoicingProvider;
+  let ratePercent: number;
+  let taxName: string;
   try {
-    ({ provider } = await loadInvoicingConfig(prisma as PrismaClient));
+    ({ provider, ratePercent, taxName } = await loadInvoicingConfig(
+      prisma as PrismaClient
+    ));
   } catch {
     // Sem configuração não há como confirmar — manter o bloqueio.
     return "unknown";
@@ -1813,6 +1920,24 @@ export async function resettleJobIssuanceLock(
     }
     return "mutable";
   }
+  const [recoveryRepairs, recoveryParts] = await Promise.all([
+    prisma.jobRepair.findMany({
+      select: { itemCode: true, price: true, repairName: true },
+      where: { jobId: job.id },
+    }),
+    prisma.jobPart.findMany({
+      select: {
+        itemCode: true,
+        partName: true,
+        quantity: true,
+        taxExemptionReason: true,
+        totalCost: true,
+        tradeInId: true,
+        unitPrice: true,
+      },
+      where: { jobId: job.id },
+    }),
+  ]);
   // O documento existe — adotá-lo com o mesmo mecanismo da recuperação.
   // O erro sintético de conflito só serve para o recoverOrThrow interno
   // prosseguir; o documento já foi confirmado acima.
@@ -1824,6 +1949,9 @@ export async function resettleJobIssuanceLock(
     input: {
       idempotencyKey: `job:${job.id}`,
       reference: full.jobCode,
+      lines: invoiceLinesFromJobRows(recoveryRepairs, recoveryParts),
+      shopTaxName: taxName,
+      shopTaxRatePercent: ratePercent,
       trackDocumentDiscount: true,
     },
     kind,
@@ -2717,23 +2845,7 @@ export async function issueInvoiceForJob(
         where: { jobId },
       }),
     ]);
-    const lines: InvoiceLine[] = [
-      ...repairs.map((r) => ({
-        itemCode: r.itemCode ?? "SRV-REPARACAO",
-        lineType: "service" as const,
-        name: r.repairName,
-        quantity: 1,
-        unitPriceGrossCents: Math.round(Number(r.price) * 100),
-      })),
-      ...parts.map((p) => ({
-        itemCode: p.itemCode,
-        lineType: "product" as const,
-        marginScheme: p.taxExemptionReason === "M13" || Boolean(p.tradeInId),
-        name: p.partName,
-        quantity: p.quantity,
-        unitPriceGrossCents: Math.round(Number(p.unitPrice) * 100),
-      })),
-    ];
+    const lines = invoiceLinesFromJobRows(repairs, parts);
     if (lines.length === 0) {
       throw new AppError("VALIDATION_ERROR");
     }
