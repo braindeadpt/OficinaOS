@@ -32,6 +32,9 @@ services:
       - "4000:4000"
     env_file: .env
     environment:
+      # A imagem é de produção; sem isto um .env de desenvolvimento copiado
+      # do exemplo sobrepunha NODE_ENV e o contentor ficava saudável mas sem SPA.
+      NODE_ENV: production
       DATABASE_URL: postgresql://reparilo:reparilo@db:5432/reparilo
       BACKUP_DIR: /app/backups
       BACKUP_HEARTBEAT_DIR: /app/backups-status
