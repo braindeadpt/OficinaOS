@@ -748,7 +748,8 @@ function assertNoBalanceDue(
 }
 
 function lineDiscountFromDocument(
-  reread: ExternalDocument
+  reread: ExternalDocument,
+  originalGrossTotal: number
 ): NonNullable<IssuedInvoice["adoptedDiscount"]> | null {
   const rows = reread.lines ?? [];
   const lineDiscounts = rows
@@ -774,22 +775,7 @@ function lineDiscountFromDocument(
   if (!(Number.isFinite(beforeTaxes) && Number.isFinite(taxes))) {
     return null;
   }
-  if (taxes !== 0 && rows.some((item) => item.taxRateValue == null)) {
-    return null;
-  }
-  const round2 = (value: number) =>
-    Math.round((value + Number.EPSILON) * 100) / 100;
-  // Moloni arredonda cada linha a cêntimos antes do imposto. A comparação
-  // tem de usar esse mesmo modelo: somar os preços de 4 casas sem arredondar
-  // confunde o arredondamento normal de uma linha com um desconto inexistente.
-  const undiscountedGross = rows.reduce((sum, item) => {
-    const rate = Number(item.taxRateValue ?? 0);
-    const net = round2(
-      Number(item.unitPriceNet ?? 0) * Number(item.quantity ?? 0)
-    );
-    return sum + net + round2((net * (Number.isFinite(rate) ? rate : 0)) / 100);
-  }, 0);
-  const reduction = undiscountedGross - (beforeTaxes + taxes);
+  const reduction = originalGrossTotal - (beforeTaxes + taxes);
   if (reduction < -0.011) {
     return null;
   }
@@ -804,11 +790,21 @@ function lineDiscountFromDocument(
 /** Relê o documento adotado e extrai o desconto que ele realmente tem.
  * `null` = leitura impossível — proíbe gravar o desconto do pedido novo
  * como se pertencesse ao documento. */
+function originalGrossTotalFromLines(lines?: InvoiceLine[]): number {
+  return (
+    (lines ?? []).reduce(
+      (sum, line) => sum + line.unitPriceGrossCents * line.quantity,
+      0
+    ) / 100
+  );
+}
+
 async function readAdoptedDiscount(
   provider: InvoicingProvider,
   kind: DocumentKind,
   docId: string,
-  log: FastifyBaseLogger
+  log: FastifyBaseLogger,
+  originalGrossTotal: number
 ): Promise<IssuedInvoice["adoptedDiscount"]> {
   try {
     // A releitura acontece segundos depois do finalize — uma falha aqui é
@@ -826,7 +822,7 @@ async function readAdoptedDiscount(
     const usesLineDiscounts =
       provider.capabilities.lineDiscounts ?? provider.provider === "moloni";
     if (usesLineDiscounts) {
-      const lineDiscount = lineDiscountFromDocument(reread);
+      const lineDiscount = lineDiscountFromDocument(reread, originalGrossTotal);
       if (lineDiscount) {
         return lineDiscount;
       }
@@ -915,6 +911,17 @@ async function settleAdoptedDocumentIfNeeded(
     await callProvider(() => provider.settleDocument(docId, kind));
     return true;
   } catch (err) {
+    try {
+      const reread = await callProvider(() =>
+        provider.getDocument(docId, kind)
+      );
+      if (reread.state === "settled") {
+        return true;
+      }
+    } catch {
+      // A falha original já distingue a liquidação incerta; sem releitura
+      // mantemos o aviso operacional conservador.
+    }
     log.warn({ docId, err }, "FS adotada finalizada mas a liquidação falhou");
     return false;
   }
@@ -960,6 +967,7 @@ async function adoptFoundDocument({
   input: {
     idempotencyKey: string;
     reference: string;
+    lines?: InvoiceLine[];
     trackDocumentDiscount?: boolean;
   };
   kind: DocumentKind;
@@ -1038,7 +1046,8 @@ async function adoptFoundDocument({
       provider,
       kind,
       found.externalId,
-      log
+      log,
+      originalGrossTotalFromLines(input.lines)
     );
     if (adoptedDiscount === null) {
       throw new AppError("INVOICING_PROVIDER_FAILED", { ambiguous: true });
@@ -2353,6 +2362,12 @@ function compareDraftLines(input: {
       return Math.abs(documentNet + documentTax - expectedFinalTotal) <= 0.011;
     }
     if (useLineDiscounts) {
+      // Com desconto, sem `taxTotal` não há como reconstruir o total final
+      // depois da adoção. É melhor descartar este rascunho parcial do que
+      // finalizar um documento que a releitura nunca conseguiria ligar.
+      if (expectedLineDiscountPercent !== 0 && documentTax === null) {
+        return false;
+      }
       if (documentNet === null) {
         return (
           expectedLineDiscountPercent === 0 &&
