@@ -1,14 +1,32 @@
+/** Abre a janela no clique, enquanto a ativação do utilizador ainda é válida.
+ * O pedido assíncrono do PDF navega depois esta janela para o blob. */
+export function openPdfBlankWindow(): Window | null {
+  const win = window.open("about:blank", "_blank");
+  if (win) {
+    win.opener = null;
+  }
+  return win;
+}
+
 /** Abre um PDF gerado no browser sem passar por uma transferência. Em HTTP
  * de rede local o Chrome bloqueia `<a download>` de blobs; navegar para o
  * blob abre o visualizador nativo, onde o utilizador imprime ou guarda. */
-export function openPdfBlob(blob: Blob): { opened: boolean; url: string } {
+export function openPdfBlob(
+  blob: Blob,
+  targetWindow?: Window | null
+): { opened: boolean; url: string } {
   const url = URL.createObjectURL(blob);
-  const win = window.open(url, "_blank");
-  if (win) {
+  const win =
+    targetWindow === undefined ? window.open(url, "_blank") : targetWindow;
+  const opened = win !== null && !win.closed;
+  if (win && opened) {
     win.opener = null;
+    if (targetWindow !== undefined) {
+      win.location.href = url;
+    }
     window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
   }
-  return { opened: win !== null, url };
+  return { opened, url };
 }
 
 /** Substitui um URL de fallback e liberta o blob anterior quando ele deixa

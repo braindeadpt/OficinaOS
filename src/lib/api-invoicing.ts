@@ -70,7 +70,8 @@ export async function sendInvoiceEmail(
  * porque o Chrome bloqueia essa transferência em HTTP de rede local. */
 export async function openInvoicePdf(
   docType: "FS" | "FR",
-  docId: string
+  docId: string,
+  targetWindow?: Window | null
 ): Promise<{ opened: boolean; url: string }> {
   const res = await api.get(`/invoicing/documents/${docType}/${docId}/pdf`, {
     responseType: "blob",
@@ -82,5 +83,5 @@ export async function openInvoicePdf(
       `unexpected invoice PDF media type: ${blob.type || "none"}`
     );
   }
-  return openPdfBlob(blob);
+  return openPdfBlob(blob, targetWindow);
 }

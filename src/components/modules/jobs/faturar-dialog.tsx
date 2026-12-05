@@ -20,7 +20,7 @@ import {
   openInvoicePdf,
   sendInvoiceEmail,
 } from "@/lib/api-invoicing";
-import { replacePdfObjectUrl } from "@/lib/open-pdf";
+import { openPdfBlankWindow, replacePdfObjectUrl } from "@/lib/open-pdf";
 import { useJobsStore } from "@/stores/jobs";
 import { usePartsCatalogStore } from "@/stores/parts-catalog";
 import { useSettingsStore } from "@/stores/settings";
@@ -92,13 +92,17 @@ function extractErrorCode(err: unknown): string | undefined {
 async function invoicePdfFallbackUrl(
   docType: "FS" | "FR",
   docId: string,
+  targetWindow: Window | null,
   onFailure: () => void,
   onDraft: () => void
 ): Promise<string | null> {
   try {
-    const result = await openInvoicePdf(docType, docId);
+    const result = await openInvoicePdf(docType, docId, targetWindow);
     return result.opened ? null : result.url;
   } catch (err) {
+    if (targetWindow && !targetWindow.closed) {
+      targetWindow.close();
+    }
     if (extractErrorCode(err) === "INVOICING_DOCUMENT_DRAFT") {
       onDraft();
     } else {
@@ -940,9 +944,11 @@ export default function FaturarDialog({
     setPdfBusy(true);
     setPdfErrorMessage(null);
     setPdfFallbackUrl((current) => replacePdfObjectUrl(current, null));
+    const targetWindow = openPdfBlankWindow();
     const nextUrl = await invoicePdfFallbackUrl(
       issued.docType,
       issued.docId,
+      targetWindow,
       () => setPdfErrorMessage(t("faturar.pdf_failed")),
       () => {
         setDocumentDraft(true);

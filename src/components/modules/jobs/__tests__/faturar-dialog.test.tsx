@@ -25,6 +25,7 @@ vi.mock("@/hooks/use-modal-effects", () => ({
 }));
 
 const mocks = vi.hoisted(() => ({
+  apiGet: vi.fn(),
   fetchInvoicingSettings: vi.fn().mockResolvedValue(true),
   invoicingSettings: { normalRatePercent: 23 } as Record<string, unknown>,
   fetchParts: vi.fn().mockResolvedValue({}),
@@ -78,16 +79,27 @@ vi.mock("@/stores/jobs", () => ({
     }
   ),
 }));
-vi.mock("@/lib/api-invoicing", () => ({
-  openInvoicePdf: vi.fn().mockResolvedValue({ opened: true, url: "" }),
-  fetchInvoicingStatus: vi.fn().mockResolvedValue({
-    emailAvailable: true,
-    enabled: true,
-    module: true,
-  }),
-  issueJobInvoice: vi.fn(),
-  sendInvoiceEmail: vi.fn(),
-}));
+vi.mock("@/lib/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/api")>();
+  return {
+    ...actual,
+    default: { get: mocks.apiGet },
+  };
+});
+
+vi.mock("@/lib/api-invoicing", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/api-invoicing")>();
+  return {
+    ...actual,
+    fetchInvoicingStatus: vi.fn().mockResolvedValue({
+      emailAvailable: true,
+      enabled: true,
+      module: true,
+    }),
+    issueJobInvoice: vi.fn(),
+    sendInvoiceEmail: vi.fn(),
+  };
+});
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -97,7 +109,7 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-import { issueJobInvoice, openInvoicePdf } from "@/lib/api-invoicing";
+import { issueJobInvoice } from "@/lib/api-invoicing";
 import FaturarDialog from "../faturar-dialog";
 
 const job = {
@@ -120,10 +132,43 @@ const job = {
   status: "DONE",
 };
 
+function blankWindow(): Window {
+  const win = {
+    closed: false,
+    location: { href: "about:blank" },
+    opener: null,
+  } as {
+    closed: boolean;
+    close?: () => void;
+    location: { href: string };
+    opener: null;
+  };
+  win.close = vi.fn(() => {
+    win.closed = true;
+  });
+  return win as unknown as Window;
+}
+
+function pdfResponse() {
+  return {
+    data: new Blob(["pdf"], { type: "application/pdf" }),
+  };
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.apiGet.mockReset();
   mocks.fetchInvoicingSettings.mockResolvedValue(true);
   mocks.invoicingSettings = { normalRatePercent: 23 };
+  vi.spyOn(window, "open").mockReturnValue(null);
+  Object.defineProperty(URL, "createObjectURL", {
+    configurable: true,
+    value: vi.fn().mockReturnValue("blob:invoice"),
+  });
+  Object.defineProperty(URL, "revokeObjectURL", {
+    configurable: true,
+    value: vi.fn(),
+  });
 });
 
 describe("FaturarDialog — fatura pendente", () => {
@@ -402,7 +447,7 @@ describe("FaturarDialog — imposto de faturação em falta", () => {
 });
 
 describe("FaturarDialog — PDF da fatura", () => {
-  it("abre o URL inline num separador novo e não usa <a download>", async () => {
+  async function renderIssuedPdfButton() {
     vi.mocked(issueJobInvoice).mockResolvedValueOnce({
       docId: "doc-1",
       docType: "FR",
@@ -414,7 +459,7 @@ describe("FaturarDialog — PDF da fatura", () => {
     mocks.fetchPayments.mockResolvedValueOnce({
       payments: [{ amount: 123, id: "p1", method: "CASH" }],
     });
-    const { container } = render(
+    const renderResult = render(
       <FaturarDialog
         job={{ ...job, balanceDue: 0 }}
         onChanged={vi.fn()}
@@ -431,78 +476,57 @@ describe("FaturarDialog — PDF da fatura", () => {
     const pdfButton = await screen.findByRole("button", {
       name: "faturar.pdf_view",
     });
+    return { pdfButton, renderResult };
+  }
+
+  it("abre about:blank no clique e navega-a para o blob após o pedido", async () => {
+    const win = blankWindow();
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(win);
+    const pending = deferred<ReturnType<typeof pdfResponse>>();
+    mocks.apiGet.mockReturnValueOnce(pending.promise);
+    const { pdfButton, renderResult } = await renderIssuedPdfButton();
+
     fireEvent.click(pdfButton);
 
-    expect(openInvoicePdf).toHaveBeenCalledWith("FR", "doc-1");
-    expect(container.querySelector("a[download]")).toBeNull();
+    expect(openSpy).toHaveBeenCalledWith("about:blank", "_blank");
+    expect(win.location.href).toBe("about:blank");
+    pending.resolve(pdfResponse());
+    await waitFor(() => expect(win.location.href).toBe("blob:invoice"));
+    expect(renderResult.container.querySelector("a[download]")).toBeNull();
   });
 
-  it("mostra pdf_failed quando o pedido do PDF falha", async () => {
-    vi.mocked(issueJobInvoice).mockResolvedValueOnce({
-      docId: "doc-1",
-      docType: "FR",
-      emailRefused: false,
-      number: "FR 1",
-      permalink: null,
-      settled: true,
-    });
-    mocks.fetchPayments.mockResolvedValueOnce({
-      payments: [{ amount: 123, id: "p1", method: "CASH" }],
-    });
-    vi.mocked(openInvoicePdf).mockRejectedValueOnce(new Error("provider down"));
-    render(
-      <FaturarDialog
-        job={{ ...job, balanceDue: 0 }}
-        onChanged={vi.fn()}
-        onClose={vi.fn()}
-        open
-      />
-    );
+  it("fecha a janela about:blank e mostra pdf_failed quando o pedido falha", async () => {
+    const win = blankWindow();
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(win);
+    mocks.apiGet.mockRejectedValueOnce(new Error("provider down"));
+    const { pdfButton } = await renderIssuedPdfButton();
 
-    const issueButton = await screen.findByRole("button", {
-      name: "faturar.issue_button",
-    });
-    await waitFor(() => expect(issueButton).toBeEnabled());
-    fireEvent.click(issueButton);
-    fireEvent.click(
-      await screen.findByRole("button", { name: "faturar.pdf_view" })
-    );
+    fireEvent.click(pdfButton);
 
+    expect(openSpy).toHaveBeenCalledWith("about:blank", "_blank");
     expect(await screen.findByText("faturar.pdf_failed")).toBeInTheDocument();
+    expect(win.close).toHaveBeenCalled();
+  });
+
+  it("mostra ligação para o blob quando window.open devolve null", async () => {
+    mocks.apiGet.mockResolvedValueOnce(pdfResponse());
+    const { pdfButton } = await renderIssuedPdfButton();
+
+    fireEvent.click(pdfButton);
+
+    const link = await screen.findByRole("link", {
+      name: "faturar.pdf_open_link",
+    });
+    expect(link).toHaveAttribute("href", "blob:invoice");
   });
 
   it("mostra erro de rascunho quando o PDF ainda não está final", async () => {
-    vi.mocked(issueJobInvoice).mockResolvedValueOnce({
-      docId: "doc-1",
-      docType: "FR",
-      emailRefused: false,
-      number: "FR 1",
-      permalink: null,
-      settled: true,
-    });
-    mocks.fetchPayments.mockResolvedValueOnce({
-      payments: [{ amount: 123, id: "p1", method: "CASH" }],
-    });
-    vi.mocked(openInvoicePdf).mockRejectedValueOnce({
+    mocks.apiGet.mockRejectedValueOnce({
       response: { data: { code: "INVOICING_DOCUMENT_DRAFT" } },
     });
-    render(
-      <FaturarDialog
-        job={{ ...job, balanceDue: 0 }}
-        onChanged={vi.fn()}
-        onClose={vi.fn()}
-        open
-      />
-    );
+    const { pdfButton } = await renderIssuedPdfButton();
 
-    const issueButton = await screen.findByRole("button", {
-      name: "faturar.issue_button",
-    });
-    await waitFor(() => expect(issueButton).toBeEnabled());
-    fireEvent.click(issueButton);
-    fireEvent.click(
-      await screen.findByRole("button", { name: "faturar.pdf_view" })
-    );
+    fireEvent.click(pdfButton);
 
     expect(
       await screen.findByText("errors.invoicing_document_draft")
