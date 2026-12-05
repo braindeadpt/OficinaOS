@@ -936,6 +936,7 @@ function assertRecoveredDocumentMatchesJob(input: {
   shopTaxName?: string;
   shopTaxRatePercent?: number;
   trackDocumentDiscount?: boolean;
+  zeroRatedTaxName?: string | null;
 }): void {
   if (
     !(
@@ -959,6 +960,7 @@ function assertRecoveredDocumentMatchesJob(input: {
     useLineDiscounts:
       input.provider.capabilities.lineDiscounts ??
       input.provider.provider === "moloni",
+    zeroRatedTaxName: input.zeroRatedTaxName,
   });
   if (!(comparison.sameLines && comparison.sameTax)) {
     input.log.warn(
@@ -1017,6 +1019,7 @@ async function adoptFoundDocument({
     shopTaxName?: string;
     shopTaxRatePercent?: number;
     trackDocumentDiscount?: boolean;
+    zeroRatedTaxName?: string | null;
   };
   kind: DocumentKind;
   log: FastifyBaseLogger;
@@ -1097,6 +1100,7 @@ async function adoptFoundDocument({
     shopTaxName: input.shopTaxName,
     shopTaxRatePercent: input.shopTaxRatePercent,
     trackDocumentDiscount: input.trackDocumentDiscount,
+    zeroRatedTaxName: input.zeroRatedTaxName,
   });
   let adoptedDiscount: IssuedInvoice["adoptedDiscount"];
   if (input.trackDocumentDiscount) {
@@ -1416,6 +1420,7 @@ async function issueDocument(
     ...input,
     shopTaxName: taxName,
     shopTaxRatePercent: ratePercent,
+    zeroRatedTaxName,
   };
 
   const synced = await syncIssueDocumentCustomer(prisma, provider, input, log);
@@ -1872,10 +1877,10 @@ export async function resettleJobIssuanceLock(
   let provider: InvoicingProvider;
   let ratePercent: number;
   let taxName: string;
+  let taxExternalId: string;
   try {
-    ({ provider, ratePercent, taxName } = await loadInvoicingConfig(
-      prisma as PrismaClient
-    ));
+    ({ provider, ratePercent, taxExternalId, taxName } =
+      await loadInvoicingConfig(prisma as PrismaClient));
   } catch {
     // Sem configuração não há como confirmar — manter o bloqueio.
     return "unknown";
@@ -1938,6 +1943,16 @@ export async function resettleJobIssuanceLock(
       where: { jobId: job.id },
     }),
   ]);
+  const recoveryLines = invoiceLinesFromJobRows(recoveryRepairs, recoveryParts);
+  const zeroRatedTaxName = recoveryLines.some((line) => line.marginScheme)
+    ? await readDocumentTaxesBeforeCreate(
+        provider,
+        taxExternalId,
+        taxName,
+        ratePercent,
+        true
+      )
+    : null;
   // O documento existe — adotá-lo com o mesmo mecanismo da recuperação.
   // O erro sintético de conflito só serve para o recoverOrThrow interno
   // prosseguir; o documento já foi confirmado acima.
@@ -1949,10 +1964,11 @@ export async function resettleJobIssuanceLock(
     input: {
       idempotencyKey: `job:${job.id}`,
       reference: full.jobCode,
-      lines: invoiceLinesFromJobRows(recoveryRepairs, recoveryParts),
+      lines: recoveryLines,
       shopTaxName: taxName,
       shopTaxRatePercent: ratePercent,
       trackDocumentDiscount: true,
+      zeroRatedTaxName,
     },
     kind,
     log: log ?? (console as unknown as FastifyBaseLogger),
