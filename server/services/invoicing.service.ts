@@ -2326,9 +2326,6 @@ function compareDraftLines(input: {
     if (documentNet === null || draftNetTotal <= 0) {
       return false;
     }
-    if (expectedLineDiscountPercent === 0) {
-      return Math.abs(documentNet - draftNetTotal) <= 0.011;
-    }
     const expectedNet = jobRows.reduce(
       (sum, row) =>
         sum +
