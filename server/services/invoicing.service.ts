@@ -1877,10 +1877,10 @@ export async function resettleJobIssuanceLock(
   let provider: InvoicingProvider;
   let ratePercent: number;
   let taxName: string;
-  let taxExternalId: string;
   try {
-    ({ provider, ratePercent, taxExternalId, taxName } =
-      await loadInvoicingConfig(prisma as PrismaClient));
+    ({ provider, ratePercent, taxName } = await loadInvoicingConfig(
+      prisma as PrismaClient
+    ));
   } catch {
     // Sem configuração não há como confirmar — manter o bloqueio.
     return "unknown";
@@ -1944,15 +1944,10 @@ export async function resettleJobIssuanceLock(
     }),
   ]);
   const recoveryLines = invoiceLinesFromJobRows(recoveryRepairs, recoveryParts);
-  const zeroRatedTaxName = recoveryLines.some((line) => line.marginScheme)
-    ? await readDocumentTaxesBeforeCreate(
-        provider,
-        taxExternalId,
-        taxName,
-        ratePercent,
-        true
-      )
-    : null;
+  const zeroRatedTaxName = await zeroRatedTaxNameForDraft(
+    provider,
+    recoveryLines
+  );
   // O documento existe — adotá-lo com o mesmo mecanismo da recuperação.
   // O erro sintético de conflito só serve para o recoverOrThrow interno
   // prosseguir; o documento já foi confirmado acima.
