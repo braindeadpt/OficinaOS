@@ -1,4 +1,5 @@
 import api from "@/lib/api";
+import { openPdfBlob } from "@/lib/open-pdf";
 
 export interface IssuedInvoice {
   docId: string;
@@ -64,20 +65,23 @@ export async function sendInvoiceEmail(
   );
 }
 
-export async function downloadInvoicePdf(
+/** Abre o PDF inline no visualizador do browser. O pedido passa pelo cliente
+ * autenticado da app (inclui Android/WebView); o blob abre sem `<a download>`
+ * porque o Chrome bloqueia essa transferência em HTTP de rede local. */
+export async function openInvoicePdf(
   docType: "FS" | "FR",
-  docId: string
-): Promise<void> {
+  docId: string,
+  targetWindow?: Window | null
+): Promise<{ opened: boolean; url: string }> {
   const res = await api.get(`/invoicing/documents/${docType}/${docId}/pdf`, {
     responseType: "blob",
-    // O servidor faz polling ao 202 assíncrono do provider até 30 s — o
-    // timeout global de 15 s abortava downloads perfeitamente válidos.
     timeout: 45_000,
   });
-  const url = URL.createObjectURL(res.data as Blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = "documento.pdf";
-  a.click();
-  URL.revokeObjectURL(url);
+  const blob = res.data as Blob;
+  if (blob.type !== "application/pdf") {
+    throw new Error(
+      `unexpected invoice PDF media type: ${blob.type || "none"}`
+    );
+  }
+  return openPdfBlob(blob, targetWindow);
 }

@@ -1,4 +1,5 @@
 import type { JobRow } from "@/components/modules/jobs/jobs-shared";
+import { openPdfBlob } from "@/lib/open-pdf";
 
 type JobRowKey = keyof JobRow;
 
@@ -9,7 +10,6 @@ interface ColumnDef {
 
 interface ExportPdfOptions {
   columns: ColumnDef[];
-  filename: string;
   rows: JobRow[];
   title: string;
 }
@@ -18,7 +18,6 @@ export async function exportJobsPdf({
   columns,
   rows,
   title,
-  filename,
 }: ExportPdfOptions) {
   const { default: jsPDF } = await import("jspdf");
   const { default: autoTable } = await import("jspdf-autotable");
@@ -39,5 +38,5 @@ export async function exportJobsPdf({
     headStyles: { fillColor: [33, 150, 243] },
   });
 
-  doc.save(filename);
+  return openPdfBlob(doc.output("blob"));
 }

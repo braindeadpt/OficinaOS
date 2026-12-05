@@ -7,6 +7,7 @@ import type {
   PontoTransport,
 } from "@shared/types/ponto";
 import type { TFunction } from "i18next";
+import { openPdfBlob } from "@/lib/open-pdf";
 import { formatMinutes } from "./shared";
 
 // O relógio da exportação ACT mostra os segundos: os totais são calculados
@@ -476,7 +477,7 @@ export async function downloadActPdf(
   });
 
   addActFooters(doc, data, t);
-  doc.save(`act-ponto-${data.period.from}_${data.period.to}.pdf`);
+  return openPdfBlob(doc.output("blob"));
 }
 
 export async function downloadActXlsx(

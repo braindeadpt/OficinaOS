@@ -4,19 +4,22 @@ import { describe, expect, it, vi } from "vitest";
 
 const pdfMocks = vi.hoisted(() => {
   const autoTable = vi.fn();
+  const output = vi.fn(() => new Blob(["pdf"], { type: "application/pdf" }));
   const save = vi.fn();
   const setFontSize = vi.fn();
   const text = vi.fn();
   class JsPdf {
+    output = output;
     save = save;
     setFontSize = setFontSize;
     text = text;
   }
-  return { autoTable, JsPdf, save, setFontSize, text };
+  return { autoTable, JsPdf, output, save, setFontSize, text };
 });
 
 vi.mock("jspdf", () => ({ default: pdfMocks.JsPdf }));
 vi.mock("jspdf-autotable", () => ({ default: pdfMocks.autoTable }));
+vi.mock("@/lib/open-pdf", () => ({ openPdfBlob: vi.fn() }));
 
 const { downloadPdf } = await import("../export-tab");
 
@@ -113,8 +116,7 @@ describe("downloadPdf do ponto", () => {
       ["2026-06-16", "Ana", "4h00", "10:00", "18:00", "", "", "", "X", ""],
       ["2026-06-17", "Ana", "2h00", "10:00", "—", "!", "", "", "", ""],
     ]);
-    expect(pdfMocks.save).toHaveBeenCalledWith(
-      "ponto-2026-06-01_2026-06-30.pdf"
-    );
+    expect(pdfMocks.output).toHaveBeenCalledWith("blob");
+    expect(pdfMocks.save).not.toHaveBeenCalled();
   });
 });
