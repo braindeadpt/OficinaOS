@@ -118,6 +118,7 @@ interface IssuedPanelProps {
   onDownloadPdf: () => void;
   onRequestDeliver: () => void;
   onSendEmail: () => void;
+  pdfBusy: boolean;
   pdfErrorMessage: string | null;
   pdfUrl: string | null;
   showDeliver: boolean;
@@ -135,6 +136,7 @@ function IssuedPanel({
   onDownloadPdf,
   onRequestDeliver,
   onSendEmail,
+  pdfBusy,
   pdfErrorMessage,
   pdfUrl,
   showDeliver,
@@ -176,6 +178,7 @@ function IssuedPanel({
         {showDocumentActions && (
           <button
             className="min-h-[44px] flex-1 rounded-lg border border-outline px-3 font-bold text-primary text-xs disabled:opacity-50"
+            disabled={pdfBusy}
             onClick={onDownloadPdf}
             type="button"
           >
@@ -660,6 +663,7 @@ export default function FaturarDialog({
   useModalEffects(open, closeUnlessDelivering, dialogRef);
   const [emailSent, setEmailSent] = useState(false);
   const [emailError, setEmailError] = useState(false);
+  const [pdfBusy, setPdfBusy] = useState(false);
   const [pdfErrorMessage, setPdfErrorMessage] = useState<string | null>(null);
   const [pdfFallbackUrl, setPdfFallbackUrl] = useState<string | null>(null);
   const [documentDraft, setDocumentDraft] = useState(false);
@@ -933,6 +937,7 @@ export default function FaturarDialog({
     if (!issued) {
       return;
     }
+    setPdfBusy(true);
     setPdfErrorMessage(null);
     setPdfFallbackUrl((current) => replacePdfObjectUrl(current, null));
     const nextUrl = await invoicePdfFallbackUrl(
@@ -946,6 +951,7 @@ export default function FaturarDialog({
       }
     );
     setPdfFallbackUrl((current) => replacePdfObjectUrl(current, nextUrl));
+    setPdfBusy(false);
   }, [issued, t]);
 
   if (!open) {
@@ -1144,6 +1150,7 @@ export default function FaturarDialog({
             onDownloadPdf={handleDownloadPdf}
             onRequestDeliver={() => setShowDeliver(true)}
             onSendEmail={handleSendEmail}
+            pdfBusy={pdfBusy}
             pdfErrorMessage={pdfErrorMessage}
             pdfUrl={pdfFallbackUrl}
             showDeliver={showDeliver}
