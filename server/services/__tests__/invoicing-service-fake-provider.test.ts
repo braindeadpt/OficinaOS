@@ -1021,7 +1021,8 @@ describe("recuperação de rascunho Moloni", () => {
   function prismaT1(
     paidAmount = 90,
     taxId: string | null = "999999990",
-    settingsPatch: Record<string, unknown> = {}
+    settingsPatch: Record<string, unknown> = {},
+    jobId = "j1"
   ) {
     const prisma = fakeJobPrisma(settingsPatch) as unknown as MutableJobPrisma;
     prisma.job.findUnique.mockResolvedValue({
@@ -1033,7 +1034,7 @@ describe("recuperação de rascunho Moloni", () => {
         taxId,
       },
       depositAmount: 0,
-      id: "j1",
+      id: jobId,
       invoiceDocId: null,
       jobCode: "JOB-77",
       payments: [{ amount: paidAmount, method: "CARD" }],
@@ -1184,6 +1185,37 @@ describe("recuperação de rascunho Moloni", () => {
 
     expect(warnWithReason("lines")).toBe(true);
     expect(provider.createInputs).toHaveLength(1);
+  });
+
+  it("recovery encontra rascunho sem o desconto pedido → não finaliza nem cria", async () => {
+    const jobId = "j-recovery-discount";
+    provider.documents.push(draftT1({ idempotencyKey: `job:${jobId}` }));
+    const prisma = prismaT1(90, "999999990", {}, jobId);
+    provider.failFindCustomerOnce = true;
+    const options = {
+      discount: { value: 10, valueType: "percentage" as const },
+    };
+
+    await expect(
+      issueInvoiceForJob(prisma as never, jobId, log, options)
+    ).rejects.toMatchObject({ code: "INVOICING_OUTCOME_UNKNOWN" });
+
+    const draft = provider.documents[0];
+    if (!draft) {
+      throw new Error("draft em falta no fornecedor falso");
+    }
+    draft.netTotal = 81.3;
+    draft.taxTotal = 18.7;
+    provider.recoveryEmptyOnce = true;
+
+    await expect(
+      issueInvoiceForJob(prisma as never, jobId, log, options)
+    ).rejects.toMatchObject({ code: "INVOICING_OUTCOME_UNKNOWN" });
+
+    expect(provider.finalizeCalls).toBe(0);
+    expect(provider.createInputs).toHaveLength(0);
+    expect(provider.documents[0]?.state).toBe("draft");
+    expect(warnWithReason("discount")).toBe(true);
   });
 
   it("desconto da reparação mudado → descarta com reason discount", async () => {

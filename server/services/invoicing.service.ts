@@ -933,6 +933,7 @@ function assertRecoveredDocumentMatchesJob(input: {
   lines?: InvoiceLine[];
   log: FastifyBaseLogger;
   provider: InvoicingProvider;
+  requireCompleteMatch?: boolean;
   shopTaxName?: string;
   shopTaxRatePercent?: number;
   trackDocumentDiscount?: boolean;
@@ -962,13 +963,32 @@ function assertRecoveredDocumentMatchesJob(input: {
       input.provider.provider === "moloni",
     zeroRatedTaxName: input.zeroRatedTaxName,
   });
-  if (!(comparison.sameLines && comparison.sameTax)) {
+  const useLineDiscounts =
+    input.provider.capabilities.lineDiscounts ??
+    input.provider.provider === "moloni";
+  const sameDiscount = useLineDiscounts
+    ? comparison.sameDiscount
+    : draftDiscountMatches(
+        input.document.globalDiscount ?? null,
+        input.discount ?? null
+      );
+  const matches = input.requireCompleteMatch
+    ? comparison.sameLines &&
+      comparison.sameTax &&
+      comparison.sameTotal &&
+      sameDiscount
+    : comparison.sameLines && comparison.sameTax;
+  if (!matches) {
     input.log.warn(
       {
         docId: input.document.externalId,
         draftLineCount: comparison.draftLineCount,
         jobLineCount: comparison.jobLineCount,
-        reason: draftDiscardReason(comparison),
+        reason: draftDiscardReason({
+          sameDiscount,
+          sameLines: comparison.sameLines,
+          sameTax: comparison.sameTax,
+        }),
       },
       "recovered document lines differ from the current job — refusing adoption"
     );
@@ -1009,6 +1029,7 @@ function assertDraftBeforeFinalize(input: {
     shopTaxRatePercent: adoptionInput.shopTaxRatePercent,
     trackDocumentDiscount: adoptionInput.trackDocumentDiscount,
     zeroRatedTaxName: adoptionInput.zeroRatedTaxName,
+    requireCompleteMatch: true,
   });
 }
 
