@@ -65,7 +65,8 @@ export async function sendInvoiceEmail(
 }
 
 export function invoicePdfUrl(docType: "FS" | "FR", docId: string): string {
-  return `/api/invoicing/documents/${encodeURIComponent(docType)}/${encodeURIComponent(docId)}/pdf`;
+  const base = api.defaults.baseURL ?? "/api";
+  return `${base}/invoicing/documents/${encodeURIComponent(docType)}/${encodeURIComponent(docId)}/pdf`;
 }
 
 /** Abre o PDF inline no visualizador do browser. A navegação same-origin
@@ -76,6 +77,9 @@ export function openInvoicePdf(
   docId: string
 ): { opened: boolean; url: string } {
   const url = invoicePdfUrl(docType, docId);
-  const win = window.open(url, "_blank", "noopener,noreferrer");
+  const win = window.open(url, "_blank");
+  if (win) {
+    win.opener = null;
+  }
   return { opened: win !== null, url };
 }

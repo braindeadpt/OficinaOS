@@ -16,6 +16,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { TableSkeleton } from "@/components/ui/skeleton";
 import { useDebounce } from "@/hooks/use-debounce";
 import { exportJobsPdf } from "@/lib/export-pdf";
+import { replacePdfObjectUrl } from "@/lib/open-pdf";
 import { useJobsStore } from "@/stores/jobs";
 import { useUiStore } from "@/stores/ui";
 
@@ -147,7 +148,7 @@ export default function JobsPage() {
   }, []);
 
   const handleExport = useCallback(async () => {
-    setPdfFallbackUrl(null);
+    setPdfFallbackUrl((current) => replacePdfObjectUrl(current, null));
     const result = await exportJobsPdf({
       columns: [
         { key: "id", label: t("job_id") },
@@ -159,9 +160,9 @@ export default function JobsPage() {
       rows: filteredJobs,
       title: t("open_repairs"),
     });
-    if (!result.opened) {
-      setPdfFallbackUrl(result.url);
-    }
+    setPdfFallbackUrl((current) =>
+      replacePdfObjectUrl(current, result.opened ? null : result.url)
+    );
   }, [filteredJobs, t]);
 
   if (isLoadingJobs && jobs.length === 0) {

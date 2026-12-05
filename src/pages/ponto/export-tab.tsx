@@ -10,7 +10,7 @@ import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import api from "@/lib/api";
-import { openPdfBlob } from "@/lib/open-pdf";
+import { openPdfBlob, replacePdfObjectUrl } from "@/lib/open-pdf";
 import { useUsersStore } from "@/stores/users";
 import { downloadActPdf, downloadActXlsx } from "./act-export";
 import {
@@ -191,11 +191,11 @@ export default function ExportTab() {
         `/ponto/act-export?${params}`
       );
       if (format === "pdf") {
-        setActPdfFallbackUrl(null);
+        setActPdfFallbackUrl((current) => replacePdfObjectUrl(current, null));
         const result = await downloadActPdf(res.data, i18n.language, t);
-        if (!result.opened) {
-          setActPdfFallbackUrl(result.url);
-        }
+        setActPdfFallbackUrl((current) =>
+          replacePdfObjectUrl(current, result.opened ? null : result.url)
+        );
       } else {
         await downloadActXlsx(res.data, i18n.language, t);
       }
@@ -211,7 +211,7 @@ export default function ExportTab() {
       return;
     }
     setBusy(true);
-    setPdfFallbackUrl(null);
+    setPdfFallbackUrl((current) => replacePdfObjectUrl(current, null));
     try {
       const result = await downloadPdf(
         data,
@@ -220,9 +220,9 @@ export default function ExportTab() {
         i18n.language,
         t
       );
-      if (!result.opened) {
-        setPdfFallbackUrl(result.url);
-      }
+      setPdfFallbackUrl((current) =>
+        replacePdfObjectUrl(current, result.opened ? null : result.url)
+      );
     } finally {
       setBusy(false);
     }
