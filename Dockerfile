@@ -35,6 +35,7 @@ RUN bun install --frozen-lockfile --production --ignore-scripts --omit=dev --omi
 # e migrações do Prisma, e os JSON de i18n importados por serviços servidor.
 COPY prisma ./prisma
 COPY server ./server
+COPY scripts/demo-reset.ts ./scripts/demo-reset.ts
 COPY shared ./shared
 COPY src/i18n/locales ./src/i18n/locales
 COPY --from=build /app/generated ./generated
