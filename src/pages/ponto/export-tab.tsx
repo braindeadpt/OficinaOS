@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
+import { useClearPdfFallbackOnChange } from "@/hooks/use-clear-pdf-fallback";
 import api from "@/lib/api";
 import { openPdfBlob, replacePdfObjectUrl } from "@/lib/open-pdf";
 import { useUsersStore } from "@/stores/users";
@@ -179,9 +180,16 @@ export default function ExportTab() {
     setTo(range.to);
   };
 
+  const pdfSelection = `${from}|${to}|${actUserId}`;
+  useClearPdfFallbackOnChange(pdfSelection, setPdfFallbackUrl);
+  useClearPdfFallbackOnChange(pdfSelection, setActPdfFallbackUrl);
+
   const exportAct = async (format: "pdf" | "xlsx") => {
     setActBusy(format);
     setActError(false);
+    if (format === "pdf") {
+      setActPdfFallbackUrl((current) => replacePdfObjectUrl(current, null));
+    }
     try {
       const params = new URLSearchParams({ from, to });
       if (actUserId) {
@@ -191,7 +199,6 @@ export default function ExportTab() {
         `/ponto/act-export?${params}`
       );
       if (format === "pdf") {
-        setActPdfFallbackUrl((current) => replacePdfObjectUrl(current, null));
         const result = await downloadActPdf(res.data, i18n.language, t);
         setActPdfFallbackUrl((current) =>
           replacePdfObjectUrl(current, result.opened ? null : result.url)

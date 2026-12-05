@@ -14,6 +14,7 @@ import JobMobileCard from "@/components/modules/jobs/mobile-card";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { TableSkeleton } from "@/components/ui/skeleton";
+import { useClearPdfFallbackOnChange } from "@/hooks/use-clear-pdf-fallback";
 import { useDebounce } from "@/hooks/use-debounce";
 import { exportJobsPdf } from "@/lib/export-pdf";
 import { replacePdfObjectUrl } from "@/lib/open-pdf";
@@ -146,6 +147,8 @@ export default function JobsPage() {
     setStatusFilter("ALL");
     setSearchQuery("");
   }, []);
+
+  useClearPdfFallbackOnChange(filteredJobs, setPdfFallbackUrl);
 
   const handleExport = useCallback(async () => {
     setPdfFallbackUrl((current) => replacePdfObjectUrl(current, null));
