@@ -965,13 +965,51 @@ function assertRecoveredDocumentMatchesJob(input: {
   if (!(comparison.sameLines && comparison.sameTax)) {
     input.log.warn(
       {
+        docId: input.document.externalId,
         draftLineCount: comparison.draftLineCount,
         jobLineCount: comparison.jobLineCount,
+        reason: draftDiscardReason(comparison),
       },
-      "recovered final document lines differ from the current job — refusing adoption"
+      "recovered document lines differ from the current job — refusing adoption"
     );
     throw new AppError("INVOICING_PROVIDER_FAILED", { ambiguous: true });
   }
+}
+
+function assertDraftBeforeFinalize(input: {
+  found: ExternalDocument;
+  adoptionInput: {
+    discount?: { valueType: "percentage" | "absolute"; value: number };
+    lines?: InvoiceLine[];
+    shopTaxName?: string;
+    shopTaxRatePercent?: number;
+    trackDocumentDiscount?: boolean;
+    zeroRatedTaxName?: string | null;
+  };
+  log: FastifyBaseLogger;
+  provider: InvoicingProvider;
+}): void {
+  const { found, adoptionInput, log, provider } = input;
+  const foundIsFinal = found.state === "final" || found.state === "settled";
+  if (
+    !(
+      (found.state === "draft" || (!foundIsFinal && found.lines?.length)) &&
+      adoptionInput.lines?.length
+    )
+  ) {
+    return;
+  }
+  assertRecoveredDocumentMatchesJob({
+    discount: adoptionInput.discount,
+    document: found,
+    lines: adoptionInput.lines,
+    log,
+    provider,
+    shopTaxName: adoptionInput.shopTaxName,
+    shopTaxRatePercent: adoptionInput.shopTaxRatePercent,
+    trackDocumentDiscount: adoptionInput.trackDocumentDiscount,
+    zeroRatedTaxName: adoptionInput.zeroRatedTaxName,
+  });
 }
 
 async function adoptedSettlementState(input: {
@@ -1039,6 +1077,16 @@ async function adoptFoundDocument({
   if (!found) {
     throw err;
   }
+  // Um rascunho divergente NUNCA pode ser finalizado para só depois ser
+  // recusado — isso deixava um documento fiscal final sem registo local.
+  // Quando já há linhas para comparar, a verificação corre antes da escrita;
+  // se falhar, o rascunho fica pendente para o pré-voo seguinte o descartar.
+  assertDraftBeforeFinalize({
+    adoptionInput: input,
+    found,
+    log,
+    provider,
+  });
   // O documento adotado pode ser um RASCUNHO (se a falha aconteceu no
   // create): sem o finalizar, a app registava uma «fatura emitida» que
   // não vale fiscalmente e já não podia ser finalizada na app. Tenta

@@ -765,6 +765,63 @@ describe("invoicing.service com fornecedor falso em memória", () => {
     expect(issued).toMatchObject({ docId: "draft-1" });
   });
 
+  it("retry de recuperação não finaliza um rascunho com preço divergente", async () => {
+    provider.documents.push({
+      externalId: "draft-mismatch-retry",
+      idempotencyKey: "job:j1",
+      kind: "FR",
+      lines: [
+        {
+          description: "Ecrã",
+          itemCode: "OOS-SERVICO",
+          quantity: 1,
+          taxName: "IVA",
+          taxRateValue: 23,
+          unitPriceNet: 104.878,
+        },
+      ],
+      netTotal: 104.88,
+      reference: "JOB-77",
+      state: "draft",
+      taxTotal: 24.12,
+    });
+    const prisma = fakeJobPrisma();
+    provider.failFindCustomerOnce = true;
+
+    await expect(issueInvoiceForJob(prisma, "j1", log)).rejects.toMatchObject({
+      code: "INVOICING_OUTCOME_UNKNOWN",
+    });
+    expect(provider.createInputs).toHaveLength(0);
+
+    const draft = provider.documents[0];
+    if (!draft) {
+      throw new Error("draft em falta no fornecedor falso");
+    }
+    draft.lines = [
+      {
+        description: "Ecrã",
+        itemCode: "OOS-SERVICO",
+        quantity: 1,
+        taxName: "IVA",
+        taxRateValue: 23,
+        unitPriceNet: 100,
+      },
+    ];
+    draft.netTotal = 100;
+    draft.taxTotal = 23;
+    // O pré-voo falha esta leitura uma vez; o retry de recuperação encontra o
+    // mesmo rascunho logo a seguir e tem de o validar antes de qualquer finalize.
+    provider.recoveryEmptyOnce = true;
+
+    await expect(issueInvoiceForJob(prisma, "j1", log)).rejects.toMatchObject({
+      code: "INVOICING_OUTCOME_UNKNOWN",
+    });
+
+    expect(provider.finalizeCalls).toBe(0);
+    expect(provider.createInputs).toHaveLength(0);
+    expect(provider.documents[0]?.state).toBe("draft");
+  });
+
   it("recupera uma emissão ambígua pela referência sem repetir o create", async () => {
     const prisma = fakePrisma(
       saleFor({ id: "s-recover", saleCode: "VND-RECOVER-1" })
