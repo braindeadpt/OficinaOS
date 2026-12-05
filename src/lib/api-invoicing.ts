@@ -76,5 +76,11 @@ export async function openInvoicePdf(
     responseType: "blob",
     timeout: 45_000,
   });
-  return openPdfBlob(res.data as Blob);
+  const blob = res.data as Blob;
+  if (blob.type !== "application/pdf") {
+    throw new Error(
+      `unexpected invoice PDF media type: ${blob.type || "none"}`
+    );
+  }
+  return openPdfBlob(blob);
 }

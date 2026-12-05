@@ -152,6 +152,8 @@ export default function ExportTab() {
   );
   const [actUserId, setActUserId] = useState("");
   const actDatesValid = from <= to;
+  const hoursDataCurrent =
+    data !== null && data.from === from && data.to === to;
   const storeUsers = useUsersStore((state) => state.users);
   const fetchAllUsers = useUsersStore((state) => state.fetchAllUsers);
   const allUsersLoaded = useUsersStore((state) => state.allUsersLoaded);
@@ -214,7 +216,7 @@ export default function ExportTab() {
   };
 
   const exportPdf = async () => {
-    if (!data) {
+    if (!hoursDataCurrent) {
       return;
     }
     setBusy(true);
@@ -236,7 +238,7 @@ export default function ExportTab() {
   };
 
   const exportExcel = async () => {
-    if (!data) {
+    if (!hoursDataCurrent) {
       return;
     }
     setBusy(true);
@@ -284,14 +286,14 @@ export default function ExportTab() {
           {t("ponto.act_month_previous")}
         </Button>
         <Button
-          disabled={busy || !data || data.days.length === 0}
+          disabled={busy || !hoursDataCurrent || data?.days.length === 0}
           icon="download"
           onClick={exportPdf}
         >
           {t("ponto.export_pdf")}
         </Button>
         <Button
-          disabled={busy || !data || data.days.length === 0}
+          disabled={busy || !hoursDataCurrent || data?.days.length === 0}
           icon="download"
           onClick={exportExcel}
           variant="secondary"
