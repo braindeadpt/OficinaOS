@@ -1,3 +1,4 @@
+import type { PrismaClient } from "@generated/client";
 import { AppError } from "@shared/errors/app-error.js";
 import {
   createPartSchema,
@@ -7,11 +8,18 @@ import {
   updatePartSchema,
 } from "@shared/schemas/parts-catalog.schema";
 import type { FastifyPluginAsync, FastifyRequest } from "fastify";
+import { loadEnv, resolveUrls } from "../config/env.js";
 import { requirePermission } from "../middlewares/rbac.js";
 import {
   inventoryAtPreview,
   inventoryAtXml,
 } from "../services/inventory-at.service.js";
+import {
+  INVENTORY_AT_EXPORT_COOKIE,
+  INVENTORY_EXPORT_TTL_SECONDS,
+  storeInventoryAtExport,
+  takeInventoryAtExport,
+} from "../services/inventory-at-export-store.js";
 import {
   create as createPart,
   remove as deletePart,
@@ -68,6 +76,50 @@ function stripMovementCost<T extends Record<string, unknown>>(
   }
   const { unitCost: _unitCost, ...rest } = movement;
   return rest;
+}
+
+async function inventoryXmlForExport(
+  prisma: PrismaClient,
+  date: string,
+  acceptExcluded: boolean
+) {
+  const preview = await inventoryAtPreview(prisma, date);
+  if (!preview.taxRegistrationNumber) {
+    throw new AppError("VALIDATION_ERROR", {
+      errors: {
+        shopTaxId: [
+          preview.warnings.includes("invalid_tax_id")
+            ? "validations.invalid_shop_tax_id"
+            : "validations.required",
+        ],
+      },
+    });
+  }
+  const excludedRows = preview.rows.filter(
+    (row) =>
+      row.quantity < 0 ||
+      (row.quantity > 0 && (!row.code || row.totalValue === null))
+  );
+  if (excludedRows.length > 0 && !acceptExcluded) {
+    throw new AppError("INVENTORY_AT_ROWS_EXCLUDED", {
+      excludedCount: excludedRows.length,
+      excludedRows,
+    });
+  }
+  const rows = preview.rows.filter(
+    (row) => row.quantity > 0 && row.code && row.totalValue !== null
+  );
+  if (rows.length === 0 && preview.rows.length > 0) {
+    throw new AppError("VALIDATION_ERROR", {
+      errors: { inventory: ["validations.inventory_at_rows_invalid"] },
+    });
+  }
+  return inventoryAtXml({
+    endDate: preview.endDate,
+    fiscalYear: preview.fiscalYear,
+    rows,
+    taxRegistrationNumber: preview.taxRegistrationNumber,
+  });
 }
 
 // biome-ignore lint/suspicious/useAwait: FastifyPluginAsync requires async
@@ -149,6 +201,7 @@ export const partsRoutes: FastifyPluginAsync = async (app) => {
         acceptExcluded?: string;
         date?: string;
         inline?: string;
+        prepare?: string;
       };
       const now = new Date();
       const date = q.date || `${now.getFullYear() - 1}-12-31`;
@@ -158,52 +211,55 @@ export const partsRoutes: FastifyPluginAsync = async (app) => {
       if (!(await canViewCost(req))) {
         throw new AppError("FORBIDDEN");
       }
-      const preview = await inventoryAtPreview(app.prisma, date);
-      if (!preview.taxRegistrationNumber) {
-        throw new AppError("VALIDATION_ERROR", {
-          errors: {
-            shopTaxId: [
-              preview.warnings.includes("invalid_tax_id")
-                ? "validations.invalid_shop_tax_id"
-                : "validations.required",
-            ],
-          },
-        });
+      const userId = getUserId(req);
+      if (q.inline === "true") {
+        const xml = takeInventoryAtExport(
+          req.cookies[INVENTORY_AT_EXPORT_COOKIE],
+          userId,
+          date
+        );
+        if (!xml) {
+          throw new AppError("NOT_FOUND");
+        }
+        return reply
+          .clearCookie(INVENTORY_AT_EXPORT_COOKIE, {
+            path: "/api/parts/inventory-at/export",
+          })
+          .header(
+            "content-disposition",
+            `inline; filename="inventario-at-${date}.xml"`
+          )
+          .type("application/xml; charset=utf-8")
+          .send(xml);
       }
-      const excludedRows = preview.rows.filter(
-        (row) =>
-          row.quantity < 0 ||
-          (row.quantity > 0 && (!row.code || row.totalValue === null))
+      const xml = await inventoryXmlForExport(
+        app.prisma,
+        date,
+        q.acceptExcluded === "true"
       );
-      if (excludedRows.length > 0 && q.acceptExcluded !== "true") {
-        throw new AppError("INVENTORY_AT_ROWS_EXCLUDED", {
-          excludedCount: excludedRows.length,
-          excludedRows,
-        });
+      if (q.prepare === "true") {
+        const exportId = storeInventoryAtExport(xml, userId, date);
+        const env = loadEnv();
+        const { apiUrl } = resolveUrls(env);
+        const secure = (env.APP_URL ?? apiUrl).startsWith("https://");
+        return reply
+          .setCookie(INVENTORY_AT_EXPORT_COOKIE, exportId, {
+            httpOnly: true,
+            maxAge: INVENTORY_EXPORT_TTL_SECONDS,
+            path: "/api/parts/inventory-at/export",
+            sameSite: secure ? "none" : "lax",
+            secure,
+          })
+          .code(204)
+          .send();
       }
-      const rows = preview.rows.filter(
-        (row) => row.quantity > 0 && row.code && row.totalValue !== null
-      );
-      if (rows.length === 0 && preview.rows.length > 0) {
-        throw new AppError("VALIDATION_ERROR", {
-          errors: { inventory: ["validations.inventory_at_rows_invalid"] },
-        });
-      }
-      const disposition = q.inline === "true" ? "inline" : "attachment";
       return reply
         .header(
           "content-disposition",
-          `${disposition}; filename="inventario-at-${date}.xml"`
+          `attachment; filename="inventario-at-${date}.xml"`
         )
         .type("application/xml; charset=utf-8")
-        .send(
-          inventoryAtXml({
-            endDate: preview.endDate,
-            fiscalYear: preview.fiscalYear,
-            rows,
-            taxRegistrationNumber: preview.taxRegistrationNumber,
-          })
-        );
+        .send(xml);
     }
   );
 

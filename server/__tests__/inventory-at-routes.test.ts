@@ -1,8 +1,10 @@
+import cookie from "@fastify/cookie";
 import { isAppError } from "@shared/errors/app-error.js";
 import Fastify from "fastify";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { partsRoutes } from "../routes/parts.js";
 import { inventoryAtPreview } from "../services/inventory-at.service.js";
+import { resetInventoryAtExportStore } from "../services/inventory-at-export-store.js";
 
 vi.mock("../services/inventory-at.service.js", async (importOriginal) => {
   const actual =
@@ -25,6 +27,7 @@ function buildApp() {
       reply.status(500).send({ code: "INTERNAL_ERROR" });
     }
   });
+  app.register(cookie);
   app.decorate("auth", {
     api: {
       userHasPermission: () => Promise.resolve({ error: null, success: true }),
@@ -71,6 +74,7 @@ const previewWithExcluded = {
 
 describe("inventory-at export rows exclusion", () => {
   beforeEach(() => {
+    resetInventoryAtExportStore();
     vi.mocked(inventoryAtPreview).mockResolvedValue(previewWithExcluded);
   });
 
@@ -99,15 +103,28 @@ describe("inventory-at export rows exclusion", () => {
     expect(res.body).not.toContain("Sem código");
   });
 
-  it("devolve o mesmo XML inline e em attachment para os mesmos dados", async () => {
+  it("devolve inline exatamente o XML validado em attachment", async () => {
     const app = buildApp();
     const attachment = await app.inject({
       method: "GET",
       url: "/api/parts/inventory-at/export?date=2025-12-31&acceptExcluded=true",
     });
+    const prepare = await app.inject({
+      method: "GET",
+      url: "/api/parts/inventory-at/export?date=2025-12-31&acceptExcluded=true&prepare=true",
+    });
+
+    expect(prepare.statusCode).toBe(204);
+    const setCookie = prepare.headers["set-cookie"];
+    const cookieHeader = (
+      Array.isArray(setCookie) ? setCookie[0] : setCookie
+    )?.split(";")[0];
+    expect(cookieHeader).toContain("oficinaos_inventory_at_export=");
+
     const inline = await app.inject({
       method: "GET",
       url: "/api/parts/inventory-at/export?date=2025-12-31&acceptExcluded=true&inline=true",
+      headers: { cookie: cookieHeader ?? "" },
     });
 
     expect(inline.statusCode).toBe(200);
@@ -118,5 +135,20 @@ describe("inventory-at export rows exclusion", () => {
     expect(attachment.headers["content-disposition"]).toBe(
       'attachment; filename="inventario-at-2025-12-31.xml"'
     );
+
+    const reused = await app.inject({
+      method: "GET",
+      url: "/api/parts/inventory-at/export?date=2025-12-31&inline=true",
+      headers: { cookie: cookieHeader ?? "" },
+    });
+    expect(reused.statusCode).toBe(404);
+  });
+
+  it("rejeita XML inline sem preparação válida", async () => {
+    const res = await buildApp().inject({
+      method: "GET",
+      url: "/api/parts/inventory-at/export?date=2025-12-31&inline=true",
+    });
+    expect(res.statusCode).toBe(404);
   });
 });

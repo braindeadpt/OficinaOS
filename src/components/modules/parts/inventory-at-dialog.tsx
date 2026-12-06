@@ -69,7 +69,7 @@ function inventoryInlineExportUrl(date: string, acceptExcluded: boolean) {
     inventoryExportParams(date, acceptExcluded)
   );
   params.set("inline", "true");
-  return `/api/parts/inventory-at/export?${params}`;
+  return `${api.defaults.baseURL ?? "/api"}/parts/inventory-at/export?${params}`;
 }
 
 export default function InventoryAtDialog({
@@ -174,8 +174,10 @@ export default function InventoryAtDialog({
     setIsExporting(true);
     try {
       await api.get("/parts/inventory-at/export", {
-        params: inventoryExportParams(date, acceptExcluded),
-        responseType: "blob",
+        params: {
+          ...inventoryExportParams(date, acceptExcluded),
+          prepare: "true",
+        },
       });
       if (!isCurrentRequest()) {
         exportWindow.close();

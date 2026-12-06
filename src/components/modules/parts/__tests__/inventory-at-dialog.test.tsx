@@ -19,7 +19,7 @@ vi.mock("react-i18next", () => ({
 }));
 
 vi.mock("@/lib/api", () => ({
-  default: { get: vi.fn() },
+  default: { defaults: { baseURL: "/api" }, get: vi.fn() },
 }));
 
 vi.mock("@/hooks/use-can", () => ({
@@ -58,6 +58,7 @@ describe("InventoryAtDialog", () => {
   };
 
   beforeEach(() => {
+    api.defaults.baseURL = "/api";
     vi.mocked(api.get).mockReset();
     vi.mocked(api.get).mockImplementation((url: string) => {
       if (url === "/parts/inventory-at/preview") {
@@ -102,7 +103,10 @@ describe("InventoryAtDialog", () => {
       expect(vi.mocked(api.get)).toHaveBeenCalledWith(
         "/parts/inventory-at/export",
         expect.objectContaining({
-          params: expect.objectContaining({ acceptExcluded: "true" }),
+          params: expect.objectContaining({
+            acceptExcluded: "true",
+            prepare: "true",
+          }),
         })
       );
       expect(exportWindow.location.href).toBe(
@@ -153,6 +157,30 @@ describe("InventoryAtDialog", () => {
     ).toBeInTheDocument();
     expect(screen.getByText(LATE_EXCLUDED_DESCRIPTION_RE)).toBeInTheDocument();
     expect(screen.queryByText("inventory_at.export_error")).toBeNull();
+  });
+
+  it("abre o XML inline na origem configurada da API", async () => {
+    api.defaults.baseURL = "https://api.example.test/api";
+    vi.mocked(api.get).mockImplementation((url: string) => {
+      if (url === "/parts/inventory-at/preview") {
+        return Promise.resolve({
+          data: { endDate: "2025-12-31", rows: [], warnings: [] },
+        });
+      }
+      return Promise.resolve({ data: null });
+    });
+
+    render(<InventoryAtDialog onClose={vi.fn()} />);
+    await screen.findByText("inventory_at.empty");
+    fireEvent.click(
+      screen.getByRole("button", { name: "inventory_at.export_xml" })
+    );
+
+    await waitFor(() => {
+      expect(exportWindow.location.href).toBe(
+        "https://api.example.test/api/parts/inventory-at/export?date=2025-12-31&inline=true"
+      );
+    });
   });
 
   it("ignora um 409 de uma data que já foi alterada", async () => {
