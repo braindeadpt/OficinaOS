@@ -8,6 +8,7 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import InsecureDownloadNote from "@/components/ui/insecure-download-note";
 import { Select } from "@/components/ui/select";
 import { useClearPdfFallbackOnChange } from "@/hooks/use-clear-pdf-fallback";
 import api from "@/lib/api";
@@ -292,14 +293,17 @@ export default function ExportTab() {
         >
           {t("ponto.export_pdf")}
         </Button>
-        <Button
-          disabled={busy || !hoursDataCurrent || data?.days.length === 0}
-          icon="download"
-          onClick={exportExcel}
-          variant="secondary"
-        >
-          {t("ponto.export_excel")}
-        </Button>
+        <div className="flex flex-col gap-1">
+          <Button
+            disabled={busy || !hoursDataCurrent || data?.days.length === 0}
+            icon="download"
+            onClick={exportExcel}
+            variant="secondary"
+          >
+            {t("ponto.export_excel")}
+          </Button>
+          <InsecureDownloadNote className="max-w-64" />
+        </div>
         {pdfFallbackUrl && (
           <a
             className="inline-flex min-h-11 items-center rounded-xl border border-outline px-4 font-medium text-primary text-sm"
@@ -366,14 +370,17 @@ export default function ExportTab() {
           >
             {actBusy === "pdf" ? t("loading") : t("ponto.act_export_pdf")}
           </Button>
-          <Button
-            disabled={actBusy !== null || !actDatesValid}
-            icon="download"
-            onClick={() => exportAct("xlsx")}
-            variant="secondary"
-          >
-            {actBusy === "xlsx" ? t("loading") : t("ponto.act_export_excel")}
-          </Button>
+          <div className="flex flex-col gap-1">
+            <Button
+              disabled={actBusy !== null || !actDatesValid}
+              icon="download"
+              onClick={() => exportAct("xlsx")}
+              variant="secondary"
+            >
+              {actBusy === "xlsx" ? t("loading") : t("ponto.act_export_excel")}
+            </Button>
+            <InsecureDownloadNote className="max-w-64" />
+          </div>
           {actPdfFallbackUrl && (
             <a
               className="inline-flex min-h-11 items-center rounded-xl border border-outline px-4 font-medium text-primary text-sm"

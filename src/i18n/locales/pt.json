@@ -1114,6 +1114,7 @@
   "jobs_technician_assign_error": "Falha ao atribuir técnico",
   "jobs_technician_assigned_success": "Técnico designado",
   "keep_editing": "Continuar a editar",
+  "download_insecure_note": "Se o browser avisar que a transferência não é segura, escolha Manter. A app está na rede da sua loja.",
   "lan_insecure_banner": "Está a utilizar uma ligação HTTP insegura numa rede local. Evite aceder pela internet.",
   "language_switch": "Mudar idioma",
   "language_switch_to": "Mudar para {{lang}}",

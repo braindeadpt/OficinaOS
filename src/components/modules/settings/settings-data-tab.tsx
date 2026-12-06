@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
+import InsecureDownloadNote from "@/components/ui/insecure-download-note";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import api from "@/lib/api";
@@ -125,16 +126,19 @@ function ExportCard({ entity }: { entity: Entity }) {
         >
           CSV
         </Button>
-        <Button
-          disabled={busy}
-          icon="download"
-          onClick={() => doExport("xlsx")}
-          size="sm"
-          type="button"
-          variant="secondary"
-        >
-          Excel
-        </Button>
+        <div className="flex flex-col gap-1">
+          <Button
+            disabled={busy}
+            icon="download"
+            onClick={() => doExport("xlsx")}
+            size="sm"
+            type="button"
+            variant="secondary"
+          >
+            Excel
+          </Button>
+          <InsecureDownloadNote className="max-w-56" />
+        </div>
       </div>
     </div>
   );
