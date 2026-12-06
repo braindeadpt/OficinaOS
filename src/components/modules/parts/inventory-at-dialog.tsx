@@ -4,7 +4,7 @@ import { Icon } from "@/components/ui/icon";
 import InsecureDownloadHint from "@/components/ui/insecure-download-hint";
 import { useCan } from "@/hooks/use-can";
 import { useFormatCurrency } from "@/hooks/use-format-currency";
-import api from "@/lib/api";
+import api, { fetchCsrfToken } from "@/lib/api";
 import { isInsecureLanDownload } from "@/lib/insecure-download";
 
 interface InventoryAtRow {
@@ -76,12 +76,43 @@ function inventoryExportParams(date: string, acceptExcluded: boolean) {
   return params;
 }
 
-function inventoryInlineExportUrl(date: string, acceptExcluded: boolean) {
-  const params = new URLSearchParams(
-    inventoryExportParams(date, acceptExcluded)
+function inventoryInlineExportUrl() {
+  return `${api.defaults.baseURL ?? "/api"}/parts/inventory-at/export/inline`;
+}
+
+function isSameOriginApi() {
+  return (
+    new URL(api.defaults.baseURL ?? "/api", window.location.origin).origin ===
+    window.location.origin
   );
-  params.set("inline", "true");
-  return `${api.defaults.baseURL ?? "/api"}/parts/inventory-at/export?${params}`;
+}
+
+function hiddenInput(name: string, value: string) {
+  const input = document.createElement("input");
+  input.name = name;
+  input.type = "hidden";
+  input.value = value;
+  return input;
+}
+
+function submitInlineExport(
+  target: string,
+  date: string,
+  exportId: string,
+  csrfToken: string
+) {
+  const form = document.createElement("form");
+  form.action = inventoryInlineExportUrl();
+  form.method = "post";
+  form.target = target;
+  form.append(
+    hiddenInput("date", date),
+    hiddenInput("exportId", exportId),
+    hiddenInput("_csrf", csrfToken)
+  );
+  document.body.append(form);
+  form.submit();
+  form.remove();
 }
 
 export default function InventoryAtDialog({
@@ -194,27 +225,30 @@ export default function InventoryAtDialog({
     acceptExcluded: boolean,
     isCurrentRequest: () => boolean
   ) => {
-    const exportWindow = window.open("about:blank", "_blank");
+    const target = `inventory-at-export-${globalThis.crypto.randomUUID()}`;
+    const exportWindow = window.open("about:blank", target);
     if (!exportWindow) {
       setExportFailed(true);
       return;
     }
     setIsExporting(true);
     try {
-      await api.get("/parts/inventory-at/export", {
-        params: {
-          ...inventoryExportParams(date, acceptExcluded),
-          prepare: "true",
-        },
+      const res = await api.post("/parts/inventory-at/export/prepare", {
+        date,
+        ...(acceptExcluded ? { acceptExcluded: true } : {}),
       });
+      const exportId = (res.data as { exportId?: unknown }).exportId;
+      const csrfToken = await fetchCsrfToken();
       if (!isCurrentRequest()) {
         exportWindow.close();
         return;
       }
-      exportWindow.location.href = inventoryInlineExportUrl(
-        date,
-        acceptExcluded
-      );
+      if (typeof exportId !== "string" || !csrfToken) {
+        exportWindow.close();
+        setExportFailed(true);
+        return;
+      }
+      submitInlineExport(target, date, exportId, csrfToken);
     } catch (err) {
       exportWindow.close();
       await handleExportError(err, isCurrentRequest);
@@ -235,7 +269,7 @@ export default function InventoryAtDialog({
     const isCurrentRequest = () => exportRequestSeq.current === requestSeq;
     setExportFailed(false);
     setConfirmingExcluded(false);
-    if (isInsecureLanDownload()) {
+    if (isInsecureLanDownload() && isSameOriginApi()) {
       await exportInline(acceptExcluded, isCurrentRequest);
     } else {
       await exportBlob(acceptExcluded, isCurrentRequest);

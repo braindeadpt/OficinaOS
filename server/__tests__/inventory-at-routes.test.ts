@@ -1,4 +1,3 @@
-import cookie from "@fastify/cookie";
 import { isAppError } from "@shared/errors/app-error.js";
 import Fastify from "fastify";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -27,7 +26,6 @@ function buildApp() {
       reply.status(500).send({ code: "INTERNAL_ERROR" });
     }
   });
-  app.register(cookie);
   app.decorate("auth", {
     api: {
       userHasPermission: () => Promise.resolve({ error: null, success: true }),
@@ -72,9 +70,35 @@ const previewWithExcluded = {
   warnings: ["rows_excluded"],
 };
 
+function validPreview(description: string) {
+  return {
+    ...previewWithExcluded,
+    rows: [{ ...previewWithExcluded.rows[0], description }],
+    warnings: [],
+  };
+}
+
+function inlineRequest(date: string, exportId: string) {
+  return {
+    method: "POST" as const,
+    url: "/api/parts/inventory-at/export/inline",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    payload: new URLSearchParams({ date, exportId }).toString(),
+  };
+}
+
+function prepareRequest(date: string, acceptExcluded = true) {
+  return {
+    method: "POST" as const,
+    url: "/api/parts/inventory-at/export/prepare",
+    payload: { acceptExcluded, date },
+  };
+}
+
 describe("inventory-at export rows exclusion", () => {
   beforeEach(() => {
     resetInventoryAtExportStore();
+    vi.mocked(inventoryAtPreview).mockReset();
     vi.mocked(inventoryAtPreview).mockResolvedValue(previewWithExcluded);
   });
 
@@ -99,6 +123,7 @@ describe("inventory-at export rows exclusion", () => {
       url: "/api/parts/inventory-at/export?date=2025-12-31&acceptExcluded=true",
     });
     expect(res.statusCode).toBe(200);
+    expect(res.headers["cache-control"]).toBe("no-store");
     expect(res.body).toContain("<ns:ProductCode>P000001</ns:ProductCode>");
     expect(res.body).not.toContain("Sem código");
   });
@@ -109,26 +134,17 @@ describe("inventory-at export rows exclusion", () => {
       method: "GET",
       url: "/api/parts/inventory-at/export?date=2025-12-31&acceptExcluded=true",
     });
-    const prepare = await app.inject({
-      method: "GET",
-      url: "/api/parts/inventory-at/export?date=2025-12-31&acceptExcluded=true&prepare=true",
-    });
+    const prepare = await app.inject(prepareRequest("2025-12-31"));
 
-    expect(prepare.statusCode).toBe(204);
-    const setCookie = prepare.headers["set-cookie"];
-    const cookieHeader = (
-      Array.isArray(setCookie) ? setCookie[0] : setCookie
-    )?.split(";")[0];
-    expect(cookieHeader).toContain("oficinaos_inventory_at_export_");
+    expect(prepare.statusCode).toBe(200);
+    const exportId = prepare.json().exportId as string;
+    expect(exportId).toBeTruthy();
 
-    const inline = await app.inject({
-      method: "GET",
-      url: "/api/parts/inventory-at/export?date=2025-12-31&acceptExcluded=true&inline=true",
-      headers: { cookie: cookieHeader ?? "" },
-    });
+    const inline = await app.inject(inlineRequest("2025-12-31", exportId));
 
     expect(inline.statusCode).toBe(200);
     expect(inline.body).toBe(attachment.body);
+    expect(inline.headers["cache-control"]).toBe("no-store");
     expect(inline.headers["content-disposition"]).toBe(
       'inline; filename="inventario-at-2025-12-31.xml"'
     );
@@ -136,62 +152,60 @@ describe("inventory-at export rows exclusion", () => {
       'attachment; filename="inventario-at-2025-12-31.xml"'
     );
 
-    const reused = await app.inject({
-      method: "GET",
-      url: "/api/parts/inventory-at/export?date=2025-12-31&inline=true",
-      headers: { cookie: cookieHeader ?? "" },
-    });
+    const reused = await app.inject(inlineRequest("2025-12-31", exportId));
     expect(reused.statusCode).toBe(200);
     expect(reused.body).toBe(attachment.body);
   });
 
   it("mantém preparações concorrentes independentes por data", async () => {
     const app = buildApp();
-    const prepare2025 = await app.inject({
-      method: "GET",
-      url: "/api/parts/inventory-at/export?date=2025-12-31&acceptExcluded=true&prepare=true",
-    });
-    const prepare2024 = await app.inject({
-      method: "GET",
-      url: "/api/parts/inventory-at/export?date=2024-12-31&acceptExcluded=true&prepare=true",
-    });
-    const cookie2025 = (
-      Array.isArray(prepare2025.headers["set-cookie"])
-        ? prepare2025.headers["set-cookie"][0]
-        : prepare2025.headers["set-cookie"]
-    )?.split(";")[0];
-    const cookie2024 = (
-      Array.isArray(prepare2024.headers["set-cookie"])
-        ? prepare2024.headers["set-cookie"][0]
-        : prepare2024.headers["set-cookie"]
-    )?.split(";")[0];
+    const prepare2025 = await app.inject(prepareRequest("2025-12-31"));
+    const prepare2024 = await app.inject(prepareRequest("2024-12-31"));
 
-    const inline2025 = await app.inject({
-      method: "GET",
-      url: "/api/parts/inventory-at/export?date=2025-12-31&inline=true",
-      headers: { cookie: `${cookie2025}; ${cookie2024}` },
-    });
+    const inline2025 = await app.inject(
+      inlineRequest("2025-12-31", prepare2025.json().exportId as string)
+    );
     expect(inline2025.statusCode).toBe(200);
     expect(inline2025.headers["content-disposition"]).toBe(
       'inline; filename="inventario-at-2025-12-31.xml"'
     );
 
-    const inline2024 = await app.inject({
-      method: "GET",
-      url: "/api/parts/inventory-at/export?date=2024-12-31&inline=true",
-      headers: { cookie: `${cookie2025}; ${cookie2024}` },
-    });
+    const inline2024 = await app.inject(
+      inlineRequest("2024-12-31", prepare2024.json().exportId as string)
+    );
     expect(inline2024.statusCode).toBe(200);
     expect(inline2024.headers["content-disposition"]).toBe(
       'inline; filename="inventario-at-2024-12-31.xml"'
     );
   });
 
+  it("distingue preparações concorrentes para a mesma data", async () => {
+    vi.mocked(inventoryAtPreview)
+      .mockResolvedValueOnce(validPreview("Primeira preparação"))
+      .mockResolvedValueOnce(validPreview("Segunda preparação"));
+    const app = buildApp();
+    const prepareFirst = await app.inject(prepareRequest("2025-12-31"));
+    const prepareSecond = await app.inject(prepareRequest("2025-12-31"));
+
+    const first = await app.inject(
+      inlineRequest("2025-12-31", prepareFirst.json().exportId as string)
+    );
+    const second = await app.inject(
+      inlineRequest("2025-12-31", prepareSecond.json().exportId as string)
+    );
+
+    expect(first.statusCode).toBe(200);
+    expect(first.body).toContain("Primeira preparação");
+    expect(first.body).not.toContain("Segunda preparação");
+    expect(second.statusCode).toBe(200);
+    expect(second.body).toContain("Segunda preparação");
+    expect(second.body).not.toContain("Primeira preparação");
+  });
+
   it("rejeita XML inline sem preparação válida", async () => {
-    const res = await buildApp().inject({
-      method: "GET",
-      url: "/api/parts/inventory-at/export?date=2025-12-31&inline=true",
-    });
+    const res = await buildApp().inject(
+      inlineRequest("2025-12-31", globalThis.crypto.randomUUID())
+    );
     expect(res.statusCode).toBe(404);
   });
 });

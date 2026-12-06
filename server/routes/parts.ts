@@ -1,3 +1,4 @@
+import formbody from "@fastify/formbody";
 import type { PrismaClient } from "@generated/client";
 import { AppError } from "@shared/errors/app-error.js";
 import {
@@ -8,7 +9,6 @@ import {
   updatePartSchema,
 } from "@shared/schemas/parts-catalog.schema";
 import type { FastifyPluginAsync, FastifyRequest } from "fastify";
-import { loadEnv, resolveUrls } from "../config/env.js";
 import { requirePermission } from "../middlewares/rbac.js";
 import {
   inventoryAtPreview,
@@ -16,8 +16,6 @@ import {
 } from "../services/inventory-at.service.js";
 import {
   getInventoryAtExport,
-  INVENTORY_AT_EXPORT_COOKIE_PREFIX,
-  INVENTORY_EXPORT_TTL_SECONDS,
   storeInventoryAtExport,
 } from "../services/inventory-at-export-store.js";
 import {
@@ -122,25 +120,9 @@ async function inventoryXmlForExport(
   });
 }
 
-function getPreparedInventoryExport(
-  cookies: Record<string, string | undefined>,
-  userId: string,
-  date: string
-) {
-  for (const [cookieName, exportId] of Object.entries(cookies)) {
-    if (!cookieName.startsWith(INVENTORY_AT_EXPORT_COOKIE_PREFIX)) {
-      continue;
-    }
-    const xml = getInventoryAtExport(exportId, userId, date);
-    if (xml) {
-      return { cookieName, xml };
-    }
-  }
-  return null;
-}
-
-// biome-ignore lint/suspicious/useAwait: FastifyPluginAsync requires async
 export const partsRoutes: FastifyPluginAsync = async (app) => {
+  await app.register(formbody);
+
   app.addHook("preHandler", requirePermission({ parts: ["viewCatalog"] }));
 
   async function canViewCost(req: FastifyRequest) {
@@ -217,8 +199,6 @@ export const partsRoutes: FastifyPluginAsync = async (app) => {
       const q = req.query as {
         acceptExcluded?: string;
         date?: string;
-        inline?: string;
-        prepare?: string;
       };
       const now = new Date();
       const date = q.date || `${now.getFullYear() - 1}-12-31`;
@@ -228,49 +208,77 @@ export const partsRoutes: FastifyPluginAsync = async (app) => {
       if (!(await canViewCost(req))) {
         throw new AppError("FORBIDDEN");
       }
-      const userId = getUserId(req);
-      if (q.inline === "true") {
-        const prepared = getPreparedInventoryExport(req.cookies, userId, date);
-        if (!prepared) {
-          throw new AppError("NOT_FOUND");
-        }
-        return reply
-          .header(
-            "content-disposition",
-            `inline; filename="inventario-at-${date}.xml"`
-          )
-          .type("application/xml; charset=utf-8")
-          .send(prepared.xml);
-      }
       const xml = await inventoryXmlForExport(
         app.prisma,
         date,
         q.acceptExcluded === "true"
       );
-      if (q.prepare === "true") {
-        const exportId = storeInventoryAtExport(xml, userId, date);
-        const env = loadEnv();
-        const { apiUrl } = resolveUrls(env);
-        const secure = (env.APP_URL ?? apiUrl).startsWith("https://");
-        return reply
-          .setCookie(
-            `${INVENTORY_AT_EXPORT_COOKIE_PREFIX}${exportId}`,
-            exportId,
-            {
-              httpOnly: true,
-              maxAge: INVENTORY_EXPORT_TTL_SECONDS,
-              path: "/api/parts/inventory-at/export",
-              sameSite: secure ? "none" : "lax",
-              secure,
-            }
-          )
-          .code(204)
-          .send();
-      }
       return reply
+        .header("cache-control", "no-store")
         .header(
           "content-disposition",
           `attachment; filename="inventario-at-${date}.xml"`
+        )
+        .type("application/xml; charset=utf-8")
+        .send(xml);
+    }
+  );
+
+  app.post(
+    "/inventory-at/export/prepare",
+    {
+      preHandler: [requirePermission({ parts: ["manageCatalog"] })],
+    },
+    async (req, reply) => {
+      const body = (req.body ?? {}) as {
+        acceptExcluded?: boolean;
+        date?: string;
+      };
+      const now = new Date();
+      const date = body.date || `${now.getFullYear() - 1}-12-31`;
+      if (!isCalendarDate(date)) {
+        throw new AppError("VALIDATION_ERROR");
+      }
+      if (!(await canViewCost(req))) {
+        throw new AppError("FORBIDDEN");
+      }
+      const xml = await inventoryXmlForExport(
+        app.prisma,
+        date,
+        body.acceptExcluded === true
+      );
+      const exportId = storeInventoryAtExport(xml, getUserId(req), date);
+      return reply.send({ exportId });
+    }
+  );
+
+  app.post(
+    "/inventory-at/export/inline",
+    {
+      preHandler: [requirePermission({ parts: ["manageCatalog"] })],
+    },
+    async (req, reply) => {
+      const body = req.body as {
+        date?: string;
+        exportId?: string;
+      };
+      const now = new Date();
+      const date = body.date || `${now.getFullYear() - 1}-12-31`;
+      if (!isCalendarDate(date)) {
+        throw new AppError("VALIDATION_ERROR");
+      }
+      if (!(await canViewCost(req))) {
+        throw new AppError("FORBIDDEN");
+      }
+      const xml = getInventoryAtExport(body.exportId, getUserId(req), date);
+      if (!xml) {
+        throw new AppError("NOT_FOUND");
+      }
+      return reply
+        .header("cache-control", "no-store")
+        .header(
+          "content-disposition",
+          `inline; filename="inventario-at-${date}.xml"`
         )
         .type("application/xml; charset=utf-8")
         .send(xml);

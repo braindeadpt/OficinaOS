@@ -8,7 +8,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import api from "@/lib/api";
+import api, { fetchCsrfToken } from "@/lib/api";
 import { isInsecureLanDownload } from "@/lib/insecure-download";
 import InventoryAtDialog from "../inventory-at-dialog";
 
@@ -20,7 +20,8 @@ vi.mock("react-i18next", () => ({
 }));
 
 vi.mock("@/lib/api", () => ({
-  default: { defaults: { baseURL: "/api" }, get: vi.fn() },
+  default: { defaults: { baseURL: "/api" }, get: vi.fn(), post: vi.fn() },
+  fetchCsrfToken: vi.fn(() => Promise.resolve("csrf-token")),
 }));
 
 vi.mock("@/lib/insecure-download", () => ({
@@ -61,16 +62,28 @@ describe("InventoryAtDialog", () => {
     close: ReturnType<typeof vi.fn>;
     location: { href: string };
   };
+  let submittedForms: HTMLFormElement[];
 
   beforeEach(() => {
     api.defaults.baseURL = "/api";
     vi.mocked(isInsecureLanDownload).mockReturnValue(true);
+    vi.mocked(fetchCsrfToken).mockResolvedValue("csrf-token");
+    submittedForms = [];
+    vi.spyOn(HTMLFormElement.prototype, "submit").mockImplementation(
+      function submit(this: HTMLFormElement) {
+        submittedForms.push(this);
+      }
+    );
     vi.mocked(api.get).mockReset();
     vi.mocked(api.get).mockImplementation((url: string) => {
       if (url === "/parts/inventory-at/preview") {
         return Promise.resolve({ data: preview });
       }
       return Promise.resolve({ data: new Blob(["xml"]) });
+    });
+    vi.mocked(api.post).mockReset();
+    vi.mocked(api.post).mockResolvedValue({
+      data: { exportId: "export-id" },
     });
     exportWindow = {
       close: vi.fn(),
@@ -106,18 +119,23 @@ describe("InventoryAtDialog", () => {
     );
 
     await waitFor(() => {
-      expect(vi.mocked(api.get)).toHaveBeenCalledWith(
-        "/parts/inventory-at/export",
-        expect.objectContaining({
-          params: expect.objectContaining({
-            acceptExcluded: "true",
-            prepare: "true",
-          }),
-        })
+      expect(vi.mocked(api.post)).toHaveBeenCalledWith(
+        "/parts/inventory-at/export/prepare",
+        expect.objectContaining({ acceptExcluded: true, date: "2025-12-31" })
       );
-      expect(exportWindow.location.href).toBe(
-        "/api/parts/inventory-at/export?date=2025-12-31&acceptExcluded=true&inline=true"
+      expect(submittedForms).toHaveLength(1);
+      expect(submittedForms[0].action).toBe(
+        `${window.location.origin}/api/parts/inventory-at/export/inline`
       );
+      expect(
+        submittedForms[0].querySelector<HTMLInputElement>(
+          'input[name="exportId"]'
+        )?.value
+      ).toBe("export-id");
+      expect(
+        submittedForms[0].querySelector<HTMLInputElement>('input[name="_csrf"]')
+          ?.value
+      ).toBe("csrf-token");
     });
   });
 
@@ -147,9 +165,10 @@ describe("InventoryAtDialog", () => {
           data: { endDate: "2025-12-31", rows: [], warnings: [] },
         });
       }
-      return Promise.reject({
-        response: { data: errorBody, status: 409 },
-      });
+      return Promise.resolve({ data: new Blob(["xml"]) });
+    });
+    vi.mocked(api.post).mockRejectedValue({
+      response: { data: errorBody, status: 409 },
     });
 
     render(<InventoryAtDialog onClose={vi.fn()} />);
@@ -202,15 +221,15 @@ describe("InventoryAtDialog", () => {
     expect(window.open).not.toHaveBeenCalled();
   });
 
-  it("abre o XML inline na origem configurada da API", async () => {
-    api.defaults.baseURL = "https://api.example.test/api";
+  it("abre o XML inline na origem same-origin configurada da API", async () => {
+    api.defaults.baseURL = `${window.location.origin}/api`;
     vi.mocked(api.get).mockImplementation((url: string) => {
       if (url === "/parts/inventory-at/preview") {
         return Promise.resolve({
           data: { endDate: "2025-12-31", rows: [], warnings: [] },
         });
       }
-      return Promise.resolve({ data: null });
+      return Promise.resolve({ data: new Blob(["xml"]) });
     });
 
     render(<InventoryAtDialog onClose={vi.fn()} />);
@@ -220,8 +239,9 @@ describe("InventoryAtDialog", () => {
     );
 
     await waitFor(() => {
-      expect(exportWindow.location.href).toBe(
-        "https://api.example.test/api/parts/inventory-at/export?date=2025-12-31&inline=true"
+      expect(submittedForms).toHaveLength(1);
+      expect(submittedForms[0].action).toBe(
+        `${window.location.origin}/api/parts/inventory-at/export/inline`
       );
     });
   });
@@ -239,9 +259,10 @@ describe("InventoryAtDialog", () => {
           data: { endDate: "2025-12-31", rows: [], warnings: [] },
         });
       }
-      return Promise.reject({
-        response: { data: errorBody, status: 409 },
-      });
+      return Promise.resolve({ data: new Blob(["xml"]) });
+    });
+    vi.mocked(api.post).mockRejectedValue({
+      response: { data: errorBody, status: 409 },
     });
 
     render(<InventoryAtDialog onClose={vi.fn()} />);
