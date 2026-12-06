@@ -7,7 +7,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import api from "@/lib/api";
 import InventoryAtDialog from "../inventory-at-dialog";
 
@@ -52,6 +52,11 @@ const preview = {
 };
 
 describe("InventoryAtDialog", () => {
+  let exportWindow: {
+    close: ReturnType<typeof vi.fn>;
+    location: { href: string };
+  };
+
   beforeEach(() => {
     vi.mocked(api.get).mockReset();
     vi.mocked(api.get).mockImplementation((url: string) => {
@@ -60,14 +65,15 @@ describe("InventoryAtDialog", () => {
       }
       return Promise.resolve({ data: new Blob(["xml"]) });
     });
-    Object.defineProperty(URL, "createObjectURL", {
-      configurable: true,
-      value: vi.fn(() => "blob:xml"),
-    });
-    Object.defineProperty(URL, "revokeObjectURL", {
-      configurable: true,
-      value: vi.fn(),
-    });
+    exportWindow = {
+      close: vi.fn(),
+      location: { href: "" },
+    };
+    vi.spyOn(window, "open").mockReturnValue(exportWindow as unknown as Window);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   it("mostra as linhas excluídas e só exporta com confirmação explícita", async () => {
@@ -98,6 +104,9 @@ describe("InventoryAtDialog", () => {
         expect.objectContaining({
           params: expect.objectContaining({ acceptExcluded: "true" }),
         })
+      );
+      expect(exportWindow.location.href).toBe(
+        "/api/parts/inventory-at/export?date=2025-12-31&acceptExcluded=true&inline=true"
       );
     });
   });

@@ -8,6 +8,7 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import InsecureDownloadHint from "@/components/ui/insecure-download-hint";
 import { Select } from "@/components/ui/select";
 import { useClearPdfFallbackOnChange } from "@/hooks/use-clear-pdf-fallback";
 import api from "@/lib/api";
@@ -311,6 +312,7 @@ export default function ExportTab() {
           </a>
         )}
       </div>
+      <InsecureDownloadHint />
 
       {error && (
         <div className="rounded-2xl bg-error-container p-4 text-center text-on-error-container text-sm">
@@ -384,6 +386,9 @@ export default function ExportTab() {
               {t("faturar.pdf_open_link")}
             </a>
           )}
+        </div>
+        <div className="mt-2">
+          <InsecureDownloadHint />
         </div>
         {!actDatesValid && (
           <p className="mt-2 text-error text-xs" role="alert">

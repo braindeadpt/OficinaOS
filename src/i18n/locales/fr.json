@@ -3522,6 +3522,7 @@
     "withholding_tax": "Retenue à la source (P)",
     "total_tax_mismatch": "Le total des taxes ne correspond pas aux lignes fiscales plus le droit de timbre (attendu {{expected}})."
   },
+  "download_insecure_hint": "Si le navigateur signale que le téléchargement n'est pas sécurisé, choisissez Conserver. L'app est sur le réseau de votre atelier.",
   "inventory_at": {
     "title": "Inventaire pour l’AT",
     "description": "Stock à la date de référence, calculé à partir des mouvements de stock.",
@@ -3545,7 +3546,8 @@
     "warning_invalid_tax_id": "NIF du magasin invalide pour le XML d’inventaire",
     "incomplete_confirm": "L'inventaire sera incomplet",
     "excluded_count": "{{count}} lignes seront exclues du fichier d'inventaire.",
-    "confirm_export_anyway": "Exporter quand même"
+    "confirm_export_anyway": "Exporter quand même",
+    "insecure_download_hint": "Le XML s'ouvre dans un nouvel onglet du navigateur. Enregistrez-le avec Ctrl+S ; si le navigateur signale que le téléchargement n'est pas sécurisé, choisissez Conserver. L'app est sur le réseau de votre atelier."
   },
   "invoice_field_error": {
     "customer_name": "Le nom du client a été refusé par le service facturation.",

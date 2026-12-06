@@ -145,7 +145,11 @@ export const partsRoutes: FastifyPluginAsync = async (app) => {
       preHandler: [requirePermission({ parts: ["manageCatalog"] })],
     },
     async (req, reply) => {
-      const q = req.query as { acceptExcluded?: string; date?: string };
+      const q = req.query as {
+        acceptExcluded?: string;
+        date?: string;
+        inline?: string;
+      };
       const now = new Date();
       const date = q.date || `${now.getFullYear() - 1}-12-31`;
       if (!isCalendarDate(date)) {
@@ -185,10 +189,11 @@ export const partsRoutes: FastifyPluginAsync = async (app) => {
           errors: { inventory: ["validations.inventory_at_rows_invalid"] },
         });
       }
+      const disposition = q.inline === "true" ? "inline" : "attachment";
       return reply
         .header(
           "content-disposition",
-          `attachment; filename="inventario-at-${date}.xml"`
+          `${disposition}; filename="inventario-at-${date}.xml"`
         )
         .type("application/xml; charset=utf-8")
         .send(

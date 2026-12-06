@@ -3522,6 +3522,7 @@
     "withholding_tax": "Retenção na fonte (P)",
     "total_tax_mismatch": "O total do imposto não corresponde às linhas fiscais acrescidas do imposto de selo (esperado {{expected}})."
   },
+  "download_insecure_hint": "Se o browser avisar que a transferência não é segura, escolha Manter. A app está na rede da sua loja.",
   "inventory_at": {
     "title": "Inventário para a AT",
     "description": "Stock na data de referência, calculado pelos movimentos de stock.",
@@ -3545,7 +3546,8 @@
     "warning_invalid_tax_id": "NIF da loja inválido para o XML do inventário",
     "incomplete_confirm": "O inventário vai ficar incompleto",
     "excluded_count": "{{count}} linhas ficam de fora do ficheiro de inventário.",
-    "confirm_export_anyway": "Exportar mesmo assim"
+    "confirm_export_anyway": "Exportar mesmo assim",
+    "insecure_download_hint": "O XML abre num novo separador do browser. Guarde-o com Ctrl+S; se o browser avisar que a transferência não é segura, escolha Manter. A app está na rede da sua loja."
   },
   "invoice_field_error": {
     "customer_name": "O nome do cliente foi recusado pelo serviço de faturação.",

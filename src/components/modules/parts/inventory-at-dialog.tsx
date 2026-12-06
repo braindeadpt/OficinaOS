@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Icon } from "@/components/ui/icon";
+import InsecureDownloadHint from "@/components/ui/insecure-download-hint";
 import { useCan } from "@/hooks/use-can";
 import { useFormatCurrency } from "@/hooks/use-format-currency";
 import api from "@/lib/api";
@@ -23,17 +24,6 @@ interface InventoryAtPreview {
 
 function defaultReferenceDate(): string {
   return `${new Date().getFullYear() - 1}-12-31`;
-}
-
-function saveXml(blob: Blob, date: string) {
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = `inventario-at-${date}.xml`;
-  document.body.append(link);
-  link.click();
-  link.remove();
-  URL.revokeObjectURL(url);
 }
 
 async function excludedRowsFrom409(
@@ -64,6 +54,22 @@ async function excludedRowsFrom409(
       : undefined;
   const rows = (error.details ?? responseDetails)?.excludedRows;
   return Array.isArray(rows) ? (rows as InventoryAtRow[]) : [];
+}
+
+function inventoryExportParams(date: string, acceptExcluded: boolean) {
+  const params: Record<string, string> = { date };
+  if (acceptExcluded) {
+    params.acceptExcluded = "true";
+  }
+  return params;
+}
+
+function inventoryInlineExportUrl(date: string, acceptExcluded: boolean) {
+  const params = new URLSearchParams(
+    inventoryExportParams(date, acceptExcluded)
+  );
+  params.set("inline", "true");
+  return `/api/parts/inventory-at/export?${params}`;
 }
 
 export default function InventoryAtDialog({
@@ -134,6 +140,22 @@ export default function InventoryAtDialog({
   const excludedRows =
     serverExcludedRows.length > 0 ? serverExcludedRows : previewExcludedRows;
 
+  const handleExportError = async (
+    err: unknown,
+    isCurrentRequest: () => boolean
+  ) => {
+    const rows = await excludedRowsFrom409(err);
+    if (!isCurrentRequest()) {
+      return;
+    }
+    if (rows?.length) {
+      setServerExcludedRows(rows);
+      setConfirmingExcluded(true);
+    } else {
+      setExportFailed(true);
+    }
+  };
+
   const handleExport = async (acceptExcluded = false) => {
     if (excludedRows.length > 0 && !acceptExcluded) {
       setConfirmingExcluded(true);
@@ -144,26 +166,28 @@ export default function InventoryAtDialog({
     const isCurrentRequest = () => exportRequestSeq.current === requestSeq;
     setExportFailed(false);
     setConfirmingExcluded(false);
+    const exportWindow = window.open("about:blank", "_blank");
+    if (!exportWindow) {
+      setExportFailed(true);
+      return;
+    }
     setIsExporting(true);
     try {
-      const res = await api.get("/parts/inventory-at/export", {
-        params: { date, ...(acceptExcluded ? { acceptExcluded: "true" } : {}) },
+      await api.get("/parts/inventory-at/export", {
+        params: inventoryExportParams(date, acceptExcluded),
         responseType: "blob",
       });
-      if (isCurrentRequest()) {
-        saveXml(res.data as Blob, date);
-      }
-    } catch (err) {
-      const rows = await excludedRowsFrom409(err);
       if (!isCurrentRequest()) {
+        exportWindow.close();
         return;
       }
-      if (rows && rows.length > 0) {
-        setServerExcludedRows(rows);
-        setConfirmingExcluded(true);
-      } else {
-        setExportFailed(true);
-      }
+      exportWindow.location.href = inventoryInlineExportUrl(
+        date,
+        acceptExcluded
+      );
+    } catch (err) {
+      exportWindow.close();
+      await handleExportError(err, isCurrentRequest);
     } finally {
       if (isCurrentRequest()) {
         setIsExporting(false);
@@ -213,19 +237,22 @@ export default function InventoryAtDialog({
               value={date}
             />
           </label>
-          <button
-            className="flex min-h-11 items-center justify-center gap-2 rounded-xl bg-primary px-4 font-bold text-on-primary text-sm disabled:cursor-not-allowed disabled:opacity-50"
-            disabled={exportDisabled}
-            onClick={() => {
-              handleExport();
-            }}
-            type="button"
-          >
-            <Icon name="download" size="sm" />
-            {isExporting
-              ? t("inventory_at.exporting")
-              : t("inventory_at.export_xml")}
-          </button>
+          <div className="flex max-w-xl flex-col gap-1">
+            <button
+              className="flex min-h-11 items-center justify-center gap-2 self-start rounded-xl bg-primary px-4 font-bold text-on-primary text-sm disabled:cursor-not-allowed disabled:opacity-50"
+              disabled={exportDisabled}
+              onClick={() => {
+                handleExport();
+              }}
+              type="button"
+            >
+              <Icon name="download" size="sm" />
+              {isExporting
+                ? t("inventory_at.exporting")
+                : t("inventory_at.export_xml")}
+            </button>
+            <InsecureDownloadHint translationKey="inventory_at.insecure_download_hint" />
+          </div>
         </div>
 
         <div className="overflow-auto px-6 py-4">

@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
+import InsecureDownloadHint from "@/components/ui/insecure-download-hint";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import api from "@/lib/api";
@@ -403,6 +404,9 @@ export default function SettingsDataTab() {
           {ENTITIES.map((e) => (
             <ExportCard entity={e} key={e} />
           ))}
+        </div>
+        <div className="mt-2">
+          <InsecureDownloadHint />
         </div>
       </section>
 

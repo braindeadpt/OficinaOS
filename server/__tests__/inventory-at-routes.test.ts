@@ -98,4 +98,25 @@ describe("inventory-at export rows exclusion", () => {
     expect(res.body).toContain("<ns:ProductCode>P000001</ns:ProductCode>");
     expect(res.body).not.toContain("Sem código");
   });
+
+  it("devolve o mesmo XML inline e em attachment para os mesmos dados", async () => {
+    const app = buildApp();
+    const attachment = await app.inject({
+      method: "GET",
+      url: "/api/parts/inventory-at/export?date=2025-12-31&acceptExcluded=true",
+    });
+    const inline = await app.inject({
+      method: "GET",
+      url: "/api/parts/inventory-at/export?date=2025-12-31&acceptExcluded=true&inline=true",
+    });
+
+    expect(inline.statusCode).toBe(200);
+    expect(inline.body).toBe(attachment.body);
+    expect(inline.headers["content-disposition"]).toBe(
+      'inline; filename="inventario-at-2025-12-31.xml"'
+    );
+    expect(attachment.headers["content-disposition"]).toBe(
+      'attachment; filename="inventario-at-2025-12-31.xml"'
+    );
+  });
 });

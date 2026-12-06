@@ -3522,6 +3522,7 @@
     "withholding_tax": "Withholding tax (P)",
     "total_tax_mismatch": "Tax total does not match the fiscal rows plus stamp tax (expected {{expected}})."
   },
+  "download_insecure_hint": "If the browser warns that the download is not secure, choose Keep. The app is on your shop network.",
   "inventory_at": {
     "title": "Inventory for the Tax Authority",
     "description": "Stock on the reference date, calculated from stock movements.",
@@ -3545,7 +3546,8 @@
     "warning_invalid_tax_id": "Invalid shop tax ID for the inventory XML",
     "incomplete_confirm": "The inventory will be incomplete",
     "excluded_count": "{{count}} rows will be left out of the inventory file.",
-    "confirm_export_anyway": "Export anyway"
+    "confirm_export_anyway": "Export anyway",
+    "insecure_download_hint": "The XML opens in a new browser tab. Save it with Ctrl+S; if the browser warns that the download is not secure, choose Keep. The app is on your shop network."
   },
   "invoice_field_error": {
     "customer_name": "The customer name was refused by the invoicing service.",
