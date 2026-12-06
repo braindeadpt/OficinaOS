@@ -115,7 +115,7 @@ function ExportCard({ entity }: { entity: Entity }) {
       <p className="mt-1 text-on-surface-variant text-xs">
         {t("data_io.export_desc")}
       </p>
-      <div className="mt-4 flex gap-2">
+      <div className="mt-4 flex items-start gap-2">
         <Button
           disabled={busy}
           icon="download"
