@@ -125,7 +125,7 @@ describe("InventoryAtDialog", () => {
       );
       expect(submittedForms).toHaveLength(1);
       expect(submittedForms[0].action).toBe(
-        `${window.location.origin}/api/parts/inventory-at/export/inline`
+        `${window.location.origin}/api/parts/inventory-at/export/inline/inventario-at-2025-12-31.xml`
       );
       expect(
         submittedForms[0].querySelector<HTMLInputElement>(
@@ -241,7 +241,7 @@ describe("InventoryAtDialog", () => {
     await waitFor(() => {
       expect(submittedForms).toHaveLength(1);
       expect(submittedForms[0].action).toBe(
-        `${window.location.origin}/api/parts/inventory-at/export/inline`
+        `${window.location.origin}/api/parts/inventory-at/export/inline/inventario-at-2025-12-31.xml`
       );
     });
   });

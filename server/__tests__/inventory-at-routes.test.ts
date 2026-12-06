@@ -81,7 +81,7 @@ function validPreview(description: string) {
 function inlineRequest(date: string, exportId: string) {
   return {
     method: "POST" as const,
-    url: "/api/parts/inventory-at/export/inline",
+    url: `/api/parts/inventory-at/export/inline/inventario-at-${date}.xml`,
     headers: { "content-type": "application/x-www-form-urlencoded" },
     payload: new URLSearchParams({ date, exportId }).toString(),
   };

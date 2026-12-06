@@ -253,7 +253,7 @@ export const partsRoutes: FastifyPluginAsync = async (app) => {
   );
 
   app.post(
-    "/inventory-at/export/inline",
+    "/inventory-at/export/inline/:filename",
     {
       preHandler: [requirePermission({ parts: ["manageCatalog"] })],
     },
@@ -265,6 +265,10 @@ export const partsRoutes: FastifyPluginAsync = async (app) => {
       const now = new Date();
       const date = body.date || `${now.getFullYear() - 1}-12-31`;
       if (!isCalendarDate(date)) {
+        throw new AppError("VALIDATION_ERROR");
+      }
+      const { filename } = req.params as { filename?: string };
+      if (filename !== `inventario-at-${date}.xml`) {
         throw new AppError("VALIDATION_ERROR");
       }
       if (!(await canViewCost(req))) {
