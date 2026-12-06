@@ -76,6 +76,13 @@ function inventoryExportParams(date: string, acceptExcluded: boolean) {
   return params;
 }
 
+let exportTargetSeq = 0;
+
+function newExportTarget() {
+  exportTargetSeq += 1;
+  return `inventory-at-export-${Date.now().toString(36)}-${exportTargetSeq}`;
+}
+
 function inventoryInlineExportUrl() {
   return `${api.defaults.baseURL ?? "/api"}/parts/inventory-at/export/inline`;
 }
@@ -225,7 +232,7 @@ export default function InventoryAtDialog({
     acceptExcluded: boolean,
     isCurrentRequest: () => boolean
   ) => {
-    const target = `inventory-at-export-${globalThis.crypto.randomUUID()}`;
+    const target = newExportTarget();
     const exportWindow = window.open("about:blank", target);
     if (!exportWindow) {
       setExportFailed(true);
