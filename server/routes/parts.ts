@@ -8,7 +8,8 @@ import {
   togglePartStatusSchema,
   updatePartSchema,
 } from "@shared/schemas/parts-catalog.schema";
-import type { FastifyPluginAsync, FastifyRequest } from "fastify";
+import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
+import { loadEnv, resolveUrls } from "../config/env.js";
 import { requirePermission } from "../middlewares/rbac.js";
 import {
   inventoryAtPreview,
@@ -16,6 +17,8 @@ import {
 } from "../services/inventory-at.service.js";
 import {
   getInventoryAtExport,
+  INVENTORY_AT_EXPORT_COOKIE_PREFIX,
+  INVENTORY_EXPORT_TTL_SECONDS,
   storeInventoryAtExport,
 } from "../services/inventory-at-export-store.js";
 import {
@@ -39,6 +42,9 @@ import { getRole, getUserId } from "../utils/request.js";
 import { resolveZodErrors } from "../utils/resolve-validation-messages.js";
 
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+const EXPORT_ID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const INVENTORY_FILENAME_PATTERN = /^inventario-at-(\d{4}-\d{2}-\d{2})\.xml$/;
 
 function isCalendarDate(date: string): boolean {
   if (!DATE_PATTERN.test(date)) {
@@ -247,46 +253,82 @@ export const partsRoutes: FastifyPluginAsync = async (app) => {
         date,
         body.acceptExcluded === true
       );
-      const exportId = storeInventoryAtExport(xml, getUserId(req), date);
-      return reply.send({ exportId });
+      const prepared = storeInventoryAtExport(xml, getUserId(req), date);
+      const env = loadEnv();
+      const { apiUrl } = resolveUrls(env);
+      const secure = (env.APP_URL ?? apiUrl).startsWith("https://");
+      return reply
+        .header("cache-control", "no-store")
+        .setCookie(
+          `${INVENTORY_AT_EXPORT_COOKIE_PREFIX}${prepared.id}`,
+          prepared.secret,
+          {
+            httpOnly: true,
+            maxAge: INVENTORY_EXPORT_TTL_SECONDS,
+            path: "/api/parts/inventory-at/export/inline",
+            sameSite: secure ? "none" : "lax",
+            secure,
+          }
+        )
+        .send({ exportId: prepared.id });
     }
   );
 
-  app.post(
-    "/inventory-at/export/inline/:filename",
-    {
-      preHandler: [requirePermission({ parts: ["manageCatalog"] })],
-    },
-    async (req, reply) => {
-      const body = req.body as {
-        date?: string;
-        exportId?: string;
-      };
-      const now = new Date();
-      const date = body.date || `${now.getFullYear() - 1}-12-31`;
-      if (!isCalendarDate(date)) {
-        throw new AppError("VALIDATION_ERROR");
-      }
-      const { filename } = req.params as { filename?: string };
-      if (filename !== `inventario-at-${date}.xml`) {
-        throw new AppError("VALIDATION_ERROR");
-      }
-      if (!(await canViewCost(req))) {
-        throw new AppError("FORBIDDEN");
-      }
-      const xml = getInventoryAtExport(body.exportId, getUserId(req), date);
-      if (!xml) {
-        throw new AppError("NOT_FOUND");
-      }
-      return reply
-        .header("cache-control", "no-store")
-        .header(
-          "content-disposition",
-          `inline; filename="inventario-at-${date}.xml"`
-        )
-        .type("application/xml; charset=utf-8")
-        .send(xml);
+  const inlineExportHandler = async (
+    req: FastifyRequest,
+    reply: FastifyReply
+  ) => {
+    const params = req.params as { exportId?: string; filename?: string };
+    const filenameMatch = INVENTORY_FILENAME_PATTERN.exec(
+      params.filename ?? ""
+    );
+    if (
+      !(
+        EXPORT_ID_PATTERN.test(params.exportId ?? "") &&
+        filenameMatch &&
+        isCalendarDate(filenameMatch[1])
+      )
+    ) {
+      throw new AppError("VALIDATION_ERROR");
     }
+    if (!(await canViewCost(req))) {
+      throw new AppError("FORBIDDEN");
+    }
+    const date = filenameMatch[1];
+    const secret =
+      req.cookies?.[`${INVENTORY_AT_EXPORT_COOKIE_PREFIX}${params.exportId}`];
+    const xml = getInventoryAtExport(
+      params.exportId,
+      getUserId(req),
+      date,
+      secret
+    );
+    if (!xml) {
+      throw new AppError("NOT_FOUND");
+    }
+    return reply
+      .header("cache-control", "no-store")
+      .header(
+        "content-disposition",
+        `inline; filename="inventario-at-${date}.xml"`
+      )
+      .type("application/xml; charset=utf-8")
+      .send(xml);
+  };
+
+  const inlineExportOptions = {
+    preHandler: [requirePermission({ parts: ["manageCatalog"] })],
+  };
+
+  app.get(
+    "/inventory-at/export/inline/:exportId/:filename",
+    inlineExportOptions,
+    inlineExportHandler
+  );
+  app.post(
+    "/inventory-at/export/inline/:exportId/:filename",
+    inlineExportOptions,
+    inlineExportHandler
   );
 
   app.get(

@@ -125,13 +125,8 @@ describe("InventoryAtDialog", () => {
       );
       expect(submittedForms).toHaveLength(1);
       expect(submittedForms[0].action).toBe(
-        `${window.location.origin}/api/parts/inventory-at/export/inline/inventario-at-2025-12-31.xml`
+        `${window.location.origin}/api/parts/inventory-at/export/inline/export-id/inventario-at-2025-12-31.xml`
       );
-      expect(
-        submittedForms[0].querySelector<HTMLInputElement>(
-          'input[name="exportId"]'
-        )?.value
-      ).toBe("export-id");
       expect(
         submittedForms[0].querySelector<HTMLInputElement>('input[name="_csrf"]')
           ?.value
@@ -241,7 +236,7 @@ describe("InventoryAtDialog", () => {
     await waitFor(() => {
       expect(submittedForms).toHaveLength(1);
       expect(submittedForms[0].action).toBe(
-        `${window.location.origin}/api/parts/inventory-at/export/inline/inventario-at-2025-12-31.xml`
+        `${window.location.origin}/api/parts/inventory-at/export/inline/export-id/inventario-at-2025-12-31.xml`
       );
     });
   });

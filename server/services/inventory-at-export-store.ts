@@ -1,4 +1,6 @@
-export const INVENTORY_EXPORT_TTL_SECONDS = 60;
+export const INVENTORY_AT_EXPORT_COOKIE_PREFIX =
+  "oficinaos_inventory_at_export_";
+export const INVENTORY_EXPORT_TTL_SECONDS = 300;
 
 const INVENTORY_EXPORT_TTL_MS = INVENTORY_EXPORT_TTL_SECONDS * 1000;
 const INVENTORY_EXPORT_MAX_ENTRIES = 100;
@@ -7,6 +9,7 @@ const INVENTORY_EXPORT_MAX_ENTRIES_PER_USER = 10;
 interface PreparedInventoryExport {
   date: string;
   expiresAt: number;
+  secret: string;
   timer: ReturnType<typeof setTimeout>;
   userId: string;
   xml: string;
@@ -55,10 +58,11 @@ export function storeInventoryAtExport(
   xml: string,
   userId: string,
   date: string
-): string {
+): { id: string; secret: string } {
   prunePreparedExports();
   pruneUserPreparedExports(userId);
   const id = globalThis.crypto.randomUUID();
+  const secret = globalThis.crypto.randomUUID();
   const timer = setTimeout(() => {
     preparedExports.delete(id);
   }, INVENTORY_EXPORT_TTL_MS);
@@ -66,24 +70,31 @@ export function storeInventoryAtExport(
   preparedExports.set(id, {
     date,
     expiresAt: Date.now() + INVENTORY_EXPORT_TTL_MS,
+    secret,
     timer,
     userId,
     xml,
   });
-  return id;
+  return { id, secret };
 }
 
 export function getInventoryAtExport(
   id: string | undefined,
   userId: string,
-  date: string
+  date: string,
+  secret: string | undefined
 ): string | null {
   prunePreparedExports();
-  if (!id) {
+  if (!(id && secret)) {
     return null;
   }
   const prepared = preparedExports.get(id);
-  if (!prepared || prepared.userId !== userId || prepared.date !== date) {
+  if (
+    !prepared ||
+    prepared.userId !== userId ||
+    prepared.date !== date ||
+    prepared.secret !== secret
+  ) {
     return null;
   }
   return prepared.xml;

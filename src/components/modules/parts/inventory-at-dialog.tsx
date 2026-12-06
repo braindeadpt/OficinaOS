@@ -83,8 +83,8 @@ function newExportTarget() {
   return `inventory-at-export-${Date.now().toString(36)}-${exportTargetSeq}`;
 }
 
-function inventoryInlineExportUrl(date: string) {
-  return `${api.defaults.baseURL ?? "/api"}/parts/inventory-at/export/inline/inventario-at-${date}.xml`;
+function inventoryInlineExportUrl(date: string, exportId: string) {
+  return `${api.defaults.baseURL ?? "/api"}/parts/inventory-at/export/inline/${exportId}/inventario-at-${date}.xml`;
 }
 
 function isSameOriginApi() {
@@ -109,14 +109,10 @@ function submitInlineExport(
   csrfToken: string
 ) {
   const form = document.createElement("form");
-  form.action = inventoryInlineExportUrl(date);
+  form.action = inventoryInlineExportUrl(date, exportId);
   form.method = "post";
   form.target = target;
-  form.append(
-    hiddenInput("date", date),
-    hiddenInput("exportId", exportId),
-    hiddenInput("_csrf", csrfToken)
-  );
+  form.append(hiddenInput("_csrf", csrfToken));
   document.body.append(form);
   form.submit();
   form.remove();
