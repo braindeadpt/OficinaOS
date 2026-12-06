@@ -4,7 +4,7 @@ import { Icon } from "@/components/ui/icon";
 import InsecureDownloadHint from "@/components/ui/insecure-download-hint";
 import { useCan } from "@/hooks/use-can";
 import { useFormatCurrency } from "@/hooks/use-format-currency";
-import api, { fetchCsrfToken } from "@/lib/api";
+import api from "@/lib/api";
 import { isInsecureLanDownload } from "@/lib/insecure-download";
 
 interface InventoryAtRow {
@@ -92,30 +92,6 @@ function isSameOriginApi() {
     new URL(api.defaults.baseURL ?? "/api", window.location.origin).origin ===
     window.location.origin
   );
-}
-
-function hiddenInput(name: string, value: string) {
-  const input = document.createElement("input");
-  input.name = name;
-  input.type = "hidden";
-  input.value = value;
-  return input;
-}
-
-function submitInlineExport(
-  target: string,
-  date: string,
-  exportId: string,
-  csrfToken: string
-) {
-  const form = document.createElement("form");
-  form.action = inventoryInlineExportUrl(date, exportId);
-  form.method = "post";
-  form.target = target;
-  form.append(hiddenInput("_csrf", csrfToken));
-  document.body.append(form);
-  form.submit();
-  form.remove();
 }
 
 export default function InventoryAtDialog({
@@ -241,17 +217,16 @@ export default function InventoryAtDialog({
         ...(acceptExcluded ? { acceptExcluded: true } : {}),
       });
       const exportId = (res.data as { exportId?: unknown }).exportId;
-      const csrfToken = await fetchCsrfToken();
       if (!isCurrentRequest()) {
         exportWindow.close();
         return;
       }
-      if (typeof exportId !== "string" || !csrfToken) {
+      if (typeof exportId !== "string") {
         exportWindow.close();
         setExportFailed(true);
         return;
       }
-      submitInlineExport(target, date, exportId, csrfToken);
+      exportWindow.location.href = inventoryInlineExportUrl(date, exportId);
     } catch (err) {
       exportWindow.close();
       await handleExportError(err, isCurrentRequest);

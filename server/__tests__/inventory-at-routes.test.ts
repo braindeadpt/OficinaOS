@@ -90,7 +90,7 @@ function inlineRequest(
   date: string,
   exportId: string,
   cookieHeader = "",
-  method: "GET" | "POST" = "POST"
+  method: "GET" | "POST" = "GET"
 ) {
   return {
     method,

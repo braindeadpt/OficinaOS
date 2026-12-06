@@ -8,7 +8,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import api, { fetchCsrfToken } from "@/lib/api";
+import api from "@/lib/api";
 import { isInsecureLanDownload } from "@/lib/insecure-download";
 import InventoryAtDialog from "../inventory-at-dialog";
 
@@ -21,7 +21,6 @@ vi.mock("react-i18next", () => ({
 
 vi.mock("@/lib/api", () => ({
   default: { defaults: { baseURL: "/api" }, get: vi.fn(), post: vi.fn() },
-  fetchCsrfToken: vi.fn(() => Promise.resolve("csrf-token")),
 }));
 
 vi.mock("@/lib/insecure-download", () => ({
@@ -62,18 +61,10 @@ describe("InventoryAtDialog", () => {
     close: ReturnType<typeof vi.fn>;
     location: { href: string };
   };
-  let submittedForms: HTMLFormElement[];
 
   beforeEach(() => {
     api.defaults.baseURL = "/api";
     vi.mocked(isInsecureLanDownload).mockReturnValue(true);
-    vi.mocked(fetchCsrfToken).mockResolvedValue("csrf-token");
-    submittedForms = [];
-    vi.spyOn(HTMLFormElement.prototype, "submit").mockImplementation(
-      function submit(this: HTMLFormElement) {
-        submittedForms.push(this);
-      }
-    );
     vi.mocked(api.get).mockReset();
     vi.mocked(api.get).mockImplementation((url: string) => {
       if (url === "/parts/inventory-at/preview") {
@@ -123,14 +114,9 @@ describe("InventoryAtDialog", () => {
         "/parts/inventory-at/export/prepare",
         expect.objectContaining({ acceptExcluded: true, date: "2025-12-31" })
       );
-      expect(submittedForms).toHaveLength(1);
-      expect(submittedForms[0].action).toBe(
-        `${window.location.origin}/api/parts/inventory-at/export/inline/export-id/inventario-at-2025-12-31.xml`
+      expect(exportWindow.location.href).toBe(
+        "/api/parts/inventory-at/export/inline/export-id/inventario-at-2025-12-31.xml"
       );
-      expect(
-        submittedForms[0].querySelector<HTMLInputElement>('input[name="_csrf"]')
-          ?.value
-      ).toBe("csrf-token");
     });
   });
 
@@ -234,8 +220,7 @@ describe("InventoryAtDialog", () => {
     );
 
     await waitFor(() => {
-      expect(submittedForms).toHaveLength(1);
-      expect(submittedForms[0].action).toBe(
+      expect(exportWindow.location.href).toBe(
         `${window.location.origin}/api/parts/inventory-at/export/inline/export-id/inventario-at-2025-12-31.xml`
       );
     });

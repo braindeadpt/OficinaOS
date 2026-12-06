@@ -1,4 +1,3 @@
-import formbody from "@fastify/formbody";
 import type { PrismaClient } from "@generated/client";
 import { AppError } from "@shared/errors/app-error.js";
 import {
@@ -126,9 +125,7 @@ async function inventoryXmlForExport(
   });
 }
 
-export const partsRoutes: FastifyPluginAsync = async (app) => {
-  await app.register(formbody);
-
+export const partsRoutes: FastifyPluginAsync = (app) => {
   app.addHook("preHandler", requirePermission({ parts: ["viewCatalog"] }));
 
   async function canViewCost(req: FastifyRequest) {
@@ -325,12 +322,6 @@ export const partsRoutes: FastifyPluginAsync = async (app) => {
     inlineExportOptions,
     inlineExportHandler
   );
-  app.post(
-    "/inventory-at/export/inline/:exportId/:filename",
-    inlineExportOptions,
-    inlineExportHandler
-  );
-
   app.get(
     "/:id/restock-suggestion",
     {
@@ -600,4 +591,6 @@ export const partsRoutes: FastifyPluginAsync = async (app) => {
       return reply.status(204).send();
     }
   );
+
+  return Promise.resolve();
 };

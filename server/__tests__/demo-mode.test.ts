@@ -633,7 +633,6 @@ describe("route classification — every /api route is decided", () => {
     "POST /api/jobs/:id/waiting-parts",
     "POST /api/jobs/:jobId/referrals",
     "POST /api/parts",
-    "POST /api/parts/inventory-at/export/inline/:exportId/:filename",
     "POST /api/parts/inventory-at/export/prepare",
     "POST /api/parts/:id/stock-movements",
     "POST /api/payments/:id/payments",
