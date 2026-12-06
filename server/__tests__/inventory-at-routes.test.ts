@@ -13,7 +13,7 @@ vi.mock("../services/inventory-at.service.js", async (importOriginal) => {
   return { ...actual, inventoryAtPreview: vi.fn() };
 });
 
-function buildApp() {
+function buildApp(sessionId = "s1") {
   const app = Fastify();
   app.setErrorHandler((error, _request, reply) => {
     if (isAppError(error)) {
@@ -33,7 +33,7 @@ function buildApp() {
   } as never);
   app.decorate("prisma", {} as never);
   app.addHook("onRequest", (req, _reply, done) => {
-    (req as { user: unknown }).user = { id: "u1", role: "OWNER" };
+    (req as { user: unknown }).user = { id: "u1", role: "OWNER", sessionId };
     (req as { locale: string }).locale = "en";
     done();
   });
@@ -198,6 +198,18 @@ describe("inventory-at export rows exclusion", () => {
     expect(second.statusCode).toBe(200);
     expect(second.body).toContain("Segunda preparação");
     expect(second.body).not.toContain("Primeira preparação");
+  });
+
+  it("rejeita a mesma preparação noutra sessão do mesmo utilizador", async () => {
+    const firstSession = buildApp("s1");
+    const secondSession = buildApp("s2");
+    const prepare = await firstSession.inject(prepareRequest("2025-12-31"));
+
+    const res = await secondSession.inject(
+      inlineRequest("2025-12-31", prepare.json().exportId as string)
+    );
+
+    expect(res.statusCode).toBe(404);
   });
 
   it("rejeita XML inline sem preparação válida", async () => {

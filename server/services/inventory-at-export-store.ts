@@ -7,6 +7,7 @@ const INVENTORY_EXPORT_MAX_ENTRIES_PER_USER = 10;
 interface PreparedInventoryExport {
   date: string;
   expiresAt: number;
+  sessionId: string;
   timer: ReturnType<typeof setTimeout>;
   userId: string;
   xml: string;
@@ -54,6 +55,7 @@ function pruneUserPreparedExports(userId: string) {
 export function storeInventoryAtExport(
   xml: string,
   userId: string,
+  sessionId: string,
   date: string
 ): string {
   prunePreparedExports();
@@ -66,6 +68,7 @@ export function storeInventoryAtExport(
   preparedExports.set(id, {
     date,
     expiresAt: Date.now() + INVENTORY_EXPORT_TTL_MS,
+    sessionId,
     timer,
     userId,
     xml,
@@ -76,6 +79,7 @@ export function storeInventoryAtExport(
 export function getInventoryAtExport(
   id: string | undefined,
   userId: string,
+  sessionId: string,
   date: string
 ): string | null {
   prunePreparedExports();
@@ -83,7 +87,12 @@ export function getInventoryAtExport(
     return null;
   }
   const prepared = preparedExports.get(id);
-  if (!prepared || prepared.userId !== userId || prepared.date !== date) {
+  if (
+    !prepared ||
+    prepared.userId !== userId ||
+    prepared.sessionId !== sessionId ||
+    prepared.date !== date
+  ) {
     return null;
   }
   return prepared.xml;

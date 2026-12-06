@@ -34,7 +34,7 @@ import {
   recordAdjustment,
   recordPurchase,
 } from "../services/stock-movement.service.js";
-import { getRole, getUserId } from "../utils/request.js";
+import { getRole, getSessionId, getUserId } from "../utils/request.js";
 import { resolveZodErrors } from "../utils/resolve-validation-messages.js";
 
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
@@ -247,7 +247,12 @@ export const partsRoutes: FastifyPluginAsync = (app) => {
         date,
         body.acceptExcluded === true
       );
-      const exportId = storeInventoryAtExport(xml, getUserId(req), date);
+      const exportId = storeInventoryAtExport(
+        xml,
+        getUserId(req),
+        getSessionId(req),
+        date
+      );
       return reply.header("cache-control", "no-store").send({ exportId });
     }
   );
@@ -273,7 +278,12 @@ export const partsRoutes: FastifyPluginAsync = (app) => {
       throw new AppError("FORBIDDEN");
     }
     const date = filenameMatch[1];
-    const xml = getInventoryAtExport(params.exportId, getUserId(req), date);
+    const xml = getInventoryAtExport(
+      params.exportId,
+      getUserId(req),
+      getSessionId(req),
+      date
+    );
     if (!xml) {
       throw new AppError("NOT_FOUND");
     }
