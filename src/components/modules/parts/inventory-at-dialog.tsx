@@ -5,6 +5,7 @@ import InsecureDownloadHint from "@/components/ui/insecure-download-hint";
 import { useCan } from "@/hooks/use-can";
 import { useFormatCurrency } from "@/hooks/use-format-currency";
 import api from "@/lib/api";
+import { isInsecureLanDownload } from "@/lib/insecure-download";
 
 interface InventoryAtRow {
   code: string;
@@ -24,6 +25,17 @@ interface InventoryAtPreview {
 
 function defaultReferenceDate(): string {
   return `${new Date().getFullYear() - 1}-12-31`;
+}
+
+function saveXml(blob: Blob, date: string) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `inventario-at-${date}.xml`;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
 }
 
 async function excludedRowsFrom409(
@@ -156,16 +168,32 @@ export default function InventoryAtDialog({
     }
   };
 
-  const handleExport = async (acceptExcluded = false) => {
-    if (excludedRows.length > 0 && !acceptExcluded) {
-      setConfirmingExcluded(true);
-      return;
+  const exportBlob = async (
+    acceptExcluded: boolean,
+    isCurrentRequest: () => boolean
+  ) => {
+    setIsExporting(true);
+    try {
+      const res = await api.get("/parts/inventory-at/export", {
+        params: inventoryExportParams(date, acceptExcluded),
+        responseType: "blob",
+      });
+      if (isCurrentRequest()) {
+        saveXml(res.data as Blob, date);
+      }
+    } catch (err) {
+      await handleExportError(err, isCurrentRequest);
+    } finally {
+      if (isCurrentRequest()) {
+        setIsExporting(false);
+      }
     }
-    const requestSeq = exportRequestSeq.current + 1;
-    exportRequestSeq.current = requestSeq;
-    const isCurrentRequest = () => exportRequestSeq.current === requestSeq;
-    setExportFailed(false);
-    setConfirmingExcluded(false);
+  };
+
+  const exportInline = async (
+    acceptExcluded: boolean,
+    isCurrentRequest: () => boolean
+  ) => {
     const exportWindow = window.open("about:blank", "_blank");
     if (!exportWindow) {
       setExportFailed(true);
@@ -194,6 +222,23 @@ export default function InventoryAtDialog({
       if (isCurrentRequest()) {
         setIsExporting(false);
       }
+    }
+  };
+
+  const handleExport = async (acceptExcluded = false) => {
+    if (excludedRows.length > 0 && !acceptExcluded) {
+      setConfirmingExcluded(true);
+      return;
+    }
+    const requestSeq = exportRequestSeq.current + 1;
+    exportRequestSeq.current = requestSeq;
+    const isCurrentRequest = () => exportRequestSeq.current === requestSeq;
+    setExportFailed(false);
+    setConfirmingExcluded(false);
+    if (isInsecureLanDownload()) {
+      await exportInline(acceptExcluded, isCurrentRequest);
+    } else {
+      await exportBlob(acceptExcluded, isCurrentRequest);
     }
   };
 

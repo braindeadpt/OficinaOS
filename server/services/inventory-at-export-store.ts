@@ -1,4 +1,5 @@
-export const INVENTORY_AT_EXPORT_COOKIE = "oficinaos_inventory_at_export";
+export const INVENTORY_AT_EXPORT_COOKIE_PREFIX =
+  "oficinaos_inventory_at_export_";
 export const INVENTORY_EXPORT_TTL_SECONDS = 60;
 
 const INVENTORY_EXPORT_TTL_MS = INVENTORY_EXPORT_TTL_SECONDS * 1000;
@@ -44,7 +45,7 @@ export function storeInventoryAtExport(
   return id;
 }
 
-export function takeInventoryAtExport(
+export function getInventoryAtExport(
   id: string | undefined,
   userId: string,
   date: string
@@ -57,7 +58,6 @@ export function takeInventoryAtExport(
   if (!prepared || prepared.userId !== userId || prepared.date !== date) {
     return null;
   }
-  preparedExports.delete(id);
   return prepared.xml;
 }
 

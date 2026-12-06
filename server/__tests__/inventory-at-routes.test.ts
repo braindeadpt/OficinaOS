@@ -119,7 +119,7 @@ describe("inventory-at export rows exclusion", () => {
     const cookieHeader = (
       Array.isArray(setCookie) ? setCookie[0] : setCookie
     )?.split(";")[0];
-    expect(cookieHeader).toContain("oficinaos_inventory_at_export=");
+    expect(cookieHeader).toContain("oficinaos_inventory_at_export_");
 
     const inline = await app.inject({
       method: "GET",
@@ -141,7 +141,50 @@ describe("inventory-at export rows exclusion", () => {
       url: "/api/parts/inventory-at/export?date=2025-12-31&inline=true",
       headers: { cookie: cookieHeader ?? "" },
     });
-    expect(reused.statusCode).toBe(404);
+    expect(reused.statusCode).toBe(200);
+    expect(reused.body).toBe(attachment.body);
+  });
+
+  it("mantém preparações concorrentes independentes por data", async () => {
+    const app = buildApp();
+    const prepare2025 = await app.inject({
+      method: "GET",
+      url: "/api/parts/inventory-at/export?date=2025-12-31&acceptExcluded=true&prepare=true",
+    });
+    const prepare2024 = await app.inject({
+      method: "GET",
+      url: "/api/parts/inventory-at/export?date=2024-12-31&acceptExcluded=true&prepare=true",
+    });
+    const cookie2025 = (
+      Array.isArray(prepare2025.headers["set-cookie"])
+        ? prepare2025.headers["set-cookie"][0]
+        : prepare2025.headers["set-cookie"]
+    )?.split(";")[0];
+    const cookie2024 = (
+      Array.isArray(prepare2024.headers["set-cookie"])
+        ? prepare2024.headers["set-cookie"][0]
+        : prepare2024.headers["set-cookie"]
+    )?.split(";")[0];
+
+    const inline2025 = await app.inject({
+      method: "GET",
+      url: "/api/parts/inventory-at/export?date=2025-12-31&inline=true",
+      headers: { cookie: `${cookie2025}; ${cookie2024}` },
+    });
+    expect(inline2025.statusCode).toBe(200);
+    expect(inline2025.headers["content-disposition"]).toBe(
+      'inline; filename="inventario-at-2025-12-31.xml"'
+    );
+
+    const inline2024 = await app.inject({
+      method: "GET",
+      url: "/api/parts/inventory-at/export?date=2024-12-31&inline=true",
+      headers: { cookie: `${cookie2025}; ${cookie2024}` },
+    });
+    expect(inline2024.statusCode).toBe(200);
+    expect(inline2024.headers["content-disposition"]).toBe(
+      'inline; filename="inventario-at-2024-12-31.xml"'
+    );
   });
 
   it("rejeita XML inline sem preparação válida", async () => {

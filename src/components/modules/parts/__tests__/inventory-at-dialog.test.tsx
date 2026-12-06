@@ -9,6 +9,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import api from "@/lib/api";
+import { isInsecureLanDownload } from "@/lib/insecure-download";
 import InventoryAtDialog from "../inventory-at-dialog";
 
 vi.mock("react-i18next", () => ({
@@ -20,6 +21,10 @@ vi.mock("react-i18next", () => ({
 
 vi.mock("@/lib/api", () => ({
   default: { defaults: { baseURL: "/api" }, get: vi.fn() },
+}));
+
+vi.mock("@/lib/insecure-download", () => ({
+  isInsecureLanDownload: vi.fn(() => true),
 }));
 
 vi.mock("@/hooks/use-can", () => ({
@@ -59,6 +64,7 @@ describe("InventoryAtDialog", () => {
 
   beforeEach(() => {
     api.defaults.baseURL = "/api";
+    vi.mocked(isInsecureLanDownload).mockReturnValue(true);
     vi.mocked(api.get).mockReset();
     vi.mocked(api.get).mockImplementation((url: string) => {
       if (url === "/parts/inventory-at/preview") {
@@ -157,6 +163,43 @@ describe("InventoryAtDialog", () => {
     ).toBeInTheDocument();
     expect(screen.getByText(LATE_EXCLUDED_DESCRIPTION_RE)).toBeInTheDocument();
     expect(screen.queryByText("inventory_at.export_error")).toBeNull();
+  });
+
+  it("fora de HTTP na LAN mantém o download Blob original", async () => {
+    vi.mocked(isInsecureLanDownload).mockReturnValue(false);
+    const createObjectURL = vi.fn(() => "blob:xml");
+    const revokeObjectURL = vi.fn();
+    Object.defineProperty(window.URL, "createObjectURL", {
+      configurable: true,
+      value: createObjectURL,
+    });
+    Object.defineProperty(window.URL, "revokeObjectURL", {
+      configurable: true,
+      value: revokeObjectURL,
+    });
+    vi.mocked(api.get).mockImplementation((url: string) => {
+      if (url === "/parts/inventory-at/preview") {
+        return Promise.resolve({
+          data: { endDate: "2025-12-31", rows: [], warnings: [] },
+        });
+      }
+      return Promise.resolve({ data: new Blob(["xml"]) });
+    });
+
+    render(<InventoryAtDialog onClose={vi.fn()} />);
+    await screen.findByText("inventory_at.empty");
+    fireEvent.click(
+      screen.getByRole("button", { name: "inventory_at.export_xml" })
+    );
+
+    await waitFor(() => {
+      expect(vi.mocked(api.get)).toHaveBeenCalledWith(
+        "/parts/inventory-at/export",
+        expect.objectContaining({ responseType: "blob" })
+      );
+      expect(createObjectURL).toHaveBeenCalled();
+    });
+    expect(window.open).not.toHaveBeenCalled();
   });
 
   it("abre o XML inline na origem configurada da API", async () => {

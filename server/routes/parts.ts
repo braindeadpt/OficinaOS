@@ -15,10 +15,10 @@ import {
   inventoryAtXml,
 } from "../services/inventory-at.service.js";
 import {
-  INVENTORY_AT_EXPORT_COOKIE,
+  getInventoryAtExport,
+  INVENTORY_AT_EXPORT_COOKIE_PREFIX,
   INVENTORY_EXPORT_TTL_SECONDS,
   storeInventoryAtExport,
-  takeInventoryAtExport,
 } from "../services/inventory-at-export-store.js";
 import {
   create as createPart,
@@ -122,6 +122,23 @@ async function inventoryXmlForExport(
   });
 }
 
+function getPreparedInventoryExport(
+  cookies: Record<string, string | undefined>,
+  userId: string,
+  date: string
+) {
+  for (const [cookieName, exportId] of Object.entries(cookies)) {
+    if (!cookieName.startsWith(INVENTORY_AT_EXPORT_COOKIE_PREFIX)) {
+      continue;
+    }
+    const xml = getInventoryAtExport(exportId, userId, date);
+    if (xml) {
+      return { cookieName, xml };
+    }
+  }
+  return null;
+}
+
 // biome-ignore lint/suspicious/useAwait: FastifyPluginAsync requires async
 export const partsRoutes: FastifyPluginAsync = async (app) => {
   app.addHook("preHandler", requirePermission({ parts: ["viewCatalog"] }));
@@ -213,24 +230,17 @@ export const partsRoutes: FastifyPluginAsync = async (app) => {
       }
       const userId = getUserId(req);
       if (q.inline === "true") {
-        const xml = takeInventoryAtExport(
-          req.cookies[INVENTORY_AT_EXPORT_COOKIE],
-          userId,
-          date
-        );
-        if (!xml) {
+        const prepared = getPreparedInventoryExport(req.cookies, userId, date);
+        if (!prepared) {
           throw new AppError("NOT_FOUND");
         }
         return reply
-          .clearCookie(INVENTORY_AT_EXPORT_COOKIE, {
-            path: "/api/parts/inventory-at/export",
-          })
           .header(
             "content-disposition",
             `inline; filename="inventario-at-${date}.xml"`
           )
           .type("application/xml; charset=utf-8")
-          .send(xml);
+          .send(prepared.xml);
       }
       const xml = await inventoryXmlForExport(
         app.prisma,
@@ -243,13 +253,17 @@ export const partsRoutes: FastifyPluginAsync = async (app) => {
         const { apiUrl } = resolveUrls(env);
         const secure = (env.APP_URL ?? apiUrl).startsWith("https://");
         return reply
-          .setCookie(INVENTORY_AT_EXPORT_COOKIE, exportId, {
-            httpOnly: true,
-            maxAge: INVENTORY_EXPORT_TTL_SECONDS,
-            path: "/api/parts/inventory-at/export",
-            sameSite: secure ? "none" : "lax",
-            secure,
-          })
+          .setCookie(
+            `${INVENTORY_AT_EXPORT_COOKIE_PREFIX}${exportId}`,
+            exportId,
+            {
+              httpOnly: true,
+              maxAge: INVENTORY_EXPORT_TTL_SECONDS,
+              path: "/api/parts/inventory-at/export",
+              sameSite: secure ? "none" : "lax",
+              secure,
+            }
+          )
           .code(204)
           .send();
       }
