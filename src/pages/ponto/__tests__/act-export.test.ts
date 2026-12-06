@@ -8,22 +8,25 @@ import { describe, expect, it, vi } from "vitest";
 
 const pdfMocks = vi.hoisted(() => {
   const autoTable = vi.fn();
+  const output = vi.fn(() => new Blob(["pdf"], { type: "application/pdf" }));
   const save = vi.fn();
   const setFontSize = vi.fn();
   const setPage = vi.fn();
   const text = vi.fn();
   class JsPdf {
     getNumberOfPages = vi.fn(() => 1);
+    output = output;
     save = save;
     setFontSize = setFontSize;
     setPage = setPage;
     text = text;
   }
-  return { autoTable, JsPdf, save, text };
+  return { autoTable, JsPdf, output, save, text };
 });
 
 vi.mock("jspdf", () => ({ default: pdfMocks.JsPdf }));
 vi.mock("jspdf-autotable", () => ({ default: pdfMocks.autoTable }));
+vi.mock("@/lib/open-pdf", () => ({ openPdfBlob: vi.fn() }));
 
 const { buildActPdfRows, buildActSheetRows, downloadActPdf } = await import(
   "../act-export"
@@ -164,9 +167,8 @@ describe("exportação ACT em PDF", () => {
       14,
       200
     );
-    expect(pdfMocks.save).toHaveBeenCalledWith(
-      "act-ponto-2026-01-05_2026-01-05.pdf"
-    );
+    expect(pdfMocks.output).toHaveBeenCalledWith("blob");
+    expect(pdfMocks.save).not.toHaveBeenCalled();
   });
 });
 

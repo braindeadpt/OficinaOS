@@ -9,7 +9,9 @@ import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
+import { useClearPdfFallbackOnChange } from "@/hooks/use-clear-pdf-fallback";
 import api from "@/lib/api";
+import { openPdfBlob, replacePdfObjectUrl } from "@/lib/open-pdf";
 import { useUsersStore } from "@/stores/users";
 import { downloadActPdf, downloadActXlsx } from "./act-export";
 import {
@@ -104,7 +106,7 @@ export async function downloadPdf(
     styles: { fontSize: 8 },
   });
 
-  doc.save(`ponto-${data.from}_${data.to}.pdf`);
+  return openPdfBlob(doc.output("blob"));
 }
 
 export async function downloadXlsx(
@@ -144,8 +146,14 @@ export default function ExportTab() {
   const [busy, setBusy] = useState(false);
   const [actBusy, setActBusy] = useState<"pdf" | "xlsx" | null>(null);
   const [actError, setActError] = useState(false);
+  const [pdfFallbackUrl, setPdfFallbackUrl] = useState<string | null>(null);
+  const [actPdfFallbackUrl, setActPdfFallbackUrl] = useState<string | null>(
+    null
+  );
   const [actUserId, setActUserId] = useState("");
   const actDatesValid = from <= to;
+  const hoursDataCurrent =
+    data !== null && data.from === from && data.to === to;
   const storeUsers = useUsersStore((state) => state.users);
   const fetchAllUsers = useUsersStore((state) => state.fetchAllUsers);
   const allUsersLoaded = useUsersStore((state) => state.allUsersLoaded);
@@ -174,9 +182,16 @@ export default function ExportTab() {
     setTo(range.to);
   };
 
+  const pdfSelection = `${from}|${to}|${actUserId}`;
+  useClearPdfFallbackOnChange(pdfSelection, setPdfFallbackUrl);
+  useClearPdfFallbackOnChange(pdfSelection, setActPdfFallbackUrl);
+
   const exportAct = async (format: "pdf" | "xlsx") => {
     setActBusy(format);
     setActError(false);
+    if (format === "pdf") {
+      setActPdfFallbackUrl((current) => replacePdfObjectUrl(current, null));
+    }
     try {
       const params = new URLSearchParams({ from, to });
       if (actUserId) {
@@ -186,7 +201,10 @@ export default function ExportTab() {
         `/ponto/act-export?${params}`
       );
       if (format === "pdf") {
-        await downloadActPdf(res.data, i18n.language, t);
+        const result = await downloadActPdf(res.data, i18n.language, t);
+        setActPdfFallbackUrl((current) =>
+          replacePdfObjectUrl(current, result.opened ? null : result.url)
+        );
       } else {
         await downloadActXlsx(res.data, i18n.language, t);
       }
@@ -198,17 +216,21 @@ export default function ExportTab() {
   };
 
   const exportPdf = async () => {
-    if (!data) {
+    if (!hoursDataCurrent) {
       return;
     }
     setBusy(true);
+    setPdfFallbackUrl((current) => replacePdfObjectUrl(current, null));
     try {
-      await downloadPdf(
+      const result = await downloadPdf(
         data,
         t("ponto.export_title"),
         shopTz,
         i18n.language,
         t
+      );
+      setPdfFallbackUrl((current) =>
+        replacePdfObjectUrl(current, result.opened ? null : result.url)
       );
     } finally {
       setBusy(false);
@@ -216,7 +238,7 @@ export default function ExportTab() {
   };
 
   const exportExcel = async () => {
-    if (!data) {
+    if (!hoursDataCurrent) {
       return;
     }
     setBusy(true);
@@ -264,20 +286,30 @@ export default function ExportTab() {
           {t("ponto.act_month_previous")}
         </Button>
         <Button
-          disabled={busy || !data || data.days.length === 0}
+          disabled={busy || !hoursDataCurrent || data?.days.length === 0}
           icon="download"
           onClick={exportPdf}
         >
           {t("ponto.export_pdf")}
         </Button>
         <Button
-          disabled={busy || !data || data.days.length === 0}
+          disabled={busy || !hoursDataCurrent || data?.days.length === 0}
           icon="download"
           onClick={exportExcel}
           variant="secondary"
         >
           {t("ponto.export_excel")}
         </Button>
+        {pdfFallbackUrl && (
+          <a
+            className="inline-flex min-h-11 items-center rounded-xl border border-outline px-4 font-medium text-primary text-sm"
+            href={pdfFallbackUrl}
+            rel="noopener noreferrer"
+            target="_blank"
+          >
+            {t("faturar.pdf_open_link")}
+          </a>
+        )}
       </div>
 
       {error && (
@@ -342,6 +374,16 @@ export default function ExportTab() {
           >
             {actBusy === "xlsx" ? t("loading") : t("ponto.act_export_excel")}
           </Button>
+          {actPdfFallbackUrl && (
+            <a
+              className="inline-flex min-h-11 items-center rounded-xl border border-outline px-4 font-medium text-primary text-sm"
+              href={actPdfFallbackUrl}
+              rel="noopener noreferrer"
+              target="_blank"
+            >
+              {t("faturar.pdf_open_link")}
+            </a>
+          )}
         </div>
         {!actDatesValid && (
           <p className="mt-2 text-error text-xs" role="alert">

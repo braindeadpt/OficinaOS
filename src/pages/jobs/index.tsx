@@ -14,14 +14,17 @@ import JobMobileCard from "@/components/modules/jobs/mobile-card";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { TableSkeleton } from "@/components/ui/skeleton";
+import { useClearPdfFallbackOnChange } from "@/hooks/use-clear-pdf-fallback";
 import { useDebounce } from "@/hooks/use-debounce";
 import { exportJobsPdf } from "@/lib/export-pdf";
+import { replacePdfObjectUrl } from "@/lib/open-pdf";
 import { useJobsStore } from "@/stores/jobs";
 import { useUiStore } from "@/stores/ui";
 
 const JOBS_PAGE_SIZE = 50;
 
 export default function JobsPage() {
+  const [pdfFallbackUrl, setPdfFallbackUrl] = useState<string | null>(null);
   const { t } = useTranslation();
   const {
     jobs,
@@ -145,8 +148,11 @@ export default function JobsPage() {
     setSearchQuery("");
   }, []);
 
+  useClearPdfFallbackOnChange(filteredJobs, setPdfFallbackUrl);
+
   const handleExport = useCallback(async () => {
-    await exportJobsPdf({
+    setPdfFallbackUrl((current) => replacePdfObjectUrl(current, null));
+    const result = await exportJobsPdf({
       columns: [
         { key: "id", label: t("job_id") },
         { key: "customer", label: t("customer") },
@@ -156,8 +162,10 @@ export default function JobsPage() {
       ],
       rows: filteredJobs,
       title: t("open_repairs"),
-      filename: "jobs.pdf",
     });
+    setPdfFallbackUrl((current) =>
+      replacePdfObjectUrl(current, result.opened ? null : result.url)
+    );
   }, [filteredJobs, t]);
 
   if (isLoadingJobs && jobs.length === 0) {
@@ -204,6 +212,17 @@ export default function JobsPage() {
           </Button>
         </div>
       </div>
+
+      {pdfFallbackUrl && (
+        <a
+          className="mb-4 inline-flex min-h-11 items-center rounded-xl border border-outline px-4 font-medium text-primary text-sm"
+          href={pdfFallbackUrl}
+          rel="noopener noreferrer"
+          target="_blank"
+        >
+          {t("faturar.pdf_open_link")}
+        </a>
+      )}
 
       <section className="flex flex-col gap-4">
         <UnifiedJobsFilter
