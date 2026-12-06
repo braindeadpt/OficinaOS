@@ -1,4 +1,3 @@
-import cookie from "@fastify/cookie";
 import { isAppError } from "@shared/errors/app-error.js";
 import Fastify from "fastify";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -33,7 +32,6 @@ function buildApp() {
     },
   } as never);
   app.decorate("prisma", {} as never);
-  app.register(cookie);
   app.addHook("onRequest", (req, _reply, done) => {
     (req as { user: unknown }).user = { id: "u1", role: "OWNER" };
     (req as { locale: string }).locale = "en";
@@ -80,28 +78,10 @@ function validPreview(description: string) {
   };
 }
 
-function exportCookie(prepare: { headers: Record<string, unknown> }) {
-  const header = prepare.headers["set-cookie"];
-  const first = Array.isArray(header) ? header[0] : header;
-  return String(first).split(";", 1)[0];
-}
-
-function inlineRequest(
-  date: string,
-  exportId: string,
-  cookieHeader = "",
-  method: "GET" | "POST" = "GET"
-) {
+function inlineRequest(date: string, exportId: string) {
   return {
-    method,
+    method: "GET" as const,
     url: `/api/parts/inventory-at/export/inline/${exportId}/inventario-at-${date}.xml`,
-    headers: {
-      ...(cookieHeader ? { cookie: cookieHeader } : {}),
-      ...(method === "POST"
-        ? { "content-type": "application/x-www-form-urlencoded" }
-        : {}),
-    },
-    ...(method === "POST" ? { payload: "_csrf=csrf" } : {}),
   };
 }
 
@@ -156,13 +136,9 @@ describe("inventory-at export rows exclusion", () => {
 
     expect(prepare.statusCode).toBe(200);
     const exportId = prepare.json().exportId as string;
-    const cookieHeader = exportCookie(prepare);
     expect(exportId).toBeTruthy();
-    expect(cookieHeader).toContain("oficinaos_inventory_at_export_");
 
-    const inline = await app.inject(
-      inlineRequest("2025-12-31", exportId, cookieHeader)
-    );
+    const inline = await app.inject(inlineRequest("2025-12-31", exportId));
 
     expect(inline.statusCode).toBe(200);
     expect(inline.body).toBe(attachment.body);
@@ -174,9 +150,7 @@ describe("inventory-at export rows exclusion", () => {
       'attachment; filename="inventario-at-2025-12-31.xml"'
     );
 
-    const reused = await app.inject(
-      inlineRequest("2025-12-31", exportId, cookieHeader, "GET")
-    );
+    const reused = await app.inject(inlineRequest("2025-12-31", exportId));
     expect(reused.statusCode).toBe(200);
     expect(reused.body).toBe(attachment.body);
   });
@@ -187,11 +161,7 @@ describe("inventory-at export rows exclusion", () => {
     const prepare2024 = await app.inject(prepareRequest("2024-12-31"));
 
     const inline2025 = await app.inject(
-      inlineRequest(
-        "2025-12-31",
-        prepare2025.json().exportId as string,
-        exportCookie(prepare2025)
-      )
+      inlineRequest("2025-12-31", prepare2025.json().exportId as string)
     );
     expect(inline2025.statusCode).toBe(200);
     expect(inline2025.headers["content-disposition"]).toBe(
@@ -199,11 +169,7 @@ describe("inventory-at export rows exclusion", () => {
     );
 
     const inline2024 = await app.inject(
-      inlineRequest(
-        "2024-12-31",
-        prepare2024.json().exportId as string,
-        exportCookie(prepare2024)
-      )
+      inlineRequest("2024-12-31", prepare2024.json().exportId as string)
     );
     expect(inline2024.statusCode).toBe(200);
     expect(inline2024.headers["content-disposition"]).toBe(
@@ -220,18 +186,10 @@ describe("inventory-at export rows exclusion", () => {
     const prepareSecond = await app.inject(prepareRequest("2025-12-31"));
 
     const first = await app.inject(
-      inlineRequest(
-        "2025-12-31",
-        prepareFirst.json().exportId as string,
-        `${exportCookie(prepareFirst)}; ${exportCookie(prepareSecond)}`
-      )
+      inlineRequest("2025-12-31", prepareFirst.json().exportId as string)
     );
     const second = await app.inject(
-      inlineRequest(
-        "2025-12-31",
-        prepareSecond.json().exportId as string,
-        `${exportCookie(prepareFirst)}; ${exportCookie(prepareSecond)}`
-      )
+      inlineRequest("2025-12-31", prepareSecond.json().exportId as string)
     );
 
     expect(first.statusCode).toBe(200);

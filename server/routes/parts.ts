@@ -8,7 +8,6 @@ import {
   updatePartSchema,
 } from "@shared/schemas/parts-catalog.schema";
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
-import { loadEnv, resolveUrls } from "../config/env.js";
 import { requirePermission } from "../middlewares/rbac.js";
 import {
   inventoryAtPreview,
@@ -16,8 +15,6 @@ import {
 } from "../services/inventory-at.service.js";
 import {
   getInventoryAtExport,
-  INVENTORY_AT_EXPORT_COOKIE_PREFIX,
-  INVENTORY_EXPORT_TTL_SECONDS,
   storeInventoryAtExport,
 } from "../services/inventory-at-export-store.js";
 import {
@@ -250,24 +247,8 @@ export const partsRoutes: FastifyPluginAsync = (app) => {
         date,
         body.acceptExcluded === true
       );
-      const prepared = storeInventoryAtExport(xml, getUserId(req), date);
-      const env = loadEnv();
-      const { apiUrl } = resolveUrls(env);
-      const secure = (env.APP_URL ?? apiUrl).startsWith("https://");
-      return reply
-        .header("cache-control", "no-store")
-        .setCookie(
-          `${INVENTORY_AT_EXPORT_COOKIE_PREFIX}${prepared.id}`,
-          prepared.secret,
-          {
-            httpOnly: true,
-            maxAge: INVENTORY_EXPORT_TTL_SECONDS,
-            path: "/api/parts/inventory-at/export/inline",
-            sameSite: secure ? "none" : "lax",
-            secure,
-          }
-        )
-        .send({ exportId: prepared.id });
+      const exportId = storeInventoryAtExport(xml, getUserId(req), date);
+      return reply.header("cache-control", "no-store").send({ exportId });
     }
   );
 
@@ -292,14 +273,7 @@ export const partsRoutes: FastifyPluginAsync = (app) => {
       throw new AppError("FORBIDDEN");
     }
     const date = filenameMatch[1];
-    const secret =
-      req.cookies?.[`${INVENTORY_AT_EXPORT_COOKIE_PREFIX}${params.exportId}`];
-    const xml = getInventoryAtExport(
-      params.exportId,
-      getUserId(req),
-      date,
-      secret
-    );
+    const xml = getInventoryAtExport(params.exportId, getUserId(req), date);
     if (!xml) {
       throw new AppError("NOT_FOUND");
     }
