@@ -331,7 +331,7 @@ async function processInboxOnlyMessage(
   // allowQuoteDecision=false: sem canal real de resposta, SIM/NÃO não
   // pode aprovar/rejeitar orçamentos em silêncio.
   try {
-    await handleInboundMessage(ctx, msg, {
+    const out = await handleInboundMessage(ctx, msg, {
       allowQuoteDecision: false,
       channelLabel: "WhatsApp",
       requireInboxPersist: true,
@@ -339,7 +339,18 @@ async function processInboxOnlyMessage(
       silentSend: true,
     });
     inboxPersistRetries.delete(msg.id);
-    return true;
+    if (!out || out.sent) {
+      return true;
+    }
+    // Em silentSend não há outbound cujo fracasso faça retry. Se a
+    // escalada local ficou incompleta, a fila é quem garante a retry.
+    const attempts = (sendAttempts.get(msg.id) ?? 0) + 1;
+    sendAttempts.set(msg.id, attempts);
+    if (attempts >= MAX_SEND_ATTEMPTS) {
+      log.error({ msgId: msg.id }, "whatsapp inbox-only giving up on message");
+      return true;
+    }
+    return false;
   } catch (err) {
     if (err instanceof InboxPersistError) {
       // Sem registo local: retry com backoff; no limite grava FAILED.

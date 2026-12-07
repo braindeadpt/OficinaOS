@@ -2,8 +2,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   askBotAi: vi.fn(),
-  createManyAndReturnInAppNotifications: vi.fn(async () => []),
-  findManyUsers: vi.fn(async () => []),
+  createManyAndReturnInAppNotifications: vi.fn(
+    async (): Promise<unknown[]> => []
+  ),
+  findManyUsers: vi.fn(async (): Promise<unknown[]> => []),
   respondToQuote: vi.fn(
     async (): Promise<{ error?: string; jobExists: boolean }> => ({
       jobExists: true,
@@ -684,6 +686,52 @@ describe("composeReply — transporte WP0.4 (regras na Cloud)", () => {
     expect(send).not.toHaveBeenCalled();
     expect(prisma.$queryRaw).not.toHaveBeenCalled();
     expect(mocks.askBotAi).not.toHaveBeenCalled();
+  });
+
+  it("escalada silenciosa sem handoff completo fica recuperável", async () => {
+    mocks.askBotAi.mockReset();
+    mocks.askBotAi.mockResolvedValueOnce({
+      escalate: true,
+      reply: "",
+      via: "regra",
+    });
+    const { ctx } = makeCtx({ ai: aiCfg, customers: [cust], jobs: [job()] });
+    const out = await handleInboundMessage(ctx, msg("olá"), {
+      channelLabel: "whatsapp",
+      plainText: false,
+      rateLimitPerHour: 10,
+      send: vi.fn(async () => true),
+    });
+    expect(out?.reply.text).toBe("");
+    expect(out?.reply.escalate).toBe(true);
+    expect(out?.sent).toBe(false);
+  });
+
+  it("escalada silenciosa com notificação persistida pode confirmar a fila", async () => {
+    mocks.askBotAi.mockReset();
+    mocks.askBotAi.mockResolvedValueOnce({
+      escalate: true,
+      reply: "",
+      via: "regra",
+    });
+    mocks.findManyUsers.mockResolvedValueOnce([{ id: "staff-1" }]);
+    mocks.createManyAndReturnInAppNotifications.mockResolvedValueOnce([
+      {
+        createdAt: new Date(),
+        id: "notification-1",
+        message: "handoff",
+        type: "whatsapp_inbound",
+      },
+    ]);
+    const { ctx } = makeCtx({ ai: aiCfg, customers: [cust], jobs: [job()] });
+    const out = await handleInboundMessage(ctx, msg("olá"), {
+      channelLabel: "whatsapp",
+      plainText: false,
+      rateLimitPerHour: 10,
+      send: vi.fn(async () => true),
+    });
+    expect(out?.reply.text).toBe("");
+    expect(out?.sent).toBe(true);
   });
 
   it("handleInboundMessage: PARAR revoga mesmo no limite de flood, sem enviar", async () => {

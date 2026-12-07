@@ -138,14 +138,14 @@ export async function escalateToStaff(
   msg: InboundMessage,
   customerName: string | null,
   jobId: string | null
-): Promise<void> {
+): Promise<boolean> {
   const staff = await findManyUsers(
     ctx.prisma,
     { isActive: true, role: { in: [Role.OWNER, Role.FRONT_DESK] } },
     { id: true }
   );
   if (staff.length === 0) {
-    return;
+    return false;
   }
   // O número acompanha sempre o nome — clientes homónimos e respostas
   // sem reparação associada (SIM/NÃO fora da janela) ficam seguiveis.
@@ -166,18 +166,25 @@ export async function escalateToStaff(
   );
   const ids = new Set(staff.map((u) => u.id));
   for (const n of created) {
-    ctx.notifyCtx?.wsBroadcast?.((c) => ids.has(c.userId), {
-      notification: {
-        createdAt: n.createdAt,
-        id: n.id,
-        job: jobId ? { id: jobId, jobCode: "" } : null,
-        message: n.message,
-        readAt: null,
-        type: n.type,
-      },
-      type: "NOTIFICATION",
-    });
+    try {
+      ctx.notifyCtx?.wsBroadcast?.((c) => ids.has(c.userId), {
+        notification: {
+          createdAt: n.createdAt,
+          id: n.id,
+          job: jobId ? { id: jobId, jobCode: "" } : null,
+          message: n.message,
+          readAt: null,
+          type: n.type,
+        },
+        type: "NOTIFICATION",
+      });
+    } catch (err) {
+      // A notificação já está persistida — uma falha do websocket não
+      // pode transformar uma escalada completa em duplicados no retry.
+      ctx.log.warn({ err }, `${channelLabel}: broadcast da escalada falhou`);
+    }
   }
+  return created.length > 0;
 }
 
 type ActiveJob = CustomerJobViewRow & { id: string };
@@ -838,10 +845,11 @@ async function handleEscalation(
   inboxRecord: { conversationId: string } | null,
   limitHandled: boolean,
   aiReplies: number
-): Promise<void> {
+): Promise<boolean> {
   if (!out.escalate) {
-    return;
+    return true;
   }
+  let inboxEscalated = limitHandled;
   if (inboxRecord && !limitHandled) {
     const summary = buildHandoffSummary({
       aiReplies,
@@ -849,21 +857,32 @@ async function handleEscalation(
       lastMessage: msg.text,
       reason: out.via === "regra" ? "customer_request" : "ai_escalation",
     });
-    await escalateConversation(
+    inboxEscalated = await escalateConversation(
       ctx.prisma,
       inboxRecord.conversationId,
       summary
-    ).catch(() => undefined);
+    ).then(
+      () => true,
+      (err) => {
+        ctx.log.warn({ err }, `${t.channelLabel}: inbox escalation failed`);
+        return false;
+      }
+    );
   }
-  await escalateToStaff(
+  const staffNotified = await escalateToStaff(
     ctx,
     t.channelLabel,
     msg,
     out.customerName,
     out.jobId
-  ).catch((err) =>
-    ctx.log.warn({ err }, `${t.channelLabel}-bot escalate failed`)
+  ).then(
+    (notified) => notified,
+    (err) => {
+      ctx.log.warn({ err }, `${t.channelLabel}-bot escalate failed`);
+      return false;
+    }
   );
+  return inboxEscalated || staffNotified;
 }
 
 export async function handleInboundMessage(
@@ -953,7 +972,7 @@ export async function handleInboundMessage(
     );
     return { reply: out, sent: false };
   }
-  await handleEscalation(
+  const handoffComplete = await handleEscalation(
     ctx,
     msg,
     t,
@@ -962,5 +981,5 @@ export async function handleInboundMessage(
     limitHandled,
     aiRepliesForSummary
   );
-  return { reply: out, sent };
+  return { reply: out, sent: sent && handoffComplete };
 }
