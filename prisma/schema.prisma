@@ -2213,6 +2213,8 @@ model BotInboundReceipt {
   channel            String
   externalId         String
   replyDoneAt        DateTime? @db.Timestamptz
+  replyStartedAt     DateTime? @db.Timestamptz
+  replyFailedAt      DateTime? @db.Timestamptz
   handoffPendingAt   DateTime? @db.Timestamptz
   handoffCompletedAt DateTime? @db.Timestamptz
   silentReply        Boolean   @default(false)

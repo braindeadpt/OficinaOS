@@ -124,6 +124,13 @@ describe("pollWhatsAppInbound — fila Meta com transporte Evolution", () => {
       $queryRaw: vi.fn(async () => [
         { id: "c1", name: "Ana", phone: "900000001" },
       ]),
+      botInboundReceipt: {
+        findUnique: vi.fn(async () => null),
+        upsert: vi.fn(async (args: { create: Record<string, unknown> }) => ({
+          id: "receipt-1",
+          ...args.create,
+        })),
+      },
       customer: {
         update: customerUpdate,
       },
@@ -312,6 +319,13 @@ describe("pollWhatsAppInbound — sunset sem canal nem ai-inbox", () => {
       $queryRaw: vi.fn(async () => [
         { id: "c1", name: "Ana", phone: "900000001" },
       ]),
+      botInboundReceipt: {
+        findUnique: vi.fn(async () => null),
+        upsert: vi.fn(async (args: { create: Record<string, unknown> }) => ({
+          id: "receipt-1",
+          ...args.create,
+        })),
+      },
       customer: { update: customerUpdate },
       shopSettings: {
         findUnique: vi.fn(async () => ({ countryCode: "PT" })),

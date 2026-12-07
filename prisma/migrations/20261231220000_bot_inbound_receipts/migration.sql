@@ -3,6 +3,8 @@ CREATE TABLE IF NOT EXISTS "bot_inbound_receipts" (
   "channel" TEXT NOT NULL,
   "externalId" TEXT NOT NULL,
   "replyDoneAt" TIMESTAMPTZ,
+  "replyStartedAt" TIMESTAMPTZ,
+  "replyFailedAt" TIMESTAMPTZ,
   "handoffPendingAt" TIMESTAMPTZ,
   "handoffCompletedAt" TIMESTAMPTZ,
   "silentReply" BOOLEAN NOT NULL DEFAULT false,

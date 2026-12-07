@@ -761,15 +761,17 @@ describe("composeReply — transporte WP0.4 (regras na Cloud)", () => {
       via: "regra",
     });
     const { ctx } = makeCtx({ ai: aiCfg, customers: [cust], jobs: [job()] });
+    const send = vi.fn(async () => true);
     const out = await handleInboundMessage(ctx, msg("olá"), {
       channelLabel: "whatsapp",
       plainText: false,
       rateLimitPerHour: 10,
-      send: vi.fn(async () => true),
+      send,
     });
     expect(out?.reply.text).toBe("");
     expect(out?.reply.escalate).toBe(true);
     expect(out?.sent).toBe(false);
+    expect(send).not.toHaveBeenCalled();
   });
 
   it("escalada silenciosa com notificação persistida pode confirmar a fila", async () => {
@@ -873,6 +875,88 @@ describe("composeReply — transporte WP0.4 (regras na Cloud)", () => {
     expect(redelivery?.sent).toBe(true);
     expect(send).toHaveBeenCalledTimes(1);
     expect(mocks.askBotAi).toHaveBeenCalledTimes(1);
+  });
+
+  it("retry de envio falhado não consome nova quota", async () => {
+    mocks.askBotAi.mockReset();
+    mocks.askBotAi.mockResolvedValue({ escalate: false, reply: "ok" });
+    const phone = "351960000224";
+    const { ctx } = makeCtx({
+      ai: aiCfg,
+      customers: [{ ...cust, phone }],
+      jobs: [job()],
+    });
+    const inbound = { ...msg("olá"), fromPhone: phone };
+    const send = vi
+      .fn<() => Promise<boolean>>()
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true);
+    const transport = {
+      channelLabel: "whatsapp",
+      plainText: false,
+      rateLimitPerHour: 1,
+      send,
+    };
+    const first = await handleInboundMessage(ctx, inbound, transport);
+    const retry = await handleInboundMessage(ctx, inbound, transport);
+    expect(first?.sent).toBe(false);
+    expect(retry?.sent).toBe(true);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(mocks.askBotAi).toHaveBeenCalledTimes(2);
+  });
+
+  it("envio incerto depois de um crash não é duplicado", async () => {
+    mocks.askBotAi.mockReset();
+    const { ctx, prisma } = makeCtx({
+      ai: aiCfg,
+      customers: [cust],
+      jobs: [job()],
+    });
+    const inbound = msg("olá");
+    await prisma.botInboundReceipt.upsert({
+      create: {
+        channel: "whatsapp",
+        externalId: inbound.id,
+        replyStartedAt: new Date(),
+      },
+      update: {},
+      where: {
+        channel_externalId: { channel: "whatsapp", externalId: inbound.id },
+      },
+    });
+    const send = vi.fn(async () => true);
+    const out = await handleInboundMessage(ctx, inbound, {
+      channelLabel: "whatsapp",
+      plainText: false,
+      rateLimitPerHour: 10,
+      send,
+    });
+    expect(out?.sent).toBe(true);
+    expect(out?.reply.text).toBe("");
+    expect(send).not.toHaveBeenCalled();
+    expect(mocks.askBotAi).not.toHaveBeenCalled();
+  });
+
+  it("falha ao ler o recibo não confirma a mensagem", async () => {
+    mocks.askBotAi.mockReset();
+    const { ctx, prisma } = makeCtx({
+      ai: aiCfg,
+      customers: [cust],
+      jobs: [job()],
+    });
+    prisma.botInboundReceipt.findUnique.mockRejectedValueOnce(
+      new Error("db down")
+    );
+    const send = vi.fn(async () => true);
+    const out = await handleInboundMessage(ctx, msg("olá"), {
+      channelLabel: "whatsapp",
+      plainText: false,
+      rateLimitPerHour: 10,
+      send,
+    });
+    expect(out?.sent).toBe(false);
+    expect(send).not.toHaveBeenCalled();
+    expect(mocks.askBotAi).not.toHaveBeenCalled();
   });
 
   it("handleInboundMessage: PARAR revoga mesmo no limite de flood, sem enviar", async () => {
@@ -1089,7 +1173,9 @@ describe("handleInboundMessage — conversa pausada em modo só-regras (AT2b)", 
     // é a leitura do estado de pausa (qualquer update/updateMany partia
     // o mock e o teste falhava).
     expect(out?.reply.text).toBe("Orçamento aceite ✅");
+    expect(out?.reply.escalate).toBe(false);
     expect(out?.sent).toBe(true);
+    expect(mocks.createManyAndReturnInAppNotifications).not.toHaveBeenCalled();
     expect(prisma.inboxConversation.findUnique).toHaveBeenCalledTimes(1);
   });
 

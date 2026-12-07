@@ -105,6 +105,12 @@ function makeFakeDb() {
       }
       return Promise.all(arg as Promise<unknown>[]);
     }),
+    botInboundReceipt: {
+      findUnique: vi.fn(() => Promise.resolve(null)),
+      upsert: vi.fn((args: { create: Record<string, unknown> }) =>
+        Promise.resolve({ id: "receipt-1", ...args.create })
+      ),
+    },
     businessMessage: {
       create: vi.fn((args: { data: Record<string, unknown> }) =>
         Promise.resolve({

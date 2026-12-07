@@ -342,14 +342,11 @@ async function processInboxOnlyMessage(
     if (!out || out.sent) {
       return true;
     }
-    // Em silentSend não há outbound cujo fracasso faça retry. Se a
-    // escalada local ficou incompleta, a fila é quem garante a retry.
-    const attempts = (sendAttempts.get(msg.id) ?? 0) + 1;
-    sendAttempts.set(msg.id, attempts);
-    if (attempts >= MAX_SEND_ATTEMPTS) {
-      log.error({ msgId: msg.id }, "whatsapp inbox-only giving up on message");
-      return true;
-    }
+    // Em silentSend não há outbound cujo fracasso faça retry: sent=false
+    // aqui é handoff/recibo local incompleto. Confirmar a mensagem após N
+    // tentativas perdia essa obrigação; sem efeito externo duplicado, a
+    // fila pode continuar a reentregar até o registo local completar.
+    log.warn({ msgId: msg.id }, "whatsapp inbox-only handoff incomplete");
     return false;
   } catch (err) {
     if (err instanceof InboxPersistError) {
