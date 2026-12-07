@@ -100,6 +100,11 @@ export async function createAndSendQuote(
 export interface QuoteRespondInput {
   code: string;
   decision: "approve" | "reject";
+  /** Id da mensagem inbound que originou a decisão — gravado na auditoria
+   *  para que o retry dessa mesma mensagem nunca possa decidir outro
+   *  orçamento (a decisão compromete dinheiro do cliente). Ausente nos
+   *  caminhos que não nascem de uma mensagem (portal, página pública). */
+  inboundMessageId?: string;
   note?: string;
   phone4: string;
   quoteId: string;
@@ -175,6 +180,9 @@ export async function respondToQuote(
         quoteId: quote.id,
         version: quote.version,
         decision: input.decision,
+        ...(input.inboundMessageId
+          ? { inboundMessageId: input.inboundMessageId }
+          : {}),
       },
       // The customer has no account; attribute the event to the job's creator
       // so the audit row still satisfies the required userId.

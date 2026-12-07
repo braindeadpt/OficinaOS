@@ -1,5 +1,5 @@
 import type { PrismaClient } from "@generated/client";
-import { Role } from "@generated/client";
+import { AuditAction, Role } from "@generated/client";
 import { effectiveDialCode } from "@shared/constants/countries.js";
 import { ACTIVE_STATUSES } from "@shared/constants/job-statuses.js";
 import type { FastifyBaseLogger } from "fastify";
@@ -452,11 +452,31 @@ async function executeCloudAction(
   }
   let applied = false;
   try {
+    // Uma mensagem inbound decide NO MÁXIMO um orçamento, sempre o mesmo.
+    // Se a confirmação falhar depois da decisão commitada, as filas
+    // SMS/Meta re-tentam a mesma mensagem — e sem esta vinculação o retry
+    // reconstruía os trabalhos atuais e podia aplicar o mesmo SIM/NÃO a
+    // OUTRO orçamento por responder (cobrança sem consentimento). A
+    // auditoria é transacional com a decisão, logo a sua existência com
+    // este inboundMessageId prova que ESTA mensagem já decidiu: qualquer
+    // nova proposta dela é duplicado e recusa-se como terminal.
+    const alreadyDecided = await ctx.prisma.auditLog.findFirst({
+      where: {
+        action: AuditAction.QUOTE_RESPONDED,
+        jobId: { in: jobs.map((j) => j.id) },
+        metadata: { path: ["inboundMessageId"], equals: msg.id },
+      },
+      select: { id: true },
+    });
+    if (alreadyDecided) {
+      return { quoteApplied: false, quoteError: false, text: failureText };
+    }
     const result = await respondToQuote(
       ctx.prisma,
       {
         code: action.jobCode,
         decision: action.decision,
+        inboundMessageId: msg.id,
         phone4: msg.fromPhone.slice(-4),
         quoteId: action.quoteId,
       },
