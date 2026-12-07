@@ -1048,6 +1048,38 @@ describe("handleInboundMessage — conversa pausada em modo só-regras (AT2b)", 
     expect(out?.sent).toBe(true);
   });
 
+  it("exceção de infraestrutura a aplicar a decisão reporta falha re-tentável (sent false)", async () => {
+    const phone = "351965000018";
+    mocks.askBotAi.mockResolvedValueOnce({
+      action: {
+        decision: "approve",
+        jobCode: "REP-2024-000001-AAA",
+        kind: "quote_decision",
+        quoteId: "q1",
+      },
+      actionFailureText: "Não consegui aplicar esse orçamento",
+      escalate: false,
+      jobId: null,
+      reply: "",
+      via: "regra",
+    });
+    mocks.respondToQuote.mockRejectedValueOnce(new Error("db connection lost"));
+    const { ctx } = pausedSetup(phone);
+    const send = vi.fn(async () => true);
+    const out = await handleInboundMessage(
+      ctx,
+      pausedMsg(phone, "sim"),
+      transport(send)
+    );
+    // Nada se aplicou (rollback transacional) e nada sai ao cliente —
+    // mas ao contrário da recusa de negócio, sent=false deixa as filas
+    // re-tentar: um retry com a BD viva aplica a decisão e confirma.
+    expect(send).not.toHaveBeenCalled();
+    expect(mocks.recordOutboundMessage).not.toHaveBeenCalled();
+    expect(out?.reply.text).toBe("");
+    expect(out?.sent).toBe(false);
+  });
+
   it("Cloud em baixo com conversa pausada — nada sai ao cliente", async () => {
     const phone = "351965000014";
     mocks.askBotAi.mockResolvedValueOnce(null);

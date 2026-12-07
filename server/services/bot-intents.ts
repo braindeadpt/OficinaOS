@@ -422,14 +422,14 @@ async function executeCloudAction(
   quoteDecisionsAllowed: boolean,
   customers: { id: string; name: string }[],
   replyText: string
-): Promise<{ quoteApplied: boolean; text: string }> {
+): Promise<{ quoteApplied: boolean; quoteError: boolean; text: string }> {
   if (res.action?.kind === "stop_consent") {
     // Belt-and-braces: o caminho normal já revogou acima; idempotente.
     await applyStopConsent(ctx, customers);
-    return { quoteApplied: false, text: replyText };
+    return { quoteApplied: false, quoteError: false, text: replyText };
   }
   if (res.action?.kind !== "quote_decision") {
-    return { quoteApplied: false, text: replyText };
+    return { quoteApplied: false, quoteError: false, text: replyText };
   }
   const action = res.action;
   const failureText =
@@ -448,7 +448,7 @@ async function executeCloudAction(
     quotedInContext?.id !== action.quoteId ||
     quotedInContext.status !== "SENT"
   ) {
-    return { quoteApplied: false, text: failureText };
+    return { quoteApplied: false, quoteError: false, text: failureText };
   }
   let applied = false;
   try {
@@ -467,15 +467,24 @@ async function executeCloudAction(
     // nesses casos mentia ao cliente sobre uma decisão que ficou
     // por aplicar.
     applied = !result.error && result.jobExists;
-  } catch {
-    applied = false;
+  } catch (err) {
+    // Exceção de infraestrutura (BD, rede interna) NÃO é uma recusa de
+    // negócio: com a decisão+auditoria transacionais nada ficou aplicado
+    // e um retry repara tudo — o modo pausado distingue-a para a reportar
+    // como resultado re-tentável em vez do silêncio terminal das recusas.
+    ctx.log.warn({ err }, "bot: respondToQuote falhou com exceção");
+    return { quoteApplied: false, quoteError: true, text: failureText };
   }
   if (applied) {
-    return { quoteApplied: true, text: res.actionSuccessText ?? replyText };
+    return {
+      quoteApplied: true,
+      quoteError: false,
+      text: res.actionSuccessText ?? replyText,
+    };
   }
   // Orçamento já respondido/substituído entretanto — a Cloud compôs
   // o texto para esse caso.
-  return { quoteApplied: false, text: failureText };
+  return { quoteApplied: false, quoteError: false, text: failureText };
 }
 
 /**
@@ -977,6 +986,18 @@ async function handlePausedConversationMessage(
     customers,
     res.reply
   );
+  if (executed.quoteError) {
+    // Exceção de infraestrutura a aplicar a decisão — nada ficou
+    // gravado (decisão+auditoria são transacionais) e um retry repara
+    // tudo: reporta-se falha de envio para as filas SMS/Meta
+    // re-tentarem dentro do teto de tentativas. Nada sai ao cliente —
+    // a decisão ainda não existe. Distinta da recusa de negócio (já
+    // respondido/substituído), que é terminal e fecha em silêncio.
+    return {
+      reply: { customerName: null, escalate: false, jobId: null, text: "" },
+      sent: false,
+    };
+  }
   if (!executed.quoteApplied) {
     return silent;
   }
