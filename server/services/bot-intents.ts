@@ -936,6 +936,19 @@ async function handlePausedConversationMessage(
   }
   const { customers, jobs } = await findCustomerJobs(ctx, msg.fromPhone);
   const customerName = customers[0]?.name ?? null;
+  // O único desfecho aceite deste modo é aplicar uma decisão de
+  // orçamento — e essa exige um orçamento por responder (o quotes[0]
+  // SENT que a validação em executeCloudAction exige) numa interação
+  // que o possa decidir. Sem isso o pedido à Cloud era só exposição
+  // do texto do cliente e da vistaCliente sem benefício possível:
+  // nem se manda nada (privacidade por omissão — no merge-base estas
+  // mensagens nem saíam da loja).
+  const decidable =
+    t.allowQuoteDecision !== false &&
+    jobs.some((j) => j.quotes[0]?.status === "SENT");
+  if (!decidable) {
+    return silent;
+  }
   const res = await askBotAi(buildToolCtx(ctx, ai, customers), ai, {
     channel: ai.channel,
     context: rulesContextInput(
@@ -988,13 +1001,33 @@ async function handlePausedConversationMessage(
   const confirmText = t.plainText
     ? executed.text.replace(WA_BOLD_RE, "")
     : executed.text;
-  // O resultado do envio não muda o ack da mensagem: a decisão já está
-  // registada e uma nova tentativa nunca a repetiria (o orçamento deixa
-  // de estar por responder) — falha fica visível como FAILED na conversa.
   // SYSTEM e não BOT: a IA está calada nesta conversa — a confirmação
-  // é um ato automático determinístico, não uma resposta do bot.
-  await sendAndRecordReply(ctx, msg, t, confirmText, INBOX_HANDLED_SYSTEM);
-  return silent;
+  // é um ato automático determinístico, não uma resposta do bot. Uma
+  // falha de envio fica visível como FAILED na conversa.
+  const confirmSent = await sendAndRecordReply(
+    ctx,
+    msg,
+    t,
+    confirmText,
+    INBOX_HANDLED_SYSTEM
+  );
+  // A confirmação é uma mensagem real ao cliente e tem de constar do
+  // resultado como no pipeline normal: a Evolution reserva uma vaga do
+  // teto diário ANTES do pipeline e devolve-a quando reply.text vem
+  // vazio — sem o texto aqui, cada confirmação em conversa pausada era
+  // uma mensagem grátis fora do teto. O sent honesto deixa as filas
+  // (SMS/Meta) re-tentar dentro do teto de tentativas; a reentrada
+  // converge para silêncio porque o orçamento já não está por responder
+  // (uma nova decisão nunca se repete).
+  return {
+    reply: {
+      customerName: null,
+      escalate: false,
+      jobId: null,
+      text: confirmText,
+    },
+    sent: confirmSent,
+  };
 }
 
 export async function handleInboundMessage(

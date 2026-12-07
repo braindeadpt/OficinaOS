@@ -150,14 +150,39 @@ export async function respondToQuote(
 
   // Guard against a concurrent resend/response: only flip the row if it is
   // still SENT. A zero count means we lost the race — re-read to report the
-  // real outcome instead of double-recording.
-  const { count } = await recordQuoteResponse(
-    prisma,
-    quote.id,
-    newStatus,
-    input.note ?? null
-  );
-  if (count === 0) {
+  // real outcome instead of double-recording. Update + re-read + audit são
+  // UMA transação: se a auditoria falhar a decisão não fica gravada sem
+  // registo — quem chamou vê o erro e pode tentar de novo com o orçamento
+  // ainda SENT (antes, o update commitava sozinho e o retry encontrava
+  // ALREADY_RESPONDED sem a auditoria nem a confirmação terem saído).
+  const txResult = await prisma.$transaction(async (tx) => {
+    const { count } = await recordQuoteResponse(
+      tx,
+      quote.id,
+      newStatus,
+      input.note ?? null
+    );
+    if (count === 0) {
+      return { applied: false as const };
+    }
+    const updatedQuote = (await findQuoteForJob(tx, job.id, quote.id)) ?? quote;
+    await createAuditLog(tx, {
+      action: AuditAction.QUOTE_RESPONDED,
+      jobId: job.id,
+      toValue: newStatus,
+      note: input.note,
+      metadata: {
+        quoteId: quote.id,
+        version: quote.version,
+        decision: input.decision,
+      },
+      // The customer has no account; attribute the event to the job's creator
+      // so the audit row still satisfies the required userId.
+      userId: job.createdById,
+    });
+    return { applied: true as const, updatedQuote };
+  });
+  if (!txResult.applied) {
     const current = await findQuoteForJob(prisma, job.id, quote.id);
     if (current?.status === QuoteStatus.SUPERSEDED) {
       return { error: "QUOTE_SUPERSEDED", jobExists: true };
@@ -165,22 +190,7 @@ export async function respondToQuote(
     return { error: "QUOTE_ALREADY_RESPONDED", jobExists: true };
   }
 
-  const updated = (await findQuoteForJob(prisma, job.id, quote.id)) ?? quote;
-
-  await createAuditLog(prisma, {
-    action: AuditAction.QUOTE_RESPONDED,
-    jobId: job.id,
-    toValue: newStatus,
-    note: input.note,
-    metadata: {
-      quoteId: quote.id,
-      version: quote.version,
-      decision: input.decision,
-    },
-    // The customer has no account; attribute the event to the job's creator
-    // so the audit row still satisfies the required userId.
-    userId: job.createdById,
-  });
+  const updated = txResult.updatedQuote;
 
   notify(notifyCtx, {
     context: {

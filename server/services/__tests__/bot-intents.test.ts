@@ -912,12 +912,65 @@ describe("handleInboundMessage — conversa pausada em modo só-regras (AT2b)", 
     expect(confirm?.handledBy).toBe("SYSTEM");
     expect(confirm?.deliveryStatus).toBe("SENT");
 
-    // Ack silencioso para o poller; a conversa não sai do sítio —
-    // o único acesso à inboxConversation é a leitura do estado de pausa
-    // (qualquer update/updateMany partia o mock e o teste falhava).
-    expect(out?.reply.text).toBe("");
+    // O resultado reporta a mensagem real ao cliente (como no pipeline
+    // normal — é o que faz a vaga do teto diário da Evolution contar)
+    // e a conversa não sai do sítio: o único acesso à inboxConversation
+    // é a leitura do estado de pausa (qualquer update/updateMany partia
+    // o mock e o teste falhava).
+    expect(out?.reply.text).toBe("Orçamento aceite ✅");
     expect(out?.sent).toBe(true);
     expect(prisma.inboxConversation.findUnique).toHaveBeenCalledTimes(1);
+  });
+
+  it("sem orçamento por responder nem se chama a Cloud — o modo só existe para decisões", async () => {
+    const phone = "351965000016";
+    const { ctx } = makeCtx({
+      ai: aiCfg,
+      customers: [{ ...cust, phone }],
+      inboxConversation: { aiPausedAt: new Date(), aiReplyCount: 2 },
+      jobs: [
+        job({
+          quotes: [
+            {
+              amount: { toNumber: () => 100 },
+              id: "q1",
+              note: null,
+              sentAt: new Date("2026-11-20T10:00:00.000Z"),
+              status: "APPROVED",
+              version: 1,
+            },
+          ],
+        }),
+      ],
+    });
+    ctx.inbox = { channel: "whatsapp", enabled: true };
+    const send = vi.fn(async () => true);
+    const out = await handleInboundMessage(
+      ctx,
+      pausedMsg(phone, "sim"),
+      transport(send)
+    );
+    expect(mocks.askBotAi).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(mocks.respondToQuote).not.toHaveBeenCalled();
+    expect(out?.reply.text).toBe("");
+    expect(out?.sent).toBe(true);
+  });
+
+  it("fora da janela de decisão (allowQuoteDecision false) também não expõe nada à Cloud", async () => {
+    const phone = "351965000017";
+    const { ctx } = pausedSetup(phone);
+    const send = vi.fn(async () => true);
+    const out = await handleInboundMessage(ctx, pausedMsg(phone, "sim"), {
+      allowQuoteDecision: false,
+      channelLabel: "whatsapp",
+      plainText: false,
+      rateLimitPerHour: 10,
+      send,
+    });
+    expect(mocks.askBotAi).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(out?.reply.text).toBe("");
   });
 
   it("pergunta livre com conversa pausada fica sem resposta (nenhuma regra bateu)", async () => {

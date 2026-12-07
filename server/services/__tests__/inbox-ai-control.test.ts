@@ -230,7 +230,19 @@ function makeFakeDb() {
           payments: [],
           portalPublishedAt: null,
           portalToken: null,
-          quotes: [],
+          // Um orçamento por responder — sem ele o modo só-regras (AT2b)
+          // nem chama a Cloud em conversas pausadas e estes testes
+          // perdiam a cobertura de integração desse caminho.
+          quotes: [
+            {
+              amount: { toNumber: () => 120 },
+              id: "q1",
+              note: null,
+              sentAt: new Date("2026-12-06T09:00:00.000Z"),
+              status: "SENT",
+              version: 1,
+            },
+          ],
           repairs: [],
           status: "IN_REPAIR",
         },
