@@ -6,6 +6,22 @@ const mocks = vi.hoisted(() => ({
     async (): Promise<unknown[]> => []
   ),
   findManyUsers: vi.fn(async (): Promise<unknown[]> => []),
+  recordInboundMessage: vi.fn(async () => ({
+    conversationId: "conv-1",
+    created: false,
+    messageId: "inbox-m1",
+  })),
+  recordOutboundMessage: vi.fn(
+    async (
+      _prisma: unknown,
+      _log: unknown,
+      _opts: Record<string, unknown>
+    ) => ({
+      conversationId: "conv-1",
+      created: true,
+      messageId: "out-1",
+    })
+  ),
   respondToQuote: vi.fn(
     async (): Promise<{ error?: string; jobExists: boolean }> => ({
       jobExists: true,
@@ -22,6 +38,17 @@ vi.mock("../../repositories/notification.repository.js", () => ({
 vi.mock("../job-quote.service.js", () => ({
   respondToQuote: mocks.respondToQuote,
 }));
+// Só o registo de mensagens é substituído — constantes e o resto do
+// serviço ficam reais (a conversa pausada dos testes AT2b precisa de
+// espiar o que é gravado na inbox).
+vi.mock("../inbox.service.js", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../inbox.service.js")>();
+  return {
+    ...original,
+    recordInboundMessage: mocks.recordInboundMessage,
+    recordOutboundMessage: mocks.recordOutboundMessage,
+  };
+});
 
 import type { BotReplyCtx } from "../bot-intents.js";
 import {
@@ -71,6 +98,7 @@ function job(over: Record<string, unknown> = {}) {
 function makeCtx(opts: {
   ai?: BotReplyCtx["ai"];
   customers?: { id: string; name: string; phone: string }[];
+  inboxConversation?: { aiPausedAt: Date | null; aiReplyCount: number } | null;
   jobs?: ReturnType<typeof job>[];
   locale?: string;
 }) {
@@ -80,7 +108,14 @@ function makeCtx(opts: {
   }) =>
     `${where.channel_externalId.channel}:${where.channel_externalId.externalId}`;
   const prisma = {
+    $executeRaw: vi.fn(async () => 1),
     $queryRaw: vi.fn(async () => opts.customers ?? []),
+    auditLog: {
+      findFirst: vi.fn(async (): Promise<{ id: string } | null> => null),
+    },
+    businessMessage: {
+      findFirst: vi.fn(async (): Promise<{ id: string } | null> => null),
+    },
     botInboundReceipt: {
       findUnique: vi.fn(
         async ({ where }: { where: Parameters<typeof receiptKey>[0] }) =>
@@ -105,6 +140,9 @@ function makeCtx(opts: {
     },
     customer: {
       update: vi.fn(async () => ({})),
+    },
+    inboxConversation: {
+      findUnique: vi.fn(async () => opts.inboxConversation ?? null),
     },
     job: {
       findMany: vi.fn(async () => opts.jobs ?? []),
@@ -947,5 +985,563 @@ describe("findCustomersByPhone — ficha com separadores", () => {
       data: { whatsappConsent: false, whatsappConsentAt: null },
       where: { id: "c0" },
     });
+  });
+});
+
+describe("handleInboundMessage — conversa pausada em modo só-regras (AT2b)", () => {
+  // Telefone único por teste — o rate limiter é um balde in-memory
+  // partilhado à escala do módulo.
+  function pausedSetup(phone: string) {
+    const { ctx, prisma } = makeCtx({
+      ai: aiCfg,
+      customers: [{ ...cust, phone }],
+      inboxConversation: { aiPausedAt: new Date(), aiReplyCount: 2 },
+      jobs: [job()],
+    });
+    ctx.inbox = { channel: "whatsapp", enabled: true };
+    return { ctx, prisma };
+  }
+
+  const transport = (send: (text: string) => Promise<boolean>) => ({
+    channelLabel: "whatsapp",
+    plainText: false,
+    rateLimitPerHour: 10,
+    send,
+  });
+
+  const pausedMsg = (phone: string, text: string) => ({
+    createdAt: new Date().toISOString(),
+    fromPhone: phone,
+    id: `m-${phone}-${text}`,
+    messageType: "text",
+    text,
+  });
+
+  it("SIM a orçamento SENT regista a decisão, confirma ao cliente e deixa nota à equipa", async () => {
+    const phone = "351965000010";
+    mocks.askBotAi.mockResolvedValueOnce({
+      action: {
+        decision: "approve",
+        jobCode: "REP-2024-000001-AAA",
+        kind: "quote_decision",
+        quoteId: "q1",
+      },
+      actionSuccessText: "Orçamento aceite ✅",
+      escalate: false,
+      jobId: null,
+      reply: "",
+      via: "regra",
+    });
+    const { ctx, prisma } = pausedSetup(phone);
+    const send = vi.fn(async () => true);
+    const out = await handleInboundMessage(
+      ctx,
+      pausedMsg(phone, "sim"),
+      transport(send)
+    );
+
+    // Pedido à Cloud em modo só-regras, sem histórico de conversa.
+    expect(mocks.askBotAi).toHaveBeenCalledTimes(1);
+    const input = mocks.askBotAi.mock.calls[0]?.[2] as {
+      history?: unknown;
+      rulesOnly?: boolean;
+    };
+    expect(input.rulesOnly).toBe(true);
+    expect(input.history).toBeUndefined();
+
+    // Decisão registada com a validação de sempre.
+    expect(mocks.respondToQuote).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        code: "REP-2024-000001-AAA",
+        decision: "approve",
+        phone4: phone.slice(-4),
+        quoteId: "q1",
+      }),
+      expect.anything()
+    );
+
+    // Confirmação curta ao cliente — a mesma do pipeline normal.
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith("Orçamento aceite ✅");
+
+    // Nota à equipa + confirmação gravadas como SYSTEM (a IA está
+    // calada — nada sai como BOT) e a nota na língua da interface.
+    const outbound = mocks.recordOutboundMessage.mock.calls.map(
+      (c) => c[2] as Record<string, unknown>
+    );
+    expect(outbound).toHaveLength(2);
+    const note = outbound.find((o) =>
+      String(o.text).includes("aprovado pelo cliente")
+    );
+    expect(note).toBeDefined();
+    expect(note?.handledBy).toBe("SYSTEM");
+    expect(note?.conversationId).toBe("conv-1");
+    expect(String(note?.text)).toContain("REP-2024-000001-AAA");
+    expect(String(note?.text)).toContain("resposta automática");
+    const confirm = outbound.find((o) => o.text === "Orçamento aceite ✅");
+    expect(confirm?.handledBy).toBe("SYSTEM");
+    expect(confirm?.deliveryStatus).toBe("SENT");
+
+    // O resultado reporta a mensagem real ao cliente (como no pipeline
+    // normal — é o que faz a vaga do teto diário da Evolution contar)
+    // e a conversa não sai do sítio: o único acesso à inboxConversation
+    // é a leitura do estado de pausa (qualquer update/updateMany partia
+    // o mock e o teste falhava).
+    expect(out?.reply.text).toBe("Orçamento aceite ✅");
+    expect(out?.sent).toBe(true);
+    expect(prisma.inboxConversation.findUnique).toHaveBeenCalledTimes(1);
+  });
+
+  it("sem orçamento por responder nem se chama a Cloud — o modo só existe para decisões", async () => {
+    const phone = "351965000016";
+    const { ctx } = makeCtx({
+      ai: aiCfg,
+      customers: [{ ...cust, phone }],
+      inboxConversation: { aiPausedAt: new Date(), aiReplyCount: 2 },
+      jobs: [
+        job({
+          quotes: [
+            {
+              amount: { toNumber: () => 100 },
+              id: "q1",
+              note: null,
+              sentAt: new Date("2026-11-20T10:00:00.000Z"),
+              status: "APPROVED",
+              version: 1,
+            },
+          ],
+        }),
+      ],
+    });
+    ctx.inbox = { channel: "whatsapp", enabled: true };
+    const send = vi.fn(async () => true);
+    const out = await handleInboundMessage(
+      ctx,
+      pausedMsg(phone, "sim"),
+      transport(send)
+    );
+    expect(mocks.askBotAi).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(mocks.respondToQuote).not.toHaveBeenCalled();
+    expect(out?.reply.text).toBe("");
+    expect(out?.sent).toBe(true);
+  });
+
+  it("fora da janela de decisão (allowQuoteDecision false) também não expõe nada à Cloud", async () => {
+    const phone = "351965000017";
+    const { ctx } = pausedSetup(phone);
+    const send = vi.fn(async () => true);
+    const out = await handleInboundMessage(ctx, pausedMsg(phone, "sim"), {
+      allowQuoteDecision: false,
+      channelLabel: "whatsapp",
+      plainText: false,
+      rateLimitPerHour: 10,
+      send,
+    });
+    expect(mocks.askBotAi).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(out?.reply.text).toBe("");
+  });
+
+  it("pergunta livre com conversa pausada fica sem resposta (nenhuma regra bateu)", async () => {
+    const phone = "351965000011";
+    // {} da Cloud (nenhuma regra) resolve a null dentro do askBotAi.
+    mocks.askBotAi.mockResolvedValueOnce(null);
+    const { ctx } = pausedSetup(phone);
+    const send = vi.fn(async () => true);
+    const out = await handleInboundMessage(
+      ctx,
+      pausedMsg(phone, "afinal quanto tempo demora?"),
+      transport(send)
+    );
+    expect(send).not.toHaveBeenCalled();
+    expect(mocks.respondToQuote).not.toHaveBeenCalled();
+    expect(mocks.recordOutboundMessage).not.toHaveBeenCalled();
+    expect(out?.reply.text).toBe("");
+    expect(out?.sent).toBe(true);
+  });
+
+  it("resposta de regra sem ação (estado/código REP/FAQ) é ignorada — quem responde é a equipa", async () => {
+    const phone = "351965000012";
+    mocks.askBotAi.mockResolvedValueOnce({
+      action: undefined,
+      escalate: false,
+      jobId: "job-1",
+      reply: "A tua reparação está em curso.",
+      via: "regra",
+    });
+    const { ctx } = pausedSetup(phone);
+    const send = vi.fn(async () => true);
+    const out = await handleInboundMessage(
+      ctx,
+      pausedMsg(phone, "REP-2024-000001-AAA"),
+      transport(send)
+    );
+    expect(send).not.toHaveBeenCalled();
+    expect(mocks.respondToQuote).not.toHaveBeenCalled();
+    expect(mocks.recordOutboundMessage).not.toHaveBeenCalled();
+    expect(out?.reply.text).toBe("");
+  });
+
+  it("orçamento já respondido entretanto não regista nova decisão nem confirma", async () => {
+    const phone = "351965000013";
+    mocks.askBotAi.mockResolvedValueOnce({
+      action: {
+        decision: "approve",
+        jobCode: "REP-2024-000001-AAA",
+        kind: "quote_decision",
+        quoteId: "q1",
+      },
+      actionFailureText: "Esse orçamento já foi respondido.",
+      escalate: false,
+      jobId: null,
+      reply: "",
+      via: "regra",
+    });
+    mocks.respondToQuote.mockResolvedValueOnce({
+      error: "QUOTE_ALREADY_RESPONDED",
+      jobExists: true,
+    });
+    const { ctx } = pausedSetup(phone);
+    const send = vi.fn(async () => true);
+    const out = await handleInboundMessage(
+      ctx,
+      pausedMsg(phone, "sim"),
+      transport(send)
+    );
+    // A tentativa chegou à validação, mas a recusa fecha em silêncio —
+    // quem assumiu a conversa vê a mensagem na caixa de entrada.
+    expect(mocks.respondToQuote).toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(mocks.recordOutboundMessage).not.toHaveBeenCalled();
+    expect(out?.reply.text).toBe("");
+    expect(out?.sent).toBe(true);
+  });
+
+  it("exceção de infraestrutura a aplicar a decisão reporta falha re-tentável (sent false)", async () => {
+    const phone = "351965000018";
+    mocks.askBotAi.mockResolvedValueOnce({
+      action: {
+        decision: "approve",
+        jobCode: "REP-2024-000001-AAA",
+        kind: "quote_decision",
+        quoteId: "q1",
+      },
+      actionFailureText: "Não consegui aplicar esse orçamento",
+      escalate: false,
+      jobId: null,
+      reply: "",
+      via: "regra",
+    });
+    mocks.respondToQuote.mockRejectedValueOnce(new Error("db connection lost"));
+    const { ctx } = pausedSetup(phone);
+    const send = vi.fn(async () => true);
+    const out = await handleInboundMessage(
+      ctx,
+      pausedMsg(phone, "sim"),
+      transport(send)
+    );
+    // Nada se aplicou (rollback transacional) e nada sai ao cliente —
+    // mas ao contrário da recusa de negócio, sent=false deixa as filas
+    // re-tentar: um retry com a BD viva aplica a decisão e confirma.
+    expect(send).not.toHaveBeenCalled();
+    expect(mocks.recordOutboundMessage).not.toHaveBeenCalled();
+    expect(out?.reply.text).toBe("");
+    expect(out?.sent).toBe(false);
+  });
+
+  it("retry da MESMA mensagem já decidida nunca aplica a decisão a outro orçamento", async () => {
+    const phone = "351965000019";
+    mocks.askBotAi.mockResolvedValueOnce({
+      action: {
+        decision: "approve",
+        jobCode: "REP-2024-000001-AAA",
+        kind: "quote_decision",
+        quoteId: "q1",
+      },
+      actionSuccessText: "Orçamento aceite ✅",
+      escalate: false,
+      jobId: null,
+      reply: "",
+      via: "regra",
+    });
+    const { ctx, prisma } = pausedSetup(phone);
+    // Cenário: a decisão commitou e a confirmação falhou — a auditoria
+    // (transacional com a decisão) já existe com o id DESTA mensagem.
+    // O retry reconstrói os trabalhos e a Cloud volta a propor uma
+    // decisão, mas uma mensagem só pode decidir um orçamento, sempre o
+    // mesmo: recusa terminal, respondToQuote nem é chamado.
+    prisma.auditLog.findFirst.mockResolvedValueOnce({ id: "audit-1" });
+    const send = vi.fn(async () => true);
+    const out = await handleInboundMessage(
+      ctx,
+      pausedMsg(phone, "sim"),
+      transport(send)
+    );
+    expect(prisma.auditLog.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          job: { customerId: { in: [cust.id] } },
+          metadata: { path: ["inboundMessageId"], equals: `m-${phone}-sim` },
+        }),
+      })
+    );
+    expect(mocks.respondToQuote).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(mocks.recordOutboundMessage).not.toHaveBeenCalled();
+    expect(out?.reply.text).toBe("");
+    expect(out?.sent).toBe(true);
+  });
+
+  it("orçamento enviado DEPOIS da resposta do cliente é recusado — deriva de retry", async () => {
+    const phone = "351965000021";
+    mocks.askBotAi.mockResolvedValueOnce({
+      action: {
+        decision: "approve",
+        jobCode: "REP-2024-000001-AAA",
+        kind: "quote_decision",
+        quoteId: "q1",
+      },
+      actionFailureText: "Esse orçamento já foi respondido.",
+      escalate: false,
+      jobId: null,
+      reply: "",
+      via: "regra",
+    });
+    const futureQuote = job({
+      quotes: [
+        {
+          amount: { toNumber: () => 100 },
+          id: "q1",
+          note: null,
+          // Enviado DEPOIS da mensagem do cliente — não pode ser a
+          // orçamento a que ele respondeu (substituição durante o retry).
+          sentAt: new Date(Date.now() + 60_000),
+          status: "SENT",
+          version: 2,
+        },
+      ],
+    });
+    const { ctx, prisma } = makeCtx({
+      ai: aiCfg,
+      customers: [{ ...cust, phone }],
+      inboxConversation: { aiPausedAt: new Date(), aiReplyCount: 2 },
+      jobs: [futureQuote],
+    });
+    ctx.inbox = { channel: "whatsapp", enabled: true };
+    expect(prisma).toBeDefined();
+    const send = vi.fn(async () => true);
+    const out = await handleInboundMessage(
+      ctx,
+      pausedMsg(phone, "sim"),
+      transport(send)
+    );
+    expect(mocks.respondToQuote).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(out?.sent).toBe(true);
+  });
+
+  it("orçamento enviado depois do sentAt do cliente é recusado mesmo se chegou antes do createdAt da fila", async () => {
+    const phone = "351965000023";
+    mocks.askBotAi.mockResolvedValueOnce({
+      action: {
+        decision: "approve",
+        jobCode: "REP-2024-000001-AAA",
+        kind: "quote_decision",
+        quoteId: "q1",
+      },
+      actionFailureText: "Esse orçamento já foi respondido.",
+      escalate: false,
+      jobId: null,
+      reply: "",
+      via: "regra",
+    });
+    const delayedQuote = job({
+      quotes: [
+        {
+          amount: { toNumber: () => 100 },
+          id: "q1",
+          note: null,
+          sentAt: new Date("2026-12-01T10:02:00.000Z"),
+          status: "SENT",
+          version: 2,
+        },
+      ],
+    });
+    const { ctx } = makeCtx({
+      ai: aiCfg,
+      customers: [{ ...cust, phone }],
+      inboxConversation: { aiPausedAt: new Date(), aiReplyCount: 2 },
+      jobs: [delayedQuote],
+    });
+    ctx.inbox = { channel: "whatsapp", enabled: true };
+    const send = vi.fn(async () => true);
+    const out = await handleInboundMessage(
+      ctx,
+      {
+        ...pausedMsg(phone, "sim"),
+        createdAt: "2026-12-01T10:05:00.000Z",
+        sentAt: "2026-12-01T10:00:00.000Z",
+      },
+      transport(send)
+    );
+
+    expect(mocks.respondToQuote).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(out?.sent).toBe(true);
+  });
+
+  it("tráfego pausado sem decisão possível não consome a quota normal do remetente", async () => {
+    const phone = "351965000024";
+    const { ctx, prisma } = makeCtx({
+      ai: aiCfg,
+      customers: [{ ...cust, phone }],
+      inboxConversation: { aiPausedAt: new Date(), aiReplyCount: 2 },
+      jobs: [
+        job({
+          quotes: [
+            {
+              amount: { toNumber: () => 100 },
+              id: "q1",
+              note: null,
+              sentAt: new Date("2026-11-20T10:00:00.000Z"),
+              status: "APPROVED",
+              version: 1,
+            },
+          ],
+        }),
+      ],
+    });
+    ctx.inbox = { channel: "whatsapp", enabled: true };
+    const send = vi.fn(async () => true);
+    const limited = {
+      channelLabel: "whatsapp",
+      plainText: false,
+      rateLimitPerHour: 1,
+      send,
+    };
+
+    const pausedOut = await handleInboundMessage(
+      ctx,
+      pausedMsg(phone, "sim"),
+      limited
+    );
+    expect(pausedOut?.reply.text).toBe("");
+    expect(mocks.askBotAi).not.toHaveBeenCalled();
+
+    prisma.inboxConversation.findUnique.mockImplementation(async () => null);
+    mocks.askBotAi.mockResolvedValueOnce({
+      action: undefined,
+      escalate: false,
+      jobId: null,
+      reply: "Estamos a ver.",
+    });
+    const normalOut = await handleInboundMessage(
+      ctx,
+      pausedMsg(phone, "como está?"),
+      limited
+    );
+
+    expect(mocks.askBotAi).toHaveBeenCalledTimes(1);
+    expect(normalOut?.reply.text).toBe("Estamos a ver.");
+  });
+
+  it("nota de decisão fica marcada como NOTE — interna, fora do histórico Cloud", async () => {
+    const phone = "351965000022";
+    mocks.askBotAi.mockResolvedValueOnce({
+      action: {
+        decision: "approve",
+        jobCode: "REP-2024-000001-AAA",
+        kind: "quote_decision",
+        quoteId: "q1",
+      },
+      actionSuccessText: "Orçamento aceite ✅",
+      escalate: false,
+      jobId: null,
+      reply: "",
+      via: "regra",
+    });
+    mocks.respondToQuote.mockResolvedValueOnce({ jobExists: true });
+    const { ctx } = pausedSetup(phone);
+    const send = vi.fn(async () => true);
+    await handleInboundMessage(ctx, pausedMsg(phone, "sim"), transport(send));
+    expect(mocks.recordOutboundMessage).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ direction: "NOTE" })
+    );
+  });
+
+  it("decisão registada vincula o id da mensagem inbound na auditoria", async () => {
+    const phone = "351965000020";
+    mocks.askBotAi.mockResolvedValueOnce({
+      action: {
+        decision: "approve",
+        jobCode: "REP-2024-000001-AAA",
+        kind: "quote_decision",
+        quoteId: "q1",
+      },
+      actionSuccessText: "Orçamento aceite ✅",
+      escalate: false,
+      jobId: null,
+      reply: "",
+      via: "regra",
+    });
+    mocks.respondToQuote.mockResolvedValueOnce({ jobExists: true });
+    const { ctx } = pausedSetup(phone);
+    const send = vi.fn(async () => true);
+    await handleInboundMessage(ctx, pausedMsg(phone, "sim"), transport(send));
+    expect(mocks.respondToQuote).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ inboundMessageId: `m-${phone}-sim` }),
+      expect.anything()
+    );
+  });
+
+  it("Cloud em baixo com conversa pausada — nada sai ao cliente", async () => {
+    const phone = "351965000014";
+    mocks.askBotAi.mockResolvedValueOnce(null);
+    const { ctx } = pausedSetup(phone);
+    const send = vi.fn(async () => true);
+    const out = await handleInboundMessage(
+      ctx,
+      pausedMsg(phone, "sim"),
+      transport(send)
+    );
+    expect(send).not.toHaveBeenCalled();
+    expect(mocks.respondToQuote).not.toHaveBeenCalled();
+    expect(mocks.recordOutboundMessage).not.toHaveBeenCalled();
+    expect(out?.reply.text).toBe("");
+    expect(out?.sent).toBe(true);
+  });
+
+  it("conversa NÃO pausada segue o pipeline normal — sem rulesOnly", async () => {
+    const phone = "351965000015";
+    mocks.askBotAi.mockResolvedValueOnce({
+      action: undefined,
+      escalate: false,
+      jobId: "job-1",
+      reply: "A tua reparação está em curso.",
+    });
+    const { ctx } = makeCtx({
+      ai: aiCfg,
+      customers: [{ ...cust, phone }],
+      inboxConversation: { aiPausedAt: null, aiReplyCount: 0 },
+      jobs: [job()],
+    });
+    ctx.inbox = { channel: "whatsapp", enabled: true };
+    const send = vi.fn(async () => true);
+    const out = await handleInboundMessage(
+      ctx,
+      pausedMsg(phone, "como está a minha reparação?"),
+      transport(send)
+    );
+    const input = mocks.askBotAi.mock.calls[0]?.[2] as {
+      rulesOnly?: boolean;
+    };
+    expect(input.rulesOnly).toBeUndefined();
+    expect(send).toHaveBeenCalledWith("A tua reparação está em curso.");
+    expect(out?.reply.text).toBe("A tua reparação está em curso.");
   });
 });

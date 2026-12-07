@@ -98,6 +98,10 @@ interface RecordBase {
   customerId?: string | null;
   /** RECEIVED por defeito; FAILED na reconciliação de falha de persistência. */
   deliveryStatus?: string;
+  /** OUTBOUND por defeito no recordOutbound; "NOTE" para notas internas da
+   *  equipa — visíveis na inbox mas nunca enviadas ao cliente nem incluídas
+   *  no histórico que vai para a Cloud. */
+  direction?: string;
   /** Id do gateway/Cloud para dedup — null grava sempre. */
   externalId?: string | null;
   phone: string;
@@ -316,6 +320,7 @@ export async function recordOutboundMessage(
   }
   const customerId =
     opts.customerId ?? (await matchCustomer(prisma, opts.phone));
+  const customerFacing = (opts.direction ?? "OUTBOUND") !== "NOTE";
   try {
     const [conversation, message] = await prisma.$transaction(async (tx) => {
       const conv = await tx.inboxConversation.upsert({
@@ -324,13 +329,13 @@ export async function recordOutboundMessage(
           conversationKey: key,
           customerId,
           lastMessageAt: at,
-          lastOutboundAt: at,
+          ...(customerFacing ? { lastOutboundAt: at } : {}),
           phone: intlPhone,
         },
         update: {
           ...(customerId ? { customerId } : {}),
           lastMessageAt: at,
-          lastOutboundAt: at,
+          ...(customerFacing ? { lastOutboundAt: at } : {}),
           phone: intlPhone,
         },
         where: { conversationKey: key },
@@ -345,7 +350,7 @@ export async function recordOutboundMessage(
           createdById: opts.createdById ?? null,
           customerId,
           deliveryStatus: opts.deliveryStatus ?? "SENT",
-          direction: "OUTBOUND",
+          direction: opts.direction ?? "OUTBOUND",
           externalId: opts.externalId ?? null,
           handledBy: opts.handledBy,
           subject: subjectFor(opts.channel),
@@ -433,6 +438,11 @@ export async function getConversationHistory(
     take: limit,
     where: {
       conversationId,
+      // Só mensagens que existiram mesmo na conversa com o cliente:
+      // notas internas da equipa (direction NOTE — ex.: o registo de
+      // decisão de orçamento do AT2b) ficam na inbox para a equipa mas
+      // NUNCA saem para o fornecedor de IA como contexto.
+      direction: { in: ["INBOUND", "OUTBOUND"] },
       ...(excludeMessageId ? { id: { not: excludeMessageId } } : {}),
     },
   });

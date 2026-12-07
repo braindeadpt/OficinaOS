@@ -67,6 +67,11 @@ export interface BotAiInput {
    *  ANTES da atual; substitui o transporte de contexto na request. */
   history?: { content: string; role: "assistant" | "user" }[];
   phone: string;
+  /** AT2b — modo só-regras (conversa assumida por um humano): a Cloud
+   *  corre só o pipeline determinístico e nunca chama a IA. Não há
+   *  rondas de ferramentas — uma Cloud que as pedisse neste modo
+   *  estava fora de contrato. */
+  rulesOnly?: boolean;
   userText: string;
 }
 
@@ -260,6 +265,41 @@ function conversationKey(phone: string): string | null {
     .slice(0, 48);
 }
 
+/** Uma ronda do POST /ai/bot-reply — null em falha de rede, HTTP não-ok
+ *  ou corpo inválido (a Cloud em baixo é indistinguível de resposta
+ *  partida; quem chama decide o fallback). */
+async function postBotReplyRound(
+  cloud: { apiUrl: string; token: string },
+  input: BotAiInput,
+  key: string | null,
+  continuationToken: string | undefined,
+  messages: BotAiMessage[],
+  round: number,
+  timeoutMs: number,
+  shopCard: BotToolCtx["shopCard"]
+): Promise<BotAiBody | null> {
+  const res = await cloudFetch(cloud.apiUrl, "/ai/bot-reply", {
+    body: {
+      channel: input.channel,
+      // O contexto das regras e a chave da conversa vão só na primeira
+      // ronda — nas continuações de ferramentas não há mensagem nova.
+      ...(round === 0
+        ? { context: input.context, conversationKey: key }
+        : { continuationToken }),
+      messages,
+      ...(input.rulesOnly ? { rulesOnly: true } : {}),
+      shopCard,
+    },
+    method: "POST",
+    timeoutMs,
+    token: cloud.token,
+  }).catch(() => null);
+  if (!res?.ok || typeof res.body !== "object" || res.body === null) {
+    return null;
+  }
+  return res.body as BotAiBody;
+}
+
 export async function askBotAi(
   ctx: BotToolCtx,
   cloud: { apiUrl: string; token: string },
@@ -284,25 +324,19 @@ export async function askBotAi(
     if (remaining <= 0) {
       return null;
     }
-    const res = await cloudFetch(cloud.apiUrl, "/ai/bot-reply", {
-      body: {
-        channel: input.channel,
-        // O contexto das regras e a chave da conversa vão só na primeira
-        // ronda — nas continuações de ferramentas não há mensagem nova.
-        ...(round === 0
-          ? { context: input.context, conversationKey: key }
-          : { continuationToken }),
-        messages,
-        shopCard: ctx.shopCard,
-      },
-      method: "POST",
-      timeoutMs: remaining,
-      token: cloud.token,
-    }).catch(() => null);
-    if (!res?.ok || typeof res.body !== "object" || res.body === null) {
+    const body = await postBotReplyRound(
+      cloud,
+      input,
+      key,
+      continuationToken,
+      messages,
+      round,
+      remaining,
+      ctx.shopCard
+    );
+    if (!body) {
       return null;
     }
-    const body = res.body as BotAiBody;
     if (typeof body.continuationToken === "string") {
       continuationToken = body.continuationToken;
     }
@@ -310,6 +344,13 @@ export async function askBotAi(
     const reply = parseReply(body, escalate);
     if (reply) {
       return reply;
+    }
+
+    // rulesOnly é uma ronda única: o modo existe para a IA (e as
+    // ferramentas) ficarem caladas — tool_calls aqui seriam uma Cloud
+    // fora de contrato e não se executam.
+    if (input.rulesOnly) {
+      return null;
     }
 
     const calls = body.type === "tool_calls" ? parseCalls(body.calls) : null;

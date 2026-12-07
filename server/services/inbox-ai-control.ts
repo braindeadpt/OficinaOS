@@ -78,6 +78,46 @@ export function limitReachedMessage(lang: ReplyLang): string {
   return LIMIT_MESSAGES[lang];
 }
 
+// AT2b — nota interna na conversa quando o SIM/NÃO de um orçamento é
+// registado com a conversa assumida por um humano: visível para a
+// equipa, na língua da interface da loja. Não é enviada ao cliente —
+// a ele chega só a confirmação curta composta na Cloud.
+const QUOTE_DECISION_NOTES: Record<
+  ReplyLang,
+  Record<"approve" | "reject", (jobCode: string) => string>
+> = {
+  en: {
+    approve: (c) => `Quote ${c} approved by the customer (automatic reply).`,
+    reject: (c) => `Quote ${c} rejected by the customer (automatic reply).`,
+  },
+  es: {
+    approve: (c) =>
+      `Presupuesto ${c} aprobado por el cliente (respuesta automática).`,
+    reject: (c) =>
+      `Presupuesto ${c} rechazado por el cliente (respuesta automática).`,
+  },
+  fr: {
+    approve: (c) => `Devis ${c} approuvé par le client (réponse automatique).`,
+    reject: (c) => `Devis ${c} refusé par le client (réponse automatique).`,
+  },
+  pt: {
+    approve: (c) =>
+      `Orçamento ${c} aprovado pelo cliente (resposta automática).`,
+    reject: (c) =>
+      `Orçamento ${c} recusado pelo cliente (resposta automática).`,
+  },
+};
+
+/** Nota de equipa para uma decisão de orçamento registada em modo
+ *  só-regras — a língua é a da interface da loja, não a do cliente. */
+export function quoteDecisionNote(
+  decision: "approve" | "reject",
+  jobCode: string,
+  locale?: string
+): string {
+  return QUOTE_DECISION_NOTES[detectReplyLang(null, locale)][decision](jobCode);
+}
+
 export function buildHandoffSummary(args: {
   aiReplies: number;
   jobCode?: string | null;

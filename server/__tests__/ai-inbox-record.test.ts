@@ -351,6 +351,42 @@ describe("recordInboundMessage", () => {
     expect(conv?.lastInboundAt).toBeInstanceOf(Date);
   });
 
+  it("nota interna atualiza lastMessageAt sem tocar em lastOutboundAt", async () => {
+    const { tx } = fakePrisma();
+    const outboundAt = new Date("2026-12-01T10:00:00.000Z");
+    const noteAt = new Date("2026-12-01T10:05:00.000Z");
+    const first = await recordOutboundMessage(tx, log, {
+      at: outboundAt,
+      channel: "whatsapp",
+      handledBy: "SYSTEM",
+      phone: "+351912345678",
+      text: "Orçamento aceite ✅",
+    });
+    await recordOutboundMessage(tx, log, {
+      at: noteAt,
+      channel: "whatsapp",
+      direction: "NOTE",
+      handledBy: "SYSTEM",
+      phone: "+351912345678",
+      text: "Orçamento aprovado pelo cliente (resposta automática)",
+    });
+    const conv = await (
+      tx as never as {
+        inboxConversation: {
+          findUnique: (a: { where: { id: string } }) => Promise<{
+            lastMessageAt?: Date | null;
+            lastOutboundAt?: Date | null;
+          } | null>;
+        };
+      }
+    ).inboxConversation.findUnique({
+      where: { id: first?.conversationId as string },
+    });
+
+    expect(conv?.lastOutboundAt?.getTime()).toBe(outboundAt.getTime());
+    expect(conv?.lastMessageAt?.getTime()).toBe(noteAt.getTime());
+  });
+
   it("markConversationRead zera não-lidas e marca readAt nas inbound", async () => {
     const { tx } = fakePrisma();
     const rec = await recordInboundMessage(tx, log, {
