@@ -19,6 +19,7 @@ import { useIntakeTermsSession } from "@/hooks/use-intake-terms";
 import { useShopMode } from "@/hooks/use-shop-mode";
 import api, { getErrorMessage } from "@/lib/api";
 import { buildJobPayload } from "@/lib/build-job-payload";
+import { isInsecureLanHttp } from "@/lib/is-insecure-lan";
 import { isPontoOnlyAllowedPath } from "@/lib/ponto-only";
 import { useJobsStore } from "@/stores/jobs";
 import { useUiStore } from "@/stores/ui";
@@ -117,11 +118,7 @@ export default function DashboardLayout({ children }: DashboardLayoutProps) {
     ]
   );
 
-  const isInsecureLan =
-    typeof window !== "undefined" &&
-    window.location.protocol === "http:" &&
-    window.location.hostname !== "localhost" &&
-    window.location.hostname !== "127.0.0.1";
+  const isInsecureLan = isInsecureLanHttp();
 
   if (shopModeLoading) {
     return (

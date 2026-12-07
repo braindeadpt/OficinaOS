@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Icon } from "@/components/ui/icon";
+import InsecureDownloadNote from "@/components/ui/insecure-download-note";
 import { useCan } from "@/hooks/use-can";
 import { useFormatCurrency } from "@/hooks/use-format-currency";
 import api from "@/lib/api";
@@ -213,19 +214,22 @@ export default function InventoryAtDialog({
               value={date}
             />
           </label>
-          <button
-            className="flex min-h-11 items-center justify-center gap-2 rounded-xl bg-primary px-4 font-bold text-on-primary text-sm disabled:cursor-not-allowed disabled:opacity-50"
-            disabled={exportDisabled}
-            onClick={() => {
-              handleExport();
-            }}
-            type="button"
-          >
-            <Icon name="download" size="sm" />
-            {isExporting
-              ? t("inventory_at.exporting")
-              : t("inventory_at.export_xml")}
-          </button>
+          <div className="flex flex-col gap-1">
+            <button
+              className="flex min-h-11 items-center justify-center gap-2 rounded-xl bg-primary px-4 font-bold text-on-primary text-sm disabled:cursor-not-allowed disabled:opacity-50"
+              disabled={exportDisabled}
+              onClick={() => {
+                handleExport();
+              }}
+              type="button"
+            >
+              <Icon name="download" size="sm" />
+              {isExporting
+                ? t("inventory_at.exporting")
+                : t("inventory_at.export_xml")}
+            </button>
+            <InsecureDownloadNote className="max-w-72" />
+          </div>
         </div>
 
         <div className="overflow-auto px-6 py-4">

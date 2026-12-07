@@ -30,6 +30,10 @@ vi.mock("@/hooks/use-format-currency", () => ({
   useFormatCurrency: () => (value: number) => `€${value}`,
 }));
 
+vi.mock("@/lib/is-insecure-lan", () => ({
+  isInsecureLanHttp: () => true,
+}));
+
 const EXCLUDED_DESCRIPTION_RE = /Peça sem código/;
 const STALE_EXCLUDED_DESCRIPTION_RE = /Linha da data antiga/;
 const LATE_EXCLUDED_DESCRIPTION_RE =
@@ -74,6 +78,7 @@ describe("InventoryAtDialog", () => {
     render(<InventoryAtDialog onClose={vi.fn()} />);
 
     expect(await screen.findByText("Peça sem código")).toBeInTheDocument();
+    expect(screen.getByText("download_insecure_note")).toBeInTheDocument();
     fireEvent.click(
       screen.getByRole("button", { name: "inventory_at.export_xml" })
     );
