@@ -200,8 +200,12 @@ function parseReply(body: BotAiBody, escalate: boolean): BotAiResult | null {
     return null;
   }
   // A Cloud pode omitir reply numa escalada pura (aviso único do teto
-  // AT2); fora dessa escalada, reply continua obrigatório.
-  if (body.reply === undefined && body.escalate !== true) {
+  // AT2); fora dessa escalada, reply continua obrigatório. Uma omissão
+  // com action já não é pura e mantém-se inválida.
+  if (
+    body.reply === undefined &&
+    (body.escalate !== true || body.action !== undefined)
+  ) {
     return null;
   }
   const replyText = body.reply ?? "";

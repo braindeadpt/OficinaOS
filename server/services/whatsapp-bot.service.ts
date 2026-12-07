@@ -337,7 +337,6 @@ async function processInboxOnlyMessage(
       requireInboxPersist: true,
       send: () => Promise.resolve(true),
       silentSend: true,
-      skipRateCharge: sendAttempts.has(msg.id),
     });
     inboxPersistRetries.delete(msg.id);
     if (!out || out.sent) {
@@ -575,7 +574,6 @@ async function processInbound(
           ? undefined
           : (text) => sendResult(ctx, msg.fromPhone, text),
       silentSend: stale || silent,
-      skipRateCharge: sendAttempts.has(msg.id),
     });
     inboxPersistRetries.delete(msg.id);
     if (!out) {

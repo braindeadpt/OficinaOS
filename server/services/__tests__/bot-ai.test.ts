@@ -93,6 +93,19 @@ describe("askBotAi", () => {
     expect(res?.via).toBe("regra");
   });
 
+  it("omitted reply with action is invalid", async () => {
+    mocks.cloudFetch.mockResolvedValueOnce(
+      ok({
+        action: { kind: "stop_consent" },
+        escalate: true,
+        type: "reply",
+        via: "regra",
+      })
+    );
+    const res = await askBotAi(ctx, cloud, input);
+    expect(res).toBeNull();
+  });
+
   it("non-string reply is invalid even with escalate", async () => {
     mocks.cloudFetch.mockResolvedValueOnce(
       ok({ escalate: true, reply: 42, type: "reply" })

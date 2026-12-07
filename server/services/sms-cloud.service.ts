@@ -240,7 +240,6 @@ async function processReceived(
       // POR_VALIDAR (sem localização); user.pontoSmsAllowed é o gate.
       ponto: { transport: "sms" },
       plainText: true,
-      skipRateCharge: sendAttempts.has(item.id),
       send: async (text) => {
         const r = await sendSmsViaCloud(c, {
           dedupeId: `bot-${item.id}`,

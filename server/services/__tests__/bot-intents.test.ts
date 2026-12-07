@@ -734,11 +734,18 @@ describe("composeReply — transporte WP0.4 (regras na Cloud)", () => {
     expect(out?.sent).toBe(true);
   });
 
-  it("retry de fila não volta a consumir a quota horária", async () => {
+  it("retry de escalada falhada mantém o handoff sem nova quota", async () => {
     mocks.askBotAi.mockReset();
-    mocks.askBotAi.mockResolvedValue({ escalate: false, reply: "ok" });
-    const { ctx } = makeCtx({ ai: aiCfg, customers: [cust], jobs: [job()] });
-    const inbound = { ...msg("olá"), fromPhone: "351960000222" };
+    mocks.askBotAi
+      .mockResolvedValueOnce({ escalate: true, reply: "", via: "regra" })
+      .mockResolvedValueOnce({ escalate: false, reply: "ok" });
+    const phone = "351960000222";
+    const { ctx } = makeCtx({
+      ai: aiCfg,
+      customers: [{ ...cust, phone }],
+      jobs: [job()],
+    });
+    const inbound = { ...msg("olá"), fromPhone: phone };
     const transport = {
       channelLabel: "whatsapp",
       plainText: false,
@@ -746,12 +753,23 @@ describe("composeReply — transporte WP0.4 (regras na Cloud)", () => {
       send: vi.fn(async () => true),
     };
     const first = await handleInboundMessage(ctx, inbound, transport);
-    const retry = await handleInboundMessage(ctx, inbound, {
-      ...transport,
-      skipRateCharge: true,
-    });
-    expect(first?.reply.text).toBe("ok");
+    expect(first?.sent).toBe(false);
+
+    mocks.findManyUsers.mockResolvedValueOnce([{ id: "staff-1" }]);
+    mocks.createManyAndReturnInAppNotifications.mockResolvedValueOnce([
+      {
+        createdAt: new Date(),
+        id: "notification-1",
+        message: "handoff",
+        type: "whatsapp_inbound",
+      },
+    ]);
+    const retry = await handleInboundMessage(ctx, inbound, transport);
     expect(retry?.reply.text).toBe("ok");
+    expect(retry?.sent).toBe(true);
+    expect(mocks.createManyAndReturnInAppNotifications).toHaveBeenCalledTimes(
+      1
+    );
   });
 
   it("handleInboundMessage: PARAR revoga mesmo no limite de flood, sem enviar", async () => {

@@ -60,6 +60,32 @@ const INTL_PREFIX_RE = /^00/;
 const DIGITS_RE = /\D/g;
 const WA_BOLD_RE = /\*/g;
 const WHITESPACE_RE = /\s+/;
+const PENDING_HANDOFF_TTL_MS = 3_600_000;
+
+// Escaladas cujo handoff local falhou. Em memória como o rate limiter:
+// a fila da Cloud reentrega em segundos/minutos e um restart limpa ambos.
+const pendingHandoffRetries = new Map<string, number>();
+
+function handoffRetryKey(channelLabel: string, msg: InboundMessage): string {
+  const phone = msg.fromPhone.replace(DIGITS_RE, "").slice(-9);
+  return `${channelLabel}:${phone}:${msg.id}`;
+}
+
+function pendingHandoffState(
+  channelLabel: string,
+  msg: InboundMessage
+): { key: string; pending: boolean } {
+  const key = handoffRetryKey(channelLabel, msg);
+  const expiresAt = pendingHandoffRetries.get(key);
+  if (expiresAt === undefined) {
+    return { key, pending: false };
+  }
+  if (expiresAt <= Date.now()) {
+    pendingHandoffRetries.delete(key);
+    return { key, pending: false };
+  }
+  return { key, pending: true };
+}
 
 export interface InboundMessage {
   createdAt: string;
@@ -672,8 +698,6 @@ export interface InboundTransport {
   /** Envio suprimido (mensagem >23 h Meta, bot suspenso): o pipeline
    *  corre mas nada sai — a inbox grava o inbound, não o "envio". */
   silentSend?: boolean;
-  /** Retry de um item de fila que já consumiu quota na primeira tentativa. */
-  skipRateCharge?: boolean;
 }
 
 /** Livro de ponto (Pro "ponto") — PRIMEIRO passo de qualquer mensagem:
@@ -813,6 +837,23 @@ async function sendAndRecordReply(
   if (text.length === 0) {
     return true;
   }
+  const externalId = `bot-reply:${msg.id}`;
+  if (ctx.inbox?.enabled && !t.silentSend) {
+    const alreadySent = await ctx.prisma.businessMessage
+      .findFirst({
+        select: { id: true },
+        where: {
+          channel: ctx.inbox.channel,
+          deliveryStatus: "SENT",
+          direction: "OUTBOUND",
+          externalId,
+        },
+      })
+      .catch(() => null);
+    if (alreadySent) {
+      return true;
+    }
+  }
   let sent = true;
   try {
     sent = await t.send(text);
@@ -829,6 +870,7 @@ async function sendAndRecordReply(
     await recordOutboundMessage(ctx.prisma, ctx.log, {
       channel: ctx.inbox.channel,
       deliveryStatus: sent ? "SENT" : "FAILED",
+      externalId,
       handledBy: INBOX_HANDLED_BOT,
       phone: msg.fromPhone,
       text,
@@ -846,9 +888,10 @@ async function handleEscalation(
   out: BotReply,
   inboxRecord: { conversationId: string } | null,
   limitHandled: boolean,
-  aiReplies: number
+  aiReplies: number,
+  handoffRequired = out.escalate
 ): Promise<boolean> {
-  if (!out.escalate) {
+  if (!handoffRequired) {
     return true;
   }
   let inboxEscalated = limitHandled;
@@ -885,6 +928,80 @@ async function handleEscalation(
     }
   );
   return inboxEscalated || staffNotified;
+}
+
+async function finalizeInboundReply(args: {
+  aiRepliesForSummary: number;
+  ctx: BotReplyCtx;
+  handoffRetry: { key: string; pending: boolean };
+  inboxRecord: { conversationId: string } | null;
+  limitHandled: boolean;
+  limitPausedAt: Date | undefined;
+  msg: InboundMessage;
+  out: BotReply;
+  t: InboundTransport;
+}): Promise<{ reply: BotReply; sent: boolean }> {
+  const {
+    aiRepliesForSummary,
+    ctx,
+    handoffRetry,
+    inboxRecord,
+    limitHandled,
+    limitPausedAt,
+    msg,
+    out,
+    t,
+  } = args;
+  const sent = await sendAndRecordReply(ctx, msg, t, out.text);
+  if (limitHandled && !sent && inboxRecord && limitPausedAt) {
+    await rollbackFailedLimitHandoff(
+      ctx.prisma,
+      inboxRecord.conversationId,
+      limitPausedAt
+    );
+    const staffNotified = await escalateToStaff(
+      ctx,
+      t.channelLabel,
+      msg,
+      out.customerName,
+      out.jobId
+    ).then(
+      (notified) => notified,
+      (err) => {
+        ctx.log.warn({ err }, `${t.channelLabel}-bot escalate failed`);
+        return false;
+      }
+    );
+    if (staffNotified) {
+      pendingHandoffRetries.delete(handoffRetry.key);
+    } else {
+      pendingHandoffRetries.set(
+        handoffRetry.key,
+        Date.now() + PENDING_HANDOFF_TTL_MS
+      );
+    }
+    return { reply: out, sent: false };
+  }
+  const handoffRequired = out.escalate || handoffRetry.pending;
+  const handoffComplete = await handleEscalation(
+    ctx,
+    msg,
+    t,
+    out,
+    inboxRecord,
+    limitHandled,
+    aiRepliesForSummary,
+    handoffRequired
+  );
+  if (handoffRequired && !handoffComplete) {
+    pendingHandoffRetries.set(
+      handoffRetry.key,
+      Date.now() + PENDING_HANDOFF_TTL_MS
+    );
+  } else {
+    pendingHandoffRetries.delete(handoffRetry.key);
+  }
+  return { reply: out, sent: sent && handoffComplete };
 }
 
 export async function handleInboundMessage(
@@ -928,8 +1045,9 @@ export async function handleInboundMessage(
       sent: true,
     };
   }
+  const handoffRetry = pendingHandoffState(t.channelLabel, msg);
   const withinLimit =
-    t.skipRateCharge === true || rateOk(msg.fromPhone, t.rateLimitPerHour);
+    handoffRetry.pending || rateOk(msg.fromPhone, t.rateLimitPerHour);
   if (!(isStop || withinLimit)) {
     return null;
   }
@@ -957,32 +1075,15 @@ export async function handleInboundMessage(
     limitHandled = res.limitHandled;
     limitPausedAt = res.limitPausedAt;
   }
-  const sent = await sendAndRecordReply(ctx, msg, t, out.text);
-  if (limitHandled && !sent && inboxRecord && limitPausedAt) {
-    await rollbackFailedLimitHandoff(
-      ctx.prisma,
-      inboxRecord.conversationId,
-      limitPausedAt
-    );
-    await escalateToStaff(
-      ctx,
-      t.channelLabel,
-      msg,
-      out.customerName,
-      out.jobId
-    ).catch((err) =>
-      ctx.log.warn({ err }, `${t.channelLabel}-bot escalate failed`)
-    );
-    return { reply: out, sent: false };
-  }
-  const handoffComplete = await handleEscalation(
+  return finalizeInboundReply({
+    aiRepliesForSummary,
     ctx,
-    msg,
-    t,
-    out,
+    handoffRetry,
     inboxRecord,
     limitHandled,
-    aiRepliesForSummary
-  );
-  return { reply: out, sent: sent && handoffComplete };
+    limitPausedAt,
+    msg,
+    out,
+    t,
+  });
 }
