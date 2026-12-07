@@ -739,9 +739,10 @@ async function applyConversationAiLimit(
   limitPausedAt?: Date;
 }> {
   const limit = ctx.ai?.maxRepliesPerConv ?? DEFAULT_AI_MAX_REPLIES_PER_CONV;
+  const now = new Date();
   let claimed: boolean;
   try {
-    claimed = await claimAiReplySlot(ctx.prisma, conversationId, limit);
+    claimed = await claimAiReplySlot(ctx.prisma, conversationId, limit, now);
   } catch (err) {
     ctx.log.warn({ err }, "bot: claimAiReplySlot falhou (fail-closed)");
     out.text = "";
@@ -758,7 +759,6 @@ async function applyConversationAiLimit(
     })
     .catch(() => null);
   const authoritativeCount = fresh?.aiReplyCount ?? currentCount;
-  const now = new Date();
   const summary = buildHandoffSummary({
     aiReplies: authoritativeCount,
     jobCode: out.jobCode ?? null,
@@ -932,6 +932,15 @@ export async function handleInboundMessage(
       ctx.prisma,
       inboxRecord.conversationId,
       limitPausedAt
+    );
+    await escalateToStaff(
+      ctx,
+      t.channelLabel,
+      msg,
+      out.customerName,
+      out.jobId
+    ).catch((err) =>
+      ctx.log.warn({ err }, `${t.channelLabel}-bot escalate failed`)
     );
     return { reply: out, sent: false };
   }

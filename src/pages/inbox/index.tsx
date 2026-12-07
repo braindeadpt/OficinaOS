@@ -206,6 +206,7 @@ export default function InboxPage() {
   // resposta em duplicado (BUG #164 r8).
   const sendingRef = useRef(false);
   const selectedIdRef = useRef<string | null>(null);
+  const detailReqSeqRef = useRef(0);
   const actingRef = useRef(false);
   const [acting, setActing] = useState(false);
   const [loadingDetail, setLoadingDetail] = useState(false);
@@ -263,8 +264,14 @@ export default function InboxPage() {
   }, [selectedId]);
 
   const loadConversationDetail = useCallback(async (id: string) => {
+    detailReqSeqRef.current += 1;
+    const seq = detailReqSeqRef.current;
     const res = await api.get(`/inbox/conversations/${id}`).catch(() => null);
-    if (res?.data?.data && selectedIdRef.current === id) {
+    if (
+      res?.data?.data &&
+      selectedIdRef.current === id &&
+      detailReqSeqRef.current === seq
+    ) {
       setSelected(res.data.data);
     }
   }, []);
@@ -315,10 +322,12 @@ export default function InboxPage() {
     }
     setSelectedId(id);
     selectedIdRef.current = id;
+    detailReqSeqRef.current += 1;
+    const seq = detailReqSeqRef.current;
     setLoadingDetail(true);
     try {
       const res = await api.get(`/inbox/conversations/${id}`);
-      if (selectedIdRef.current === id) {
+      if (selectedIdRef.current === id && detailReqSeqRef.current === seq) {
         setSelected(res.data.data);
       }
       await loadMessages(id);
@@ -342,7 +351,7 @@ export default function InboxPage() {
     }
   }, [messages]);
 
-  async function act(promise: Promise<unknown>, refresh = true) {
+  async function act(run: () => Promise<unknown>, refresh = true) {
     if (actingRef.current) {
       return;
     }
@@ -350,7 +359,7 @@ export default function InboxPage() {
     setActing(true);
     const targetId = selectedIdRef.current;
     try {
-      await promise;
+      await run();
       if (refresh && targetId) {
         await Promise.all([
           loadConversations(),
@@ -477,8 +486,10 @@ export default function InboxPage() {
                     <button
                       className="rounded-lg bg-primary px-3 py-1.5 font-semibold text-on-primary text-xs"
                       onClick={() =>
-                        act(api.post(`/inbox/drafts/${d.id}/approve`)).then(
-                          () => loadDrafts()
+                        act(() =>
+                          api
+                            .post(`/inbox/drafts/${d.id}/approve`)
+                            .then(() => loadDrafts())
                         )
                       }
                       type="button"
@@ -488,7 +499,7 @@ export default function InboxPage() {
                     <button
                       className="rounded-lg bg-surface-container px-3 py-1.5 font-semibold text-on-surface-variant text-xs"
                       onClick={() =>
-                        act(
+                        act(() =>
                           api
                             .post(`/inbox/drafts/${d.id}/reject`)
                             .then((res) => {
@@ -551,7 +562,7 @@ export default function InboxPage() {
                       className="min-h-10 rounded-xl bg-primary px-3.5 py-2 font-semibold text-on-primary text-xs transition-opacity hover:opacity-90 disabled:opacity-50"
                       disabled={acting}
                       onClick={() =>
-                        act(
+                        act(() =>
                           api.post(
                             `/inbox/conversations/${selected.id}/release`
                           )
@@ -566,7 +577,7 @@ export default function InboxPage() {
                       className="min-h-10 rounded-xl border border-outline-variant bg-surface-container-lowest px-3.5 py-2 font-semibold text-on-surface text-xs transition-colors hover:bg-surface-container disabled:opacity-50"
                       disabled={acting}
                       onClick={() =>
-                        act(
+                        act(() =>
                           api.post(
                             `/inbox/conversations/${selected.id}/takeover`
                           )
@@ -583,11 +594,12 @@ export default function InboxPage() {
                       aria-label={t("inbox.assign")}
                       onChange={(e) => {
                         if (e.target.value) {
-                          act(
+                          const targetUserId = e.target.value;
+                          act(() =>
                             api.post(
                               `/inbox/conversations/${selected.id}/assign`,
                               {
-                                utilizadorId: e.target.value,
+                                utilizadorId: targetUserId,
                               }
                             )
                           );
@@ -609,11 +621,12 @@ export default function InboxPage() {
                     aria-label={t("inbox.status")}
                     onChange={(e) => {
                       if (e.target.value) {
-                        act(
+                        const nextEstado = e.target.value;
+                        act(() =>
                           api.post(
                             `/inbox/conversations/${selected.id}/status`,
                             {
-                              estado: e.target.value,
+                              estado: nextEstado,
                             }
                           )
                         );
