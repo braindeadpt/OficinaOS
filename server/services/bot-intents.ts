@@ -672,6 +672,8 @@ export interface InboundTransport {
   /** Envio suprimido (mensagem >23 h Meta, bot suspenso): o pipeline
    *  corre mas nada sai — a inbox grava o inbound, não o "envio". */
   silentSend?: boolean;
+  /** Retry de um item de fila que já consumiu quota na primeira tentativa. */
+  skipRateCharge?: boolean;
 }
 
 /** Livro de ponto (Pro "ponto") — PRIMEIRO passo de qualquer mensagem:
@@ -926,7 +928,8 @@ export async function handleInboundMessage(
       sent: true,
     };
   }
-  const withinLimit = rateOk(msg.fromPhone, t.rateLimitPerHour);
+  const withinLimit =
+    t.skipRateCharge === true || rateOk(msg.fromPhone, t.rateLimitPerHour);
   if (!(isStop || withinLimit)) {
     return null;
   }

@@ -734,6 +734,26 @@ describe("composeReply — transporte WP0.4 (regras na Cloud)", () => {
     expect(out?.sent).toBe(true);
   });
 
+  it("retry de fila não volta a consumir a quota horária", async () => {
+    mocks.askBotAi.mockReset();
+    mocks.askBotAi.mockResolvedValue({ escalate: false, reply: "ok" });
+    const { ctx } = makeCtx({ ai: aiCfg, customers: [cust], jobs: [job()] });
+    const inbound = { ...msg("olá"), fromPhone: "351960000222" };
+    const transport = {
+      channelLabel: "whatsapp",
+      plainText: false,
+      rateLimitPerHour: 1,
+      send: vi.fn(async () => true),
+    };
+    const first = await handleInboundMessage(ctx, inbound, transport);
+    const retry = await handleInboundMessage(ctx, inbound, {
+      ...transport,
+      skipRateCharge: true,
+    });
+    expect(first?.reply.text).toBe("ok");
+    expect(retry?.reply.text).toBe("ok");
+  });
+
   it("handleInboundMessage: PARAR revoga mesmo no limite de flood, sem enviar", async () => {
     // Número único para não partilhar o balde in-memory com outros
     // testes; limite 1 — a primeira mensagem esgota a janela.
