@@ -70,6 +70,7 @@ function makeCtx(opts: {
   ai?: BotReplyCtx["ai"];
   customers?: { id: string; name: string; phone: string }[];
   jobs?: ReturnType<typeof job>[];
+  locale?: string;
 }) {
   const prisma = {
     $queryRaw: vi.fn(async () => opts.customers ?? []),
@@ -86,6 +87,7 @@ function makeCtx(opts: {
   const ctx: BotReplyCtx = {
     ai: opts.ai,
     currency: "EUR",
+    locale: opts.locale,
     log: { warn: vi.fn(), error: vi.fn(), info: vi.fn() } as never,
     notifyCtx: undefined,
     prisma: prisma as never,
@@ -549,6 +551,18 @@ describe("composeReply — transporte WP0.4 (regras na Cloud)", () => {
     expect(JSON.stringify(context)).not.toContain("Bruno");
     expect(JSON.stringify(context)).not.toContain("Silva");
     expect(context.customers).toBeUndefined();
+  });
+
+  it("envia a locale da loja no contexto da Cloud", async () => {
+    mocks.askBotAi.mockResolvedValueOnce({ escalate: false, reply: "ok" });
+    const { ctx } = makeCtx({
+      ai: aiCfg,
+      customers: [cust],
+      jobs: [job()],
+      locale: "fr-FR",
+    });
+    await composeReply(ctx, msg("olá"));
+    expect(mocks.askBotAi.mock.calls[0]?.[2].context.locale).toBe("fr-FR");
   });
 
   it("aiEnabled false quando a flag está desligada", async () => {

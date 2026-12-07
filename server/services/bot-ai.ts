@@ -49,6 +49,9 @@ export interface BotAiRulesContext {
   /** vistaCliente() por reparação ativa + o id do orçamento apenas
    *  quando está por responder (necessário à ação SIM/NÃO). */
   jobs: BotContextJob[];
+  /** Língua documental da loja — a Cloud usa-a no fallback humano quando
+   *  não consegue detetar a língua da última mensagem. */
+  locale?: string;
   messageCreatedAt: string;
   messageType: string;
   shopLabel: string;
@@ -190,16 +193,26 @@ function parseJobId(raw: unknown): string | null | undefined {
 }
 
 function parseReply(body: BotAiBody, escalate: boolean): BotAiResult | null {
-  if (body.type !== "reply" || typeof body.reply !== "string") {
+  if (body.type !== "reply") {
     return null;
   }
+  if (body.reply !== undefined && typeof body.reply !== "string") {
+    return null;
+  }
+  // A Cloud pode omitir reply numa escalada pura (aviso único do teto
+  // AT2); fora dessa escalada, reply continua obrigatório.
+  if (body.reply === undefined && body.escalate !== true) {
+    return null;
+  }
+  const replyText = body.reply ?? "";
   const action = parseAction(body.action);
   // Reply vazio é válido com ação (decisão de orçamento — a app
   // escolhe o texto depois de a aplicar) ou em escalada pura: um SIM
-  // stale/fora da janela escala em silêncio, sem ack ao cliente.
+  // stale/fora da janela ou uma conversa já avisada pela Cloud escala
+  // em silêncio, sem ack ao cliente.
   if (
-    (body.reply.trim().length === 0 && !action && body.escalate !== true) ||
-    body.reply.length > MAX_REPLY_LEN
+    (replyText.trim().length === 0 && !action && body.escalate !== true) ||
+    replyText.length > MAX_REPLY_LEN
   ) {
     return null;
   }
@@ -218,7 +231,7 @@ function parseReply(body: BotAiBody, escalate: boolean): BotAiResult | null {
     // explícito — a reparação é ambígua e não se liga nenhuma.
     jobCode: parseJobId(body.jobCode),
     jobId: parseJobId(body.jobId),
-    reply: body.reply,
+    reply: replyText,
     via: body.via === "ia" || body.via === "regra" ? body.via : undefined,
   };
 }

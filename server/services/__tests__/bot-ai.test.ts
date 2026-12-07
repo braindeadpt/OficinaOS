@@ -83,6 +83,24 @@ describe("askBotAi", () => {
     expect(res).toBeNull();
   });
 
+  it("omitted reply with escalate is a valid silent escalation", async () => {
+    mocks.cloudFetch.mockResolvedValueOnce(
+      ok({ escalate: true, type: "reply", via: "regra" })
+    );
+    const res = await askBotAi(ctx, cloud, input);
+    expect(res?.reply).toBe("");
+    expect(res?.escalate).toBe(true);
+    expect(res?.via).toBe("regra");
+  });
+
+  it("non-string reply is invalid even with escalate", async () => {
+    mocks.cloudFetch.mockResolvedValueOnce(
+      ok({ escalate: true, reply: 42, type: "reply" })
+    );
+    const res = await askBotAi(ctx, cloud, input);
+    expect(res).toBeNull();
+  });
+
   it("executes tool calls locally and resends the conversation", async () => {
     mocks.cloudFetch
       .mockResolvedValueOnce(

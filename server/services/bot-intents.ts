@@ -516,6 +516,7 @@ export async function composeReply(
       currency: ctx.currency,
       customerFirstName: firstNameOf(customerName),
       jobs: serializeJobs(ctx, jobs, opts.allowQuoteDecision !== false),
+      locale: ctx.locale,
       messageCreatedAt: msg.sentAt ?? msg.createdAt,
       messageType: msg.messageType,
       shopLabel: ctx.shopLabel,
