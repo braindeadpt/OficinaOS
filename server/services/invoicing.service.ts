@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { AuditAction, type PrismaClient } from "@generated/client";
 import { AppError, isAppError } from "@shared/errors/app-error.js";
 import {
@@ -274,6 +275,8 @@ async function callProvider<T>(call: () => Promise<T>): Promise<T> {
 }
 
 async function loadInvoicingConfig(prisma: PrismaClient): Promise<{
+  cloudApiUrl: string;
+  cloudCredentialFingerprint: string;
   provider: InvoicingProvider;
   ratePercent: number;
   taxExternalId: string;
@@ -313,6 +316,8 @@ async function loadInvoicingConfig(prisma: PrismaClient): Promise<{
     configuredExternalId ||
     (provider.provider === "moloni" ? "" : legacyTaxName);
   return {
+    cloudApiUrl: settings.cloudApiUrl,
+    cloudCredentialFingerprint: cloudCredentialFingerprint(token),
     provider,
     ratePercent: normalVatRatePercent(settings.fiscalRegion),
     taxExternalId,
@@ -323,6 +328,46 @@ async function loadInvoicingConfig(prisma: PrismaClient): Promise<{
 }
 
 type InvoicingConfigSnapshot = Awaited<ReturnType<typeof loadInvoicingConfig>>;
+
+function cloudCredentialFingerprint(token: string): string {
+  return createHash("sha256").update(token).digest("hex");
+}
+
+async function assertSnapshotConnectionCurrent(
+  provider: InvoicingProvider,
+  snapshot?: InvoicingConfigSnapshot
+): Promise<void> {
+  if (!(snapshot && provider instanceof CloudInvoicingProvider)) {
+    return;
+  }
+  const connection = await callProvider(() => provider.fetchConnection());
+  if (connection.status !== "connected") {
+    throw new AppError("INVOICING_NOT_CONFIGURED");
+  }
+}
+
+function assertCloudPairingCurrent(
+  settings: {
+    cloudApiUrl: string | null;
+    cloudShopTokenEncrypted: string | null;
+  },
+  snapshot?: InvoicingConfigSnapshot
+): void {
+  if (!(settings.cloudApiUrl && settings.cloudShopTokenEncrypted)) {
+    throw new AppError("CLOUD_NOT_PAIRED");
+  }
+  const token = decryptSecret(settings.cloudShopTokenEncrypted);
+  if (!token) {
+    throw new AppError("CLOUD_NOT_PAIRED");
+  }
+  if (
+    snapshot &&
+    (settings.cloudApiUrl !== snapshot.cloudApiUrl ||
+      cloudCredentialFingerprint(token) !== snapshot.cloudCredentialFingerprint)
+  ) {
+    throw new AppError("CLOUD_NOT_PAIRED");
+  }
+}
 
 function assertInvoicingEnabled(settings: {
   invoicingEnabled?: unknown;
@@ -1475,8 +1520,12 @@ async function issueDocument(
   // seleção de imposto continua a vir do snapshot único.
   const settings = await getOrCreateShopSettings(prisma);
   assertInvoicingEnabled(settings);
+  assertCloudPairingCurrent(settings, input.config);
   const { provider, ratePercent, taxExternalId, taxName } =
     input.config ?? (await loadInvoicingConfig(prisma));
+  // O snapshot fixa o imposto, não a autorização: uma revogação/alteração
+  // da ligação depois do pré-voo bloqueia qualquer escrita fiscal nova.
+  await assertSnapshotConnectionCurrent(provider, input.config);
   const recoveredBeforeTaxSelection = await recoverOrRejectMissingMoloniTax({
     input,
     log,

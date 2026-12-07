@@ -3577,6 +3577,7 @@
     "line_price": "Um preço de linha foi recusado pelo serviço de faturação.",
     "line_quantity": "Uma quantidade de linha foi recusada pelo serviço de faturação.",
     "line_tax": "Um imposto de linha foi recusado pelo serviço de faturação.",
+    "discount": "O desconto do documento foi recusado pelo serviço de faturação.",
     "document_date": "A data do documento foi recusada pelo serviço de faturação.",
     "document_series": "A série de documentos foi recusada pelo serviço de faturação.",
     "other": "O serviço de faturação recusou um dos campos do documento."

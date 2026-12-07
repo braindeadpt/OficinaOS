@@ -3577,6 +3577,7 @@
     "line_price": "A line price was refused by the invoicing service.",
     "line_quantity": "A line quantity was refused by the invoicing service.",
     "line_tax": "A line tax was refused by the invoicing service.",
+    "discount": "The document discount was refused by the invoicing service.",
     "document_date": "The document date was refused by the invoicing service.",
     "document_series": "The document series was refused by the invoicing service.",
     "other": "The invoicing service refused one of the document fields."

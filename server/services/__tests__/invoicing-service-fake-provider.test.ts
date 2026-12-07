@@ -575,6 +575,42 @@ describe("invoicing.service com fornecedor falso em memória", () => {
     expect(provider.documents).toHaveLength(0);
   });
 
+  it("snapshot do pré-voo não reutiliza credenciais substituídas antes da escrita", async () => {
+    const prisma = fakeJobPrisma();
+    mocks.decryptSecret.mockImplementation((value: string) =>
+      value === "enc-cloud-token-new" ? "new-key" : "secret-key"
+    );
+    const settingsMock = (
+      prisma as unknown as {
+        shopSettings: { findUnique: ReturnType<typeof vi.fn> };
+      }
+    ).shopSettings.findUnique;
+    let settingsReads = 0;
+    settingsMock.mockImplementation(() => {
+      settingsReads += 1;
+      return Promise.resolve({
+        cloudEntitlements: ["invoicing"],
+        cloudSyncedAt: new Date(),
+        fiscalRegion: "CONTINENTE",
+        cloudApiUrl: "https://cloud.example.test",
+        cloudShopTokenEncrypted:
+          settingsReads <= 2 ? "enc-cloud-token" : "enc-cloud-token-new",
+        invoicingEnabled: true,
+        invoicingProvider: "memory",
+        invoicingTaxExternalId: "3967793",
+        invoicingTaxName: "IVA Normal",
+      });
+    });
+
+    await expect(issueInvoiceForJob(prisma, "j1", log)).rejects.toMatchObject({
+      code: "CLOUD_NOT_PAIRED",
+    });
+
+    expect(provider.createInputs).toHaveLength(0);
+    expect(provider.finalizeCalls).toBe(0);
+    expect(provider.documents).toHaveLength(0);
+  });
+
   it("serializa re-verificações sobrepostas do mesmo documento", async () => {
     const prisma = fakePrisma(
       saleFor({ id: "s-settle-lock", saleCode: "VND-SETTLE-LOCK" })
