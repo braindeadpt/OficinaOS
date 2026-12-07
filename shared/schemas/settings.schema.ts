@@ -64,6 +64,7 @@ export const updateShopSettingsSchema = z
     botAiEnabled: z.boolean().optional(),
     botInfoText: z.string().max(4000).nullable().optional(),
     botAvgRepairDaysAfterPart: z.number().int().min(0).max(60).optional(),
+    botAiMaxRepliesPerConv: z.number().int().min(3).max(50).optional(),
     botClosedFallbackText: z.string().max(500).nullable().optional(),
     // Printing presets — applied by the server-rendered receipt/label HTML.
     receiptPaper: z.enum(["58mm", "80mm", "a4"]).optional(),
@@ -190,6 +191,7 @@ export const updateShopSettingsSchema = z
       data.botAiEnabled !== undefined ||
       data.botInfoText !== undefined ||
       data.botAvgRepairDaysAfterPart !== undefined ||
+      data.botAiMaxRepliesPerConv !== undefined ||
       data.botClosedFallbackText !== undefined ||
       data.receiptPaper !== undefined ||
       data.receiptShowImei !== undefined ||

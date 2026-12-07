@@ -20,10 +20,13 @@ const CHANNEL_ICON: Record<string, string> = {
 };
 
 interface Conversation {
+  aiPausedAt: string | null;
+  aiReplyCount: number;
   assignedTo: { id: string; name: string } | null;
   channel: string;
   customer: { id: string; name: string } | null;
   escalatedAt: string | null;
+  handoffSummary: string | null;
   id: string;
   lastInboundAt: string | null;
   lastMessageAt: string;
@@ -319,7 +322,14 @@ export default function InboxPage() {
     try {
       await promise;
       if (refresh && selectedId) {
-        await Promise.all([loadConversations(), loadMessages(selectedId)]);
+        const [, , detailRes] = await Promise.all([
+          loadConversations(),
+          loadMessages(selectedId),
+          api.get(`/inbox/conversations/${selectedId}`).catch(() => null),
+        ]);
+        if (detailRes?.data?.data) {
+          setSelected(detailRes.data.data);
+        }
       }
     } catch (err) {
       toast.error(getErrorMessage(err, t("inbox.action_error")));
@@ -342,6 +352,12 @@ export default function InboxPage() {
         delete next[selectedId];
         return next;
       });
+      const detailRes = await api
+        .get(`/inbox/conversations/${selectedId}`)
+        .catch(() => null);
+      if (detailRes?.data?.data) {
+        setSelected(detailRes.data.data);
+      }
       await loadMessages(selectedId);
     } catch (err) {
       toast.error(getErrorMessage(err, t("inbox.send_error")));
@@ -490,13 +506,50 @@ export default function InboxPage() {
             <>
               <div className="flex flex-wrap items-center gap-3 border-outline-variant/40 border-b p-4">
                 <div className="min-w-0 flex-1">
-                  <p className="truncate font-bold text-on-surface">
-                    {selected.customer?.name ?? selected.phone}
-                  </p>
+                  <div className="flex items-center gap-2">
+                    <p className="truncate font-bold text-on-surface">
+                      {selected.customer?.name ?? selected.phone}
+                    </p>
+                    {selected.aiPausedAt && (
+                      <span className="shrink-0 rounded-full bg-warning/15 px-2.5 py-0.5 font-semibold text-warning text-xs">
+                        {t("inbox.human_handling")}
+                      </span>
+                    )}
+                  </div>
                   <p className="text-on-surface-variant text-xs">
                     {selected.phone} · {selected.channel}
                   </p>
                 </div>
+                {canSend &&
+                  (selected.aiPausedAt ? (
+                    <button
+                      className="min-h-10 rounded-xl bg-primary px-3.5 py-2 font-semibold text-on-primary text-xs transition-opacity hover:opacity-90"
+                      onClick={() =>
+                        act(
+                          api.post(
+                            `/inbox/conversations/${selected.id}/release`
+                          )
+                        )
+                      }
+                      type="button"
+                    >
+                      {t("inbox.release_to_ai")}
+                    </button>
+                  ) : (
+                    <button
+                      className="min-h-10 rounded-xl border border-outline-variant bg-surface-container-lowest px-3.5 py-2 font-semibold text-on-surface text-xs transition-colors hover:bg-surface-container"
+                      onClick={() =>
+                        act(
+                          api.post(
+                            `/inbox/conversations/${selected.id}/takeover`
+                          )
+                        )
+                      }
+                      type="button"
+                    >
+                      {t("inbox.takeover")}
+                    </button>
+                  ))}
                 {canManage && (
                   <div className="w-44">
                     <Select
@@ -549,6 +602,14 @@ export default function InboxPage() {
                   </Select>
                 </div>
               </div>
+              {selected.handoffSummary && (
+                <div className="border-outline-variant/40 border-b bg-warning/10 px-4 py-2.5 text-on-surface text-xs">
+                  <span className="font-bold">
+                    {t("inbox.handoff_summary_title")}:{" "}
+                  </span>
+                  <span>{selected.handoffSummary}</span>
+                </div>
+              )}
               <div
                 className="oos-scrollbar min-h-0 flex-1 space-y-3 overflow-y-auto p-4"
                 ref={threadRef}

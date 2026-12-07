@@ -1,5 +1,6 @@
+import type { RoleType } from "@shared/constants/roles";
 import { AppError } from "@shared/errors/app-error.js";
-import type { FastifyPluginAsync } from "fastify";
+import type { FastifyPluginAsync, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { decryptSecret } from "../lib/crypto.js";
 import { requirePermission } from "../middlewares/rbac.js";
@@ -9,6 +10,11 @@ import {
   cleanupInboxRetention,
   markConversationRead,
 } from "../services/inbox.service.js";
+import {
+  maskHandoffSummary,
+  releaseConversationToAi,
+  takeoverConversation,
+} from "../services/inbox-ai-control.js";
 import { askStaffAi } from "../services/staff-ai.service.js";
 import {
   reconcileStaleSending,
@@ -138,6 +144,21 @@ const ESTADO_TO_STATUS = {
   pendente: "PENDING",
 } as const;
 
+async function canSeeHandoffPii(req: FastifyRequest): Promise<boolean> {
+  if (!req.user?.role) {
+    return false;
+  }
+  const res = await req.server.auth.api
+    .userHasPermission({
+      body: {
+        permissions: { inbox: ["manage"] },
+        role: req.user.role as RoleType,
+      },
+    })
+    .catch(() => ({ success: false }));
+  return res.success === true;
+}
+
 // biome-ignore lint/suspicious/useAwait: FastifyPluginAsync requires async
 export const inboxRoutes: FastifyPluginAsync = async (app) => {
   // Estado do módulo para a UI esconder/mostrar a entrada — sem dados.
@@ -189,6 +210,7 @@ export const inboxRoutes: FastifyPluginAsync = async (app) => {
             : {}),
         },
       });
+      const canSeePii = await canSeeHandoffPii(req);
       const data = rows
         .filter(
           (c) =>
@@ -197,10 +219,13 @@ export const inboxRoutes: FastifyPluginAsync = async (app) => {
             (c.lastInboundAt ?? new Date(0)) > c.lastOutboundAt
         )
         .map((c) => ({
+          aiPausedAt: c.aiPausedAt,
+          aiReplyCount: c.aiReplyCount,
           assignedTo: c.assignedTo,
           channel: c.channel,
           customer: c.customer,
           escalatedAt: c.escalatedAt,
+          handoffSummary: maskHandoffSummary(c.handoffSummary, canSeePii),
           id: c.id,
           lastInboundAt: c.lastInboundAt,
           lastMessageAt: c.lastMessageAt,
@@ -233,7 +258,13 @@ export const inboxRoutes: FastifyPluginAsync = async (app) => {
       if (!conv) {
         throw new AppError("NOT_FOUND");
       }
-      return reply.send({ data: conv });
+      const canSeePii = await canSeeHandoffPii(req);
+      return reply.send({
+        data: {
+          ...conv,
+          handoffSummary: maskHandoffSummary(conv.handoffSummary, canSeePii),
+        },
+      });
     }
   );
 
@@ -392,6 +423,41 @@ export const inboxRoutes: FastifyPluginAsync = async (app) => {
       if (out.error) {
         throw new AppError("VALIDATION_ERROR", { message: out.error });
       }
+      await takeoverConversation(app.prisma, id, userId).catch(() => undefined);
+      return reply.send({ ok: true });
+    }
+  );
+
+  app.post(
+    "/conversations/:id/takeover",
+    {
+      preHandler: [requirePermission({ inbox: ["send"] })],
+      schema: { summary: "Take over conversation (pause AI)", tags: ["inbox"] },
+    },
+    async (req, reply) => {
+      await assertInboxEnabled(app.prisma);
+      const { id } = req.params as Params;
+      const ok = await takeoverConversation(app.prisma, id, getUserId(req));
+      if (!ok) {
+        throw new AppError("NOT_FOUND");
+      }
+      return reply.send({ ok: true });
+    }
+  );
+
+  app.post(
+    "/conversations/:id/release",
+    {
+      preHandler: [requirePermission({ inbox: ["send"] })],
+      schema: { summary: "Return conversation to AI", tags: ["inbox"] },
+    },
+    async (req, reply) => {
+      await assertInboxEnabled(app.prisma);
+      const { id } = req.params as Params;
+      const ok = await releaseConversationToAi(app.prisma, id);
+      if (!ok) {
+        throw new AppError("NOT_FOUND");
+      }
       return reply.send({ ok: true });
     }
   );
@@ -446,7 +512,7 @@ export const inboxRoutes: FastifyPluginAsync = async (app) => {
       await assertInboxEnabled(app.prisma);
       const { id } = req.params as Params;
       const draft = await app.prisma.inboxDraft.findUnique({
-        select: { approvedAt: true, status: true },
+        select: { approvedAt: true, conversationId: true, status: true },
         where: { id },
       });
       if (!draft) {
@@ -490,6 +556,11 @@ export const inboxRoutes: FastifyPluginAsync = async (app) => {
         }
         throw new AppError("VALIDATION_ERROR", { message: out.error });
       }
+      await takeoverConversation(
+        app.prisma,
+        draft.conversationId,
+        userId
+      ).catch(() => undefined);
       return reply.send({ ok: true });
     }
   );

@@ -216,6 +216,7 @@ export async function handleInboundSms(
             botInfoText: settings.botInfoText,
             channel: "sms",
             enabled: settings.botAiEnabled,
+            maxRepliesPerConv: settings.botAiMaxRepliesPerConv,
             module: "sms",
             modules,
             token: cloudToken,
