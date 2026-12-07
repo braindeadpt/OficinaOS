@@ -74,8 +74,35 @@ function makeCtx(opts: {
   jobs?: ReturnType<typeof job>[];
   locale?: string;
 }) {
+  const receipts = new Map<string, Record<string, unknown>>();
+  const receiptKey = (where: {
+    channel_externalId: { channel: string; externalId: string };
+  }) =>
+    `${where.channel_externalId.channel}:${where.channel_externalId.externalId}`;
   const prisma = {
     $queryRaw: vi.fn(async () => opts.customers ?? []),
+    botInboundReceipt: {
+      findUnique: vi.fn(
+        async ({ where }: { where: Parameters<typeof receiptKey>[0] }) =>
+          receipts.get(receiptKey(where)) ?? null
+      ),
+      upsert: vi.fn(
+        ({
+          create,
+          update,
+          where,
+        }: {
+          create: Record<string, unknown>;
+          update: Record<string, unknown>;
+          where: Parameters<typeof receiptKey>[0];
+        }) => {
+          const key = receiptKey(where);
+          const next = { ...(receipts.get(key) ?? create), ...update };
+          receipts.set(key, next);
+          return Promise.resolve(next);
+        }
+      ),
+    },
     customer: {
       update: vi.fn(async () => ({})),
     },
@@ -773,6 +800,41 @@ describe("composeReply — transporte WP0.4 (regras na Cloud)", () => {
     expect(mocks.createManyAndReturnInAppNotifications).toHaveBeenCalledTimes(
       1
     );
+    expect(mocks.createManyAndReturnInAppNotifications).toHaveBeenCalledWith(
+      ctx.prisma,
+      [
+        expect.objectContaining({
+          jobId: "job-1",
+          message: expect.stringContaining(cust.name),
+        }),
+      ]
+    );
+  });
+
+  it("reentrega após sucesso só repete o ACK, sem nova resposta", async () => {
+    mocks.askBotAi.mockReset();
+    mocks.askBotAi.mockResolvedValueOnce({ escalate: false, reply: "ok" });
+    const phone = "351960000223";
+    const { ctx } = makeCtx({
+      ai: aiCfg,
+      customers: [{ ...cust, phone }],
+      jobs: [job()],
+    });
+    const inbound = { ...msg("olá"), fromPhone: phone };
+    const send = vi.fn(async () => true);
+    const transport = {
+      channelLabel: "whatsapp",
+      plainText: false,
+      rateLimitPerHour: 1,
+      send,
+    };
+    const first = await handleInboundMessage(ctx, inbound, transport);
+    const redelivery = await handleInboundMessage(ctx, inbound, transport);
+    expect(first?.reply.text).toBe("ok");
+    expect(redelivery?.reply.text).toBe("");
+    expect(redelivery?.sent).toBe(true);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(mocks.askBotAi).toHaveBeenCalledTimes(1);
   });
 
   it("handleInboundMessage: PARAR revoga mesmo no limite de flood, sem enviar", async () => {

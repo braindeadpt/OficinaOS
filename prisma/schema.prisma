@@ -2205,6 +2205,27 @@ model SupportTicket {
   @@map("support_tickets")
 }
 
+// Recibo idempotente do pipeline do bot para itens inbound. Permite que
+// uma reentrega da fila repita só o ACK depois de a resposta ficar tratada
+// e preserva escaladas cujo handoff local ficou incompleto.
+model BotInboundReceipt {
+  id                 String    @id @default(cuid())
+  channel            String
+  externalId         String
+  replyDoneAt        DateTime? @db.Timestamptz
+  handoffPendingAt   DateTime? @db.Timestamptz
+  handoffCompletedAt DateTime? @db.Timestamptz
+  silentReply        Boolean   @default(false)
+  jobId              String?
+  jobCode            String?
+  customerName       String?
+  createdAt          DateTime  @default(now()) @db.Timestamptz
+  updatedAt          DateTime  @updatedAt @db.Timestamptz
+
+  @@unique([channel, externalId])
+  @@map("bot_inbound_receipts")
+}
+
 model BusinessMessage {
   id             String                @id @default(cuid())
   channel        String

@@ -365,22 +365,7 @@ export async function recordOutboundMessage(
         select: { deliveryStatus: true, id: true, conversationId: true },
       });
       if (existing?.conversationId) {
-        if (
-          existing.deliveryStatus === "FAILED" &&
-          opts.deliveryStatus === "SENT"
-        ) {
-          await prisma.businessMessage
-            .update({
-              data: { body: opts.text, deliveryStatus: "SENT" },
-              where: { id: existing.id },
-            })
-            .catch((updateErr) =>
-              log.warn(
-                { err: updateErr },
-                "inbox: atualização do outbound falhou"
-              )
-            );
-        }
+        await markFailedOutboundSent(prisma, log, existing, opts);
         return {
           conversationId: existing.conversationId,
           created: false,

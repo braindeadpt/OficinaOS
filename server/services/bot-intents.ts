@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { PrismaClient } from "@generated/client";
 import { Role } from "@generated/client";
 import { effectiveDialCode } from "@shared/constants/countries.js";
@@ -60,50 +61,6 @@ const INTL_PREFIX_RE = /^00/;
 const DIGITS_RE = /\D/g;
 const WA_BOLD_RE = /\*/g;
 const WHITESPACE_RE = /\s+/;
-const PENDING_HANDOFF_TTL_MS = 3_600_000;
-
-// Escaladas cujo handoff local falhou. Em memória como o rate limiter:
-// a fila da Cloud reentrega em segundos/minutos e um restart limpa ambos.
-// suppressReply preserva a decisão original da Cloud de não enviar texto.
-const pendingHandoffRetries = new Map<
-  string,
-  { expiresAt: number; suppressReply: boolean }
->();
-
-function handoffRetryKey(channelLabel: string, msg: InboundMessage): string {
-  const phone = msg.fromPhone.replace(DIGITS_RE, "").slice(-9);
-  return `${channelLabel}:${phone}:${msg.id}`;
-}
-
-function pendingHandoffState(
-  channelLabel: string,
-  msg: InboundMessage
-): { key: string; pending: boolean; suppressReply: boolean } {
-  const key = handoffRetryKey(channelLabel, msg);
-  const state = pendingHandoffRetries.get(key);
-  if (state === undefined) {
-    return { key, pending: false, suppressReply: false };
-  }
-  if (state.expiresAt <= Date.now()) {
-    pendingHandoffRetries.delete(key);
-    return { key, pending: false, suppressReply: false };
-  }
-  return { key, pending: true, suppressReply: state.suppressReply };
-}
-
-function markPendingHandoff(key: string, suppressReply: boolean): void {
-  const now = Date.now();
-  for (const [retryKey, state] of pendingHandoffRetries) {
-    if (state.expiresAt <= now) {
-      pendingHandoffRetries.delete(retryKey);
-    }
-  }
-  pendingHandoffRetries.set(key, {
-    expiresAt: now + PENDING_HANDOFF_TTL_MS,
-    suppressReply,
-  });
-}
-
 export interface InboundMessage {
   createdAt: string;
   fromPhone: string;
@@ -174,6 +131,86 @@ export interface BotReplyCtx {
    *  chegadas de peças) renderizam-se aqui, não no fuso do servidor. */
   timezone?: string;
 }
+interface BotReceiptState {
+  customerName: string | null;
+  handoffCompletedAt: Date | null;
+  handoffPendingAt: Date | null;
+  jobCode: string | null;
+  jobId: string | null;
+  replyDoneAt: Date | null;
+  silentReply: boolean;
+}
+
+interface HandoffRetryState {
+  completed: boolean;
+  pending: boolean;
+  suppressReply: boolean;
+}
+
+function botReceiptChannel(ctx: BotReplyCtx, t: InboundTransport): string {
+  return ctx.inbox?.channel ?? ctx.ai?.channel ?? t.channelLabel.toLowerCase();
+}
+
+async function loadBotReceipt(
+  ctx: BotReplyCtx,
+  msg: InboundMessage,
+  t: InboundTransport
+): Promise<BotReceiptState | null> {
+  try {
+    return await ctx.prisma.botInboundReceipt
+      .findUnique({
+        select: {
+          customerName: true,
+          handoffCompletedAt: true,
+          handoffPendingAt: true,
+          jobCode: true,
+          jobId: true,
+          replyDoneAt: true,
+          silentReply: true,
+        },
+        where: {
+          channel_externalId: {
+            channel: botReceiptChannel(ctx, t),
+            externalId: msg.id,
+          },
+        },
+      })
+      .catch(() => null);
+  } catch {
+    return null;
+  }
+}
+
+async function upsertBotReceipt(
+  ctx: BotReplyCtx,
+  msg: InboundMessage,
+  t: InboundTransport,
+  data: {
+    customerName?: string | null;
+    handoffCompletedAt?: Date | null;
+    handoffPendingAt?: Date | null;
+    jobCode?: string | null;
+    jobId?: string | null;
+    replyDoneAt?: Date | null;
+    silentReply?: boolean;
+  }
+): Promise<void> {
+  const channel = botReceiptChannel(ctx, t);
+  try {
+    await ctx.prisma.botInboundReceipt
+      .upsert({
+        create: { channel, externalId: msg.id, ...data },
+        update: data,
+        where: { channel_externalId: { channel, externalId: msg.id } },
+      })
+      .catch((err) =>
+        ctx.log.warn({ err }, `${t.channelLabel}: recibo inbound falhou`)
+      );
+  } catch (err) {
+    ctx.log.warn({ err }, `${t.channelLabel}: recibo inbound falhou`);
+  }
+}
+
 /** Notifica staff in-app e avisa o cliente que um humano responde. */
 export async function escalateToStaff(
   ctx: BotReplyCtx,
@@ -845,29 +882,9 @@ async function applyConversationAiLimit(
   return { aiReplies: authoritativeCount, limitHandled: false };
 }
 
-function botReplyExternalId(msg: InboundMessage): string {
-  return `bot-reply:${msg.id}`;
-}
-
-async function hasSentBotReply(
-  ctx: BotReplyCtx,
-  msg: InboundMessage
-): Promise<boolean> {
-  if (!ctx.inbox?.enabled) {
-    return false;
-  }
-  const existing = await ctx.prisma.businessMessage
-    .findFirst({
-      select: { id: true },
-      where: {
-        channel: ctx.inbox.channel,
-        deliveryStatus: "SENT",
-        direction: "OUTBOUND",
-        externalId: botReplyExternalId(msg),
-      },
-    })
-    .catch(() => null);
-  return existing !== null;
+function botReplyExternalId(msg: InboundMessage, text: string): string {
+  const digest = createHash("sha256").update(text).digest("hex").slice(0, 16);
+  return `bot-reply:${msg.id}:${digest}`;
 }
 
 async function sendAndRecordReply(
@@ -879,7 +896,7 @@ async function sendAndRecordReply(
   if (text.length === 0) {
     return true;
   }
-  const externalId = botReplyExternalId(msg);
+  const externalId = botReplyExternalId(msg, text);
   if (ctx.inbox?.enabled && !t.silentSend) {
     const alreadySent = await ctx.prisma.businessMessage
       .findFirst({
@@ -975,7 +992,7 @@ async function handleEscalation(
 async function finalizeInboundReply(args: {
   aiRepliesForSummary: number;
   ctx: BotReplyCtx;
-  handoffRetry: { key: string; pending: boolean; suppressReply: boolean };
+  handoffRetry: HandoffRetryState;
   inboxRecord: { conversationId: string } | null;
   limitHandled: boolean;
   limitPausedAt: Date | undefined;
@@ -1014,30 +1031,138 @@ async function finalizeInboundReply(args: {
         return false;
       }
     );
-    if (staffNotified) {
-      pendingHandoffRetries.delete(handoffRetry.key);
-    } else {
-      markPendingHandoff(handoffRetry.key, false);
-    }
+    await upsertBotReceipt(ctx, msg, t, {
+      handoffCompletedAt: staffNotified ? new Date() : null,
+      handoffPendingAt: staffNotified ? null : new Date(),
+      customerName: out.customerName,
+      jobCode: out.jobCode ?? null,
+      jobId: out.jobId,
+      silentReply: false,
+    });
     return { reply: out, sent: false };
   }
   const handoffRequired = out.escalate || handoffRetry.pending;
-  const handoffComplete = await handleEscalation(
+  const handoffComplete =
+    handoffRetry.completed ||
+    (await handleEscalation(
+      ctx,
+      msg,
+      t,
+      out,
+      inboxRecord,
+      limitHandled,
+      aiRepliesForSummary,
+      handoffRequired && !handoffRetry.completed
+    ));
+  await persistInboundReceipt({
     ctx,
+    handoffComplete,
+    handoffRequired,
     msg,
-    t,
     out,
-    inboxRecord,
-    limitHandled,
-    aiRepliesForSummary,
-    handoffRequired
-  );
-  if (handoffRequired && !handoffComplete) {
-    markPendingHandoff(handoffRetry.key, out.text.length === 0);
-  } else {
-    pendingHandoffRetries.delete(handoffRetry.key);
-  }
+    sent,
+    t,
+  });
   return { reply: out, sent: sent && handoffComplete };
+}
+
+async function persistInboundReceipt(args: {
+  ctx: BotReplyCtx;
+  handoffComplete: boolean;
+  handoffRequired: boolean;
+  msg: InboundMessage;
+  out: BotReply;
+  sent: boolean;
+  t: InboundTransport;
+}): Promise<void> {
+  const { ctx, handoffComplete, handoffRequired, msg, out, sent, t } = args;
+  const replyDone = sent || out.text.length === 0;
+  const now = new Date();
+  const metadata = {
+    customerName: out.customerName,
+    jobCode: out.jobCode ?? null,
+    jobId: out.jobId,
+    silentReply: out.text.length === 0,
+  };
+  if (handoffRequired && !handoffComplete) {
+    await upsertBotReceipt(ctx, msg, t, {
+      ...metadata,
+      handoffPendingAt: now,
+      ...(replyDone ? { replyDoneAt: now } : {}),
+    });
+  } else if (replyDone) {
+    await upsertBotReceipt(ctx, msg, t, {
+      ...metadata,
+      handoffPendingAt: null,
+      replyDoneAt: now,
+      ...(handoffRequired ? { handoffCompletedAt: now } : {}),
+    });
+  } else if (handoffRequired) {
+    await upsertBotReceipt(ctx, msg, t, {
+      ...metadata,
+      handoffCompletedAt: now,
+      handoffPendingAt: null,
+    });
+  }
+}
+
+async function inboundReceiptGate(args: {
+  convState: { aiReplyCount: number } | null;
+  ctx: BotReplyCtx;
+  inboxRecord: { conversationId: string } | null;
+  msg: InboundMessage;
+  t: InboundTransport;
+}): Promise<{
+  handoffRetry: HandoffRetryState;
+  result?: { reply: BotReply; sent: boolean };
+}> {
+  const { convState, ctx, inboxRecord, msg, t } = args;
+  const receipt = await loadBotReceipt(ctx, msg, t);
+  const handoffRetry: HandoffRetryState = {
+    completed: receipt?.handoffCompletedAt != null,
+    pending: receipt?.handoffPendingAt != null,
+    suppressReply: receipt?.silentReply ?? false,
+  };
+  const receiptDone =
+    receipt?.replyDoneAt != null && receipt.handoffPendingAt === null;
+  const pendingWithoutReply = Boolean(
+    handoffRetry.pending &&
+      (receipt?.replyDoneAt != null || handoffRetry.suppressReply)
+  );
+  if (receiptDone && !handoffRetry.pending) {
+    return {
+      handoffRetry,
+      result: {
+        reply: { customerName: null, escalate: false, jobId: null, text: "" },
+        sent: true,
+      },
+    };
+  }
+  if (!(pendingWithoutReply || (receiptDone && handoffRetry.pending))) {
+    return { handoffRetry };
+  }
+  const silentOut: BotReply = {
+    customerName: receipt?.customerName ?? null,
+    escalate: true,
+    jobCode: receipt?.jobCode ?? null,
+    jobId: receipt?.jobId ?? null,
+    text: "",
+    via: "regra",
+  };
+  return {
+    handoffRetry,
+    result: await finalizeInboundReply({
+      aiRepliesForSummary: convState?.aiReplyCount ?? 0,
+      ctx,
+      handoffRetry,
+      inboxRecord,
+      limitHandled: false,
+      limitPausedAt: undefined,
+      msg,
+      out: silentOut,
+      t,
+    }),
+  };
 }
 
 export async function handleInboundMessage(
@@ -1081,32 +1206,21 @@ export async function handleInboundMessage(
       sent: true,
     };
   }
-  const handoffRetry = pendingHandoffState(t.channelLabel, msg);
+  const gate = await inboundReceiptGate({
+    convState,
+    ctx,
+    inboxRecord,
+    msg,
+    t,
+  });
+  if (gate.result) {
+    return gate.result;
+  }
+  const handoffRetry = gate.handoffRetry;
   const withinLimit =
     handoffRetry.pending || rateOk(msg.fromPhone, t.rateLimitPerHour);
   if (!(isStop || withinLimit)) {
     return null;
-  }
-  const alreadySent = await hasSentBotReply(ctx, msg);
-  if (alreadySent || (handoffRetry.pending && handoffRetry.suppressReply)) {
-    const silentOut: BotReply = {
-      customerName: null,
-      escalate: handoffRetry.pending,
-      jobId: null,
-      text: "",
-      via: "regra",
-    };
-    return finalizeInboundReply({
-      aiRepliesForSummary: convState?.aiReplyCount ?? 0,
-      ctx,
-      handoffRetry,
-      inboxRecord,
-      limitHandled: false,
-      limitPausedAt: undefined,
-      msg,
-      out: silentOut,
-      t,
-    });
   }
   const out = await composeReply(ctx, msg, t.plainText, {
     allowQuoteDecision: t.allowQuoteDecision,
