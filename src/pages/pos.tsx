@@ -18,7 +18,11 @@ import api, {
   isInvoicingCustomerSyncError,
   isResponselessRequestError,
 } from "@/lib/api";
-import { fetchInvoicingStatus, issueSaleInvoice } from "@/lib/api-invoicing";
+import {
+  fetchInvoicingStatus,
+  issueSaleInvoice,
+  recheckInvoiceSettlement,
+} from "@/lib/api-invoicing";
 import { fetchAllPurchasedTradeIns, type TradeIn } from "@/lib/api-trade-ins";
 import { printSaleReceipt, usesThermalPrinter } from "@/lib/print";
 import { usePartsCatalogStore } from "@/stores/parts-catalog";
@@ -165,9 +169,35 @@ function issueInvoiceToast(
           : undefined
       );
       // A FS finalizada é válida mesmo sem liquidação — mas fica «por
-      // pagar» no InvoiceXpress e o operador tem de a liquidar lá.
+      // pagar» no serviço de faturação até a app confirmar/liquidar.
       if (inv.settled === false) {
-        toast.warning(t("pos.invoice_settle_failed"));
+        const settlementToastId = toast.warning(
+          t("pos.invoice_settle_failed"),
+          {
+            action: {
+              label: t("payments.invoice_settlement_recheck"),
+              onClick: () => {
+                recheckInvoiceSettlement(inv.docType, inv.docId)
+                  .then((result) => {
+                    if (result.settled) {
+                      toast.dismiss(settlementToastId);
+                      toast.success(t("payments.invoice_settlement_confirmed"));
+                    } else {
+                      toast.warning(
+                        t("payments.invoice_settlement_still_pending")
+                      );
+                    }
+                  })
+                  .catch(() => {
+                    toast.error(
+                      t("payments.invoice_settlement_recheck_failed")
+                    );
+                  });
+              },
+            },
+            duration: Number.POSITIVE_INFINITY,
+          }
+        );
       }
     })
     .catch((e: unknown) => {

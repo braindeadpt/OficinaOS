@@ -1465,7 +1465,12 @@
     "invoice_issued": "Fatura {{number}} emitida",
     "invoice_open": "Abrir documento",
     "invoice_balance_due_hint": "Faltam {{amount}} por receber — registe o pagamento antes de faturar",
-    "invoice_failed": "Não foi possível emitir a fatura — verifique as definições de faturação"
+    "invoice_failed": "Não foi possível emitir a fatura — verifique as definições de faturação",
+    "invoice_settlement_pending": "A liquidação ainda não está confirmada no serviço de faturação",
+    "invoice_settlement_recheck": "Verificar e liquidar",
+    "invoice_settlement_confirmed": "Liquidação da fatura confirmada",
+    "invoice_settlement_still_pending": "A liquidação ainda não está confirmada",
+    "invoice_settlement_recheck_failed": "Ainda não foi possível confirmar a liquidação"
   },
   "quotes": {
     "section_title": "Orçamentos",

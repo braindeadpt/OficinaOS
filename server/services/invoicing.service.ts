@@ -212,6 +212,7 @@ const CLOSED_PROVIDER_FIELDS = new Set([
   "line_price",
   "line_quantity",
   "line_tax",
+  "discount",
   "document_date",
   "document_series",
   "other",
@@ -320,6 +321,8 @@ async function loadInvoicingConfig(prisma: PrismaClient): Promise<{
       : legacyTaxName,
   };
 }
+
+type InvoicingConfigSnapshot = Awaited<ReturnType<typeof loadInvoicingConfig>>;
 
 // A data fiscal de emissão é a do dia civil da loja, não a do fuso do
 // processo — um contentor em UTC emitia com a data errada perto da
@@ -1453,10 +1456,13 @@ async function issueDocument(
     /** Reparações persistem o desconto do documento — a adoção relê-o e
      * uma leitura impossível falha como ambíguo. Vendas não o usam. */
     trackDocumentDiscount?: boolean;
+    /** Snapshot único lido no pré-voo; sem ele a emissão não pode reler uma
+     * seleção de imposto diferente a meio da mesma operação. */
+    config?: InvoicingConfigSnapshot;
   }
 ): Promise<IssuedInvoice> {
   const { provider, ratePercent, taxExternalId, taxName } =
-    await loadInvoicingConfig(prisma);
+    input.config ?? (await loadInvoicingConfig(prisma));
   const recoveredBeforeTaxSelection = await recoverOrRejectMissingMoloniTax({
     input,
     log,
@@ -2067,6 +2073,7 @@ export async function resettleJobIssuanceLock(
         data: {
           invoiceDiscountCents: discountCents,
           invoiceDocId: adopted.docId,
+          invoiceSettlementPending: adopted.settled === false,
         },
         where: { id: job.id },
       }),
@@ -2078,12 +2085,82 @@ export async function resettleJobIssuanceLock(
           invoiceDocType: adopted.docType,
           invoiceNumber: adopted.number,
           invoicePermalink: adopted.permalink,
+          invoiceSettlementPending: adopted.settled === false,
           invoicedAt: new Date(),
         },
         where: { id: job.id },
       }),
   });
   return "invoiced";
+}
+
+async function writeInvoiceSettlementPending(
+  prisma: PrismaClient,
+  docId: string,
+  pending: boolean
+): Promise<void> {
+  await Promise.all([
+    prisma.job.updateMany({
+      data: { invoiceSettlementPending: pending },
+      where: { invoiceDocId: docId },
+    }),
+    prisma.sale.updateMany({
+      data: { invoiceSettlementPending: pending },
+      where: { invoiceDocId: docId },
+    }),
+  ]);
+}
+
+/** Re-verificação operacional de uma liquidação incógnita: primeiro lê o
+ * documento (uma liquidação manual no backoffice limpa a pendência sem novo
+ * write); só se continuar finalizada por liquidar tenta a liquidação real.
+ * O resultado é gravado localmente para a pendência sobreviver a refresh,
+ * reinício e falha intermitente do provider. */
+export async function recheckDocumentSettlement(
+  prisma: PrismaClient,
+  docId: string,
+  kind: DocumentKind
+): Promise<{ settled: boolean }> {
+  const { provider } = await loadInvoicingConfig(prisma);
+  const current = await callProvider(() => provider.getDocument(docId, kind));
+  if (kind === "FR" || current.state === "settled") {
+    await writeInvoiceSettlementPending(prisma, docId, false);
+    return { settled: true };
+  }
+  try {
+    const settledDocument = await callProvider(() =>
+      provider.settleDocument(docId, kind)
+    );
+    if (settledDocument.state !== "settled") {
+      const reread = await callProvider(() =>
+        provider.getDocument(docId, kind)
+      );
+      if (reread.state !== "settled") {
+        await writeInvoiceSettlementPending(prisma, docId, true);
+        return { settled: false };
+      }
+    }
+    await writeInvoiceSettlementPending(prisma, docId, false);
+    return { settled: true };
+  } catch (err) {
+    try {
+      const reread = await callProvider(() =>
+        provider.getDocument(docId, kind)
+      );
+      if (reread.state === "settled") {
+        await writeInvoiceSettlementPending(prisma, docId, false);
+        return { settled: true };
+      }
+    } catch {
+      // A pendência conservadora é o resultado correto quando a releitura
+      // também não prova a liquidação.
+    }
+    await writeInvoiceSettlementPending(prisma, docId, true);
+    if (isAmbiguousProviderFailure(err)) {
+      throw new AppError("INVOICING_OUTCOME_UNKNOWN", { phase: "settle" });
+    }
+    return { settled: false };
+  }
 }
 
 /** Envia o documento por email através do serviço de faturação quando essa
@@ -2280,7 +2357,10 @@ export async function issueInvoiceForSale(
       ref: sale.saleCode,
       writeDocIdOnly: () =>
         prisma.sale.update({
-          data: { invoiceDocId: issued.docId },
+          data: {
+            invoiceDocId: issued.docId,
+            invoiceSettlementPending: issued.settled === false,
+          },
           where: { id: sale.id },
         }),
       writeFull: () =>
@@ -2290,6 +2370,7 @@ export async function issueInvoiceForSale(
             invoiceDocType: issued.docType,
             invoiceNumber: issued.number,
             invoicePermalink: issued.permalink,
+            invoiceSettlementPending: issued.settled === false,
             invoiceTaxRate: issued.taxRate,
             invoicedAt: new Date(),
           },
@@ -2711,18 +2792,25 @@ async function discardStaleDraftIfLinesChanged(
     userId?: string;
   }
 ): Promise<{
+  config?: InvoicingConfigSnapshot;
   disallowDraftFinalization?: boolean;
   matchedDraft?: ExternalDocument;
   matchedDraftKind?: DocumentKind;
   matchedDraftId: string | null;
 }> {
   const { claimKey, discount, jobCode, jobId, lines, prisma, userId } = input;
+  let config: InvoicingConfigSnapshot | undefined;
   try {
     const preflightConfig = await loadInvoicingConfig(prisma);
+    config = preflightConfig;
     if (missingMoloniTaxSelection(preflightConfig)) {
       // Sem imposto escolhido a tentativa vai falhar antes do create; não
       // pode descartar um rascunho que o operador ainda pode reconciliar.
-      return { disallowDraftFinalization: true, matchedDraftId: null };
+      return {
+        config: preflightConfig,
+        disallowDraftFinalization: true,
+        matchedDraftId: null,
+      };
     }
     const kinds: DocumentKind[] = ["FR", "FS"];
     for (const kind of kinds) {
@@ -2781,6 +2869,7 @@ async function discardStaleDraftIfLinesChanged(
           "pending invoice draft matches the job — finalizing and adopting"
         );
         return {
+          config: preflightConfig,
           matchedDraft: draftEntity,
           matchedDraftId: String(pending.externalId),
           matchedDraftKind: kind,
@@ -2812,8 +2901,9 @@ async function discardStaleDraftIfLinesChanged(
         { draftLineCount, jobLineCount, reason },
         userId
       );
-      return { matchedDraftId: null };
+      return { config: preflightConfig, matchedDraftId: null };
     }
+    return { config: preflightConfig, matchedDraftId: null };
   } catch (preflightErr) {
     if (preflightErr instanceof AppError) {
       throw preflightErr;
@@ -2823,7 +2913,7 @@ async function discardStaleDraftIfLinesChanged(
       "draft preflight failed — proceeding; recovery still prevents duplicates"
     );
   }
-  return { matchedDraftId: null };
+  return config ? { config, matchedDraftId: null } : { matchedDraftId: null };
 }
 
 // Validação leve ANTES do claim — os dados financeiros (pagamentos,
@@ -2986,6 +3076,7 @@ export async function issueInvoiceForJob(
         amount: Number(pay.amount),
         method: pay.method,
       })),
+      config: preflight.config,
       draftPending: Boolean(preflight.matchedDraftId),
       disallowDraftFinalization: preflight.disallowDraftFinalization,
       matchedDraft: preflight.matchedDraft,
@@ -3018,6 +3109,7 @@ export async function issueInvoiceForJob(
           data: {
             invoiceDiscountCents: discountCents,
             invoiceDocId: issued.docId,
+            invoiceSettlementPending: issued.settled === false,
           },
           where: { id: job.id },
         }),
@@ -3029,6 +3121,7 @@ export async function issueInvoiceForJob(
             invoiceDocType: issued.docType,
             invoiceNumber: issued.number,
             invoicePermalink: issued.permalink,
+            invoiceSettlementPending: issued.settled === false,
             invoiceTaxRate: issued.taxRate,
             invoicedAt: new Date(),
           },

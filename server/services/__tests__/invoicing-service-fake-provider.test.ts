@@ -37,6 +37,7 @@ vi.mock("../invoicing/factory.js", () => ({
 import {
   issueInvoiceForJob,
   issueInvoiceForSale,
+  recheckDocumentSettlement,
   sendDocumentEmail,
 } from "../invoicing.service.js";
 
@@ -65,6 +66,7 @@ class MemoryProvider implements InvoicingProvider {
   readonly provider = "moloni" as const;
 
   createInputs: CreateInvoiceInput[] = [];
+  createValidationErrorOnce: ProviderError | null = null;
   documents: ExternalDocument[] = [];
   emailInputs: Array<{ docId: string; email: string; receiverOk: boolean }> =
     [];
@@ -137,6 +139,11 @@ class MemoryProvider implements InvoicingProvider {
   async createDocument(input: CreateInvoiceInput): Promise<ExternalDocument> {
     await Promise.resolve();
     this.createInputs.push(structuredClone(input));
+    if (this.createValidationErrorOnce) {
+      const error = this.createValidationErrorOnce;
+      this.createValidationErrorOnce = null;
+      throw error;
+    }
     if (this.replayExistingCreateOnce) {
       const existing = this.documents.find(
         (doc) =>
@@ -292,6 +299,7 @@ function fakePrisma(
     sale: {
       findUnique: vi.fn(async () => sale),
       update: vi.fn(async () => ({})),
+      updateMany: vi.fn(async () => ({ count: 1 })),
     },
     shopSettings: {
       findUnique: vi.fn(async () => ({
@@ -432,6 +440,94 @@ describe("invoicing.service com fornecedor falso em memória", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it("guarda liquidação pendente e a re-verificação limpa uma FS já liquidada sem novo write", async () => {
+    const prisma = fakePrisma(
+      saleFor({ id: "s-settle-pending", saleCode: "VND-SETTLE-PENDING" })
+    );
+    const settleSpy = vi
+      .spyOn(provider, "settleDocument")
+      .mockRejectedValueOnce(
+        new ProviderError({ ambiguous: true, kind: "network" })
+      );
+
+    const issued = await issueInvoiceForSale(prisma, "s-settle-pending", log);
+
+    expect(issued.settled).toBe(false);
+    const saleMock = (
+      prisma as unknown as {
+        sale: {
+          update: ReturnType<typeof vi.fn>;
+          updateMany: ReturnType<typeof vi.fn>;
+        };
+      }
+    ).sale;
+    const fullWrite = saleMock.update.mock.calls.find(
+      (call) => call[0]?.data?.invoiceNumber !== undefined
+    );
+    expect(fullWrite?.[0]?.data?.invoiceSettlementPending).toBe(true);
+
+    const doc = provider.documents.find(
+      (row) => row.externalId === issued.docId
+    );
+    if (!doc) {
+      throw new Error("documento de teste em falta");
+    }
+    doc.state = "settled";
+
+    await expect(
+      recheckDocumentSettlement(prisma, issued.docId, "FS")
+    ).resolves.toEqual({ settled: true });
+
+    expect(settleSpy).toHaveBeenCalledTimes(1);
+    expect(saleMock.updateMany).toHaveBeenCalledWith({
+      data: { invoiceSettlementPending: false },
+      where: { invoiceDocId: issued.docId },
+    });
+  });
+
+  it("re-verificação liquida uma FS final pendente e limpa a marca durável", async () => {
+    const prisma = fakePrisma(
+      saleFor({ id: "s-settle-retry", saleCode: "VND-SETTLE-RETRY" })
+    );
+    const settleSpy = vi
+      .spyOn(provider, "settleDocument")
+      .mockRejectedValueOnce(
+        new ProviderError({ ambiguous: true, kind: "network" })
+      );
+
+    const issued = await issueInvoiceForSale(prisma, "s-settle-retry", log);
+    expect(issued.settled).toBe(false);
+
+    await expect(
+      recheckDocumentSettlement(prisma, issued.docId, "FS")
+    ).resolves.toEqual({ settled: true });
+
+    expect(settleSpy).toHaveBeenCalledTimes(2);
+    const saleMock = (
+      prisma as unknown as { sale: { updateMany: ReturnType<typeof vi.fn> } }
+    ).sale;
+    expect(saleMock.updateMany).toHaveBeenCalledWith({
+      data: { invoiceSettlementPending: false },
+      where: { invoiceDocId: issued.docId },
+    });
+  });
+
+  it("mantém discount na lista fechada de campos normalizados pela Cloud", async () => {
+    provider.createValidationErrorOnce = new ProviderError({
+      fields: [{ field: "discount", message: "desconto recusado" }],
+      kind: "validation",
+    });
+    const prisma = fakePrisma(
+      saleFor({ id: "s-field-discount", saleCode: "VND-FIELD-DISCOUNT" })
+    );
+
+    await expect(
+      issueInvoiceForSale(prisma, "s-field-discount", log)
+    ).rejects.toMatchObject({
+      details: { fields: ["discount"] },
+    });
+  });
+
   it("usa o tax_id escolhido mesmo com nomes de imposto livres", async () => {
     const prisma = fakePrisma(
       saleFor({ id: "s-normal", saleCode: "VND-NORMAL" })
@@ -534,7 +630,10 @@ describe("invoicing.service com fornecedor falso em memória", () => {
       code: "INVOICING_OUTCOME_UNKNOWN",
     });
 
-    expect(retrySettingsReads).toBeGreaterThanOrEqual(3);
+    // Snapshot único: leitura 1 = região/desconto; leitura 2 = pré-voo e
+    // emissão. Antes da correção havia uma terceira leitura que podia ver o
+    // imposto restaurado e mudar a decisão a meio da mesma operação.
+    expect(retrySettingsReads).toBe(2);
     expect(provider.finalizeCalls).toBe(finalizeCallsBefore);
     expect(provider.documents[0]?.state).toBe("draft");
     expect(provider.createInputs).toHaveLength(1);
@@ -599,7 +698,9 @@ describe("invoicing.service com fornecedor falso em memória", () => {
     expect(provider.finalizeCalls).toBe(0);
     expect(provider.documents).toHaveLength(1);
     expect(provider.documents[0]?.state).toBe("draft");
-    expect(provider.createInputs).toHaveLength(1);
+    // Com o snapshot do pré-voo a emissão continua sem imposto e entra na
+    // recuperação estrita: encontra o rascunho existente e nem chega ao create.
+    expect(provider.createInputs).toHaveLength(0);
   });
 
   it("a primeira fatura após mudar de serviço nunca envia código de cliente antigo", async () => {

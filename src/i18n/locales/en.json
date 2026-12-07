@@ -1465,7 +1465,12 @@
     "invoice_issued": "Invoice {{number}} issued",
     "invoice_open": "Open document",
     "invoice_balance_due_hint": "{{amount}} still to receive — record the payment before invoicing",
-    "invoice_failed": "Could not issue the invoice — check invoicing settings"
+    "invoice_failed": "Could not issue the invoice — check invoicing settings",
+    "invoice_settlement_pending": "Settlement is still unconfirmed in the invoicing service",
+    "invoice_settlement_recheck": "Check and settle",
+    "invoice_settlement_confirmed": "Invoice settlement confirmed",
+    "invoice_settlement_still_pending": "Settlement is still unconfirmed",
+    "invoice_settlement_recheck_failed": "Could not confirm settlement yet"
   },
   "quotes": {
     "section_title": "Quotes",

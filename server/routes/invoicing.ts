@@ -5,6 +5,7 @@ import { requirePermission } from "../middlewares/rbac.js";
 import {
   fetchDocumentPdf,
   invoicingEmailAvailable,
+  recheckDocumentSettlement,
   sendDocumentEmail,
 } from "../services/invoicing.service.js";
 import { isModuleEnabled } from "../utils/modules.js";
@@ -97,6 +98,27 @@ export const invoicingRoutes: FastifyPluginAsync = async (app) => {
         name: body.name ?? "",
       });
       return reply.status(204).send();
+    }
+  );
+
+  // Re-verificação explícita de uma FS cuja liquidação ficou incógnita.
+  // Não emite nada: lê primeiro e só liquida o documento já ligado à venda
+  // ou reparação local.
+  app.post(
+    "/documents/:docType/:docId/settle",
+    {
+      schema: { tags: ["invoicing"] },
+      preHandler: [requirePermission({ payments: ["create"] })],
+    },
+    async (req, reply) => {
+      const params = docParams.parse(req.params);
+      await assertLocalDocument(app.prisma, params.docId);
+      const result = await recheckDocumentSettlement(
+        app.prisma,
+        params.docId,
+        params.docType
+      );
+      return reply.send({ pending: !result.settled, settled: result.settled });
     }
   );
 

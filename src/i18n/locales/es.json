@@ -1465,7 +1465,12 @@
     "invoice_issued": "Factura {{number}} emitida",
     "invoice_open": "Abrir documento",
     "invoice_balance_due_hint": "Aún faltan {{amount}} por cobrar — registre el pago antes de facturar",
-    "invoice_failed": "No se pudo emitir la factura: verifique la configuración de facturación"
+    "invoice_failed": "No se pudo emitir la factura: verifique la configuración de facturación",
+    "invoice_settlement_pending": "La liquidación aún no está confirmada en el servicio de facturación.",
+    "invoice_settlement_recheck": "Comprobar y liquidar",
+    "invoice_settlement_confirmed": "Liquidación de factura confirmada",
+    "invoice_settlement_still_pending": "El acuerdo aún no está confirmado",
+    "invoice_settlement_recheck_failed": "Aún no se ha podido confirmar el acuerdo"
   },
   "quotes": {
     "section_title": "Presupuestos",

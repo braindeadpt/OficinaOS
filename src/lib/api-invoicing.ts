@@ -49,6 +49,18 @@ export async function issueJobInvoice(
   return res.data as IssuedInvoice;
 }
 
+export async function recheckInvoiceSettlement(
+  docType: "FS" | "FR",
+  docId: string
+): Promise<{ pending: boolean; settled: boolean }> {
+  const res = await api.post(
+    `/invoicing/documents/${docType}/${docId}/settle`,
+    undefined,
+    { timeout: 45_000 }
+  );
+  return res.data as { pending: boolean; settled: boolean };
+}
+
 export async function sendInvoiceEmail(
   docType: "FS" | "FR",
   docId: string,
