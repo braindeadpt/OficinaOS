@@ -2838,6 +2838,7 @@
     "moloni_open_authorization": "Ouvrir l’autorisation",
     "pending_settlements_title": "Règlements à confirmer",
     "pending_settlements_subtitle": "Documents émis dont le règlement peut être vérifié et finalisé en toute sécurité.",
+    "pending_settlements_load_error": "Impossible de charger les règlements en attente.",
     "pending_entity_job": "Réparation",
     "pending_entity_sale": "Vente",
     "pending_open_job": "Ouvrir la réparation"

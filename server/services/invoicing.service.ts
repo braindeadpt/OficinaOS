@@ -324,6 +324,14 @@ async function loadInvoicingConfig(prisma: PrismaClient): Promise<{
 
 type InvoicingConfigSnapshot = Awaited<ReturnType<typeof loadInvoicingConfig>>;
 
+function assertInvoicingEnabled(settings: {
+  invoicingEnabled?: unknown;
+}): void {
+  if (!settings.invoicingEnabled) {
+    throw new AppError("INVOICING_NOT_CONFIGURED");
+  }
+}
+
 // A data fiscal de emissão é a do dia civil da loja, não a do fuso do
 // processo — um contentor em UTC emitia com a data errada perto da
 // meia-noite de Lisboa.
@@ -1461,6 +1469,12 @@ async function issueDocument(
     config?: InvoicingConfigSnapshot;
   }
 ): Promise<IssuedInvoice> {
+  // O snapshot do pré-voo fixa o imposto, mas não pode congelar a permissão
+  // local de faturar: se ela foi desligada depois do pré-voo, nenhuma escrita
+  // fiscal nova pode arrancar. A leitura é só de enablement/timezone — a
+  // seleção de imposto continua a vir do snapshot único.
+  const settings = await getOrCreateShopSettings(prisma);
+  assertInvoicingEnabled(settings);
   const { provider, ratePercent, taxExternalId, taxName } =
     input.config ?? (await loadInvoicingConfig(prisma));
   const recoveredBeforeTaxSelection = await recoverOrRejectMissingMoloniTax({
@@ -1474,7 +1488,6 @@ async function issueDocument(
   }
   const hasTaxId = Boolean(input.customer?.taxId?.trim());
   const kind = documentKindForIssue(hasTaxId, input.matchedDraftKind);
-  const settings = await getOrCreateShopSettings(prisma);
   const date = toIsoDateString(new Date(), resolveShopTimezone(settings));
 
   const hasMarginLines = input.lines.some((line) => line.marginScheme);
@@ -2073,6 +2086,7 @@ export async function resettleJobIssuanceLock(
         data: {
           invoiceDiscountCents: discountCents,
           invoiceDocId: adopted.docId,
+          invoiceDocType: adopted.docType,
           invoiceSettlementPending: adopted.settled === false,
         },
         where: { id: job.id },
@@ -2098,18 +2112,46 @@ async function writeInvoiceSettlementPending(
   prisma: PrismaClient,
   docId: string,
   kind: DocumentKind,
-  pending: boolean
+  pending: boolean,
+  onlyIfStillPending = false
 ): Promise<void> {
+  const where = {
+    invoiceDocId: docId,
+    invoiceDocType: kind,
+    ...(onlyIfStillPending ? { invoiceSettlementPending: true } : {}),
+  };
   await Promise.all([
     prisma.job.updateMany({
       data: { invoiceSettlementPending: pending },
-      where: { invoiceDocId: docId, invoiceDocType: kind },
+      where,
     }),
     prisma.sale.updateMany({
       data: { invoiceSettlementPending: pending },
-      where: { invoiceDocId: docId, invoiceDocType: kind },
+      where,
     }),
   ]);
+}
+
+const settlementRecheckLocks = new Map<string, Promise<void>>();
+
+async function withSettlementRecheckLock<T>(
+  docId: string,
+  kind: DocumentKind,
+  operation: () => Promise<T>
+): Promise<T> {
+  const key = `${kind}:${docId}`;
+  const previous = settlementRecheckLocks.get(key) ?? Promise.resolve();
+  const scheduled = previous.catch(() => undefined).then(operation);
+  // Entrada settled por documento, como no lock de emissões da Cloud: evita a
+  // corrida de remoção quando já existe um sucessor encadeado.
+  settlementRecheckLocks.set(
+    key,
+    scheduled.then(
+      () => undefined,
+      () => undefined
+    )
+  );
+  return await scheduled;
 }
 
 /** Re-verificação operacional de uma liquidação incógnita: primeiro lê o
@@ -2117,7 +2159,7 @@ async function writeInvoiceSettlementPending(
  * write); só se continuar finalizada por liquidar tenta a liquidação real.
  * O resultado é gravado localmente para a pendência sobreviver a refresh,
  * reinício e falha intermitente do provider. */
-export async function recheckDocumentSettlement(
+async function recheckDocumentSettlementLocked(
   prisma: PrismaClient,
   docId: string,
   kind: DocumentKind
@@ -2125,7 +2167,7 @@ export async function recheckDocumentSettlement(
   const { provider } = await loadInvoicingConfig(prisma);
   const current = await callProvider(() => provider.getDocument(docId, kind));
   if (kind === "FR" || current.state === "settled") {
-    await writeInvoiceSettlementPending(prisma, docId, kind, false);
+    await writeInvoiceSettlementPending(prisma, docId, kind, false, true);
     return { settled: true };
   }
   try {
@@ -2137,11 +2179,11 @@ export async function recheckDocumentSettlement(
         provider.getDocument(docId, kind)
       );
       if (reread.state !== "settled") {
-        await writeInvoiceSettlementPending(prisma, docId, kind, true);
+        await writeInvoiceSettlementPending(prisma, docId, kind, true, true);
         return { settled: false };
       }
     }
-    await writeInvoiceSettlementPending(prisma, docId, kind, false);
+    await writeInvoiceSettlementPending(prisma, docId, kind, false, true);
     return { settled: true };
   } catch (err) {
     try {
@@ -2149,19 +2191,32 @@ export async function recheckDocumentSettlement(
         provider.getDocument(docId, kind)
       );
       if (reread.state === "settled") {
-        await writeInvoiceSettlementPending(prisma, docId, kind, false);
+        await writeInvoiceSettlementPending(prisma, docId, kind, false, true);
         return { settled: true };
       }
     } catch {
       // A pendência conservadora é o resultado correto quando a releitura
       // também não prova a liquidação.
     }
-    await writeInvoiceSettlementPending(prisma, docId, kind, true);
+    await writeInvoiceSettlementPending(prisma, docId, kind, true, true);
     if (isAmbiguousProviderFailure(err)) {
       throw new AppError("INVOICING_OUTCOME_UNKNOWN", { phase: "settle" });
     }
     return { settled: false };
   }
+}
+
+export async function recheckDocumentSettlement(
+  prisma: PrismaClient,
+  docId: string,
+  kind: DocumentKind
+): Promise<{ settled: boolean }> {
+  // Duas verificações autorizadas do mesmo documento nunca se sobrepõem: a
+  // segunda lê o estado já depois da primeira terminar, em vez de repetir uma
+  // liquidação que podia estar em curso.
+  return await withSettlementRecheckLock(docId, kind, () =>
+    recheckDocumentSettlementLocked(prisma, docId, kind)
+  );
 }
 
 /** Envia o documento por email através do serviço de faturação quando essa
@@ -2360,6 +2415,7 @@ export async function issueInvoiceForSale(
         prisma.sale.update({
           data: {
             invoiceDocId: issued.docId,
+            invoiceDocType: issued.docType,
             invoiceSettlementPending: issued.settled === false,
           },
           where: { id: sale.id },
@@ -3110,6 +3166,7 @@ export async function issueInvoiceForJob(
           data: {
             invoiceDiscountCents: discountCents,
             invoiceDocId: issued.docId,
+            invoiceDocType: issued.docType,
             invoiceSettlementPending: issued.settled === false,
           },
           where: { id: job.id },

@@ -481,7 +481,11 @@ describe("invoicing.service com fornecedor falso em memória", () => {
     expect(settleSpy).toHaveBeenCalledTimes(1);
     expect(saleMock.updateMany).toHaveBeenCalledWith({
       data: { invoiceSettlementPending: false },
-      where: { invoiceDocId: issued.docId, invoiceDocType: "FS" },
+      where: {
+        invoiceDocId: issued.docId,
+        invoiceDocType: "FS",
+        invoiceSettlementPending: true,
+      },
     });
   });
 
@@ -508,8 +512,104 @@ describe("invoicing.service com fornecedor falso em memória", () => {
     ).sale;
     expect(saleMock.updateMany).toHaveBeenCalledWith({
       data: { invoiceSettlementPending: false },
-      where: { invoiceDocId: issued.docId, invoiceDocType: "FS" },
+      where: {
+        invoiceDocId: issued.docId,
+        invoiceDocType: "FS",
+        invoiceSettlementPending: true,
+      },
     });
+  });
+
+  it("fallback de metadados também grava o tipo do documento", async () => {
+    const prisma = fakePrisma(
+      saleFor({ id: "s-fallback-type", saleCode: "VND-FALLBACK-TYPE" })
+    );
+    const saleMock = (
+      prisma as unknown as { sale: { update: ReturnType<typeof vi.fn> } }
+    ).sale;
+    saleMock.update
+      .mockRejectedValueOnce(new Error("missing optional column"))
+      .mockResolvedValueOnce({});
+
+    await expect(
+      issueInvoiceForSale(prisma, "s-fallback-type", log)
+    ).rejects.toThrow("missing optional column");
+
+    expect(saleMock.update).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        data: expect.objectContaining({ invoiceDocType: "FS" }),
+      })
+    );
+  });
+
+  it("snapshot do pré-voo não contorna a desativação da faturação", async () => {
+    const prisma = fakeJobPrisma();
+    const settingsMock = (
+      prisma as unknown as {
+        shopSettings: { findUnique: ReturnType<typeof vi.fn> };
+      }
+    ).shopSettings.findUnique;
+    let settingsReads = 0;
+    settingsMock.mockImplementation(() => {
+      settingsReads += 1;
+      return Promise.resolve({
+        cloudEntitlements: ["invoicing"],
+        cloudSyncedAt: new Date(),
+        fiscalRegion: "CONTINENTE",
+        cloudApiUrl: "https://cloud.example.test",
+        cloudShopTokenEncrypted: "enc-cloud-token",
+        invoicingEnabled: settingsReads <= 2,
+        invoicingProvider: "memory",
+        invoicingTaxExternalId: "3967793",
+        invoicingTaxName: "IVA Normal",
+      });
+    });
+
+    await expect(issueInvoiceForJob(prisma, "j1", log)).rejects.toMatchObject({
+      code: "INVOICING_NOT_CONFIGURED",
+    });
+
+    expect(provider.createInputs).toHaveLength(0);
+    expect(provider.finalizeCalls).toBe(0);
+    expect(provider.documents).toHaveLength(0);
+  });
+
+  it("serializa re-verificações sobrepostas do mesmo documento", async () => {
+    const prisma = fakePrisma(
+      saleFor({ id: "s-settle-lock", saleCode: "VND-SETTLE-LOCK" })
+    );
+    provider.documents.push({
+      externalId: "doc-settle-lock",
+      kind: "FS",
+      reference: "VND-SETTLE-LOCK",
+      state: "final",
+    });
+    let releaseFirstRead!: (document: ExternalDocument) => void;
+    const firstRead = new Promise<ExternalDocument>((resolve) => {
+      releaseFirstRead = resolve;
+    });
+    const getSpy = vi
+      .spyOn(provider, "getDocument")
+      .mockImplementationOnce(() => firstRead);
+    const settleSpy = vi.spyOn(provider, "settleDocument");
+
+    const first = recheckDocumentSettlement(prisma, "doc-settle-lock", "FS");
+    const second = recheckDocumentSettlement(prisma, "doc-settle-lock", "FS");
+    await new Promise((resolve) => {
+      setImmediate(resolve);
+    });
+
+    expect(getSpy).toHaveBeenCalledTimes(1);
+    releaseFirstRead({
+      externalId: "doc-settle-lock",
+      kind: "FS",
+      reference: "VND-SETTLE-LOCK",
+      state: "final",
+    });
+    await expect(first).resolves.toEqual({ settled: true });
+    await expect(second).resolves.toEqual({ settled: true });
+    expect(settleSpy).toHaveBeenCalledTimes(1);
   });
 
   it("mantém discount na lista fechada de campos normalizados pela Cloud", async () => {
@@ -630,10 +730,11 @@ describe("invoicing.service com fornecedor falso em memória", () => {
       code: "INVOICING_OUTCOME_UNKNOWN",
     });
 
-    // Snapshot único: leitura 1 = região/desconto; leitura 2 = pré-voo e
-    // emissão. Antes da correção havia uma terceira leitura que podia ver o
-    // imposto restaurado e mudar a decisão a meio da mesma operação.
-    expect(retrySettingsReads).toBe(2);
+    // Snapshot único do imposto: leitura 1 = região/desconto; leitura 2 =
+    // pré-voo/emissão. A leitura 3 é só a revalidação de enablement exigida
+    // antes da escrita fiscal; se o imposto voltar a ser relido dessa
+    // resposta, o rascunho é finalizado e este teste falha.
+    expect(retrySettingsReads).toBe(3);
     expect(provider.finalizeCalls).toBe(finalizeCallsBefore);
     expect(provider.documents[0]?.state).toBe("draft");
     expect(provider.createInputs).toHaveLength(1);
