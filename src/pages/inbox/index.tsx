@@ -264,6 +264,9 @@ export default function InboxPage() {
   }, [selectedId]);
 
   const loadConversationDetail = useCallback(async (id: string) => {
+    if (selectedIdRef.current !== id) {
+      return;
+    }
     detailReqSeqRef.current += 1;
     const seq = detailReqSeqRef.current;
     const res = await api.get(`/inbox/conversations/${id}`).catch(() => null);
