@@ -443,10 +443,22 @@ async function executeCloudAction(
   // UPDATE condicional).
   const quotedInContext = jobs.find((j) => j.jobCode === action.jobCode)
     ?.quotes[0];
+  // Um SIM/NÃO só pode ser resposta a um orçamento que já existia
+  // QUANDO o cliente escreveu. Sem isto, um retry re-tentável (decisão
+  // revertida por exceção) reconstruía o contexto minutos depois e,
+  // se o orçamento original tivesse sido substituído/cancelado entretanto,
+  // aplicava a resposta a outro orçamento que o cliente nunca viu quando
+  // respondeu. Quando o sentAt falta (dados legados) não se prova deriva
+  // — mantém-se o comportamento anterior em vez de recusar em falso.
+  const sentAfterReply =
+    quotedInContext?.sentAt &&
+    new Date(quotedInContext.sentAt).getTime() >
+      new Date(msg.createdAt).getTime();
   if (
     !quoteDecisionsAllowed ||
     quotedInContext?.id !== action.quoteId ||
-    quotedInContext.status !== "SENT"
+    quotedInContext.status !== "SENT" ||
+    sentAfterReply
   ) {
     return { quoteApplied: false, quoteError: false, text: failureText };
   }
@@ -1032,6 +1044,11 @@ async function handlePausedConversationMessage(
     await recordOutboundMessage(ctx.prisma, ctx.log, {
       channel: ctx.inbox.channel,
       conversationId,
+      // NOTE e não OUTBOUND: é uma nota INTERNA da equipa — nunca saiu
+      // ao cliente e fica excluída do histórico enviado à Cloud quando
+      // o processamento normal retomar (fronteira de confiança: texto
+      // interno, na língua da interface, não é contexto do cliente).
+      direction: "NOTE",
       handledBy: INBOX_HANDLED_SYSTEM,
       phone: msg.fromPhone,
       text: quoteDecisionNote(
