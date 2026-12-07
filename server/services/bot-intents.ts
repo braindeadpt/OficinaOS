@@ -28,6 +28,7 @@ import {
   DEFAULT_AI_MAX_REPLIES_PER_CONV,
   detectReplyLang,
   limitReachedMessage,
+  rollbackFailedLimitHandoff,
   tryTriggerLimitHandoff,
 } from "./inbox-ai-control.js";
 import type { NotifyContext } from "./job.service.js";
@@ -732,18 +733,34 @@ async function applyConversationAiLimit(
   out: BotReply,
   conversationId: string,
   currentCount: number
-): Promise<{ aiReplies: number; limitHandled: boolean }> {
+): Promise<{
+  aiReplies: number;
+  limitHandled: boolean;
+  limitPausedAt?: Date;
+}> {
   const limit = ctx.ai?.maxRepliesPerConv ?? DEFAULT_AI_MAX_REPLIES_PER_CONV;
-  const claimed = await claimAiReplySlot(
-    ctx.prisma,
-    conversationId,
-    limit
-  ).catch(() => true);
+  let claimed: boolean;
+  try {
+    claimed = await claimAiReplySlot(ctx.prisma, conversationId, limit);
+  } catch (err) {
+    ctx.log.warn({ err }, "bot: claimAiReplySlot falhou (fail-closed)");
+    out.text = "";
+    out.escalate = true;
+    return { aiReplies: currentCount, limitHandled: false };
+  }
   if (claimed) {
     return { aiReplies: currentCount + 1, limitHandled: false };
   }
+  const fresh = await ctx.prisma.inboxConversation
+    .findUnique({
+      select: { aiReplyCount: true },
+      where: { id: conversationId },
+    })
+    .catch(() => null);
+  const authoritativeCount = fresh?.aiReplyCount ?? currentCount;
+  const now = new Date();
   const summary = buildHandoffSummary({
-    aiReplies: currentCount,
+    aiReplies: authoritativeCount,
     jobCode: out.jobCode ?? null,
     lastMessage: msg.text,
     reason: "ai_limit",
@@ -751,16 +768,22 @@ async function applyConversationAiLimit(
   const triggered = await tryTriggerLimitHandoff(
     ctx.prisma,
     conversationId,
-    summary
+    limit,
+    summary,
+    now
   ).catch(() => false);
   if (triggered) {
     out.text = limitReachedMessage(detectReplyLang(msg.text, ctx.locale));
     out.escalate = true;
-    return { aiReplies: currentCount, limitHandled: true };
+    return {
+      aiReplies: authoritativeCount,
+      limitHandled: true,
+      limitPausedAt: now,
+    };
   }
   out.text = "";
   out.escalate = false;
-  return { aiReplies: currentCount, limitHandled: false };
+  return { aiReplies: authoritativeCount, limitHandled: false };
 }
 
 async function sendAndRecordReply(
@@ -887,6 +910,7 @@ export async function handleInboundMessage(
     out.text = "";
   }
   let limitHandled = false;
+  let limitPausedAt: Date | undefined;
   let aiRepliesForSummary = convState?.aiReplyCount ?? 0;
   const isAiReply =
     out.via !== "regra" && out.text.length > 0 && !isStop && !t.silentSend;
@@ -900,8 +924,17 @@ export async function handleInboundMessage(
     );
     aiRepliesForSummary = res.aiReplies;
     limitHandled = res.limitHandled;
+    limitPausedAt = res.limitPausedAt;
   }
   const sent = await sendAndRecordReply(ctx, msg, t, out.text);
+  if (limitHandled && !sent && inboxRecord && limitPausedAt) {
+    await rollbackFailedLimitHandoff(
+      ctx.prisma,
+      inboxRecord.conversationId,
+      limitPausedAt
+    );
+    return { reply: out, sent: false };
+  }
   await handleEscalation(
     ctx,
     msg,

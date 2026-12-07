@@ -205,6 +205,9 @@ export default function InboxPage() {
   // servidor criava um rascunho por pedido e o cliente recebia a
   // resposta em duplicado (BUG #164 r8).
   const sendingRef = useRef(false);
+  const selectedIdRef = useRef<string | null>(null);
+  const actingRef = useRef(false);
+  const [acting, setActing] = useState(false);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [notEnabled, setNotEnabled] = useState(false);
   const threadRef = useRef<HTMLDivElement>(null);
@@ -256,17 +259,35 @@ export default function InboxPage() {
   }, []);
 
   useEffect(() => {
+    selectedIdRef.current = selectedId;
+  }, [selectedId]);
+
+  const loadConversationDetail = useCallback(async (id: string) => {
+    const res = await api.get(`/inbox/conversations/${id}`).catch(() => null);
+    if (res?.data?.data && selectedIdRef.current === id) {
+      setSelected(res.data.data);
+    }
+  }, []);
+
+  useEffect(() => {
     loadConversations().catch(() => undefined);
     loadDrafts().catch(() => undefined);
     const timer = setInterval(() => {
       loadConversations().catch(() => undefined);
       if (selectedId) {
         loadMessages(selectedId).catch(() => undefined);
+        loadConversationDetail(selectedId).catch(() => undefined);
       }
       loadDrafts().catch(() => undefined);
     }, POLL_MS);
     return () => clearInterval(timer);
-  }, [loadConversations, loadDrafts, loadMessages, selectedId]);
+  }, [
+    loadConversationDetail,
+    loadConversations,
+    loadDrafts,
+    loadMessages,
+    selectedId,
+  ]);
 
   useEffect(() => {
     if (canManage) {
@@ -293,10 +314,13 @@ export default function InboxPage() {
       setReplyText(next[id] ?? "");
     }
     setSelectedId(id);
+    selectedIdRef.current = id;
     setLoadingDetail(true);
     try {
       const res = await api.get(`/inbox/conversations/${id}`);
-      setSelected(res.data.data);
+      if (selectedIdRef.current === id) {
+        setSelected(res.data.data);
+      }
       await loadMessages(id);
       const conv = conversations.find((c) => c.id === id);
       if (conv && conv.unreadCount > 0 && canSend) {
@@ -319,20 +343,26 @@ export default function InboxPage() {
   }, [messages]);
 
   async function act(promise: Promise<unknown>, refresh = true) {
+    if (actingRef.current) {
+      return;
+    }
+    actingRef.current = true;
+    setActing(true);
+    const targetId = selectedIdRef.current;
     try {
       await promise;
-      if (refresh && selectedId) {
-        const [, , detailRes] = await Promise.all([
+      if (refresh && targetId) {
+        await Promise.all([
           loadConversations(),
-          loadMessages(selectedId),
-          api.get(`/inbox/conversations/${selectedId}`).catch(() => null),
+          loadMessages(targetId),
+          loadConversationDetail(targetId),
         ]);
-        if (detailRes?.data?.data) {
-          setSelected(detailRes.data.data);
-        }
       }
     } catch (err) {
       toast.error(getErrorMessage(err, t("inbox.action_error")));
+    } finally {
+      actingRef.current = false;
+      setActing(false);
     }
   }
 
@@ -352,12 +382,7 @@ export default function InboxPage() {
         delete next[selectedId];
         return next;
       });
-      const detailRes = await api
-        .get(`/inbox/conversations/${selectedId}`)
-        .catch(() => null);
-      if (detailRes?.data?.data) {
-        setSelected(detailRes.data.data);
-      }
+      await loadConversationDetail(selectedId);
       await loadMessages(selectedId);
     } catch (err) {
       toast.error(getErrorMessage(err, t("inbox.send_error")));
@@ -523,7 +548,8 @@ export default function InboxPage() {
                 {canSend &&
                   (selected.aiPausedAt ? (
                     <button
-                      className="min-h-10 rounded-xl bg-primary px-3.5 py-2 font-semibold text-on-primary text-xs transition-opacity hover:opacity-90"
+                      className="min-h-10 rounded-xl bg-primary px-3.5 py-2 font-semibold text-on-primary text-xs transition-opacity hover:opacity-90 disabled:opacity-50"
+                      disabled={acting}
                       onClick={() =>
                         act(
                           api.post(
@@ -537,7 +563,8 @@ export default function InboxPage() {
                     </button>
                   ) : (
                     <button
-                      className="min-h-10 rounded-xl border border-outline-variant bg-surface-container-lowest px-3.5 py-2 font-semibold text-on-surface text-xs transition-colors hover:bg-surface-container"
+                      className="min-h-10 rounded-xl border border-outline-variant bg-surface-container-lowest px-3.5 py-2 font-semibold text-on-surface text-xs transition-colors hover:bg-surface-container disabled:opacity-50"
+                      disabled={acting}
                       onClick={() =>
                         act(
                           api.post(

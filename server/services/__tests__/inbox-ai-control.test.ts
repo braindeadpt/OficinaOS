@@ -161,13 +161,37 @@ function makeFakeDb() {
       updateMany: vi.fn(
         (args: {
           data: Partial<FakeConv>;
-          where: { aiPausedAt?: null; id: string };
+          where: {
+            aiPausedAt?: Date | null;
+            aiReplyCount?: { gte?: number };
+            aiReplyWindowStart?: { gt?: Date };
+            id: string;
+          };
         }) => {
           const c = convs.get(args.where.id);
           if (!c) {
             return Promise.resolve({ count: 0 });
           }
           if (args.where.aiPausedAt === null && c.aiPausedAt !== null) {
+            return Promise.resolve({ count: 0 });
+          }
+          if (
+            args.where.aiPausedAt instanceof Date &&
+            c.aiPausedAt?.getTime() !== args.where.aiPausedAt.getTime()
+          ) {
+            return Promise.resolve({ count: 0 });
+          }
+          if (
+            args.where.aiReplyCount?.gte !== undefined &&
+            c.aiReplyCount < args.where.aiReplyCount.gte
+          ) {
+            return Promise.resolve({ count: 0 });
+          }
+          if (
+            args.where.aiReplyWindowStart?.gt !== undefined &&
+            (c.aiReplyWindowStart === null ||
+              c.aiReplyWindowStart <= args.where.aiReplyWindowStart.gt)
+          ) {
             return Promise.resolve({ count: 0 });
           }
           Object.assign(c, args.data);

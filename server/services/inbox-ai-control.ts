@@ -95,10 +95,12 @@ export function buildHandoffSummary(args: {
     .replace(WHITESPACE_COLLAPSE_RE, " ")
     .trim();
   if (cleaned) {
-    const snippet =
-      cleaned.length > MAX_SNIPPET_LEN
-        ? `${cleaned.slice(0, MAX_SNIPPET_LEN - 1).trimEnd()}…`
-        : cleaned;
+    let snippet = cleaned;
+    if (cleaned.length > MAX_SNIPPET_LEN) {
+      const cut = cleaned.slice(0, MAX_SNIPPET_LEN - 1);
+      const lastSpace = cut.lastIndexOf(" ");
+      snippet = `${(lastSpace > MAX_SNIPPET_LEN / 2 ? cut.slice(0, lastSpace) : cut).trimEnd()}…`;
+    }
     parts.push(`Última mensagem: "${snippet}"`);
   }
   return parts.join(" · ");
@@ -149,9 +151,12 @@ export async function claimAiReplySlot(
 export async function tryTriggerLimitHandoff(
   prisma: DbClient,
   conversationId: string,
+  limit: number,
   summary: string,
   now = new Date()
 ): Promise<boolean> {
+  const safeLimit = clampAiMaxReplies(limit);
+  const cutoff = new Date(now.getTime() - AI_REPLY_WINDOW_MS);
   const res = await prisma.inboxConversation.updateMany({
     data: {
       aiPausedAt: now,
@@ -161,10 +166,32 @@ export async function tryTriggerLimitHandoff(
     },
     where: {
       aiPausedAt: null,
+      aiReplyCount: { gte: safeLimit },
+      aiReplyWindowStart: { gt: cutoff },
       id: conversationId,
     },
   });
   return res.count === 1;
+}
+
+export async function rollbackFailedLimitHandoff(
+  prisma: DbClient,
+  conversationId: string,
+  pausedAt: Date
+): Promise<void> {
+  await prisma.inboxConversation
+    .updateMany({
+      data: {
+        aiPausedAt: null,
+        escalatedAt: null,
+        handoffSummary: null,
+      },
+      where: {
+        aiPausedAt: pausedAt,
+        id: conversationId,
+      },
+    })
+    .catch(() => undefined);
 }
 
 export async function takeoverConversation(

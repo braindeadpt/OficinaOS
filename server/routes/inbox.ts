@@ -144,6 +144,27 @@ const ESTADO_TO_STATUS = {
   pendente: "PENDING",
 } as const;
 
+async function claimDraftApproval(
+  prisma: Parameters<typeof getOrCreateShopSettings>[0],
+  id: string,
+  userId: string
+): Promise<void> {
+  const won = await prisma.inboxDraft.updateMany({
+    data: { approvedAt: new Date(), approvedById: userId },
+    where: { approvedAt: null, id, status: { in: ["DRAFT", "PENDING"] } },
+  });
+  if (won.count > 0) {
+    return;
+  }
+  const now = await prisma.inboxDraft.findUnique({
+    select: { approvedAt: true },
+    where: { id },
+  });
+  if (!now?.approvedAt) {
+    throw new AppError("CONFLICT");
+  }
+}
+
 async function canSeeHandoffPii(req: FastifyRequest): Promise<boolean> {
   if (!req.user?.role) {
     return false;
@@ -403,6 +424,7 @@ export const inboxRoutes: FastifyPluginAsync = async (app) => {
         throw new AppError("NOT_FOUND");
       }
       const userId = getUserId(req);
+      await takeoverConversation(app.prisma, id, userId);
       const draft = await app.prisma.inboxDraft.create({
         data: {
           approvedAt: new Date(),
@@ -423,7 +445,6 @@ export const inboxRoutes: FastifyPluginAsync = async (app) => {
       if (out.error) {
         throw new AppError("VALIDATION_ERROR", { message: out.error });
       }
-      await takeoverConversation(app.prisma, id, userId).catch(() => undefined);
       return reply.send({ ok: true });
     }
   );
@@ -522,23 +543,11 @@ export const inboxRoutes: FastifyPluginAsync = async (app) => {
         throw new AppError("CONFLICT");
       }
       const userId = getUserId(req);
+      if (draft.status !== "SENT" && draft.status !== "SENDING") {
+        await takeoverConversation(app.prisma, draft.conversationId, userId);
+      }
       if (!draft.approvedAt) {
-        // Aprovação atómica: dois cliques concorrentes — só quem ganha o
-        // updateMany aprova; quem perde cai no sendApprovedDraft que por
-        // sua vez reclama o envio de forma exclusiva (SENDING).
-        const won = await app.prisma.inboxDraft.updateMany({
-          data: { approvedAt: new Date(), approvedById: userId },
-          where: { approvedAt: null, id, status: { in: ["DRAFT", "PENDING"] } },
-        });
-        if (won.count === 0) {
-          const now = await app.prisma.inboxDraft.findUnique({
-            select: { approvedAt: true },
-            where: { id },
-          });
-          if (!now?.approvedAt) {
-            throw new AppError("CONFLICT");
-          }
-        }
+        await claimDraftApproval(app.prisma, id, userId);
       }
       const out = await sendApprovedDraft(app.prisma, app.log, id, userId);
       if (out.error) {
@@ -551,16 +560,11 @@ export const inboxRoutes: FastifyPluginAsync = async (app) => {
             where: { id },
           })
         )?.status;
-        if (st === "SENDING" || st === "SENT") {
+        if (st && ["SENDING", "SENT"].includes(st)) {
           return reply.send({ ok: true });
         }
         throw new AppError("VALIDATION_ERROR", { message: out.error });
       }
-      await takeoverConversation(
-        app.prisma,
-        draft.conversationId,
-        userId
-      ).catch(() => undefined);
       return reply.send({ ok: true });
     }
   );
