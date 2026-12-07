@@ -2097,16 +2097,17 @@ export async function resettleJobIssuanceLock(
 async function writeInvoiceSettlementPending(
   prisma: PrismaClient,
   docId: string,
+  kind: DocumentKind,
   pending: boolean
 ): Promise<void> {
   await Promise.all([
     prisma.job.updateMany({
       data: { invoiceSettlementPending: pending },
-      where: { invoiceDocId: docId },
+      where: { invoiceDocId: docId, invoiceDocType: kind },
     }),
     prisma.sale.updateMany({
       data: { invoiceSettlementPending: pending },
-      where: { invoiceDocId: docId },
+      where: { invoiceDocId: docId, invoiceDocType: kind },
     }),
   ]);
 }
@@ -2124,7 +2125,7 @@ export async function recheckDocumentSettlement(
   const { provider } = await loadInvoicingConfig(prisma);
   const current = await callProvider(() => provider.getDocument(docId, kind));
   if (kind === "FR" || current.state === "settled") {
-    await writeInvoiceSettlementPending(prisma, docId, false);
+    await writeInvoiceSettlementPending(prisma, docId, kind, false);
     return { settled: true };
   }
   try {
@@ -2136,11 +2137,11 @@ export async function recheckDocumentSettlement(
         provider.getDocument(docId, kind)
       );
       if (reread.state !== "settled") {
-        await writeInvoiceSettlementPending(prisma, docId, true);
+        await writeInvoiceSettlementPending(prisma, docId, kind, true);
         return { settled: false };
       }
     }
-    await writeInvoiceSettlementPending(prisma, docId, false);
+    await writeInvoiceSettlementPending(prisma, docId, kind, false);
     return { settled: true };
   } catch (err) {
     try {
@@ -2148,14 +2149,14 @@ export async function recheckDocumentSettlement(
         provider.getDocument(docId, kind)
       );
       if (reread.state === "settled") {
-        await writeInvoiceSettlementPending(prisma, docId, false);
+        await writeInvoiceSettlementPending(prisma, docId, kind, false);
         return { settled: true };
       }
     } catch {
       // A pendência conservadora é o resultado correto quando a releitura
       // também não prova a liquidação.
     }
-    await writeInvoiceSettlementPending(prisma, docId, true);
+    await writeInvoiceSettlementPending(prisma, docId, kind, true);
     if (isAmbiguousProviderFailure(err)) {
       throw new AppError("INVOICING_OUTCOME_UNKNOWN", { phase: "settle" });
     }

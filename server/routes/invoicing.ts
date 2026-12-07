@@ -17,21 +17,24 @@ async function assertLocalDocument(
     job: { findFirst: (a: never) => Promise<unknown> };
     sale: { findFirst: (a: never) => Promise<unknown> };
   },
-  docId: string
-): Promise<void> {
+  docId: string,
+  docType: "FS" | "FR"
+): Promise<{ settlementPending: boolean }> {
   const [job, sale] = await Promise.all([
     prisma.job.findFirst({
-      select: { id: true },
-      where: { invoiceDocId: docId },
+      select: { id: true, invoiceSettlementPending: true },
+      where: { invoiceDocId: docId, invoiceDocType: docType },
     } as never),
     prisma.sale.findFirst({
-      select: { id: true },
-      where: { invoiceDocId: docId },
+      select: { id: true, invoiceSettlementPending: true },
+      where: { invoiceDocId: docId, invoiceDocType: docType },
     } as never),
   ]);
-  if (!(job || sale)) {
+  const local = (job ?? sale) as { invoiceSettlementPending?: boolean } | null;
+  if (!local) {
     throw new AppError("NOT_FOUND");
   }
+  return { settlementPending: local.invoiceSettlementPending === true };
 }
 
 const docParams = z.object({
@@ -68,6 +71,80 @@ export const invoicingRoutes: FastifyPluginAsync = async (app) => {
     }
   );
 
+  // Lista durável das liquidações que ficaram por confirmar. É a porta de
+  // recuperação depois de refresh/reinício, incluindo vendas POS que já não
+  // têm o toast imediato da emissão.
+  app.get(
+    "/pending-settlements",
+    {
+      schema: { tags: ["invoicing"] },
+      preHandler: [requirePermission({ payments: ["create"] })],
+    },
+    async (_req, reply) => {
+      const [jobs, sales] = await Promise.all([
+        app.prisma.job.findMany({
+          select: {
+            customer: { select: { name: true } },
+            id: true,
+            invoiceDocId: true,
+            invoiceDocType: true,
+            invoiceNumber: true,
+            invoicedAt: true,
+            jobCode: true,
+          },
+          where: { invoiceSettlementPending: true },
+        }),
+        app.prisma.sale.findMany({
+          select: {
+            customer: { select: { name: true } },
+            id: true,
+            invoiceDocId: true,
+            invoiceDocType: true,
+            invoiceNumber: true,
+            invoicedAt: true,
+            saleCode: true,
+          },
+          where: { invoiceSettlementPending: true },
+        }),
+      ]);
+      const items = [
+        ...jobs.map((job) => ({
+          code: job.jobCode,
+          customerName: job.customer.name,
+          docId: job.invoiceDocId,
+          docType: job.invoiceDocType,
+          entity: "job" as const,
+          entityId: job.id,
+          invoicedAt: job.invoicedAt,
+          number: job.invoiceNumber,
+        })),
+        ...sales.map((sale) => ({
+          code: sale.saleCode,
+          customerName: sale.customer?.name ?? null,
+          docId: sale.invoiceDocId,
+          docType: sale.invoiceDocType,
+          entity: "sale" as const,
+          entityId: sale.id,
+          invoicedAt: sale.invoicedAt,
+          number: sale.invoiceNumber,
+        })),
+      ]
+        .filter(
+          (
+            item
+          ): item is typeof item & { docId: string; docType: "FS" | "FR" } =>
+            typeof item.docId === "string" &&
+            (item.docType === "FS" || item.docType === "FR")
+        )
+        .sort((a, b) => {
+          const left = a.invoicedAt ? new Date(a.invoicedAt).getTime() : 0;
+          const right = b.invoicedAt ? new Date(b.invoicedAt).getTime() : 0;
+          return right - left;
+        });
+      return reply.send({ items });
+    }
+  );
+
   // Envia o documento emitido por email ao cliente (InvoiceXpress
   // email-document). Só faz sentido quando o cliente tem email — a UI
   // esconde a opção caso contrário.
@@ -89,7 +166,7 @@ export const invoicingRoutes: FastifyPluginAsync = async (app) => {
     },
     async (req, reply) => {
       const params = docParams.parse(req.params);
-      await assertLocalDocument(app.prisma, params.docId);
+      await assertLocalDocument(app.prisma, params.docId, params.docType);
       const body = req.body as { email: string; name?: string };
       await sendDocumentEmail(app.prisma, {
         docId: params.docId,
@@ -112,7 +189,14 @@ export const invoicingRoutes: FastifyPluginAsync = async (app) => {
     },
     async (req, reply) => {
       const params = docParams.parse(req.params);
-      await assertLocalDocument(app.prisma, params.docId);
+      const local = await assertLocalDocument(
+        app.prisma,
+        params.docId,
+        params.docType
+      );
+      if (!local.settlementPending) {
+        throw new AppError("NOT_FOUND");
+      }
       const result = await recheckDocumentSettlement(
         app.prisma,
         params.docId,
@@ -132,7 +216,7 @@ export const invoicingRoutes: FastifyPluginAsync = async (app) => {
     },
     async (req, reply) => {
       const params = docParams.parse(req.params);
-      await assertLocalDocument(app.prisma, params.docId);
+      await assertLocalDocument(app.prisma, params.docId, params.docType);
       const pdf = await fetchDocumentPdf(
         app.prisma,
         params.docId,

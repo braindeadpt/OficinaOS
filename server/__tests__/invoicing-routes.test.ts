@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   invoicingEmailAvailable: vi.fn().mockResolvedValue(true),
   issueInvoiceForJob: vi.fn(),
   issueInvoiceForSale: vi.fn(),
+  recheckDocumentSettlement: vi.fn(),
   sendDocumentEmail: vi.fn(),
 }));
 
@@ -18,6 +19,7 @@ vi.mock("../services/invoicing.service.js", () => ({
   invoicingEmailAvailable: mocks.invoicingEmailAvailable,
   issueInvoiceForJob: mocks.issueInvoiceForJob,
   issueInvoiceForSale: mocks.issueInvoiceForSale,
+  recheckDocumentSettlement: mocks.recheckDocumentSettlement,
   sendDocumentEmail: mocks.sendDocumentEmail,
 }));
 
@@ -59,6 +61,14 @@ function fakePrisma(overrides: Partial<SettingsRow> = {}) {
     prisma: {
       customer: {
         updateMany: vi.fn(async () => ({ count: 0 })),
+      },
+      job: {
+        findFirst: vi.fn(async (_args?: unknown) => null),
+        findMany: vi.fn(async (_args?: unknown) => []),
+      },
+      sale: {
+        findFirst: vi.fn(async (_args?: unknown) => null),
+        findMany: vi.fn(async (_args?: unknown) => []),
       },
       shopSettings: {
         findUnique: vi.fn(async () => ({ ...row })),
@@ -238,6 +248,101 @@ describe("POST /api/sales/:id/invoice", () => {
     });
     expect(res.statusCode).toBe(409);
     expect(res.json().code).toBe("ALREADY_INVOICED");
+  });
+});
+
+describe("liquidações pendentes", () => {
+  it("lista reparações e vendas com liquidação pendente", async () => {
+    const { prisma } = fakePrisma();
+    vi.mocked(prisma.job.findMany).mockResolvedValueOnce([
+      {
+        customer: { name: "Cliente Reparação" },
+        id: "j1",
+        invoiceDocId: "55",
+        invoiceDocType: "FS",
+        invoiceNumber: "FS 1",
+        invoicedAt: new Date("2026-01-02T10:00:00Z"),
+        jobCode: "REP-1",
+      },
+    ] as never);
+    vi.mocked(prisma.sale.findMany).mockResolvedValueOnce([
+      {
+        customer: { name: "Cliente Venda" },
+        id: "s1",
+        invoiceDocId: "56",
+        invoiceDocType: "FS",
+        invoiceNumber: "FS 2",
+        invoicedAt: new Date("2026-01-03T10:00:00Z"),
+        saleCode: "VND-1",
+      },
+    ] as never);
+    const app = buildApp(prisma);
+
+    const res = await app.inject({
+      method: "GET",
+      url: "/api/invoicing/pending-settlements",
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json().items).toMatchObject([
+      { code: "VND-1", docId: "56", entity: "sale" },
+      { code: "REP-1", docId: "55", entity: "job" },
+    ]);
+  });
+
+  it("settle exige o tipo local do documento e uma pendência registada", async () => {
+    mocks.recheckDocumentSettlement.mockResolvedValueOnce({ settled: true });
+    const { prisma } = fakePrisma();
+    vi.mocked(prisma.job.findFirst).mockImplementation((args?: unknown) => {
+      const where = (args as { where: { invoiceDocType?: string } }).where;
+      return Promise.resolve(
+        where.invoiceDocType === "FS"
+          ? { id: "j1", invoiceSettlementPending: true }
+          : null
+      );
+    });
+    const app = buildApp(prisma);
+
+    const ok = await app.inject({
+      method: "POST",
+      url: "/api/invoicing/documents/FS/55/settle",
+    });
+    expect(ok.statusCode).toBe(200);
+    expect(mocks.recheckDocumentSettlement).toHaveBeenCalledWith(
+      expect.anything(),
+      "55",
+      "FS"
+    );
+    expect(prisma.job.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { invoiceDocId: "55", invoiceDocType: "FS" },
+      })
+    );
+
+    mocks.recheckDocumentSettlement.mockClear();
+    const wrongType = await app.inject({
+      method: "POST",
+      url: "/api/invoicing/documents/FR/55/settle",
+    });
+    expect(wrongType.statusCode).toBe(404);
+    expect(mocks.recheckDocumentSettlement).not.toHaveBeenCalled();
+  });
+
+  it("settle não escreve no provider quando já não há pendência local", async () => {
+    const { prisma } = fakePrisma();
+    vi.mocked(prisma.sale.findFirst).mockResolvedValueOnce({
+      id: "s1",
+      invoiceSettlementPending: false,
+    } as never);
+    const app = buildApp(prisma);
+
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/invoicing/documents/FS/55/settle",
+    });
+
+    expect(res.statusCode).toBe(404);
+    expect(mocks.recheckDocumentSettlement).not.toHaveBeenCalled();
   });
 });
 

@@ -277,6 +277,9 @@ describe("SettingsInvoicingSection", () => {
       resolve: (value: { data: ReturnType<typeof moloniStatus> }) => void;
     }> = [];
     mocks.get.mockImplementation((url: string) => {
+      if (url === "/invoicing/pending-settlements") {
+        return Promise.resolve({ data: { items: [] } });
+      }
       if (url === "/settings/invoicing/moloni/companies") {
         return Promise.resolve({
           data: { companies: [{ id: "10", name: "Empresa" }] },

@@ -1435,10 +1435,11 @@
     "invoice_open": "Abrir documento",
     "invoice_already": "Esta venda já tem fatura",
     "invoice_failed": "Não foi possível emitir a fatura — verifique as definições de faturação",
-    "invoice_settle_failed": "Documento finalizado mas a liquidação no InvoiceXpress falhou — confirme no backoffice do InvoiceXpress.",
+    "invoice_settle_failed": "Documento finalizado mas a liquidação falhou no serviço de faturação — confirme no backoffice do serviço.",
     "used_tradeins": "Usados em stock",
     "tradein_price_prompt": "Preço de venda de {{device}}",
-    "invoice_pending": "Pendente — a confirmar com o serviço de faturação"
+    "invoice_pending": "Pendente — a confirmar com o serviço de faturação",
+    "invoice_settle_failed_handoff": "Documento finalizado mas a liquidação não está confirmada. Peça a um operador com permissão de pagamentos ou confirme no backoffice do serviço."
   },
   "payments": {
     "add_payment": "Registar pagamento",
@@ -2834,7 +2835,12 @@
     "moloni_options_failed": "Não foi possível carregar as opções do Moloni",
     "moloni_company_failed": "Não foi possível gravar a empresa do Moloni",
     "moloni_company_unconfirmed": "Não foi possível confirmar se a empresa do Moloni ficou gravada. Verifica o estado da ligação antes de tentar novamente.",
-    "moloni_open_authorization": "Abrir autorização"
+    "moloni_open_authorization": "Abrir autorização",
+    "pending_settlements_title": "Liquidações por confirmar",
+    "pending_settlements_subtitle": "Documentos emitidos cuja liquidação pode ser verificada e concluída em segurança.",
+    "pending_entity_job": "Reparação",
+    "pending_entity_sale": "Venda",
+    "pending_open_job": "Abrir reparação"
   },
   "channels_settings": "Canais",
   "errors.sms_not_configured": "O gateway SMS não está configurado",

@@ -1435,10 +1435,11 @@
     "invoice_open": "Open document",
     "invoice_already": "This sale already has an invoice",
     "invoice_failed": "Could not issue the invoice — check invoicing settings",
-    "invoice_settle_failed": "Document finalized but settlement failed in InvoiceXpress — confirm it in the provider's backoffice.",
+    "invoice_settle_failed": "Document finalized but settlement failed in the invoicing service — confirm it in the provider backoffice.",
     "used_tradeins": "Used devices in stock",
     "tradein_price_prompt": "Sale price for {{device}}",
-    "invoice_pending": "Pending — confirming with the invoicing service"
+    "invoice_pending": "Pending — confirming with the invoicing service",
+    "invoice_settle_failed_handoff": "Document finalized but settlement is unconfirmed. Ask an operator with payments permission or confirm it in the provider backoffice."
   },
   "payments": {
     "add_payment": "Add Payment",
@@ -2834,7 +2835,12 @@
     "moloni_options_failed": "Could not load Moloni options",
     "moloni_company_failed": "Could not save the Moloni company",
     "moloni_company_unconfirmed": "Could not confirm whether the Moloni company was saved. Check the connection status before trying again.",
-    "moloni_open_authorization": "Open authorization"
+    "moloni_open_authorization": "Open authorization",
+    "pending_settlements_title": "Settlements still unconfirmed",
+    "pending_settlements_subtitle": "Issued documents whose settlement can be checked and completed safely.",
+    "pending_entity_job": "Repair",
+    "pending_entity_sale": "Sale",
+    "pending_open_job": "Open repair"
   },
   "channels_settings": "Channels",
   "errors.sms_not_configured": "SMS gateway is not configured",

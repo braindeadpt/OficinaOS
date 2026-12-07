@@ -481,7 +481,7 @@ describe("invoicing.service com fornecedor falso em memória", () => {
     expect(settleSpy).toHaveBeenCalledTimes(1);
     expect(saleMock.updateMany).toHaveBeenCalledWith({
       data: { invoiceSettlementPending: false },
-      where: { invoiceDocId: issued.docId },
+      where: { invoiceDocId: issued.docId, invoiceDocType: "FS" },
     });
   });
 
@@ -508,7 +508,7 @@ describe("invoicing.service com fornecedor falso em memória", () => {
     ).sale;
     expect(saleMock.updateMany).toHaveBeenCalledWith({
       data: { invoiceSettlementPending: false },
-      where: { invoiceDocId: issued.docId },
+      where: { invoiceDocId: issued.docId, invoiceDocType: "FS" },
     });
   });
 

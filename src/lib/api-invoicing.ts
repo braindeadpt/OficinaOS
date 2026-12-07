@@ -49,6 +49,24 @@ export async function issueJobInvoice(
   return res.data as IssuedInvoice;
 }
 
+export interface PendingInvoiceSettlement {
+  code: string;
+  customerName: string | null;
+  docId: string;
+  docType: "FS" | "FR";
+  entity: "job" | "sale";
+  entityId: string;
+  invoicedAt: string | null;
+  number: string | null;
+}
+
+export async function listPendingInvoiceSettlements(): Promise<
+  PendingInvoiceSettlement[]
+> {
+  const res = await api.get("/invoicing/pending-settlements");
+  return (res.data as { items: PendingInvoiceSettlement[] }).items;
+}
+
 export async function recheckInvoiceSettlement(
   docType: "FS" | "FR",
   docId: string
@@ -56,7 +74,7 @@ export async function recheckInvoiceSettlement(
   const res = await api.post(
     `/invoicing/documents/${docType}/${docId}/settle`,
     undefined,
-    { timeout: 45_000 }
+    { timeout: 90_000 }
   );
   return res.data as { pending: boolean; settled: boolean };
 }
