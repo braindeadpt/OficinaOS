@@ -207,7 +207,7 @@ export default function InventoryAtDialog({
     const target = newExportTarget();
     const exportWindow = window.open("about:blank", target);
     if (!exportWindow) {
-      setExportFailed(true);
+      await exportBlob(acceptExcluded, isCurrentRequest);
       return;
     }
     setIsExporting(true);

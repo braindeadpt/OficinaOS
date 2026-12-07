@@ -202,6 +202,44 @@ describe("InventoryAtDialog", () => {
     expect(window.open).not.toHaveBeenCalled();
   });
 
+  it("usa o download Blob quando o popup inline é bloqueado", async () => {
+    vi.mocked(window.open).mockReturnValue(null);
+    const createObjectURL = vi.fn(() => "blob:xml");
+    const revokeObjectURL = vi.fn();
+    Object.defineProperty(window.URL, "createObjectURL", {
+      configurable: true,
+      value: createObjectURL,
+    });
+    Object.defineProperty(window.URL, "revokeObjectURL", {
+      configurable: true,
+      value: revokeObjectURL,
+    });
+    vi.mocked(api.get).mockImplementation((url: string) => {
+      if (url === "/parts/inventory-at/preview") {
+        return Promise.resolve({
+          data: { endDate: "2025-12-31", rows: [], warnings: [] },
+        });
+      }
+      return Promise.resolve({ data: new Blob(["xml"]) });
+    });
+
+    render(<InventoryAtDialog onClose={vi.fn()} />);
+    await screen.findByText("inventory_at.empty");
+    fireEvent.click(
+      screen.getByRole("button", { name: "inventory_at.export_xml" })
+    );
+
+    await waitFor(() => {
+      expect(vi.mocked(api.get)).toHaveBeenCalledWith(
+        "/parts/inventory-at/export",
+        expect.objectContaining({ responseType: "blob" })
+      );
+      expect(createObjectURL).toHaveBeenCalled();
+    });
+    expect(vi.mocked(api.post)).not.toHaveBeenCalled();
+    expect(screen.queryByText("inventory_at.export_error")).toBeNull();
+  });
+
   it("abre o XML inline na origem same-origin configurada da API", async () => {
     api.defaults.baseURL = `${window.location.origin}/api`;
     vi.mocked(api.get).mockImplementation((url: string) => {
