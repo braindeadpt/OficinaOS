@@ -453,7 +453,7 @@ async function executeCloudAction(
   const sentAfterReply =
     quotedInContext?.sentAt &&
     new Date(quotedInContext.sentAt).getTime() >
-      new Date(msg.createdAt).getTime();
+      new Date(msg.sentAt ?? msg.createdAt).getTime();
   if (
     !quoteDecisionsAllowed ||
     quotedInContext?.id !== action.quoteId ||
@@ -973,12 +973,6 @@ async function handlePausedConversationMessage(
   if (!ai) {
     return silent;
   }
-  // O anti-flood aplica-se como no pipeline normal: uma enxurrada numa
-  // conversa assumida não pode queimar a janela de pedidos da loja na
-  // Cloud nem sair a responder automaticamente sem travão.
-  if (!rateOk(msg.fromPhone, t.rateLimitPerHour)) {
-    return silent;
-  }
   const { customers, jobs } = await findCustomerJobs(ctx, msg.fromPhone);
   const customerName = customers[0]?.name ?? null;
   // O único desfecho aceite deste modo é aplicar uma decisão de
@@ -992,6 +986,12 @@ async function handlePausedConversationMessage(
     t.allowQuoteDecision !== false &&
     jobs.some((j) => j.quotes[0]?.status === "SENT");
   if (!decidable) {
+    return silent;
+  }
+  // O anti-flood continua a limitar a classificação na Cloud, mas num
+  // balde separado: mensagens silenciadas numa conversa assumida não
+  // podem gastar a quota de respostas normais deste remetente.
+  if (!rateOk(msg.fromPhone, t.rateLimitPerHour, "bot-paused-rules")) {
     return silent;
   }
   const res = await askBotAi(buildToolCtx(ctx, ai, customers), ai, {

@@ -299,6 +299,7 @@ export async function recordOutboundMessage(
   }
   const customerId =
     opts.customerId ?? (await matchCustomer(prisma, opts.phone));
+  const customerFacing = (opts.direction ?? "OUTBOUND") !== "NOTE";
   try {
     const [conversation, message] = await prisma.$transaction(async (tx) => {
       const conv = await tx.inboxConversation.upsert({
@@ -307,13 +308,13 @@ export async function recordOutboundMessage(
           conversationKey: key,
           customerId,
           lastMessageAt: at,
-          lastOutboundAt: at,
+          ...(customerFacing ? { lastOutboundAt: at } : {}),
           phone: intlPhone,
         },
         update: {
           ...(customerId ? { customerId } : {}),
           lastMessageAt: at,
-          lastOutboundAt: at,
+          ...(customerFacing ? { lastOutboundAt: at } : {}),
           phone: intlPhone,
         },
         where: { conversationKey: key },

@@ -1174,6 +1174,111 @@ describe("handleInboundMessage — conversa pausada em modo só-regras (AT2b)", 
     expect(out?.sent).toBe(true);
   });
 
+  it("orçamento enviado depois do sentAt do cliente é recusado mesmo se chegou antes do createdAt da fila", async () => {
+    const phone = "351965000023";
+    mocks.askBotAi.mockResolvedValueOnce({
+      action: {
+        decision: "approve",
+        jobCode: "REP-2024-000001-AAA",
+        kind: "quote_decision",
+        quoteId: "q1",
+      },
+      actionFailureText: "Esse orçamento já foi respondido.",
+      escalate: false,
+      jobId: null,
+      reply: "",
+      via: "regra",
+    });
+    const delayedQuote = job({
+      quotes: [
+        {
+          amount: { toNumber: () => 100 },
+          id: "q1",
+          note: null,
+          sentAt: new Date("2026-12-01T10:02:00.000Z"),
+          status: "SENT",
+          version: 2,
+        },
+      ],
+    });
+    const { ctx } = makeCtx({
+      ai: aiCfg,
+      customers: [{ ...cust, phone }],
+      inboxConversation: { aiPausedAt: new Date(), aiReplyCount: 2 },
+      jobs: [delayedQuote],
+    });
+    ctx.inbox = { channel: "whatsapp", enabled: true };
+    const send = vi.fn(async () => true);
+    const out = await handleInboundMessage(
+      ctx,
+      {
+        ...pausedMsg(phone, "sim"),
+        createdAt: "2026-12-01T10:05:00.000Z",
+        sentAt: "2026-12-01T10:00:00.000Z",
+      },
+      transport(send)
+    );
+
+    expect(mocks.respondToQuote).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(out?.sent).toBe(true);
+  });
+
+  it("tráfego pausado sem decisão possível não consome a quota normal do remetente", async () => {
+    const phone = "351965000024";
+    const { ctx, prisma } = makeCtx({
+      ai: aiCfg,
+      customers: [{ ...cust, phone }],
+      inboxConversation: { aiPausedAt: new Date(), aiReplyCount: 2 },
+      jobs: [
+        job({
+          quotes: [
+            {
+              amount: { toNumber: () => 100 },
+              id: "q1",
+              note: null,
+              sentAt: new Date("2026-11-20T10:00:00.000Z"),
+              status: "APPROVED",
+              version: 1,
+            },
+          ],
+        }),
+      ],
+    });
+    ctx.inbox = { channel: "whatsapp", enabled: true };
+    const send = vi.fn(async () => true);
+    const limited = {
+      channelLabel: "whatsapp",
+      plainText: false,
+      rateLimitPerHour: 1,
+      send,
+    };
+
+    const pausedOut = await handleInboundMessage(
+      ctx,
+      pausedMsg(phone, "sim"),
+      limited
+    );
+    expect(pausedOut?.reply.text).toBe("");
+    expect(mocks.askBotAi).not.toHaveBeenCalled();
+
+    prisma.inboxConversation.findUnique.mockImplementation(async () => null);
+    mocks.askBotAi.mockResolvedValueOnce({
+      action: undefined,
+      escalate: false,
+      jobId: null,
+      reply: "Estamos a ver.",
+    });
+    const normalOut = await handleInboundMessage(
+      ctx,
+      pausedMsg(phone, "como está?"),
+      limited
+    );
+
+    expect(mocks.askBotAi).toHaveBeenCalledTimes(1);
+    expect(normalOut?.reply.text).toBe("Estamos a ver.");
+  });
+
   it("nota de decisão fica marcada como NOTE — interna, fora do histórico Cloud", async () => {
     const phone = "351965000022";
     mocks.askBotAi.mockResolvedValueOnce({

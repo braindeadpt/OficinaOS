@@ -202,6 +202,58 @@ describe("resumo_cliente — §G.8 allowlist", () => {
   });
 });
 
+describe("ler_conversa — notas internas", () => {
+  it("expõe NOTE como texto_nota_interna sem a misturar com cliente nem enviado", async () => {
+    const at = new Date("2026-12-01T10:00:00.000Z");
+    const prisma = fakePrisma({
+      businessMessage: {
+        findFirst: vi.fn(async () => null),
+        findMany: vi.fn(async () => [
+          {
+            body: "sim",
+            direction: "INBOUND",
+            handledBy: null,
+            id: "m-in",
+            receivedAt: at,
+          },
+          {
+            body: "Orçamento aprovado pelo cliente (resposta automática)",
+            direction: "NOTE",
+            handledBy: "SYSTEM",
+            id: "m-note",
+            receivedAt: at,
+          },
+          {
+            body: "Orçamento aceite ✅",
+            direction: "OUTBOUND",
+            handledBy: "SYSTEM",
+            id: "m-out",
+            receivedAt: at,
+          },
+        ]),
+      },
+    });
+
+    const out = await runStaffInboxTool(prisma, log, {
+      args: { id: "conv-1" },
+      tool: "ler_conversa",
+      userId: "u-owner",
+    });
+
+    expect(out.error).toBeUndefined();
+    const messages = (out.result as { mensagens: Record<string, unknown>[] })
+      .mensagens;
+    const note = messages.find((m) => m.id === "m-note");
+    expect(note).toMatchObject({
+      direcao: "NOTE",
+      texto_nota_interna:
+        "Orçamento aprovado pelo cliente (resposta automática)",
+    });
+    expect(note?.conteudo_cliente).toBeUndefined();
+    expect(note?.texto_enviado).toBeUndefined();
+  });
+});
+
 describe("rascunhar_resposta / enviar_rascunho — §G.5", () => {
   it("rascunhar_resposta cria rascunho PENDING e NUNCA envia", async () => {
     const prisma = fakePrisma();
