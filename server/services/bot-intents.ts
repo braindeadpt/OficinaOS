@@ -463,7 +463,11 @@ async function executeCloudAction(
     const alreadyDecided = await ctx.prisma.auditLog.findFirst({
       where: {
         action: AuditAction.QUOTE_RESPONDED,
-        jobId: { in: jobs.map((j) => j.id) },
+        // TODOS os trabalhos do cliente, não só os ativos: se o trabalho
+        // original sair da lista ativa (cancelado/entregue) entre a
+        // decisão e o retry, a auditoria continua visível a esta verificação
+        // — caso contrário o duplicado passava e decidia outro orçamento.
+        job: { customerId: { in: customers.map((c) => c.id) } },
         metadata: { path: ["inboundMessageId"], equals: msg.id },
       },
       select: { id: true },

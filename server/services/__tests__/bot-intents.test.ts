@@ -1114,6 +1114,7 @@ describe("handleInboundMessage — conversa pausada em modo só-regras (AT2b)", 
     expect(prisma.auditLog.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({
+          job: { customerId: { in: [cust.id] } },
           metadata: { path: ["inboundMessageId"], equals: `m-${phone}-sim` },
         }),
       })
