@@ -1,5 +1,5 @@
 import type { PrismaClient } from "@generated/client";
-import { Role } from "@generated/client";
+import { AuditAction, Role } from "@generated/client";
 import { effectiveDialCode } from "@shared/constants/countries.js";
 import { ACTIVE_STATUSES } from "@shared/constants/job-statuses.js";
 import type { FastifyBaseLogger } from "fastify";
@@ -8,7 +8,7 @@ import {
   findManyUsers,
 } from "../repositories/notification.repository.js";
 import type { DbClient } from "../repositories/types.js";
-import { askBotAi } from "./bot-ai.js";
+import { askBotAi, type BotAiRulesContext } from "./bot-ai.js";
 import type { BotToolCtx } from "./bot-tools.js";
 import {
   CUSTOMER_JOB_VIEW_SELECT,
@@ -19,6 +19,7 @@ import {
   escalateConversation,
   getConversationHistory,
   INBOX_HANDLED_BOT,
+  INBOX_HANDLED_SYSTEM,
   recordInboundMessage,
   recordOutboundMessage,
 } from "./inbox.service.js";
@@ -28,6 +29,7 @@ import {
   DEFAULT_AI_MAX_REPLIES_PER_CONV,
   detectReplyLang,
   limitReachedMessage,
+  quoteDecisionNote,
   rollbackFailedLimitHandoff,
   tryTriggerLimitHandoff,
 } from "./inbox-ai-control.js";
@@ -329,6 +331,54 @@ function firstNameOf(name: string | null): string | null {
   return first ? first : null;
 }
 
+/** Contexto de ferramentas do bot — partilhado pelo pipeline normal e
+ *  pelo modo só-regras (em rulesOnly as ferramentas nunca correm, mas
+ *  a ficha da loja vai no pedido da mesma forma). */
+function buildToolCtx(
+  ctx: BotReplyCtx,
+  ai: BotAiChannelConfig,
+  customers: { id: string }[]
+): BotToolCtx {
+  return {
+    currency: ctx.currency,
+    customerIds: customers.map((c) => c.id),
+    locale: ctx.locale,
+    log: ctx.log,
+    portalApiUrl: ctx.portalApiUrl ?? null,
+    portalEnabled: ctx.portalEnabled ?? false,
+    prisma: ctx.prisma,
+    timezone: ctx.timezone,
+    shopCard: {
+      botAvgRepairDaysAfterPart: ai.avgRepairDaysAfterPart,
+      botInfoText: ai.botInfoText,
+    },
+  };
+}
+
+/** Contexto vistaCliente das regras da Cloud — UMA só construção para
+ *  o pipeline normal e para o modo só-regras: a forma do payload é
+ *  contrato fechado (snapshot nos testes). */
+function rulesContextInput(
+  ctx: BotReplyCtx,
+  ai: BotAiChannelConfig,
+  msg: InboundMessage,
+  customerName: string | null,
+  jobs: ActiveJob[],
+  allowQuoteDecision: boolean | undefined
+): BotAiRulesContext {
+  return {
+    aiEnabled: ai.enabled && ai.modules.includes(ai.module),
+    allowQuoteDecision,
+    currency: ctx.currency,
+    customerFirstName: firstNameOf(customerName),
+    jobs: serializeJobs(ctx, jobs, allowQuoteDecision !== false),
+    messageCreatedAt: msg.sentAt ?? msg.createdAt,
+    messageType: msg.messageType,
+    shopLabel: ctx.shopLabel,
+    timezone: ctx.timezone,
+  };
+}
+
 /** Resolve a referência devolvida pela Cloud para o id local da
  *  reparação. Clouds novas devolvem `jobCode` (a referência pública
  *  REP-… que consta da vistaCliente); Clouds antigas devolviam o id
@@ -361,7 +411,9 @@ function resolveCloudJobId(
 
 /** Executa a ação devolvida pelas regras da Cloud — a validação e os
  *  efeitos na BD da loja são locais; a composição dos textos fica na
- *  Cloud, a escolha aqui é plumbing. */
+ *  Cloud, a escolha aqui é plumbing. `quoteApplied` distingue a decisão
+ *  efetivamente registada — o modo só-regras (AT2b) precisa de saber
+ *  se há confirmação a enviar e nota a deixar à equipa. */
 async function executeCloudAction(
   ctx: BotReplyCtx,
   res: NonNullable<Awaited<ReturnType<typeof askBotAi>>>,
@@ -370,14 +422,14 @@ async function executeCloudAction(
   quoteDecisionsAllowed: boolean,
   customers: { id: string; name: string }[],
   replyText: string
-): Promise<string> {
+): Promise<{ quoteApplied: boolean; quoteError: boolean; text: string }> {
   if (res.action?.kind === "stop_consent") {
     // Belt-and-braces: o caminho normal já revogou acima; idempotente.
     await applyStopConsent(ctx, customers);
-    return replyText;
+    return { quoteApplied: false, quoteError: false, text: replyText };
   }
   if (res.action?.kind !== "quote_decision") {
-    return replyText;
+    return { quoteApplied: false, quoteError: false, text: replyText };
   }
   const action = res.action;
   const failureText =
@@ -391,20 +443,56 @@ async function executeCloudAction(
   // UPDATE condicional).
   const quotedInContext = jobs.find((j) => j.jobCode === action.jobCode)
     ?.quotes[0];
+  // Um SIM/NÃO só pode ser resposta a um orçamento que já existia
+  // QUANDO o cliente escreveu. Sem isto, um retry re-tentável (decisão
+  // revertida por exceção) reconstruía o contexto minutos depois e,
+  // se o orçamento original tivesse sido substituído/cancelado entretanto,
+  // aplicava a resposta a outro orçamento que o cliente nunca viu quando
+  // respondeu. Quando o sentAt falta (dados legados) não se prova deriva
+  // — mantém-se o comportamento anterior em vez de recusar em falso.
+  const sentAfterReply =
+    quotedInContext?.sentAt &&
+    new Date(quotedInContext.sentAt).getTime() >
+      new Date(msg.sentAt ?? msg.createdAt).getTime();
   if (
     !quoteDecisionsAllowed ||
     quotedInContext?.id !== action.quoteId ||
-    quotedInContext.status !== "SENT"
+    quotedInContext.status !== "SENT" ||
+    sentAfterReply
   ) {
-    return failureText;
+    return { quoteApplied: false, quoteError: false, text: failureText };
   }
   let applied = false;
   try {
+    // Uma mensagem inbound decide NO MÁXIMO um orçamento, sempre o mesmo.
+    // Se a confirmação falhar depois da decisão commitada, as filas
+    // SMS/Meta re-tentam a mesma mensagem — e sem esta vinculação o retry
+    // reconstruía os trabalhos atuais e podia aplicar o mesmo SIM/NÃO a
+    // OUTRO orçamento por responder (cobrança sem consentimento). A
+    // auditoria é transacional com a decisão, logo a sua existência com
+    // este inboundMessageId prova que ESTA mensagem já decidiu: qualquer
+    // nova proposta dela é duplicado e recusa-se como terminal.
+    const alreadyDecided = await ctx.prisma.auditLog.findFirst({
+      where: {
+        action: AuditAction.QUOTE_RESPONDED,
+        // TODOS os trabalhos do cliente, não só os ativos: se o trabalho
+        // original sair da lista ativa (cancelado/entregue) entre a
+        // decisão e o retry, a auditoria continua visível a esta verificação
+        // — caso contrário o duplicado passava e decidia outro orçamento.
+        job: { customerId: { in: customers.map((c) => c.id) } },
+        metadata: { path: ["inboundMessageId"], equals: msg.id },
+      },
+      select: { id: true },
+    });
+    if (alreadyDecided) {
+      return { quoteApplied: false, quoteError: false, text: failureText };
+    }
     const result = await respondToQuote(
       ctx.prisma,
       {
         code: action.jobCode,
         decision: action.decision,
+        inboundMessageId: msg.id,
         phone4: msg.fromPhone.slice(-4),
         quoteId: action.quoteId,
       },
@@ -415,15 +503,24 @@ async function executeCloudAction(
     // nesses casos mentia ao cliente sobre uma decisão que ficou
     // por aplicar.
     applied = !result.error && result.jobExists;
-  } catch {
-    applied = false;
+  } catch (err) {
+    // Exceção de infraestrutura (BD, rede interna) NÃO é uma recusa de
+    // negócio: com a decisão+auditoria transacionais nada ficou aplicado
+    // e um retry repara tudo — o modo pausado distingue-a para a reportar
+    // como resultado re-tentável em vez do silêncio terminal das recusas.
+    ctx.log.warn({ err }, "bot: respondToQuote falhou com exceção");
+    return { quoteApplied: false, quoteError: true, text: failureText };
   }
   if (applied) {
-    return res.actionSuccessText ?? replyText;
+    return {
+      quoteApplied: true,
+      quoteError: false,
+      text: res.actionSuccessText ?? replyText,
+    };
   }
   // Orçamento já respondido/substituído entretanto — a Cloud compôs
   // o texto para esse caso.
-  return failureText;
+  return { quoteApplied: false, quoteError: false, text: failureText };
 }
 
 /**
@@ -483,20 +580,7 @@ export async function composeReply(
     return escalateFallback();
   }
 
-  const toolCtx: BotToolCtx = {
-    currency: ctx.currency,
-    customerIds: customers.map((c) => c.id),
-    locale: ctx.locale,
-    log: ctx.log,
-    portalApiUrl: ctx.portalApiUrl ?? null,
-    portalEnabled: ctx.portalEnabled ?? false,
-    prisma: ctx.prisma,
-    timezone: ctx.timezone,
-    shopCard: {
-      botAvgRepairDaysAfterPart: ai.avgRepairDaysAfterPart,
-      botInfoText: ai.botInfoText,
-    },
-  };
+  const toolCtx = buildToolCtx(ctx, ai, customers);
   // §G.4 — com a inbox ativa, o contexto vem das últimas 6 mensagens
   // gravadas (a atual excluída: vai como userText à parte).
   const history = opts.inboxRecord
@@ -510,17 +594,14 @@ export async function composeReply(
 
   const res = await askBotAi(toolCtx, ai, {
     channel: ai.channel,
-    context: {
-      aiEnabled: ai.enabled && ai.modules.includes(ai.module),
-      allowQuoteDecision: opts.allowQuoteDecision,
-      currency: ctx.currency,
-      customerFirstName: firstNameOf(customerName),
-      jobs: serializeJobs(ctx, jobs, opts.allowQuoteDecision !== false),
-      messageCreatedAt: msg.sentAt ?? msg.createdAt,
-      messageType: msg.messageType,
-      shopLabel: ctx.shopLabel,
-      timezone: ctx.timezone,
-    },
+    context: rulesContextInput(
+      ctx,
+      ai,
+      msg,
+      customerName,
+      jobs,
+      opts.allowQuoteDecision
+    ),
     history,
     phone: msg.fromPhone,
     userText: text,
@@ -541,7 +622,9 @@ export async function composeReply(
     customers,
     res.reply
   );
-  const replyText = plainText ? executed.replace(WA_BOLD_RE, "") : executed;
+  const replyText = plainText
+    ? executed.text.replace(WA_BOLD_RE, "")
+    : executed.text;
   const resolvedJobId = resolveCloudJobId(res, jobs);
   const resolvedJobCode =
     res.jobCode ??
@@ -798,7 +881,8 @@ async function sendAndRecordReply(
   ctx: BotReplyCtx,
   msg: InboundMessage,
   t: InboundTransport,
-  text: string
+  text: string,
+  handledBy: string = INBOX_HANDLED_BOT
 ): Promise<boolean> {
   if (text.length === 0) {
     return true;
@@ -819,7 +903,7 @@ async function sendAndRecordReply(
     await recordOutboundMessage(ctx.prisma, ctx.log, {
       channel: ctx.inbox.channel,
       deliveryStatus: sent ? "SENT" : "FAILED",
-      handledBy: INBOX_HANDLED_BOT,
+      handledBy,
       phone: msg.fromPhone,
       text,
     }).catch((err) =>
@@ -865,6 +949,149 @@ async function handleEscalation(
   );
 }
 
+/** AT2b — conversa pausada (assumida por um humano ou no limite de
+ *  respostas da IA): a IA fica calada, mas um SIM/NÃO a um orçamento
+ *  por responder continua a ser registado. A Cloud corre em modo
+ *  só-regras (`rulesOnly`) — só a ação `quote_decision` é aplicada,
+ *  com a mesma validação do pipeline normal; qualquer outra resposta
+ *  de regra (estado, código REP, FAQ) é ignorada porque quem responde
+ *  é a equipa. Cloud em baixo, validação falhada ou orçamento já
+ *  respondido → silêncio: a mensagem fica na caixa de entrada para
+ *  quem assumiu. Nada aqui mexe na pausa, na atribuição nem no
+ *  contador de respostas da IA. */
+async function handlePausedConversationMessage(
+  ctx: BotReplyCtx,
+  msg: InboundMessage,
+  t: InboundTransport,
+  conversationId: string
+): Promise<{ reply: BotReply; sent: boolean }> {
+  const silent: { reply: BotReply; sent: boolean } = {
+    reply: { customerName: null, escalate: false, jobId: null, text: "" },
+    sent: true,
+  };
+  const ai = ctx.ai;
+  if (!ai) {
+    return silent;
+  }
+  const { customers, jobs } = await findCustomerJobs(ctx, msg.fromPhone);
+  const customerName = customers[0]?.name ?? null;
+  // O único desfecho aceite deste modo é aplicar uma decisão de
+  // orçamento — e essa exige um orçamento por responder (o quotes[0]
+  // SENT que a validação em executeCloudAction exige) numa interação
+  // que o possa decidir. Sem isso o pedido à Cloud era só exposição
+  // do texto do cliente e da vistaCliente sem benefício possível:
+  // nem se manda nada (privacidade por omissão — no merge-base estas
+  // mensagens nem saíam da loja).
+  const decidable =
+    t.allowQuoteDecision !== false &&
+    jobs.some((j) => j.quotes[0]?.status === "SENT");
+  if (!decidable) {
+    return silent;
+  }
+  // O anti-flood continua a limitar a classificação na Cloud, mas num
+  // balde separado: mensagens silenciadas numa conversa assumida não
+  // podem gastar a quota de respostas normais deste remetente.
+  if (!rateOk(msg.fromPhone, t.rateLimitPerHour, "bot-paused-rules")) {
+    return silent;
+  }
+  const res = await askBotAi(buildToolCtx(ctx, ai, customers), ai, {
+    channel: ai.channel,
+    context: rulesContextInput(
+      ctx,
+      ai,
+      msg,
+      customerName,
+      jobs,
+      t.allowQuoteDecision
+    ),
+    phone: msg.fromPhone,
+    rulesOnly: true,
+    userText: (msg.text ?? "").trim(),
+  });
+  // Cloud em baixo/resposta inválida ou qualquer regra que não uma
+  // decisão de orçamento — com a conversa assumida nada sai ao cliente.
+  if (!res || res.action?.kind !== "quote_decision") {
+    return silent;
+  }
+  const executed = await executeCloudAction(
+    ctx,
+    res,
+    msg,
+    jobs,
+    t.allowQuoteDecision !== false,
+    customers,
+    res.reply
+  );
+  if (executed.quoteError) {
+    // Exceção de infraestrutura a aplicar a decisão — nada ficou
+    // gravado (decisão+auditoria são transacionais) e um retry repara
+    // tudo: reporta-se falha de envio para as filas SMS/Meta
+    // re-tentarem dentro do teto de tentativas. Nada sai ao cliente —
+    // a decisão ainda não existe. Distinta da recusa de negócio (já
+    // respondido/substituído), que é terminal e fecha em silêncio.
+    return {
+      reply: { customerName: null, escalate: false, jobId: null, text: "" },
+      sent: false,
+    };
+  }
+  if (!executed.quoteApplied) {
+    return silent;
+  }
+  // A decisão ficou registada: nota visível para a equipa na língua da
+  // interface (mesmo que o envio da confirmação falhe — é aí que ela
+  // mais faz falta) e ao cliente a mesma confirmação curta de sempre.
+  if (ctx.inbox?.enabled) {
+    await recordOutboundMessage(ctx.prisma, ctx.log, {
+      channel: ctx.inbox.channel,
+      conversationId,
+      // NOTE e não OUTBOUND: é uma nota INTERNA da equipa — nunca saiu
+      // ao cliente e fica excluída do histórico enviado à Cloud quando
+      // o processamento normal retomar (fronteira de confiança: texto
+      // interno, na língua da interface, não é contexto do cliente).
+      direction: "NOTE",
+      handledBy: INBOX_HANDLED_SYSTEM,
+      phone: msg.fromPhone,
+      text: quoteDecisionNote(
+        res.action.decision,
+        res.action.jobCode,
+        ctx.locale
+      ),
+    }).catch((err) =>
+      ctx.log.warn({ err }, `${t.channelLabel}: nota de decisão falhou`)
+    );
+  }
+  const confirmText = t.plainText
+    ? executed.text.replace(WA_BOLD_RE, "")
+    : executed.text;
+  // SYSTEM e não BOT: a IA está calada nesta conversa — a confirmação
+  // é um ato automático determinístico, não uma resposta do bot. Uma
+  // falha de envio fica visível como FAILED na conversa.
+  const confirmSent = await sendAndRecordReply(
+    ctx,
+    msg,
+    t,
+    confirmText,
+    INBOX_HANDLED_SYSTEM
+  );
+  // A confirmação é uma mensagem real ao cliente e tem de constar do
+  // resultado como no pipeline normal: a Evolution reserva uma vaga do
+  // teto diário ANTES do pipeline e devolve-a quando reply.text vem
+  // vazio — sem o texto aqui, cada confirmação em conversa pausada era
+  // uma mensagem grátis fora do teto. O sent honesto deixa as filas
+  // (SMS/Meta) re-tentar dentro do teto de tentativas; a reentrada
+  // converge para silêncio porque o orçamento já não está por responder
+  // (uma nova decisão nunca se repete).
+  return {
+    reply: {
+      customerName: null,
+      escalate: false,
+      jobId: null,
+      text: confirmText,
+    },
+    sent: confirmSent,
+  };
+}
+
 export async function handleInboundMessage(
   ctx: BotReplyCtx,
   msg: InboundMessage,
@@ -900,11 +1127,15 @@ export async function handleInboundMessage(
           })
           .catch(() => null)
       : null;
-  if (convState?.aiPausedAt) {
-    return {
-      reply: { customerName: null, escalate: false, jobId: null, text: "" },
-      sent: true,
-    };
+  if (convState?.aiPausedAt && inboxRecord) {
+    // Conversa assumida/pausada: a IA fica calada, mas um SIM/NÃO a um
+    // orçamento por responder continua a ser registado (AT2b).
+    return handlePausedConversationMessage(
+      ctx,
+      msg,
+      t,
+      inboxRecord.conversationId
+    );
   }
   const withinLimit = rateOk(msg.fromPhone, t.rateLimitPerHour);
   if (!(isStop || withinLimit)) {

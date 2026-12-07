@@ -402,6 +402,7 @@ async function lerConversa(
       id: m.id,
       por: m.handledBy,
       texto_enviado: m.direction === "OUTBOUND" ? m.body : undefined,
+      texto_nota_interna: m.direction === "NOTE" ? m.body : undefined,
     })),
   });
 }
