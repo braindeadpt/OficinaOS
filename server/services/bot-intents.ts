@@ -22,6 +22,15 @@ import {
   recordInboundMessage,
   recordOutboundMessage,
 } from "./inbox.service.js";
+import {
+  buildHandoffSummary,
+  claimAiReplySlot,
+  DEFAULT_AI_MAX_REPLIES_PER_CONV,
+  detectReplyLang,
+  limitReachedMessage,
+  rollbackFailedLimitHandoff,
+  tryTriggerLimitHandoff,
+} from "./inbox-ai-control.js";
 import type { NotifyContext } from "./job.service.js";
 import { respondToQuote } from "./job-quote.service.js";
 import { tryHandlePontoStaff } from "./ponto/handler.js";
@@ -87,6 +96,7 @@ export interface BotAiChannelConfig {
   channel: "evolution" | "sms" | "whatsapp";
   /** settings.botAiEnabled — flag de rollout; off → só regras. */
   enabled: boolean;
+  maxRepliesPerConv?: number;
   /** Módulo cujo entitlement é exigido p/ este canal ("sms", "whatsapp-bot"). */
   module: string;
   /** Módulos ativos conforme último sync de entitlements. */
@@ -269,8 +279,10 @@ async function findCustomerJobs(
 export interface BotReply {
   customerName: string | null;
   escalate: boolean;
+  jobCode?: string | null;
   jobId: string | null;
   text: string;
+  via?: "ia" | "regra";
 }
 
 function serializeJobs(
@@ -443,6 +455,7 @@ export async function composeReply(
       escalate: false,
       jobId: null,
       text: `Recebido — deixas de receber mensagens automáticas desta loja. Para voltar a receber, fala connosco — ${ctx.shopLabel}.`,
+      via: "regra",
     };
   }
 
@@ -455,10 +468,12 @@ export async function composeReply(
       // Mesma regra do resolveCloudJobId: sem qualquer indicação da
       // Cloud, ligar o alerta a uma reparação só é seguro quando há
       // exatamente uma ativa — com 2+ seria adivinhação.
+      jobCode: jobs.length === 1 ? (jobs[0]?.jobCode ?? null) : null,
       jobId: jobs.length === 1 ? (jobs[0]?.id ?? null) : null,
       text: name
         ? `Recebemos a tua mensagem, ${name} — a loja responde-te já.`
         : "Recebemos a tua mensagem — a loja responde-te já.",
+      via: "regra",
     };
   };
 
@@ -527,14 +542,22 @@ export async function composeReply(
     res.reply
   );
   const replyText = plainText ? executed.replace(WA_BOLD_RE, "") : executed;
+  const resolvedJobId = resolveCloudJobId(res, jobs);
+  const resolvedJobCode =
+    res.jobCode ??
+    (resolvedJobId
+      ? (jobs.find((j) => j.id === resolvedJobId)?.jobCode ?? null)
+      : null);
   return {
     customerName,
     escalate: res.escalate,
+    jobCode: resolvedJobCode,
     // null explícito da Cloud = reparação ambígua — ligar a mais
     // recente abria a reparação errada ao staff. undefined (Cloud
     // antiga sem o campo) → compat com o comportamento anterior.
-    jobId: resolveCloudJobId(res, jobs),
+    jobId: resolvedJobId,
     text: replyText,
+    via: res.via,
   };
 }
 
@@ -704,6 +727,144 @@ export async function revokeConsentForStop(
   await revokeConsentForPhone(prisma, phone).catch(() => undefined);
 }
 
+async function applyConversationAiLimit(
+  ctx: BotReplyCtx,
+  msg: InboundMessage,
+  out: BotReply,
+  conversationId: string,
+  currentCount: number
+): Promise<{
+  aiReplies: number;
+  limitHandled: boolean;
+  limitPausedAt?: Date;
+}> {
+  const limit = ctx.ai?.maxRepliesPerConv ?? DEFAULT_AI_MAX_REPLIES_PER_CONV;
+  const now = new Date();
+  let claimed: boolean;
+  try {
+    claimed = await claimAiReplySlot(ctx.prisma, conversationId, limit, now);
+  } catch (err) {
+    ctx.log.warn({ err }, "bot: claimAiReplySlot falhou (fail-closed)");
+    out.text = "";
+    out.escalate = true;
+    return { aiReplies: currentCount, limitHandled: false };
+  }
+  if (claimed) {
+    return { aiReplies: currentCount + 1, limitHandled: false };
+  }
+  const fresh = await ctx.prisma.inboxConversation
+    .findUnique({
+      select: { aiReplyCount: true },
+      where: { id: conversationId },
+    })
+    .catch(() => null);
+  const authoritativeCount = fresh?.aiReplyCount ?? currentCount;
+  const summary = buildHandoffSummary({
+    aiReplies: authoritativeCount,
+    jobCode: out.jobCode ?? null,
+    lastMessage: msg.text,
+    reason: "ai_limit",
+  });
+  let triggered: boolean;
+  try {
+    triggered = await tryTriggerLimitHandoff(
+      ctx.prisma,
+      conversationId,
+      limit,
+      summary,
+      now
+    );
+  } catch (err) {
+    ctx.log.warn({ err }, "bot: tryTriggerLimitHandoff falhou");
+    out.text = "";
+    out.escalate = true;
+    return { aiReplies: authoritativeCount, limitHandled: false };
+  }
+  if (triggered) {
+    out.text = limitReachedMessage(detectReplyLang(msg.text, ctx.locale));
+    out.escalate = true;
+    return {
+      aiReplies: authoritativeCount,
+      limitHandled: true,
+      limitPausedAt: now,
+    };
+  }
+  out.text = "";
+  out.escalate = false;
+  return { aiReplies: authoritativeCount, limitHandled: false };
+}
+
+async function sendAndRecordReply(
+  ctx: BotReplyCtx,
+  msg: InboundMessage,
+  t: InboundTransport,
+  text: string
+): Promise<boolean> {
+  if (text.length === 0) {
+    return true;
+  }
+  let sent = true;
+  try {
+    sent = await t.send(text);
+  } catch (err) {
+    // Falha de transporte: sent=false deixa o poller re-tentar — e a
+    // escalada ao staff em baixo tem de correr na mesma (um pedido de
+    // ajuda que falha a enviar continua a ser um pedido de ajuda).
+    sent = false;
+    ctx.log.warn({ err }, `${t.channelLabel}-bot send threw`);
+  }
+  // §G — a resposta do bot também vai para a conversa (SENT/FAILED).
+  // silentSend=true: envio suprimido, não há outbound a registar.
+  if (ctx.inbox?.enabled && !t.silentSend) {
+    await recordOutboundMessage(ctx.prisma, ctx.log, {
+      channel: ctx.inbox.channel,
+      deliveryStatus: sent ? "SENT" : "FAILED",
+      handledBy: INBOX_HANDLED_BOT,
+      phone: msg.fromPhone,
+      text,
+    }).catch((err) =>
+      ctx.log.warn({ err }, `${t.channelLabel}: inbox outbound falhou`)
+    );
+  }
+  return sent;
+}
+
+async function handleEscalation(
+  ctx: BotReplyCtx,
+  msg: InboundMessage,
+  t: InboundTransport,
+  out: BotReply,
+  inboxRecord: { conversationId: string } | null,
+  limitHandled: boolean,
+  aiReplies: number
+): Promise<void> {
+  if (!out.escalate) {
+    return;
+  }
+  if (inboxRecord && !limitHandled) {
+    const summary = buildHandoffSummary({
+      aiReplies,
+      jobCode: out.jobCode ?? null,
+      lastMessage: msg.text,
+      reason: out.via === "regra" ? "customer_request" : "ai_escalation",
+    });
+    await escalateConversation(
+      ctx.prisma,
+      inboxRecord.conversationId,
+      summary
+    ).catch(() => undefined);
+  }
+  await escalateToStaff(
+    ctx,
+    t.channelLabel,
+    msg,
+    out.customerName,
+    out.jobId
+  ).catch((err) =>
+    ctx.log.warn({ err }, `${t.channelLabel}-bot escalate failed`)
+  );
+}
+
 export async function handleInboundMessage(
   ctx: BotReplyCtx,
   msg: InboundMessage,
@@ -730,6 +891,21 @@ export async function handleInboundMessage(
   // qualquer decisão. A mensagem floodada por rate-limit também fica
   // registada — o limite é sobre respostas, não sobre o que a loja vê.
   const inboxRecord = await recordInboundForChannel(ctx, msg, t);
+  const convState =
+    inboxRecord && !isStop
+      ? await ctx.prisma.inboxConversation
+          .findUnique({
+            select: { aiPausedAt: true, aiReplyCount: true },
+            where: { id: inboxRecord.conversationId },
+          })
+          .catch(() => null)
+      : null;
+  if (convState?.aiPausedAt) {
+    return {
+      reply: { customerName: null, escalate: false, jobId: null, text: "" },
+      sent: true,
+    };
+  }
   const withinLimit = rateOk(msg.fromPhone, t.rateLimitPerHour);
   if (!(isStop || withinLimit)) {
     return null;
@@ -741,37 +917,30 @@ export async function handleInboundMessage(
   if (isStop && !withinLimit) {
     out.text = "";
   }
-  let sent = true;
-  if (out.text.length > 0) {
-    try {
-      sent = await t.send(out.text);
-    } catch (err) {
-      // Falha de transporte: sent=false deixa o poller re-tentar — e a
-      // escalada ao staff em baixo tem de correr na mesma (um pedido de
-      // ajuda que falha a enviar continua a ser um pedido de ajuda).
-      sent = false;
-      ctx.log.warn({ err }, `${t.channelLabel}-bot send threw`);
-    }
-    // §G — a resposta do bot também vai para a conversa (SENT/FAILED).
-    // silentSend=true: envio suprimido, não há outbound a registar.
-    if (ctx.inbox?.enabled && !t.silentSend) {
-      await recordOutboundMessage(ctx.prisma, ctx.log, {
-        channel: ctx.inbox.channel,
-        deliveryStatus: sent ? "SENT" : "FAILED",
-        handledBy: INBOX_HANDLED_BOT,
-        phone: msg.fromPhone,
-        text: out.text,
-      }).catch((err) =>
-        ctx.log.warn({ err }, `${t.channelLabel}: inbox outbound falhou`)
-      );
-    }
+  let limitHandled = false;
+  let limitPausedAt: Date | undefined;
+  let aiRepliesForSummary = convState?.aiReplyCount ?? 0;
+  const isAiReply =
+    out.via !== "regra" && out.text.length > 0 && !isStop && !t.silentSend;
+  if (inboxRecord && isAiReply) {
+    const res = await applyConversationAiLimit(
+      ctx,
+      msg,
+      out,
+      inboxRecord.conversationId,
+      aiRepliesForSummary
+    );
+    aiRepliesForSummary = res.aiReplies;
+    limitHandled = res.limitHandled;
+    limitPausedAt = res.limitPausedAt;
   }
-  if (out.escalate) {
-    if (inboxRecord) {
-      await escalateConversation(ctx.prisma, inboxRecord.conversationId).catch(
-        () => undefined
-      );
-    }
+  const sent = await sendAndRecordReply(ctx, msg, t, out.text);
+  if (limitHandled && !sent && inboxRecord && limitPausedAt) {
+    await rollbackFailedLimitHandoff(
+      ctx.prisma,
+      inboxRecord.conversationId,
+      limitPausedAt
+    );
     await escalateToStaff(
       ctx,
       t.channelLabel,
@@ -781,6 +950,16 @@ export async function handleInboundMessage(
     ).catch((err) =>
       ctx.log.warn({ err }, `${t.channelLabel}-bot escalate failed`)
     );
+    return { reply: out, sent: false };
   }
+  await handleEscalation(
+    ctx,
+    msg,
+    t,
+    out,
+    inboxRecord,
+    limitHandled,
+    aiRepliesForSummary
+  );
   return { reply: out, sent };
 }

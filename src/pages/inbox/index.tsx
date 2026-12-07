@@ -20,10 +20,13 @@ const CHANNEL_ICON: Record<string, string> = {
 };
 
 interface Conversation {
+  aiPausedAt: string | null;
+  aiReplyCount: number;
   assignedTo: { id: string; name: string } | null;
   channel: string;
   customer: { id: string; name: string } | null;
   escalatedAt: string | null;
+  handoffSummary: string | null;
   id: string;
   lastInboundAt: string | null;
   lastMessageAt: string;
@@ -202,6 +205,11 @@ export default function InboxPage() {
   // servidor criava um rascunho por pedido e o cliente recebia a
   // resposta em duplicado (BUG #164 r8).
   const sendingRef = useRef(false);
+  const selectedIdRef = useRef<string | null>(null);
+  const detailReqSeqRef = useRef(0);
+  const appliedDetailSeqRef = useRef(0);
+  const actingRef = useRef(false);
+  const [acting, setActing] = useState(false);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [notEnabled, setNotEnabled] = useState(false);
   const threadRef = useRef<HTMLDivElement>(null);
@@ -253,17 +261,45 @@ export default function InboxPage() {
   }, []);
 
   useEffect(() => {
+    selectedIdRef.current = selectedId;
+  }, [selectedId]);
+
+  const loadConversationDetail = useCallback(async (id: string) => {
+    if (selectedIdRef.current !== id) {
+      return;
+    }
+    detailReqSeqRef.current += 1;
+    const seq = detailReqSeqRef.current;
+    const res = await api.get(`/inbox/conversations/${id}`).catch(() => null);
+    if (
+      res?.data?.data &&
+      selectedIdRef.current === id &&
+      seq > appliedDetailSeqRef.current
+    ) {
+      appliedDetailSeqRef.current = seq;
+      setSelected(res.data.data);
+    }
+  }, []);
+
+  useEffect(() => {
     loadConversations().catch(() => undefined);
     loadDrafts().catch(() => undefined);
     const timer = setInterval(() => {
       loadConversations().catch(() => undefined);
       if (selectedId) {
         loadMessages(selectedId).catch(() => undefined);
+        loadConversationDetail(selectedId).catch(() => undefined);
       }
       loadDrafts().catch(() => undefined);
     }, POLL_MS);
     return () => clearInterval(timer);
-  }, [loadConversations, loadDrafts, loadMessages, selectedId]);
+  }, [
+    loadConversationDetail,
+    loadConversations,
+    loadDrafts,
+    loadMessages,
+    selectedId,
+  ]);
 
   useEffect(() => {
     if (canManage) {
@@ -289,11 +325,21 @@ export default function InboxPage() {
       setDraftsByConv(next);
       setReplyText(next[id] ?? "");
     }
+    if (id !== selectedId) {
+      setSelected(null);
+      appliedDetailSeqRef.current = 0;
+    }
     setSelectedId(id);
+    selectedIdRef.current = id;
+    detailReqSeqRef.current += 1;
+    const seq = detailReqSeqRef.current;
     setLoadingDetail(true);
     try {
       const res = await api.get(`/inbox/conversations/${id}`);
-      setSelected(res.data.data);
+      if (selectedIdRef.current === id && seq > appliedDetailSeqRef.current) {
+        appliedDetailSeqRef.current = seq;
+        setSelected(res.data.data);
+      }
       await loadMessages(id);
       const conv = conversations.find((c) => c.id === id);
       if (conv && conv.unreadCount > 0 && canSend) {
@@ -315,14 +361,27 @@ export default function InboxPage() {
     }
   }, [messages]);
 
-  async function act(promise: Promise<unknown>, refresh = true) {
+  async function act(run: () => Promise<unknown>, refresh = true) {
+    if (actingRef.current) {
+      return;
+    }
+    actingRef.current = true;
+    setActing(true);
+    const targetId = selectedIdRef.current;
     try {
-      await promise;
-      if (refresh && selectedId) {
-        await Promise.all([loadConversations(), loadMessages(selectedId)]);
+      await run();
+      if (refresh && targetId) {
+        await Promise.all([
+          loadConversations(),
+          loadMessages(targetId),
+          loadConversationDetail(targetId),
+        ]);
       }
     } catch (err) {
       toast.error(getErrorMessage(err, t("inbox.action_error")));
+    } finally {
+      actingRef.current = false;
+      setActing(false);
     }
   }
 
@@ -342,9 +401,11 @@ export default function InboxPage() {
         delete next[selectedId];
         return next;
       });
+      await loadConversationDetail(selectedId);
       await loadMessages(selectedId);
     } catch (err) {
       toast.error(getErrorMessage(err, t("inbox.send_error")));
+      await loadConversationDetail(selectedId);
     } finally {
       sendingRef.current = false;
       setSending(false);
@@ -434,10 +495,13 @@ export default function InboxPage() {
                 {canSend && (
                   <div className="flex gap-2">
                     <button
-                      className="rounded-lg bg-primary px-3 py-1.5 font-semibold text-on-primary text-xs"
+                      className="rounded-lg bg-primary px-3 py-1.5 font-semibold text-on-primary text-xs disabled:opacity-50"
+                      disabled={acting}
                       onClick={() =>
-                        act(api.post(`/inbox/drafts/${d.id}/approve`)).then(
-                          () => loadDrafts()
+                        act(() =>
+                          api
+                            .post(`/inbox/drafts/${d.id}/approve`)
+                            .then(() => loadDrafts())
                         )
                       }
                       type="button"
@@ -445,9 +509,10 @@ export default function InboxPage() {
                       {t("inbox.draft_approve")}
                     </button>
                     <button
-                      className="rounded-lg bg-surface-container px-3 py-1.5 font-semibold text-on-surface-variant text-xs"
+                      className="rounded-lg bg-surface-container px-3 py-1.5 font-semibold text-on-surface-variant text-xs disabled:opacity-50"
+                      disabled={acting}
                       onClick={() =>
-                        act(
+                        act(() =>
                           api
                             .post(`/inbox/drafts/${d.id}/reject`)
                             .then((res) => {
@@ -490,24 +555,65 @@ export default function InboxPage() {
             <>
               <div className="flex flex-wrap items-center gap-3 border-outline-variant/40 border-b p-4">
                 <div className="min-w-0 flex-1">
-                  <p className="truncate font-bold text-on-surface">
-                    {selected.customer?.name ?? selected.phone}
-                  </p>
+                  <div className="flex items-center gap-2">
+                    <p className="truncate font-bold text-on-surface">
+                      {selected.customer?.name ?? selected.phone}
+                    </p>
+                    {selected.aiPausedAt && (
+                      <span className="shrink-0 rounded-full bg-warning/15 px-2.5 py-0.5 font-semibold text-warning text-xs">
+                        {t("inbox.human_handling")}
+                      </span>
+                    )}
+                  </div>
                   <p className="text-on-surface-variant text-xs">
                     {selected.phone} · {selected.channel}
                   </p>
                 </div>
+                {canSend &&
+                  (selected.aiPausedAt ? (
+                    <button
+                      className="min-h-10 rounded-xl bg-primary px-3.5 py-2 font-semibold text-on-primary text-xs transition-opacity hover:opacity-90 disabled:opacity-50"
+                      disabled={acting}
+                      onClick={() =>
+                        act(() =>
+                          api.post(
+                            `/inbox/conversations/${selected.id}/release`
+                          )
+                        )
+                      }
+                      type="button"
+                    >
+                      {t("inbox.release_to_ai")}
+                    </button>
+                  ) : (
+                    <button
+                      className="min-h-10 rounded-xl border border-outline-variant bg-surface-container-lowest px-3.5 py-2 font-semibold text-on-surface text-xs transition-colors hover:bg-surface-container disabled:opacity-50"
+                      disabled={acting}
+                      onClick={() =>
+                        act(() =>
+                          api.post(
+                            `/inbox/conversations/${selected.id}/takeover`
+                          )
+                        )
+                      }
+                      type="button"
+                    >
+                      {t("inbox.takeover")}
+                    </button>
+                  ))}
                 {canManage && (
                   <div className="w-44">
                     <Select
                       aria-label={t("inbox.assign")}
+                      disabled={acting}
                       onChange={(e) => {
                         if (e.target.value) {
-                          act(
+                          const targetUserId = e.target.value;
+                          act(() =>
                             api.post(
                               `/inbox/conversations/${selected.id}/assign`,
                               {
-                                utilizadorId: e.target.value,
+                                utilizadorId: targetUserId,
                               }
                             )
                           );
@@ -527,13 +633,15 @@ export default function InboxPage() {
                 <div className="w-40">
                   <Select
                     aria-label={t("inbox.status")}
+                    disabled={acting}
                     onChange={(e) => {
                       if (e.target.value) {
-                        act(
+                        const nextEstado = e.target.value;
+                        act(() =>
                           api.post(
                             `/inbox/conversations/${selected.id}/status`,
                             {
-                              estado: e.target.value,
+                              estado: nextEstado,
                             }
                           )
                         );
@@ -549,6 +657,14 @@ export default function InboxPage() {
                   </Select>
                 </div>
               </div>
+              {selected.handoffSummary && (
+                <div className="border-outline-variant/40 border-b bg-warning/10 px-4 py-2.5 text-on-surface text-xs">
+                  <span className="font-bold">
+                    {t("inbox.handoff_summary_title")}:{" "}
+                  </span>
+                  <span>{selected.handoffSummary}</span>
+                </div>
+              )}
               <div
                 className="oos-scrollbar min-h-0 flex-1 space-y-3 overflow-y-auto p-4"
                 ref={threadRef}

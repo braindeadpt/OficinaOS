@@ -160,6 +160,7 @@ async function syncSmsInboundCycle(
       botInfoText: settings.botInfoText,
       channel: "sms",
       enabled: settings.botAiEnabled,
+      maxRepliesPerConv: settings.botAiMaxRepliesPerConv,
       module: "sms",
       modules,
       token,

@@ -968,6 +968,7 @@ function BotCard() {
     enabled: false,
     fallback: "",
     info: "",
+    maxReplies: "15",
   });
   const [saving, setSaving] = useState(false);
   const [loaded, setLoaded] = useState(false);
@@ -979,6 +980,7 @@ function BotCard() {
         enabled: shopSettings.botAiEnabled ?? false,
         fallback: shopSettings.botClosedFallbackText ?? "",
         info: shopSettings.botInfoText ?? "",
+        maxReplies: String(shopSettings.botAiMaxRepliesPerConv ?? 15),
       });
       setLoaded(true);
     }
@@ -991,10 +993,15 @@ function BotCard() {
       toast.info(t("pro_only_upsell"));
       return;
     }
+    const parsedMax = Number.parseInt(form.maxReplies, 10);
+    const botAiMaxRepliesPerConv = Number.isFinite(parsedMax)
+      ? Math.min(50, Math.max(3, parsedMax))
+      : 15;
     setSaving(true);
     try {
       await saveShopSettings({
         botAiEnabled: form.enabled,
+        botAiMaxRepliesPerConv,
         botAvgRepairDaysAfterPart:
           form.avgDays.trim() === ""
             ? 1
@@ -1002,6 +1009,7 @@ function BotCard() {
         botClosedFallbackText: form.fallback || null,
         botInfoText: form.info || null,
       });
+      setForm((f) => ({ ...f, maxReplies: String(botAiMaxRepliesPerConv) }));
     } finally {
       setSaving(false);
     }
@@ -1055,6 +1063,20 @@ function BotCard() {
               }
               type="number"
               value={form.avgDays}
+            />
+          </Field>
+          <Field
+            hint={t("bot_max_replies_help")}
+            label={t("bot_max_replies_label")}
+          >
+            <Input
+              max={50}
+              min={3}
+              onChange={(e) =>
+                setForm((f) => ({ ...f, maxReplies: e.target.value }))
+              }
+              type="number"
+              value={form.maxReplies}
             />
           </Field>
           <Field

@@ -359,10 +359,15 @@ export async function recordOutboundMessage(
 /** Marca a conversa como escalada para humano (pedido de ajuda, IA sem resposta). */
 export async function escalateConversation(
   prisma: DbClient,
-  conversationId: string
+  conversationId: string,
+  handoffSummary?: string
 ): Promise<void> {
   await prisma.inboxConversation.update({
-    data: { escalatedAt: new Date(), status: INBOX_STATUS_OPEN },
+    data: {
+      escalatedAt: new Date(),
+      ...(handoffSummary === undefined ? {} : { handoffSummary }),
+      status: INBOX_STATUS_OPEN,
+    },
     where: { id: conversationId },
   });
 }

@@ -190,6 +190,7 @@ interface SettingsState {
     reviewUrl?: string;
     embedAllowedOrigins?: string | null;
     botAiEnabled?: boolean;
+    botAiMaxRepliesPerConv?: number;
     botInfoText?: string | null;
     botAvgRepairDaysAfterPart?: number;
     botClosedFallbackText?: string | null;

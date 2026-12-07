@@ -88,6 +88,7 @@ export interface BotAiResult {
    *  recebido no contexto. */
   jobId?: string | null;
   reply: string;
+  via?: "ia" | "regra";
 }
 
 function parseCalls(raw: unknown): BotAiCall[] | null {
@@ -119,6 +120,7 @@ interface BotAiBody {
   jobId?: unknown;
   reply?: unknown;
   type?: unknown;
+  via?: unknown;
 }
 
 /** Corre as tool calls pedidas e regista as mensagens. Devolve escalate. */
@@ -217,6 +219,7 @@ function parseReply(body: BotAiBody, escalate: boolean): BotAiResult | null {
     jobCode: parseJobId(body.jobCode),
     jobId: parseJobId(body.jobId),
     reply: body.reply,
+    via: body.via === "ia" || body.via === "regra" ? body.via : undefined,
   };
 }
 

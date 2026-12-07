@@ -1449,6 +1449,7 @@ model ShopSettings {
   botAiEnabled                Boolean  @default(false)
   botInfoText                 String?  @db.Text
   botAvgRepairDaysAfterPart   Int      @default(1)
+  botAiMaxRepliesPerConv      Int      @default(15)
   botClosedFallbackText       String?  @db.Text
   // Remarketing automático (Pro module "remarketing") — proactive WhatsApp
   // re-engagement for customers idle for remarketingDays, throttled by a
@@ -2254,6 +2255,10 @@ model InboxConversation {
   assignedToId    String?
   assignedTo      User?             @relation("InboxAssignee", fields: [assignedToId], references: [id], onDelete: SetNull)
   escalatedAt     DateTime?         @db.Timestamptz
+  aiReplyCount    Int               @default(0)
+  aiReplyWindowStart DateTime?      @db.Timestamptz
+  aiPausedAt      DateTime?         @db.Timestamptz
+  handoffSummary  String?           @db.Text
   unreadCount     Int               @default(0)
   lastMessageAt   DateTime          @db.Timestamptz
   lastInboundAt   DateTime?         @db.Timestamptz

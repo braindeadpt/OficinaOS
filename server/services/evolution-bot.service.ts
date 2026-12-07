@@ -378,6 +378,7 @@ function buildCtx(
             botInfoText: settings.botInfoText,
             channel: "evolution",
             enabled: settings.botAiEnabled,
+            maxRepliesPerConv: settings.botAiMaxRepliesPerConv,
             module: "whatsapp-bot",
             modules,
             token: cloudToken,

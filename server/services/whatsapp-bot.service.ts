@@ -289,6 +289,7 @@ async function pollWhatsAppInboundCycle(
       botInfoText: settings.botInfoText,
       channel: channel.mode === "evolution" ? "evolution" : "whatsapp",
       enabled: settings.botAiEnabled,
+      maxRepliesPerConv: settings.botAiMaxRepliesPerConv,
       module: "whatsapp-bot",
       modules,
       token,
