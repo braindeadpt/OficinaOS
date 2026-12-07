@@ -138,6 +138,7 @@ beforeEach(() => {
       if (href.endsWith("/shops/invoicing-connection")) {
         return jsonResponsePromise(200, {
           account: "loja-fix",
+          accountKey: "loja-fix",
           capabilities: {},
           provider: "invoicexpress",
           status: "connected",
@@ -438,6 +439,7 @@ describe("PUT /api/settings/invoicing — credenciais na Cloud", () => {
         if (String(url).endsWith("/shops/invoicing-connection")) {
           return jsonResponsePromise(200, {
             account: "loja-fix",
+            accountKey: "loja-fix",
             capabilities: {},
             provider: "invoicexpress",
             status: "needs_reauth",

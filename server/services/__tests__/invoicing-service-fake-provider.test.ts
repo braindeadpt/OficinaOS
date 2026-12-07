@@ -611,6 +611,71 @@ describe("invoicing.service com fornecedor falso em memória", () => {
     expect(provider.documents).toHaveLength(0);
   });
 
+  it("falha na revalidação pré-create da ligação não é um resultado fiscal desconhecido", async () => {
+    const prisma = fakeJobPrisma();
+    const connection = {
+      account: "Empresa Demonstração",
+      accountKey: "10",
+      capabilities: {
+        customers: true,
+        modifiedSince: false,
+        nativeIdempotency: false,
+        sendEmail: false,
+        stock: false,
+      },
+      provider: "moloni",
+      status: "connected",
+    } as const;
+    const fetchConnection = vi
+      .fn()
+      .mockResolvedValueOnce(connection)
+      .mockRejectedValueOnce(
+        new ProviderError({ ambiguous: true, kind: "network" })
+      );
+    Object.assign(provider, { fetchConnection });
+
+    const failure = (await issueInvoiceForJob(prisma, "j1", log).catch(
+      (err: unknown) => err
+    )) as { code: string; details: Record<string, unknown> };
+
+    expect(failure).toMatchObject({
+      code: "INVOICING_PROVIDER_FAILED",
+      details: { ambiguous: false, kind: "network" },
+    });
+    expect(provider.createInputs).toHaveLength(0);
+    expect(provider.finalizeCalls).toBe(0);
+    expect(provider.documents).toHaveLength(0);
+  });
+
+  it("snapshot do pré-voo não atravessa uma empresa fiscal substituída", async () => {
+    const prisma = fakeJobPrisma();
+    const connection = {
+      account: "Empresa Demonstração",
+      capabilities: {
+        customers: true,
+        modifiedSince: false,
+        nativeIdempotency: false,
+        sendEmail: false,
+        stock: false,
+      },
+      provider: "moloni",
+      status: "connected",
+    } as const;
+    const fetchConnection = vi
+      .fn()
+      .mockResolvedValueOnce({ ...connection, accountKey: "10" })
+      .mockResolvedValueOnce({ ...connection, accountKey: "11" });
+    Object.assign(provider, { fetchConnection });
+
+    await expect(issueInvoiceForJob(prisma, "j1", log)).rejects.toMatchObject({
+      code: "INVOICING_NOT_CONFIGURED",
+    });
+
+    expect(provider.createInputs).toHaveLength(0);
+    expect(provider.finalizeCalls).toBe(0);
+    expect(provider.documents).toHaveLength(0);
+  });
+
   it("serializa re-verificações sobrepostas do mesmo documento", async () => {
     const prisma = fakePrisma(
       saleFor({ id: "s-settle-lock", saleCode: "VND-SETTLE-LOCK" })

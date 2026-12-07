@@ -20,7 +20,7 @@ import { ambiguousIssuingKeys, issuingKeys } from "../utils/issuing-claims.js";
 import { logger } from "../utils/logger.js";
 import { dayRange } from "../utils/time-range.js";
 import { createAuditLog } from "./audit.service.js";
-import { CloudInvoicingProvider } from "./invoicing/cloud.provider.js";
+import type { CloudInvoicingProvider } from "./invoicing/cloud.provider.js";
 import { getInvoicingProvider } from "./invoicing/factory.js";
 import type {
   CreateInvoiceLineInput,
@@ -277,6 +277,8 @@ async function callProvider<T>(call: () => Promise<T>): Promise<T> {
 async function loadInvoicingConfig(prisma: PrismaClient): Promise<{
   cloudApiUrl: string;
   cloudCredentialFingerprint: string;
+  cloudInvoicingAccountKey: string | null;
+  cloudInvoicingProvider: string | null;
   provider: InvoicingProvider;
   ratePercent: number;
   taxExternalId: string;
@@ -301,11 +303,15 @@ async function loadInvoicingConfig(prisma: PrismaClient): Promise<{
   });
   // Lida uma vez por emissão: as capacidades ficam no provider e a Cloud é
   // quem enforce o módulo Pro (403), não a cache local de entitlements.
-  if (provider instanceof CloudInvoicingProvider) {
+  let cloudInvoicingAccountKey: string | null = null;
+  let cloudInvoicingProvider: string | null = null;
+  if (hasConnectionProbe(provider)) {
     const connection = await callProvider(() => provider.fetchConnection());
-    if (connection.status !== "connected") {
+    if (!(connection.status === "connected" && connection.accountKey)) {
       throw new AppError("INVOICING_NOT_CONFIGURED");
     }
+    cloudInvoicingAccountKey = connection.accountKey;
+    cloudInvoicingProvider = connection.provider;
   }
   const configuredExternalId = norm(settings.invoicingTaxExternalId);
   const legacyTaxName = expectedInvoicingTaxName(
@@ -318,6 +324,8 @@ async function loadInvoicingConfig(prisma: PrismaClient): Promise<{
   return {
     cloudApiUrl: settings.cloudApiUrl,
     cloudCredentialFingerprint: cloudCredentialFingerprint(token),
+    cloudInvoicingAccountKey,
+    cloudInvoicingProvider,
     provider,
     ratePercent: normalVatRatePercent(settings.fiscalRegion),
     taxExternalId,
@@ -333,15 +341,51 @@ function cloudCredentialFingerprint(token: string): string {
   return createHash("sha256").update(token).digest("hex");
 }
 
+function hasConnectionProbe(
+  provider: InvoicingProvider
+): provider is InvoicingProvider &
+  Pick<CloudInvoicingProvider, "fetchConnection"> {
+  return (
+    typeof (provider as { fetchConnection?: unknown }).fetchConnection ===
+    "function"
+  );
+}
+
+function preCreateProviderFailure(err: unknown): never {
+  // Esta leitura acontece antes de qualquer escrita fiscal nova: ainda não
+  // existe documento para recuperar, por isso até uma falha de rede aqui é
+  // definitiva e não pode ser reportada como resultado de emissão desconhecido.
+  if (
+    isAppError(err) &&
+    err.code === "INVOICING_PROVIDER_FAILED" &&
+    err.details?.ambiguous === true
+  ) {
+    throw new AppError("INVOICING_PROVIDER_FAILED", {
+      ...err.details,
+      ambiguous: false,
+    });
+  }
+  throw err;
+}
+
 async function assertSnapshotConnectionCurrent(
   provider: InvoicingProvider,
   snapshot?: InvoicingConfigSnapshot
 ): Promise<void> {
-  if (!(snapshot && provider instanceof CloudInvoicingProvider)) {
+  if (!(snapshot && hasConnectionProbe(provider))) {
     return;
   }
-  const connection = await callProvider(() => provider.fetchConnection());
-  if (connection.status !== "connected") {
+  let connection: Awaited<ReturnType<typeof provider.fetchConnection>>;
+  try {
+    connection = await callProvider(() => provider.fetchConnection());
+  } catch (err) {
+    preCreateProviderFailure(err);
+  }
+  if (
+    connection.status !== "connected" ||
+    connection.accountKey !== snapshot.cloudInvoicingAccountKey ||
+    connection.provider !== snapshot.cloudInvoicingProvider
+  ) {
     throw new AppError("INVOICING_NOT_CONFIGURED");
   }
 }

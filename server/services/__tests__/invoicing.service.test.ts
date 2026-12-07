@@ -453,6 +453,7 @@ it("500 com envelope na emissão é ambíguo e o retry recupera antes de criar",
       if (url.pathname === "/shops/invoicing-connection") {
         return Promise.resolve(
           json(200, {
+            accountKey: "loja-fix",
             capabilities: { customers: true, sendEmail: true },
             provider: "invoicexpress",
             status: "connected",
