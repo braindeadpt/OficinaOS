@@ -244,6 +244,26 @@ export async function recordInboundMessage(
   }
 }
 
+async function markFailedOutboundSent(
+  prisma: DbClient,
+  log: InboxLogger,
+  existing: { deliveryStatus: string; id: string },
+  opts: { deliveryStatus?: string; text: string }
+): Promise<void> {
+  if (
+    existing.deliveryStatus !== "FAILED" ||
+    (opts.deliveryStatus ?? "SENT") !== "SENT"
+  ) {
+    return;
+  }
+  await prisma.businessMessage
+    .update({
+      data: { body: opts.text, deliveryStatus: "SENT" },
+      where: { id: existing.id },
+    })
+    .catch((err) => log.warn({ err }, "inbox: atualização do outbound falhou"));
+}
+
 /**
  * Grava uma mensagem outbound (bot, staff ou sistema/notificações) na
  * conversa. deliveryStatus: SENT | FAILED | PENDING.
@@ -283,9 +303,10 @@ export async function recordOutboundMessage(
   if (opts.externalId) {
     const existing = await prisma.businessMessage.findFirst({
       where: { channel: opts.channel, externalId: opts.externalId },
-      select: { id: true, conversationId: true },
+      select: { deliveryStatus: true, id: true, conversationId: true },
     });
     if (existing?.conversationId) {
+      await markFailedOutboundSent(prisma, log, existing, opts);
       return {
         conversationId: existing.conversationId,
         created: false,
@@ -341,9 +362,25 @@ export async function recordOutboundMessage(
     if (opts.externalId) {
       const existing = await prisma.businessMessage.findFirst({
         where: { channel: opts.channel, externalId: opts.externalId },
-        select: { id: true, conversationId: true },
+        select: { deliveryStatus: true, id: true, conversationId: true },
       });
       if (existing?.conversationId) {
+        if (
+          existing.deliveryStatus === "FAILED" &&
+          opts.deliveryStatus === "SENT"
+        ) {
+          await prisma.businessMessage
+            .update({
+              data: { body: opts.text, deliveryStatus: "SENT" },
+              where: { id: existing.id },
+            })
+            .catch((updateErr) =>
+              log.warn(
+                { err: updateErr },
+                "inbox: atualização do outbound falhou"
+              )
+            );
+        }
         return {
           conversationId: existing.conversationId,
           created: false,

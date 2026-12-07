@@ -736,9 +736,11 @@ describe("composeReply — transporte WP0.4 (regras na Cloud)", () => {
 
   it("retry de escalada falhada mantém o handoff sem nova quota", async () => {
     mocks.askBotAi.mockReset();
-    mocks.askBotAi
-      .mockResolvedValueOnce({ escalate: true, reply: "", via: "regra" })
-      .mockResolvedValueOnce({ escalate: false, reply: "ok" });
+    mocks.askBotAi.mockResolvedValueOnce({
+      escalate: true,
+      reply: "",
+      via: "regra",
+    });
     const phone = "351960000222";
     const { ctx } = makeCtx({
       ai: aiCfg,
@@ -765,8 +767,9 @@ describe("composeReply — transporte WP0.4 (regras na Cloud)", () => {
       },
     ]);
     const retry = await handleInboundMessage(ctx, inbound, transport);
-    expect(retry?.reply.text).toBe("ok");
+    expect(retry?.reply.text).toBe("");
     expect(retry?.sent).toBe(true);
+    expect(mocks.askBotAi).toHaveBeenCalledTimes(1);
     expect(mocks.createManyAndReturnInAppNotifications).toHaveBeenCalledTimes(
       1
     );

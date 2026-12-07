@@ -64,7 +64,11 @@ const PENDING_HANDOFF_TTL_MS = 3_600_000;
 
 // Escaladas cujo handoff local falhou. Em memória como o rate limiter:
 // a fila da Cloud reentrega em segundos/minutos e um restart limpa ambos.
-const pendingHandoffRetries = new Map<string, number>();
+// suppressReply preserva a decisão original da Cloud de não enviar texto.
+const pendingHandoffRetries = new Map<
+  string,
+  { expiresAt: number; suppressReply: boolean }
+>();
 
 function handoffRetryKey(channelLabel: string, msg: InboundMessage): string {
   const phone = msg.fromPhone.replace(DIGITS_RE, "").slice(-9);
@@ -74,17 +78,30 @@ function handoffRetryKey(channelLabel: string, msg: InboundMessage): string {
 function pendingHandoffState(
   channelLabel: string,
   msg: InboundMessage
-): { key: string; pending: boolean } {
+): { key: string; pending: boolean; suppressReply: boolean } {
   const key = handoffRetryKey(channelLabel, msg);
-  const expiresAt = pendingHandoffRetries.get(key);
-  if (expiresAt === undefined) {
-    return { key, pending: false };
+  const state = pendingHandoffRetries.get(key);
+  if (state === undefined) {
+    return { key, pending: false, suppressReply: false };
   }
-  if (expiresAt <= Date.now()) {
+  if (state.expiresAt <= Date.now()) {
     pendingHandoffRetries.delete(key);
-    return { key, pending: false };
+    return { key, pending: false, suppressReply: false };
   }
-  return { key, pending: true };
+  return { key, pending: true, suppressReply: state.suppressReply };
+}
+
+function markPendingHandoff(key: string, suppressReply: boolean): void {
+  const now = Date.now();
+  for (const [retryKey, state] of pendingHandoffRetries) {
+    if (state.expiresAt <= now) {
+      pendingHandoffRetries.delete(retryKey);
+    }
+  }
+  pendingHandoffRetries.set(key, {
+    expiresAt: now + PENDING_HANDOFF_TTL_MS,
+    suppressReply,
+  });
 }
 
 export interface InboundMessage {
@@ -828,6 +845,31 @@ async function applyConversationAiLimit(
   return { aiReplies: authoritativeCount, limitHandled: false };
 }
 
+function botReplyExternalId(msg: InboundMessage): string {
+  return `bot-reply:${msg.id}`;
+}
+
+async function hasSentBotReply(
+  ctx: BotReplyCtx,
+  msg: InboundMessage
+): Promise<boolean> {
+  if (!ctx.inbox?.enabled) {
+    return false;
+  }
+  const existing = await ctx.prisma.businessMessage
+    .findFirst({
+      select: { id: true },
+      where: {
+        channel: ctx.inbox.channel,
+        deliveryStatus: "SENT",
+        direction: "OUTBOUND",
+        externalId: botReplyExternalId(msg),
+      },
+    })
+    .catch(() => null);
+  return existing !== null;
+}
+
 async function sendAndRecordReply(
   ctx: BotReplyCtx,
   msg: InboundMessage,
@@ -837,7 +879,7 @@ async function sendAndRecordReply(
   if (text.length === 0) {
     return true;
   }
-  const externalId = `bot-reply:${msg.id}`;
+  const externalId = botReplyExternalId(msg);
   if (ctx.inbox?.enabled && !t.silentSend) {
     const alreadySent = await ctx.prisma.businessMessage
       .findFirst({
@@ -933,7 +975,7 @@ async function handleEscalation(
 async function finalizeInboundReply(args: {
   aiRepliesForSummary: number;
   ctx: BotReplyCtx;
-  handoffRetry: { key: string; pending: boolean };
+  handoffRetry: { key: string; pending: boolean; suppressReply: boolean };
   inboxRecord: { conversationId: string } | null;
   limitHandled: boolean;
   limitPausedAt: Date | undefined;
@@ -975,10 +1017,7 @@ async function finalizeInboundReply(args: {
     if (staffNotified) {
       pendingHandoffRetries.delete(handoffRetry.key);
     } else {
-      pendingHandoffRetries.set(
-        handoffRetry.key,
-        Date.now() + PENDING_HANDOFF_TTL_MS
-      );
+      markPendingHandoff(handoffRetry.key, false);
     }
     return { reply: out, sent: false };
   }
@@ -994,10 +1033,7 @@ async function finalizeInboundReply(args: {
     handoffRequired
   );
   if (handoffRequired && !handoffComplete) {
-    pendingHandoffRetries.set(
-      handoffRetry.key,
-      Date.now() + PENDING_HANDOFF_TTL_MS
-    );
+    markPendingHandoff(handoffRetry.key, out.text.length === 0);
   } else {
     pendingHandoffRetries.delete(handoffRetry.key);
   }
@@ -1050,6 +1086,27 @@ export async function handleInboundMessage(
     handoffRetry.pending || rateOk(msg.fromPhone, t.rateLimitPerHour);
   if (!(isStop || withinLimit)) {
     return null;
+  }
+  const alreadySent = await hasSentBotReply(ctx, msg);
+  if (alreadySent || (handoffRetry.pending && handoffRetry.suppressReply)) {
+    const silentOut: BotReply = {
+      customerName: null,
+      escalate: handoffRetry.pending,
+      jobId: null,
+      text: "",
+      via: "regra",
+    };
+    return finalizeInboundReply({
+      aiRepliesForSummary: convState?.aiReplyCount ?? 0,
+      ctx,
+      handoffRetry,
+      inboxRecord,
+      limitHandled: false,
+      limitPausedAt: undefined,
+      msg,
+      out: silentOut,
+      t,
+    });
   }
   const out = await composeReply(ctx, msg, t.plainText, {
     allowQuoteDecision: t.allowQuoteDecision,
