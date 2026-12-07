@@ -207,6 +207,7 @@ export default function InboxPage() {
   const sendingRef = useRef(false);
   const selectedIdRef = useRef<string | null>(null);
   const detailReqSeqRef = useRef(0);
+  const appliedDetailSeqRef = useRef(0);
   const actingRef = useRef(false);
   const [acting, setActing] = useState(false);
   const [loadingDetail, setLoadingDetail] = useState(false);
@@ -273,8 +274,9 @@ export default function InboxPage() {
     if (
       res?.data?.data &&
       selectedIdRef.current === id &&
-      detailReqSeqRef.current === seq
+      seq > appliedDetailSeqRef.current
     ) {
+      appliedDetailSeqRef.current = seq;
       setSelected(res.data.data);
     }
   }, []);
@@ -323,6 +325,10 @@ export default function InboxPage() {
       setDraftsByConv(next);
       setReplyText(next[id] ?? "");
     }
+    if (id !== selectedId) {
+      setSelected(null);
+      appliedDetailSeqRef.current = 0;
+    }
     setSelectedId(id);
     selectedIdRef.current = id;
     detailReqSeqRef.current += 1;
@@ -330,7 +336,8 @@ export default function InboxPage() {
     setLoadingDetail(true);
     try {
       const res = await api.get(`/inbox/conversations/${id}`);
-      if (selectedIdRef.current === id && detailReqSeqRef.current === seq) {
+      if (selectedIdRef.current === id && seq > appliedDetailSeqRef.current) {
+        appliedDetailSeqRef.current = seq;
         setSelected(res.data.data);
       }
       await loadMessages(id);
@@ -398,6 +405,7 @@ export default function InboxPage() {
       await loadMessages(selectedId);
     } catch (err) {
       toast.error(getErrorMessage(err, t("inbox.send_error")));
+      await loadConversationDetail(selectedId);
     } finally {
       sendingRef.current = false;
       setSending(false);
@@ -487,7 +495,8 @@ export default function InboxPage() {
                 {canSend && (
                   <div className="flex gap-2">
                     <button
-                      className="rounded-lg bg-primary px-3 py-1.5 font-semibold text-on-primary text-xs"
+                      className="rounded-lg bg-primary px-3 py-1.5 font-semibold text-on-primary text-xs disabled:opacity-50"
+                      disabled={acting}
                       onClick={() =>
                         act(() =>
                           api
@@ -500,7 +509,8 @@ export default function InboxPage() {
                       {t("inbox.draft_approve")}
                     </button>
                     <button
-                      className="rounded-lg bg-surface-container px-3 py-1.5 font-semibold text-on-surface-variant text-xs"
+                      className="rounded-lg bg-surface-container px-3 py-1.5 font-semibold text-on-surface-variant text-xs disabled:opacity-50"
+                      disabled={acting}
                       onClick={() =>
                         act(() =>
                           api
@@ -595,6 +605,7 @@ export default function InboxPage() {
                   <div className="w-44">
                     <Select
                       aria-label={t("inbox.assign")}
+                      disabled={acting}
                       onChange={(e) => {
                         if (e.target.value) {
                           const targetUserId = e.target.value;
@@ -622,6 +633,7 @@ export default function InboxPage() {
                 <div className="w-40">
                   <Select
                     aria-label={t("inbox.status")}
+                    disabled={acting}
                     onChange={(e) => {
                       if (e.target.value) {
                         const nextEstado = e.target.value;

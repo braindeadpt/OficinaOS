@@ -765,13 +765,21 @@ async function applyConversationAiLimit(
     lastMessage: msg.text,
     reason: "ai_limit",
   });
-  const triggered = await tryTriggerLimitHandoff(
-    ctx.prisma,
-    conversationId,
-    limit,
-    summary,
-    now
-  ).catch(() => false);
+  let triggered: boolean;
+  try {
+    triggered = await tryTriggerLimitHandoff(
+      ctx.prisma,
+      conversationId,
+      limit,
+      summary,
+      now
+    );
+  } catch (err) {
+    ctx.log.warn({ err }, "bot: tryTriggerLimitHandoff falhou");
+    out.text = "";
+    out.escalate = true;
+    return { aiReplies: authoritativeCount, limitHandled: false };
+  }
   if (triggered) {
     out.text = limitReachedMessage(detectReplyLang(msg.text, ctx.locale));
     out.escalate = true;
