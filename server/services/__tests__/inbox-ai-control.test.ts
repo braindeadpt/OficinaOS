@@ -371,14 +371,22 @@ describe("AT2 — limite de respostas da IA por conversa e Assumir/Devolver", ()
     expect(conv.escalatedAt).not.toBeNull();
     expect(conv.aiPausedAt).not.toBeNull();
 
-    // Mensagem seguinte → sem chamada à IA e sem repetir o aviso
+    // Mensagem seguinte → a IA continua calada: o único contacto com a
+    // Cloud é o pedido só-regras do AT2b (para o SIM/NÃO de orçamentos
+    // continuar a registar-se). Esta mensagem não traz decisão — sem
+    // resposta ao cliente e sem repetir o aviso.
     const cloudCallsAfterLimit = mockCloudFetch.mock.calls.length;
     await handleInboundMessage(
       ctx,
       makeMsg("m-after", "Still waiting for an answer"),
       transport
     );
-    expect(mockCloudFetch.mock.calls.length).toBe(cloudCallsAfterLimit);
+    const afterCalls = mockCloudFetch.mock.calls.slice(cloudCallsAfterLimit);
+    expect(afterCalls).toHaveLength(1);
+    expect(
+      (afterCalls[0]?.[2] as { body?: { rulesOnly?: boolean } })?.body
+        ?.rulesOnly
+    ).toBe(true);
     expect(sent).toHaveLength(1);
   });
 
@@ -442,7 +450,17 @@ describe("AT2 — limite de respostas da IA por conversa e Assumir/Devolver", ()
       makeMsg("m-paused", "estão abertos?"),
       transport
     );
-    expect(mockCloudFetch).not.toHaveBeenCalled();
+    // AT2b — a IA fica calada, mas o SIM/NÃO de orçamentos continua a
+    // registar-se: o único contacto com a Cloud é em modo só-regras e,
+    // sem decisão de orçamento aplicável, nada sai ao cliente.
+    expect(mockCloudFetch).toHaveBeenCalledTimes(1);
+    expect(
+      (
+        mockCloudFetch.mock.calls[0]?.[2] as {
+          body?: { rulesOnly?: boolean };
+        }
+      )?.body?.rulesOnly
+    ).toBe(true);
     expect(sent).toHaveLength(0);
 
     // Devolver à IA → repõe contador, limpa escalada/pausa e responde na próxima mensagem
@@ -460,7 +478,16 @@ describe("AT2 — limite de respostas da IA por conversa e Assumir/Devolver", ()
       makeMsg("m-resumed", "qual o horário?"),
       transport
     );
-    expect(mockCloudFetch).toHaveBeenCalledTimes(1);
+    // Devolvida à IA, a mensagem seguinte volta ao pipeline normal —
+    // sem rulesOnly — e responde.
+    expect(mockCloudFetch).toHaveBeenCalledTimes(2);
+    expect(
+      (
+        mockCloudFetch.mock.calls[1]?.[2] as {
+          body?: { rulesOnly?: boolean };
+        }
+      )?.body?.rulesOnly
+    ).toBeUndefined();
     expect(sent).toEqual(["Olá da IA"]);
     expect(conv.aiReplyCount).toBe(1);
   });
