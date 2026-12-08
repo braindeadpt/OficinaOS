@@ -142,6 +142,21 @@ async function request(
   return { status: res.status, data };
 }
 
+async function currentAdminPassword(): Promise<string> {
+  const client = new pg.Client({ connectionString: DATABASE_URL });
+  await client.connect();
+  try {
+    const result = await client.query<{ mustChangePassword: boolean }>(
+      'SELECT "mustChangePassword" FROM users WHERE username = $1',
+      ["admin"]
+    );
+    assert(result.rows.length === 1, "utilizador admin não encontrado");
+    return result.rows[0].mustChangePassword ? ADMIN_PASSWORD : NEW_PASSWORD;
+  } finally {
+    await client.end();
+  }
+}
+
 async function login() {
   const csrf = await request("GET", "/api/csrf-token");
   csrfToken =
@@ -150,16 +165,13 @@ async function login() {
       : "";
   assert(csrf.status === 200 && csrfToken, "No CSRF token");
 
-  let login = await request("POST", "/api/auth/sign-in/username", {
+  // Não tentar primeiro a password antiga: cada 401 conta para o rate limit
+  // de sign-in, que passou a ser aplicado com o IP real da ligação.
+  const password = await currentAdminPassword();
+  const login = await request("POST", "/api/auth/sign-in/username", {
     username: "admin",
-    password: ADMIN_PASSWORD,
+    password,
   });
-  if (login.status === 401) {
-    login = await request("POST", "/api/auth/sign-in/username", {
-      username: "admin",
-      password: NEW_PASSWORD,
-    });
-  }
   assert(login.status === 200, `login failed: ${login.status}`);
   const session = await request("GET", "/api/auth/get-session");
   const user =
@@ -169,7 +181,7 @@ async function login() {
   if (user?.mustChangePassword) {
     const changePassword = await request("POST", "/api/auth/change-password", {
       newPassword: NEW_PASSWORD,
-      oldPassword: ADMIN_PASSWORD,
+      oldPassword: password,
     });
     assert(
       changePassword.status === 200,
