@@ -82,6 +82,44 @@ describe("applyWhatsAppDeliveryStatus", () => {
     });
   });
 
+  it("um failed assíncrono reconcilia lastOutboundAt com envios não falhados", async () => {
+    const previousSuccessAt = new Date("2026-01-01T09:00:00.000Z");
+    const conversationUpdate = vi.fn(async () => ({}));
+    const findFirst = vi.fn(async () => ({ receivedAt: previousSuccessAt }));
+    const prisma = {
+      businessMessage: {
+        findFirst,
+        findUnique: vi.fn(async () => ({
+          conversationId: "conv-1",
+          id: "bm-1",
+          waDeliveryStatus: "SENT",
+        })),
+        update: vi.fn(async () => ({})),
+      },
+      inboxConversation: { update: conversationUpdate },
+    } as unknown as DbClient;
+
+    const applied = await applyWhatsAppDeliveryStatus(prisma, log, {
+      status: "failed",
+      waMessageId: "wamid.fake.failed",
+    });
+
+    expect(applied).toBe(true);
+    expect(findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          conversationId: "conv-1",
+          deliveryStatus: "SENT",
+          direction: "OUTBOUND",
+        }),
+      })
+    );
+    expect(conversationUpdate).toHaveBeenCalledWith({
+      data: { lastOutboundAt: previousSuccessAt },
+      where: { id: "conv-1" },
+    });
+  });
+
   it("estado recente sem mensagem local fica para retry; antigo é consumido", async () => {
     const { prisma } = prismaFor({
       id: "bm-1",

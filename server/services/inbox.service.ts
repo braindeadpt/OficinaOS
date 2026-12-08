@@ -563,6 +563,32 @@ function waStatusErrorData(
   };
 }
 
+async function reconcileConversationOutboundAfterFailure(
+  prisma: DbClient,
+  conversationId: string | null
+): Promise<void> {
+  if (!conversationId) {
+    return;
+  }
+  const lastSuccessful = await prisma.businessMessage.findFirst({
+    orderBy: { receivedAt: "desc" },
+    select: { receivedAt: true },
+    where: {
+      conversationId,
+      deliveryStatus: "SENT",
+      direction: "OUTBOUND",
+      OR: [
+        { waDeliveryStatus: { equals: null } },
+        { waDeliveryStatus: { not: "FAILED" } },
+      ],
+    },
+  });
+  await prisma.inboxConversation.update({
+    data: { lastOutboundAt: lastSuccessful?.receivedAt ?? null },
+    where: { id: conversationId },
+  });
+}
+
 /** Aplica um callback de estado do WhatsApp oficial à mensagem ligada pelo
  *  wamid. Estados fora de ordem nunca fazem o valor andar para trás
  *  (`delivered` depois de `read` é ignorado). Devolve false em falha de
@@ -588,7 +614,7 @@ export async function applyWhatsAppDeliveryStatus(
   }
   try {
     const message = await prisma.businessMessage.findUnique({
-      select: { id: true, waDeliveryStatus: true },
+      select: { conversationId: true, id: true, waDeliveryStatus: true },
       where: { waMessageId: update.waMessageId },
     });
     if (!message) {
@@ -622,6 +648,12 @@ export async function applyWhatsAppDeliveryStatus(
       },
       where: { id: message.id },
     });
+    if (failed) {
+      await reconcileConversationOutboundAfterFailure(
+        prisma,
+        message.conversationId
+      );
+    }
     return true;
   } catch (err) {
     log.warn({ err }, "inbox: estado WhatsApp falhou");
