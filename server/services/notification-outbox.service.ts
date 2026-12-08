@@ -191,7 +191,7 @@ async function handleRetry(
   entryId: string,
   currentRetries: number,
   errorMessage: string
-): Promise<void> {
+): Promise<boolean> {
   if (currentRetries < MAX_RETRIES) {
     const nextRetry = new Date(
       Date.now() + BACKOFF_MS[Math.min(currentRetries, BACKOFF_MS.length - 1)]
@@ -203,13 +203,19 @@ async function handleRetry(
       retryCount: currentRetries + 1,
       status: OutboxStatus.QUEUED,
     });
-  } else {
-    await transitionOutboxEntry(prisma, entryId, OutboxStatus.QUEUED, {
+    return false;
+  }
+  const transitioned = await transitionOutboxEntry(
+    prisma,
+    entryId,
+    OutboxStatus.QUEUED,
+    {
       error: errorMessage,
       nextRetryAt: null,
       status: OutboxStatus.FAILED,
-    });
-  }
+    }
+  );
+  return transitioned === 1;
 }
 
 async function markSent(prisma: DbClient, entryId: string): Promise<void> {
@@ -471,13 +477,13 @@ async function sendWhatsAppAndSettle(
     return;
   }
   try {
-    await handleRetry(
+    const terminal = await handleRetry(
       prisma,
       entry.id,
       entry.retryCount ?? 0,
       result.error ?? "Unknown error"
     );
-    if ((entry.retryCount ?? 0) >= MAX_RETRIES) {
+    if (terminal) {
       await recordSystemSendFailure(prisma, settings, channel, entry, result);
     }
   } catch (retryDbErr) {

@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   findManyOutboxEntries: vi.fn(),
   findShopSettingsUnique: vi.fn(),
   transitionOutboxEntry: vi.fn(),
+  recordOutboundMessage: vi.fn(),
   sendWhatsApp: vi.fn(),
   sendWhatsAppTemplate: vi.fn(),
   decryptWhatsAppConfig: vi.fn(),
@@ -60,6 +61,14 @@ vi.mock("../repositories/notification.repository.js", () => ({
 
 vi.mock("../repositories/settings.repository.js", () => ({
   findShopSettingsUnique: mocks.findShopSettingsUnique,
+}));
+
+vi.mock("../services/inbox.service.js", () => ({
+  INBOX_CHANNEL_EVOLUTION: "evolution",
+  INBOX_CHANNEL_SMS: "sms",
+  INBOX_CHANNEL_WHATSAPP: "whatsapp",
+  INBOX_HANDLED_SYSTEM: "SYSTEM",
+  recordOutboundMessage: mocks.recordOutboundMessage,
 }));
 
 vi.mock("../repositories/customer.repository.js", () => ({
@@ -192,6 +201,7 @@ describe("queueNotification", () => {
 describe("processOutbox", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.recordOutboundMessage.mockResolvedValue(null);
   });
 
   it("sends pending WHATSAPP entries and updates to SENT", async () => {
@@ -305,6 +315,100 @@ describe("processOutbox", () => {
         retryCount: 1,
         status: OutboxStatus.QUEUED,
       }
+    );
+  });
+
+  it("falha terminal cancelada em concorrência não publica falha na inbox", async () => {
+    mocks.findManyOutboxEntries.mockResolvedValue([
+      {
+        id: "out-terminal-cancelled",
+        channel: "WHATSAPP",
+        recipientPhone: "05551234567",
+        renderedBody: "Hello",
+        retryCount: 3,
+      },
+    ]);
+    mocks.findShopSettingsUnique.mockResolvedValue({
+      ...WA_PRO,
+      cloudEntitlements: ["whatsapp-bot", "ai-inbox"],
+      countryCode: "PT",
+      whatsappApiTokenEncrypted: "enc-token",
+      whatsappBusinessId: "biz-1",
+      whatsappEnabled: true,
+      whatsappPhoneNumberId: "phone-1",
+    });
+    mocks.decryptWhatsAppConfig.mockReturnValue({
+      apiToken: "decrypted-token",
+      businessId: "biz-1",
+      phoneNumberId: "phone-1",
+    });
+    mocks.sendWhatsApp.mockResolvedValue({
+      error: "meta down",
+      success: false,
+    });
+    mocks.findCustomerByPhone.mockResolvedValue({
+      phone: "05551234567",
+      whatsappConsent: true,
+    });
+    mocks.transitionOutboxEntry.mockResolvedValue(0);
+
+    await processOutbox(prisma);
+
+    expect(mocks.transitionOutboxEntry).toHaveBeenCalledWith(
+      prisma,
+      "out-terminal-cancelled",
+      OutboxStatus.QUEUED,
+      expect.objectContaining({ status: OutboxStatus.FAILED })
+    );
+    expect(mocks.recordOutboundMessage).not.toHaveBeenCalled();
+  });
+
+  it("falha terminal ganha pelo worker publica a falha na inbox", async () => {
+    mocks.findManyOutboxEntries.mockResolvedValue([
+      {
+        id: "out-terminal-failed",
+        channel: "WHATSAPP",
+        recipientPhone: "05551234567",
+        renderedBody: "Hello",
+        retryCount: 3,
+      },
+    ]);
+    mocks.findShopSettingsUnique.mockResolvedValue({
+      ...WA_PRO,
+      cloudEntitlements: ["whatsapp-bot", "ai-inbox"],
+      countryCode: "PT",
+      whatsappApiTokenEncrypted: "enc-token",
+      whatsappBusinessId: "biz-1",
+      whatsappEnabled: true,
+      whatsappPhoneNumberId: "phone-1",
+    });
+    mocks.decryptWhatsAppConfig.mockReturnValue({
+      apiToken: "decrypted-token",
+      businessId: "biz-1",
+      phoneNumberId: "phone-1",
+    });
+    mocks.sendWhatsApp.mockResolvedValue({
+      error: "meta down",
+      metaError: { category: "meta_unavailable", fbtraceId: "trace-fake" },
+      success: false,
+    });
+    mocks.findCustomerByPhone.mockResolvedValue({
+      phone: "05551234567",
+      whatsappConsent: true,
+    });
+    mocks.transitionOutboxEntry.mockResolvedValue(1);
+
+    await processOutbox(prisma);
+
+    expect(mocks.recordOutboundMessage).toHaveBeenCalledWith(
+      prisma,
+      expect.anything(),
+      expect.objectContaining({
+        deliveryStatus: "FAILED",
+        externalId: "outbox:out-terminal-failed",
+        waErrorCategory: "meta_unavailable",
+        waErrorFbtraceId: "trace-fake",
+      })
     );
   });
 
