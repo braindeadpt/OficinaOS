@@ -1129,9 +1129,76 @@ async function settleDocumentAndConfirm(
   }
 }
 
-/** Adoção de documento em recuperação ambígua: procura pela chave de
- * emissão/referência, finaliza o rascunho se preciso, relê o desconto real
- * (reparações) e devolve o documento adotado. */
+/** Uma recusa de autorização acontece antes da fronteira de escrita. Nesse
+ * caso o documento finalizado existe e deve ficar ligado como liquidável;
+ * «incógnito» reserva-se para chamadas que podem ter chegado ao serviço. */
+async function settleDocumentAndConfirmWhenAuthorized(
+  provider: InvoicingProvider,
+  kind: DocumentKind,
+  docId: string,
+  log: FastifyBaseLogger,
+  beforeWrite?: () => Promise<() => void>
+): Promise<SettlementAttempt> {
+  try {
+    return await settleDocumentAndConfirm(provider, kind, docId, beforeWrite);
+  } catch (err) {
+    log.warn(
+      { docId, err },
+      "settlement write refused before dispatch — keeping it retryable"
+    );
+    return { outcomeUnknown: false, settled: false };
+  }
+}
+
+async function settlementForCreatedDocument(input: {
+  alreadyFinal: boolean;
+  beforeWrite: () => Promise<() => void>;
+  created: ExternalDocument;
+  docId: string;
+  finalized: ExternalDocument;
+  kind: DocumentKind;
+  log: FastifyBaseLogger;
+  provider: InvoicingProvider;
+}): Promise<SettlementAttempt> {
+  if (input.kind !== "FS") {
+    return { outcomeUnknown: false, settled: true };
+  }
+  if (
+    input.finalized.state === "settled" ||
+    input.created.state === "settled"
+  ) {
+    return { outcomeUnknown: false, settled: true };
+  }
+  // Só uma transição observada de rascunho para final nesta tentativa prova
+  // que não existe uma liquidação anterior em curso. Um replay já final pode
+  // ter passado por essa escrita antes do crash; nunca se repete às cegas.
+  const finalizedByThisAttempt =
+    !input.alreadyFinal && input.created.state === "draft";
+  if (!finalizedByThisAttempt) {
+    input.log.warn(
+      { docId: input.docId, state: input.created.state ?? null },
+      "FS replayed already final — settlement left read-only"
+    );
+    return { outcomeUnknown: true, settled: false };
+  }
+  const attempt = await settleDocumentAndConfirmWhenAuthorized(
+    input.provider,
+    input.kind,
+    input.docId,
+    input.log,
+    input.beforeWrite
+  );
+  if (!attempt.settled) {
+    input.log.warn(
+      { docId: input.docId },
+      "FS finalizada mas a liquidação falhou"
+    );
+  }
+  return attempt;
+}
+
+/** Adoção de documento em recuperação ambígua: a liquidação só é enviada
+ * quando a própria tentativa provou que finalizou o rascunho. */
 async function settleAdoptedDocumentIfNeeded(
   provider: InvoicingProvider,
   kind: DocumentKind,
@@ -1142,10 +1209,11 @@ async function settleAdoptedDocumentIfNeeded(
   if (kind !== "FS") {
     return { outcomeUnknown: false, settled: true };
   }
-  const attempt = await settleDocumentAndConfirm(
+  const attempt = await settleDocumentAndConfirmWhenAuthorized(
     provider,
     kind,
     docId,
+    log,
     beforeWrite
   );
   if (!attempt.settled) {
@@ -1377,16 +1445,15 @@ async function adoptFoundDocument({
   });
   // O documento adotado pode ser um RASCUNHO (se a falha aconteceu no
   // create): sem o finalizar, a app registava uma «fatura emitida» que
-  // não vale fiscalmente e já não podia ser finalizada na app. Tenta
-  // finalizar; se já estiver finalizado o provider recusa e seguimos —
-  // o documento existe e é esse que interessa.
+  // não vale fiscalmente e já não podia ser finalizada na app. Um documento
+  // já final não precisa de nova escrita de finalização.
   // O rascunho não tem número nem link — quem os tem é o documento
   // finalizado, por isso a resposta do finalize é a fonte certa (com
   // fallback para o que o rascunho tiver).
   const foundAlreadyFinal =
     found.state === "final" || found.state === "settled";
   const finalizedMeta = await finalizeAdoptedDocument({
-    allowFinalize,
+    allowFinalize: allowFinalize && !foundAlreadyFinal,
     beforeWrite,
     docId: String(found.externalId),
     kind,
@@ -1959,18 +2026,18 @@ async function issueDocument(
   // explicitamente (a FR, fatura-recibo, já nasce liquidada pela natureza
   // do documento). Best-effort: a FS finalizada é válida; se a liquidação
   // falhar, o operador é avisado e pode liquidá-la manualmente no provider.
-  let settled = true;
-  let settlementOutcomeUnknown = false;
-  if (kind === "FS") {
-    const attempt = await settleDocumentAndConfirm(provider, kind, docId, () =>
-      acquireWriteAuthorization(true)
-    );
-    settled = attempt.settled;
-    settlementOutcomeUnknown = attempt.outcomeUnknown;
-    if (!settled) {
-      log.warn({ docId }, "FS finalizada mas a liquidação falhou");
-    }
-  }
+  const settlement = await settlementForCreatedDocument({
+    alreadyFinal,
+    beforeWrite: () => acquireWriteAuthorization(true),
+    created,
+    docId: String(docId),
+    finalized,
+    kind,
+    log,
+    provider,
+  });
+  const settled = settlement.settled;
+  const settlementOutcomeUnknown = settlement.outcomeUnknown;
 
   return {
     docId: String(docId),
@@ -2520,39 +2587,60 @@ async function recheckDocumentSettlementLocked(
     await writeInvoiceSettlementPending(prisma, docId, kind, true, false, true);
     return { settled: false };
   }
-  // Antes de atravessar a fronteira de escrita, a própria intenção fica
-  // durável como incógnita. Se o processo cair aqui, a próxima recuperação
-  // entra no ramo read-only em vez de repetir uma liquidação possivelmente
-  // já enviada. Se esta gravação falhar, o provider nem sequer é chamado.
-  await assertInvoicingWriteAuthorization(prisma, provider, config);
-  const claimedRows = await writeInvoiceSettlementPending(
+  // A autorização é adquirida antes de gravar a intenção e fica retida até
+  // à liquidação terminar: se a configuração for recusada, nenhuma intenção
+  // falsa fica gravada; se a gravação falhar, o serviço nunca é chamado.
+  const releaseWriteGuard = await acquireInvoicingWriteAuthorization(
     prisma,
-    docId,
-    kind,
-    true,
-    true,
-    true
+    provider,
+    config
   );
-  if (claimedRows === 0) {
-    // A pendência foi limpa por outra verificação antes desta gravação. Sem
-    // posse durável da intenção, esta verificação não pode escrever no serviço.
-    return { settled: false };
+  try {
+    // Antes de atravessar a fronteira de escrita, a própria intenção fica
+    // durável como incógnita. Se o processo cair aqui, a próxima recuperação
+    // entra no ramo read-only em vez de repetir uma liquidação possivelmente
+    // já enviada. Se esta gravação falhar, o provider nem sequer é chamado.
+    const claimedRows = await writeInvoiceSettlementPending(
+      prisma,
+      docId,
+      kind,
+      true,
+      true,
+      true
+    );
+    if (claimedRows === 0) {
+      // A pendência pode ter sido limpa por outra verificação antes desta
+      // gravação. Relê o vínculo exato: só uma pendência já limpa confirma;
+      // um vínculo ausente nunca é tratado como liquidação confirmada.
+      const [jobAfter, saleAfter] = await Promise.all([
+        prisma.job.findFirst({
+          select: { invoiceSettlementPending: true },
+          where: localWhere,
+        }),
+        prisma.sale.findFirst({
+          select: { invoiceSettlementPending: true },
+          where: localWhere,
+        }),
+      ]);
+      const linked = jobAfter ?? saleAfter;
+      return { settled: linked?.invoiceSettlementPending === false };
+    }
+    const attempt = await settleDocumentAndConfirm(provider, kind, docId);
+    await writeInvoiceSettlementPending(
+      prisma,
+      docId,
+      kind,
+      !attempt.settled,
+      attempt.outcomeUnknown,
+      true
+    );
+    if (!attempt.settled && attempt.outcomeUnknown) {
+      throw new AppError("INVOICING_OUTCOME_UNKNOWN", { phase: "settle" });
+    }
+    return { settled: attempt.settled };
+  } finally {
+    releaseWriteGuard();
   }
-  const attempt = await settleDocumentAndConfirm(provider, kind, docId, () =>
-    acquireInvoicingWriteAuthorization(prisma, provider, config)
-  );
-  await writeInvoiceSettlementPending(
-    prisma,
-    docId,
-    kind,
-    !attempt.settled,
-    attempt.outcomeUnknown,
-    true
-  );
-  if (!attempt.settled && attempt.outcomeUnknown) {
-    throw new AppError("INVOICING_OUTCOME_UNKNOWN", { phase: "settle" });
-  }
-  return { settled: attempt.settled };
 }
 
 export async function recheckDocumentSettlement(
@@ -3307,8 +3395,24 @@ async function discardStaleDraftIfLinesChanged(
       // descartado antes de emitir (um documento final nunca se apaga, mas
       // o rascunho sim). Se falhar, nada é emitido: dois documentos nunca
       // coexistem.
-      await callProvider(() =>
-        preflightConfig.provider.discardDraftDocument(pending.externalId, kind)
+      await withInvoicingWriteGuard(
+        () =>
+          acquireInvoicingWriteAuthorization(
+            prisma,
+            preflightConfig.provider,
+            preflightConfig,
+            {
+              ambiguousOnFailure: true,
+              preserveAmbiguity: input.possiblePriorDocument === true,
+            }
+          ),
+        () =>
+          callProvider(() =>
+            preflightConfig.provider.discardDraftDocument(
+              pending.externalId,
+              kind
+            )
+          )
       );
       const reason = draftDiscardReason({ sameDiscount, sameLines, sameTax });
       log.warn(

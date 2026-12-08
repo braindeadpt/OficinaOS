@@ -951,7 +951,7 @@ describe("revisão pós-PR — recuperação alargada", () => {
       },
     });
     await issueInvoiceForSale(prisma, "s-draft", log);
-    expect(calls).toEqual(["list", "finalize"]);
+    expect(calls).toEqual(["list"]);
   });
 });
 
@@ -1023,6 +1023,16 @@ describe("revisão r2 — 422 de validação não dispara recuperação", () => 
             id: 999,
             inverted_sequence_number: "FR 2026/12",
             permalink: "https://example.app/FR-2026-12",
+          },
+        });
+      }
+      if (u.includes("invoice_receipts/999.json")) {
+        return jsonRes(200, {
+          invoice: {
+            id: 999,
+            inverted_sequence_number: "FR 2026/12",
+            permalink: "https://example.app/FR-2026-12",
+            state: "final",
           },
         });
       }
