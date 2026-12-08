@@ -253,6 +253,9 @@ describe("install-ponto-hosted.sh", () => {
       mkdirSync(binDir);
       writeFakeDocker(binDir);
       writeFileSync(join(root, "fail-network-inspect"), "1");
+      const envPath = join(root, "clientes", "empresa-teste", ".env");
+      mkdirSync(join(root, "clientes", "empresa-teste"), { recursive: true });
+      writeFileSync(envPath, "TRUST_PROXY=10.10.0.0/16\n");
 
       const result = runInstaller(root, binDir, {
         PONTO_IP_CHECK_ATTEMPTS: "1",
@@ -262,8 +265,7 @@ describe("install-ponto-hosted.sh", () => {
       expect(result.stderr).toContain(
         "não foi possível descobrir a subnet da rede Docker"
       );
-      const envPath = join(root, "clientes", "empresa-teste", ".env");
-      expect(readFileSync(envPath, "utf8")).toContain("TRUST_PROXY=false");
+      expect(readFileSync(envPath, "utf8")).toBe("TRUST_PROXY=10.10.0.0/16\n");
     }
   );
 

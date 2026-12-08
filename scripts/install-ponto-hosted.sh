@@ -179,6 +179,17 @@ if [ "$image_supports_proxy_list" != "true" ]; then
   die "a imagem ${PONTO_IMAGE} é anterior ao suporte de listas em TRUST_PROXY; escolhe uma imagem compatível"
 fi
 
+# A subnet do proxy é validada antes de substituir a configuração ativa: uma
+# falha de descoberta não pode deixar um TRUST_PROXY=false temporário no .env.
+if ! docker network inspect "$PONTO_NETWORK" >/dev/null 2>&1; then
+  docker network create "$PONTO_NETWORK" >/dev/null
+fi
+proxy_subnets="$(docker network inspect "$PONTO_NETWORK" --format '{{range .IPAM.Config}}{{if .Subnet}}{{.Subnet}},{{end}}{{end}}' 2>/dev/null || true)"
+proxy_subnet="${proxy_subnets%,}"
+if [ -z "$proxy_subnet" ]; then
+  die "não foi possível descobrir a subnet da rede Docker ${PONTO_NETWORK}; instalação interrompida sem assumir TRUST_PROXY"
+fi
+
 ENV_FILE="$CLIENT_DIR/.env"
 touch "$ENV_FILE"
 chmod 600 "$ENV_FILE"
@@ -229,7 +240,7 @@ NODE_ENV=production
 TZ=${PONTO_TZ}
 APP_URL=https://${HOSTNAME_CLIENTE}
 API_URL=https://${HOSTNAME_CLIENTE}
-TRUST_PROXY=false
+TRUST_PROXY=${proxy_subnet}
 BACKUP_REMOTE_ENABLED=${BACKUP_REMOTE_ENABLED_VALUE}
 BACKUP_RCLONE_REMOTE=${BACKUP_RCLONE_REMOTE_VALUE}
 BACKUP_REQUIRE_ENCRYPTION=true
@@ -477,20 +488,6 @@ if [ ! -f "$PROXY_DIR/Caddyfile" ]; then
 }
 EOF
 fi
-
-if ! docker network inspect "$PONTO_NETWORK" >/dev/null 2>&1; then
-  docker network create "$PONTO_NETWORK" >/dev/null
-fi
-
-# O proxy Caddy é o único upstream autorizado a fornecer X-Forwarded-For.
-# A app recebe a subnet exata da rede externa; se ela não puder ser descoberta,
-# a instalação falha em vez de assumir um range largo.
-proxy_subnets="$(docker network inspect "$PONTO_NETWORK" --format '{{range .IPAM.Config}}{{if .Subnet}}{{.Subnet}},{{end}}{{end}}' 2>/dev/null || true)"
-proxy_subnet="${proxy_subnets%,}"
-if [ -z "$proxy_subnet" ]; then
-  die "não foi possível descobrir a subnet da rede Docker ${PONTO_NETWORK}; instalação interrompida sem assumir TRUST_PROXY"
-fi
-sed -i "s|^TRUST_PROXY=.*|TRUST_PROXY=${proxy_subnet}|" "$ENV_FILE"
 
 if [ -n "${CF_API_TOKEN:-}" ] && [ -n "${CF_ZONE_ID:-}" ]; then
   need_cmd python3
@@ -802,7 +799,7 @@ for attempt in $(seq 1 "$PONTO_IP_CHECK_ATTEMPTS"); do
   sleep 5
 done
 if [ "$ip_check_ok" != "true" ]; then
-  die "não foi possível confirmar o IP do cliente através do Caddy: ${ip_check_output:-sem resposta}"
+  die "não foi possível confirmar o IP do cliente através do Caddy: ${ip_check_output:-sem resposta}. A instância fica ativa para inspeção, mas não deve ser dada como pronta"
 fi
 
 printf '\nInstância pronta: https://%s\n' "$HOSTNAME_CLIENTE"
