@@ -86,6 +86,7 @@ export function isTerminalJobStatus(
 }
 
 const PT_DATE_RE = /^(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{4})$/;
+const TRAILING_ZEROES_RE = /0+$/;
 
 // Case-insensitive enum (trim + uppercase first), so lowercase CSVs still
 // land on the right value.
@@ -113,6 +114,32 @@ const optionalTrimmed = (max: number) =>
     z.string().trim().max(max).optional()
   );
 
+// Catalogue prices persist as DECIMAL(10,2). Round the decimal representation
+// half-up before comparisons so preview and confirmation see the value Postgres
+// will actually store (not the binary float behind a JSON number).
+function roundPersistedPrice(value: number): number {
+  const raw = value.toString().includes("e")
+    ? value.toFixed(20)
+    : value.toString();
+  const [intPart, fraction = ""] = raw.split(".");
+  const frac = fraction.replace(TRAILING_ZEROES_RE, "");
+  if (frac.length <= 2) {
+    return value;
+  }
+  const kept = frac.slice(0, 2).padEnd(2, "0");
+  let cents = Number(intPart) * 100 + Number(kept);
+  if (Number(frac[2]) >= 5) {
+    cents += 1;
+  }
+  return cents / 100;
+}
+
+const importPriceSchema = z
+  .number()
+  .min(0)
+  .max(99_999_999.99)
+  .transform(roundPersistedPrice);
+
 export const customerImportRowSchema = z.object({
   name: z.string().trim().min(1).max(120),
   phone: phoneSchema,
@@ -138,7 +165,7 @@ export const customerImportRowSchema = z.object({
 export const partImportRowSchema = z.object({
   name: z.string().min(1).max(120),
   category: upperEnum(PART_CATEGORY_KEYS).optional(),
-  price: z.number().min(0).max(99_999_999.99).optional(),
+  price: importPriceSchema.optional(),
   stock: z.number().int().min(0).max(999_999).optional(),
   reorderLevel: z.number().int().min(0).max(999_999).optional(),
   supplier: z.string().max(120).optional(),
@@ -148,7 +175,7 @@ export const partImportRowSchema = z.object({
 export const repairImportRowSchema = z.object({
   name: z.string().min(1).max(160),
   category: upperEnum(REPAIR_CATEGORY_KEYS).optional(),
-  price: z.number().min(0).max(99_999_999.99).optional(),
+  price: importPriceSchema.optional(),
   warrantyDays: z.number().int().min(0).max(3650).optional(),
   active: z.boolean().optional(),
 });

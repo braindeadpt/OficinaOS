@@ -1,4 +1,5 @@
 import { roles } from "@shared/permissions";
+import { partImportRowSchema } from "@shared/schemas/data-io.schema";
 import {
   isValidPortugueseNif,
   isValidSpanishTaxId,
@@ -64,7 +65,7 @@ function customerDb(existing: CustomerFixture[] = [], countryCode = "PT") {
   } as never;
 }
 
-function buildApiApp(prisma: unknown) {
+function buildApiApp(prisma: unknown, userId = "u1") {
   const app = Fastify();
   app.decorate("auth", {
     api: {
@@ -84,7 +85,7 @@ function buildApiApp(prisma: unknown) {
   } as never);
   app.decorate("prisma", prisma as never);
   app.addHook("onRequest", (req, _reply, done) => {
-    (req as { user: unknown }).user = { id: "u1", role: "OWNER" };
+    (req as { user: unknown }).user = { id: userId, role: "OWNER" };
     (req as { locale: string }).locale = "en";
     done();
   });
@@ -330,6 +331,15 @@ describe("customer import", () => {
 });
 
 describe("catalogue previews", () => {
+  it("rounds imported catalogue prices like DECIMAL(10,2)", () => {
+    expect(partImportRowSchema.parse({ name: "A", price: 20.001 }).price).toBe(
+      20
+    );
+    expect(partImportRowSchema.parse({ name: "A", price: 2.675 }).price).toBe(
+      2.68
+    );
+  });
+
   it("parts preview counts valid, duplicate and invalid rows without writes", async () => {
     const db = {
       partsCatalog: {
@@ -511,6 +521,62 @@ describe("catalogue previews", () => {
     expect(result.updated).toBe(2);
     expect(result.skipped).toBe(0);
     expect(result.rows.map((row) => row.action)).toEqual(["update", "update"]);
+  });
+
+  it("parts preview rounds repeated fractional prices to persisted precision", async () => {
+    const db = {
+      partsCatalog: {
+        findMany: vi.fn(async () => [
+          {
+            id: "p1",
+            name: "Screen",
+            category: "SCREEN",
+            defaultPrice: 10,
+            stockQuantity: 5,
+            reorderLevel: 2,
+            supplier: null,
+            supplierId: null,
+            isActive: true,
+          },
+        ]),
+      },
+      supplier: { findMany: vi.fn(async () => []) },
+    } as never;
+    const result = await previewParts(
+      db,
+      [
+        { name: "Screen", price: 20.001 },
+        { name: "Screen", price: 20.001 },
+      ],
+      "en"
+    );
+    expect(result.rows.map((row) => row.action)).toEqual(["update", "skip"]);
+  });
+
+  it("repairs preview rounds repeated fractional prices to persisted precision", async () => {
+    const db = {
+      repairCatalog: {
+        findMany: vi.fn(async () => [
+          {
+            id: "r1",
+            name: "Screen replacement",
+            category: "HARDWARE",
+            defaultPrice: 10,
+            warrantyDays: 365,
+            isActive: true,
+          },
+        ]),
+      },
+    } as never;
+    const result = await previewRepairs(
+      db,
+      [
+        { name: "Screen replacement", price: 20.001 },
+        { name: "Screen replacement", price: 20.001 },
+      ],
+      "en"
+    );
+    expect(result.rows.map((row) => row.action)).toEqual(["update", "skip"]);
   });
 });
 
@@ -866,7 +932,7 @@ describe("preview session store", () => {
         generations.set(input.previewId, staged.generation);
         markPreviewReady(input.previewId, "customers", staged.generation);
         claimPreview(input.previewId, "customers", staged.generation);
-        finishPreviewWrite(input.previewId, summary);
+        finishPreviewWrite(input.previewId, summary, "u1");
         failPreviewAudit(input.previewId);
       }
       const sixth = stagePreviewChunk({
@@ -1053,7 +1119,7 @@ describe("two-phase preview API", () => {
       customer: { create: ReturnType<typeof vi.fn> };
     };
     let failAudit = true;
-    const auditCreate = vi.fn(() =>
+    const auditCreate = vi.fn((_args: { data: { userId: string } }) =>
       failAudit ? Promise.reject(new Error("audit down")) : Promise.resolve({})
     );
     db.auditLog = { create: auditCreate };
@@ -1083,7 +1149,8 @@ describe("two-phase preview API", () => {
     expect(auditCreate).toHaveBeenCalledTimes(1);
 
     failAudit = false;
-    const retry = await app.inject({
+    const retryApp = buildApiApp(db, "u2");
+    const retry = await retryApp.inject({
       method: "POST",
       url: "/api/import/customers",
       payload: { previewId, previewToken },
@@ -1092,5 +1159,9 @@ describe("two-phase preview API", () => {
     expect(retry.json().created).toBe(1);
     expect(db.customer.create).toHaveBeenCalledTimes(1);
     expect(auditCreate).toHaveBeenCalledTimes(2);
+    expect(auditCreate.mock.calls.map((call) => call[0].data.userId)).toEqual([
+      "u1",
+      "u1",
+    ]);
   });
 });

@@ -30,6 +30,7 @@ interface PreviewSession {
   rows?: unknown[];
   status: PreviewStatus;
   totalChunks: number;
+  writeUserId?: string;
 }
 
 export interface CompletePreviewInput {
@@ -43,7 +44,7 @@ export interface CompletePreviewInput {
 
 export type ClaimedPreview =
   | { options: ImportOptions; rows: unknown[]; status: "ready" }
-  | { result: ImportSummary; status: "audit" }
+  | { result: ImportSummary; status: "audit"; userId: string }
   | { result: ImportSummary; status: "completed" };
 
 const sessions = new Map<string, PreviewSession>();
@@ -181,9 +182,13 @@ export function claimPreview(
   if (session.status === "completed" && session.result) {
     return { result: session.result, status: "completed" };
   }
-  if (session.status === "audit" && session.result) {
+  if (session.status === "audit" && session.result && session.writeUserId) {
     session.status = "auditing";
-    return { result: session.result, status: "audit" };
+    return {
+      result: session.result,
+      status: "audit",
+      userId: session.writeUserId,
+    };
   }
   if (session.status === "running" || session.status === "auditing") {
     throw new AppError("CONFLICT");
@@ -195,13 +200,18 @@ export function claimPreview(
   return { options: session.options, rows: session.rows, status: "ready" };
 }
 
-export function finishPreviewWrite(previewId: string, result: ImportSummary) {
+export function finishPreviewWrite(
+  previewId: string,
+  result: ImportSummary,
+  writeUserId: string
+) {
   const session = sessions.get(previewId);
   if (!session || session.status !== "running") {
     return;
   }
   session.result = result;
   session.rows = undefined;
+  session.writeUserId = writeUserId;
   session.chunks.clear();
   session.status = "auditing";
   session.expiresAt = Date.now() + PREVIEW_TTL_MS;

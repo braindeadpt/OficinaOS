@@ -79,7 +79,7 @@ function assertDemoRows(rows: unknown[]) {
 
 async function auditImport(
   app: Parameters<FastifyPluginAsync>[0],
-  req: FastifyRequest,
+  userId: string,
   entity: ImportEntity,
   summary: {
     created: number;
@@ -100,7 +100,7 @@ async function auditImport(
       review: summary.review ?? 0,
       errors: summary.errors.length,
     },
-    userId: getUserId(req),
+    userId,
   });
 }
 
@@ -229,7 +229,7 @@ export const dataIoRoutes: FastifyPluginAsync = async (app) => {
         }
         if (claimed.status === "audit") {
           try {
-            await auditImport(app, req, entity, claimed.result);
+            await auditImport(app, claimed.userId, entity, claimed.result);
             completePreviewAudit(previewId);
             return reply.send(claimed.result);
           } catch (error) {
@@ -264,12 +264,12 @@ export const dataIoRoutes: FastifyPluginAsync = async (app) => {
         throw error;
       }
       if (!previewId) {
-        await auditImport(app, req, entity, summary);
+        await auditImport(app, getUserId(req), entity, summary);
         return reply.send(summary);
       }
-      finishPreviewWrite(previewId, summary);
+      finishPreviewWrite(previewId, summary, getUserId(req));
       try {
-        await auditImport(app, req, entity, summary);
+        await auditImport(app, getUserId(req), entity, summary);
         completePreviewAudit(previewId);
       } catch (error) {
         failPreviewAudit(previewId);
