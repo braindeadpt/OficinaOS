@@ -97,6 +97,7 @@ PONTO_NETWORK="${PONTO_NETWORK:-oficinaos-ponto-proxy}"
 PONTO_EXISTING_AI_ENCRYPTION_KEY="${PONTO_EXISTING_AI_ENCRYPTION_KEY:-}"
 PONTO_BACKUP_ONCALENDAR="${PONTO_BACKUP_ONCALENDAR:-*-*-* 03:17:00}"
 PONTO_SCHEDULER="${PONTO_SCHEDULER:-auto}"
+PONTO_IP_CHECK_ATTEMPTS="${PONTO_IP_CHECK_ATTEMPTS:-24}"
 PONTO_SYSTEMD_DIR="${PONTO_SYSTEMD_DIR:-}"
 PONTO_CRON_DIR="${PONTO_CRON_DIR:-}"
 
@@ -136,6 +137,9 @@ case "$PONTO_SCHEDULER" in
   auto|systemd|cron|none) ;;
   *) die "PONTO_SCHEDULER tem de ser auto, systemd, cron ou none" ;;
 esac
+case "$PONTO_IP_CHECK_ATTEMPTS" in
+  *[!0-9]*|""|0) die "PONTO_IP_CHECK_ATTEMPTS tem de ser um inteiro positivo" ;;
+esac
 
 HOSTNAME_CLIENTE="${PONTO_CLIENT_SLUG}.${PONTO_BASE_DOMAIN}"
 CLIENT_DIR="${PONTO_HOST_ROOT}/clientes/${PONTO_CLIENT_SLUG}"
@@ -152,6 +156,28 @@ install -m 0755 "$REPO_ROOT/scripts/db-backup-remote.sh" "$CLIENT_DIR/scripts/db
 install -m 0755 "$REPO_ROOT/scripts/db-restore.sh" "$CLIENT_DIR/scripts/db-restore.sh"
 install -m 0755 "$REPO_ROOT/scripts/db-restore-check.sh" "$CLIENT_DIR/scripts/db-restore-check.sh"
 install -m 0644 "$REPO_ROOT/scripts/bootstrap-ponto-hosted.ts" "$CLIENT_DIR/bootstrap-ponto-hosted.ts"
+
+# A imagem escolhida tem de entender listas em TRUST_PROXY. Fazemos
+# feature-detection no ficheiro copiado para a imagem (sem a executar) e
+# recusamos imagens antigas: escrever uma lista nelas desligaria a confiança
+# no proxy sem erro óbvio, e a verificação final do IP não existiria nelas.
+if ! docker image inspect "$PONTO_IMAGE" >/dev/null 2>&1; then
+  docker pull "$PONTO_IMAGE" >/dev/null || die "não foi possível obter a imagem ${PONTO_IMAGE}"
+fi
+probe_container="$(docker create "$PONTO_IMAGE" 2>/dev/null || true)"
+[ -n "$probe_container" ] || die "não foi possível criar contentor de inspeção para ${PONTO_IMAGE}"
+probe_env_file="$(mktemp)"
+image_supports_proxy_list=false
+if docker cp "${probe_container}:/app/server/config/env.ts" "$probe_env_file" >/dev/null 2>&1; then
+  if grep -qF 'TRUST_PROXY: trustProxySetting' "$probe_env_file"; then
+    image_supports_proxy_list=true
+  fi
+fi
+rm -f "$probe_env_file"
+docker rm -v "$probe_container" >/dev/null 2>&1 || true
+if [ "$image_supports_proxy_list" != "true" ]; then
+  die "a imagem ${PONTO_IMAGE} é anterior ao suporte de listas em TRUST_PROXY; escolhe uma imagem compatível"
+fi
 
 ENV_FILE="$CLIENT_DIR/.env"
 touch "$ENV_FILE"
@@ -203,7 +229,7 @@ NODE_ENV=production
 TZ=${PONTO_TZ}
 APP_URL=https://${HOSTNAME_CLIENTE}
 API_URL=https://${HOSTNAME_CLIENTE}
-TRUST_PROXY=172.16.0.0/12
+TRUST_PROXY=false
 BACKUP_REMOTE_ENABLED=${BACKUP_REMOTE_ENABLED_VALUE}
 BACKUP_RCLONE_REMOTE=${BACKUP_RCLONE_REMOTE_VALUE}
 BACKUP_REQUIRE_ENCRYPTION=true
@@ -457,13 +483,14 @@ if ! docker network inspect "$PONTO_NETWORK" >/dev/null 2>&1; then
 fi
 
 # O proxy Caddy é o único upstream autorizado a fornecer X-Forwarded-For.
-# Como o Docker atribui a subnet da rede externa, gravamos essa subnet exata
-# no .env da instância antes de subir a app (fallback: range privado Docker).
+# A app recebe a subnet exata da rede externa; se ela não puder ser descoberta,
+# a instalação falha em vez de assumir um range largo.
 proxy_subnets="$(docker network inspect "$PONTO_NETWORK" --format '{{range .IPAM.Config}}{{if .Subnet}}{{.Subnet}},{{end}}{{end}}' 2>/dev/null || true)"
 proxy_subnet="${proxy_subnets%,}"
-if [ -n "$proxy_subnet" ]; then
-  sed -i "s|^TRUST_PROXY=.*|TRUST_PROXY=${proxy_subnet}|" "$ENV_FILE"
+if [ -z "$proxy_subnet" ]; then
+  die "não foi possível descobrir a subnet da rede Docker ${PONTO_NETWORK}; instalação interrompida sem assumir TRUST_PROXY"
 fi
+sed -i "s|^TRUST_PROXY=.*|TRUST_PROXY=${proxy_subnet}|" "$ENV_FILE"
 
 if [ -n "${CF_API_TOKEN:-}" ] && [ -n "${CF_ZONE_ID:-}" ]; then
   need_cmd python3
@@ -733,6 +760,50 @@ EOF
 }
 
 install_backup_scheduler
+
+# Verificação fim-a-fim do caminho real: um contentor descartável na rede do
+# proxy chama https://<hostname>/health através do Caddy e compara o clientIp
+# resolvido pelo Fastify com o seu próprio IP. Isto deteta tanto um proxy não
+# confiado (o Fastify ficaria com o IP do Caddy) como um XFF perdido.
+ip_check_output=""
+ip_check_ok=false
+for attempt in $(seq 1 "$PONTO_IP_CHECK_ATTEMPTS"); do
+  if ip_check_output="$(docker run --rm \
+    --network "$PONTO_NETWORK" \
+    --entrypoint sh \
+    -e PONTO_CHECK_HOST="$HOSTNAME_CLIENTE" \
+    "$PONTO_IMAGE" -c '
+      set -eu
+      set -- $(hostname -i)
+      if [ "$#" -eq 0 ]; then
+        echo "não foi possível determinar o IP do contentor de verificação" >&2
+        exit 1
+      fi
+      self_ips="$*"
+      response="$(printf "GET /health HTTP/1.1\\r\\nHost: %s\\r\\nConnection: close\\r\\n\\r\\n" "$PONTO_CHECK_HOST" | timeout 20 openssl s_client -quiet -connect caddy:443 -servername "$PONTO_CHECK_HOST" 2>/dev/null || true)"
+      matched=false
+      for self_ip in $self_ips; do
+        case "$response" in
+          *"\"clientIp\":\"$self_ip\""*) matched=true ;;
+        esac
+      done
+      if [ "$matched" = "true" ]; then
+        exit 0
+      fi
+      printf "nenhum clientIp esperado (%s) apareceu na resposta através do Caddy\n" "$self_ips" >&2
+      exit 1
+    ' 2>&1)"; then
+    ip_check_ok=true
+    break
+  fi
+  if [ "$attempt" -eq "$PONTO_IP_CHECK_ATTEMPTS" ]; then
+    break
+  fi
+  sleep 5
+done
+if [ "$ip_check_ok" != "true" ]; then
+  die "não foi possível confirmar o IP do cliente através do Caddy: ${ip_check_output:-sem resposta}"
+fi
 
 printf '\nInstância pronta: https://%s\n' "$HOSTNAME_CLIENTE"
 printf 'Diretório: %s\n' "$CLIENT_DIR"

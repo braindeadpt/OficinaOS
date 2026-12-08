@@ -22,10 +22,41 @@ script_dir="$(cd -- "$(dirname -- "$0")" && pwd)"
 root_dir="$(dirname "$script_dir")"
 backup_count="$root_dir/backup-count"
 fail_backup="$root_dir/fail-backup"
+fail_ip_check="$root_dir/fail-ip-check"
+fail_network="$root_dir/fail-network-inspect"
+legacy_image="$root_dir/legacy-image"
+network_state="$root_dir/network-created"
 case "$args" in
   "compose version"*) exit 0 ;;
-  "network inspect"*) exit 1 ;;
-  "network create"*) exit 0 ;;
+  "image inspect"*) exit 0 ;;
+  "pull "*) exit 0 ;;
+  "create "*) echo fake-probe; exit 0 ;;
+  "cp fake-probe:/app/server/config/env.ts "*)
+    dest="\${args##* }"
+    if [ -f "$legacy_image" ]; then
+      printf '%s\n' 'TRUST_PROXY: boolish' >"$dest"
+    else
+      printf '%s\n' 'TRUST_PROXY: trustProxySetting' >"$dest"
+    fi
+    exit 0
+    ;;
+  "rm -v fake-probe"*) exit 0 ;;
+  "network inspect"*)
+    if [ -f "$fail_network" ]; then exit 1; fi
+    if [ ! -f "$network_state" ]; then exit 1; fi
+    case "$args" in
+      *--format*) echo '172.31.0.0/16,' ;;
+    esac
+    exit 0
+    ;;
+  "network create"*) touch "$network_state"; exit 0 ;;
+  "run "*)
+    if [ -f "$fail_ip_check" ]; then
+      echo 'clientIp mismatch' >&2
+      exit 1
+    fi
+    exit 0
+    ;;
   "cp "*) exit 0 ;;
   "exec --env-file"*) echo '{"paired":true}'; exit 0 ;;
   *"ps -q db-backup"*) echo fake-backup; exit 0 ;;
@@ -128,6 +159,7 @@ describe("install-ponto-hosted.sh", () => {
       ).toHaveLength(1);
       expect(envAfter).toContain("COMPOSE_PROJECT_NAME=ponto-empresa-teste");
       expect(envAfter).toContain("APP_URL=https://empresa-teste.clientes.test");
+      expect(envAfter).toContain("TRUST_PROXY=172.31.0.0/16");
       expect(existsSync(join(clientDir, ".bootstrap-backup-done"))).toBe(true);
       expect(
         readFileSync(join(root, "backup-count"), "utf8").trim().split("\n")
@@ -188,6 +220,71 @@ describe("install-ponto-hosted.sh", () => {
       expect(result.status).not.toBe(0);
       expect(result.stderr).toContain("configuração S3 parcial");
       expect(readFileSync(envPath, "utf8")).toBe(existingEnv);
+    }
+  );
+
+  it.skipIf(isWindows)(
+    "recusa com mensagem clara uma imagem sem suporte de listas",
+    () => {
+      const root = mkdtempSync(join(tmpdir(), "ponto-hosted-test-"));
+      const binDir = join(root, "bin");
+      dirs.push(root);
+      mkdirSync(binDir);
+      writeFakeDocker(binDir);
+      writeFileSync(join(root, "legacy-image"), "1");
+
+      const result = runInstaller(root, binDir, {
+        PONTO_IP_CHECK_ATTEMPTS: "1",
+      });
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain(
+        "é anterior ao suporte de listas em TRUST_PROXY"
+      );
+    }
+  );
+
+  it.skipIf(isWindows)(
+    "para com erro quando não descobre a subnet da rede Docker",
+    () => {
+      const root = mkdtempSync(join(tmpdir(), "ponto-hosted-test-"));
+      const binDir = join(root, "bin");
+      dirs.push(root);
+      mkdirSync(binDir);
+      writeFakeDocker(binDir);
+      writeFileSync(join(root, "fail-network-inspect"), "1");
+
+      const result = runInstaller(root, binDir, {
+        PONTO_IP_CHECK_ATTEMPTS: "1",
+      });
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain(
+        "não foi possível descobrir a subnet da rede Docker"
+      );
+      const envPath = join(root, "clientes", "empresa-teste", ".env");
+      expect(readFileSync(envPath, "utf8")).toContain("TRUST_PROXY=false");
+    }
+  );
+
+  it.skipIf(isWindows)(
+    "falha quando o IP do cliente não atravessa o Caddy",
+    () => {
+      const root = mkdtempSync(join(tmpdir(), "ponto-hosted-test-"));
+      const binDir = join(root, "bin");
+      dirs.push(root);
+      mkdirSync(binDir);
+      writeFakeDocker(binDir);
+      writeFileSync(join(root, "fail-ip-check"), "1");
+
+      const result = runInstaller(root, binDir, {
+        PONTO_IP_CHECK_ATTEMPTS: "1",
+      });
+
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain(
+        "não foi possível confirmar o IP do cliente através do Caddy"
+      );
     }
   );
 });
