@@ -30,6 +30,7 @@
 - **PDFs e transferências em rede local.** Os PDFs passam a abrir corretamente quando a app é usada em HTTP num endereço da rede local.
 - **Aviso ao transferir XML e XLSX.** O browser pode pedir confirmação e mostrar a opção «Manter»; os ficheiros CSV continuam a transferir sem esse aviso.
 - **Imagem Docker mais pequena.** A instalação e as atualizações transferem menos dados.
+- **IP real atrás de proxy.** A autenticação passa a usar o IP resolvido pela app; numa instalação atrás de proxy, `TRUST_PROXY` deve ter a lista de IPs/CIDRs do proxy em vez de `true`.
 - **Arranque mais robusto.** A imagem valida o build de produção antes de aplicar migrações e inclui melhorias no restauro da demo.
 
 ### Loja e correções (grátis)
@@ -68,6 +69,7 @@
 - **PDFs and downloads on the local network.** PDFs now open correctly when the app is used over HTTP on a local-network address.
 - **Warning when downloading XML and XLSX.** The browser may ask for confirmation and show the "Keep" option; CSV files still download without that warning.
 - **Smaller Docker image.** Installation and updates download less data.
+- **Real client IP behind a proxy.** Authentication now uses the IP resolved by the app; in installations behind a proxy, `TRUST_PROXY` should contain the proxy IP/CIDR list instead of `true`.
 - **More robust startup.** The image validates the production build before applying migrations and includes improvements to demo reset.
 
 ### Shop and fixes (free)
