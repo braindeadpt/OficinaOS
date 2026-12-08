@@ -29,6 +29,24 @@ const boolish = z
   .optional()
   .transform((v) => v === "true");
 
+// TRUST_PROXY aceita true/false (compatibilidade) ou uma lista de proxies
+// em IPs/CIDRs separados por vírgulas — o formato que o Fastify passa ao
+// proxy-addr. Em produção atrás de proxy o valor correto é a lista, não true.
+const trustProxySetting = z
+  .string()
+  .optional()
+  .transform((v) => {
+    const raw = (v ?? "").trim();
+    const normalized = raw.toLowerCase();
+    if (!raw || normalized === "false") {
+      return false;
+    }
+    if (normalized === "true") {
+      return true;
+    }
+    return raw;
+  });
+
 // Secrets that must never reach the public demo — real credentials on a
 // shared, hourly-reset instance would leak the moment anyone hit Settings.
 const DEMO_FORBIDDEN_ENV =
@@ -77,7 +95,7 @@ const schema = z
     LOG_LEVEL: z
       .enum(["fatal", "error", "warn", "info", "debug", "trace"])
       .default("info"),
-    TRUST_PROXY: boolish,
+    TRUST_PROXY: trustProxySetting,
 
     // ── Database ──────────────────────────────────────────────
     DATABASE_URL: z.string().url(),

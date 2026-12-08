@@ -203,7 +203,7 @@ NODE_ENV=production
 TZ=${PONTO_TZ}
 APP_URL=https://${HOSTNAME_CLIENTE}
 API_URL=https://${HOSTNAME_CLIENTE}
-TRUST_PROXY=true
+TRUST_PROXY=172.16.0.0/12
 BACKUP_REMOTE_ENABLED=${BACKUP_REMOTE_ENABLED_VALUE}
 BACKUP_RCLONE_REMOTE=${BACKUP_RCLONE_REMOTE_VALUE}
 BACKUP_REQUIRE_ENCRYPTION=true
@@ -454,6 +454,14 @@ fi
 
 if ! docker network inspect "$PONTO_NETWORK" >/dev/null 2>&1; then
   docker network create "$PONTO_NETWORK" >/dev/null
+fi
+
+# O proxy Caddy é o único upstream autorizado a fornecer X-Forwarded-For.
+# Como o Docker atribui a subnet da rede externa, gravamos essa subnet exata
+# no .env da instância antes de subir a app (fallback: range privado Docker).
+proxy_subnet="$(docker network inspect "$PONTO_NETWORK" --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}' 2>/dev/null || true)"
+if [ -n "$proxy_subnet" ]; then
+  sed -i "s|^TRUST_PROXY=.*|TRUST_PROXY=${proxy_subnet}|" "$ENV_FILE"
 fi
 
 if [ -n "${CF_API_TOKEN:-}" ] && [ -n "${CF_ZONE_ID:-}" ]; then

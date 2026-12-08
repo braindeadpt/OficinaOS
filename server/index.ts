@@ -51,8 +51,8 @@ const app = Fastify({
   logger: { level: env.LOG_LEVEL },
   // Opt-in only: on a direct LAN deployment every client can spoof
   // X-Forwarded-For, bypassing all IP-keyed rate limits. Deployments
-  // behind a real proxy (Cloudflare Tunnel, Coolify) must set
-  // TRUST_PROXY=true explicitly.
+  // behind a real proxy should set TRUST_PROXY to that proxy's IP/CIDR
+  // list; true remains accepted for existing installations.
   trustProxy: env.TRUST_PROXY ?? false,
   requestIdHeader: false,
   // Top-level `requestIdLogLabel` is deprecated (FSTDEP024) — it now lives

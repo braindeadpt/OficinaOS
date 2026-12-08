@@ -14,6 +14,7 @@ import { useAuthStore } from "@/stores/auth";
  *  aprovação humana antes de saírem. */
 
 const POLL_MS = 15_000;
+const STATUS_POLL_MS = 60_000;
 const CHANNEL_ICON: Record<string, string> = {
   evolution: "chat",
   sms: "sms",
@@ -325,7 +326,12 @@ export default function InboxPage() {
     }
   }, []);
 
+  const inboxActive = enabled === true && !notEnabled;
+
   useEffect(() => {
+    if (!inboxActive) {
+      return;
+    }
     loadConversations().catch(() => undefined);
     loadDrafts().catch(() => undefined);
     const timer = setInterval(() => {
@@ -338,6 +344,7 @@ export default function InboxPage() {
     }, POLL_MS);
     return () => clearInterval(timer);
   }, [
+    inboxActive,
     loadConversationDetail,
     loadConversations,
     loadDrafts,
@@ -346,13 +353,31 @@ export default function InboxPage() {
   ]);
 
   useEffect(() => {
-    if (canManage) {
+    if (inboxActive || enabled === null) {
+      return;
+    }
+    // O polling de dados fica parado sem o módulo; esta verificação leve do
+    // estado é o que permite retomar se o entitlement voltar a estar ativo.
+    const timer = setInterval(() => {
+      fetchStatus()
+        .then((isEnabled) => {
+          if (isEnabled) {
+            setNotEnabled(false);
+          }
+        })
+        .catch(() => undefined);
+    }, STATUS_POLL_MS);
+    return () => clearInterval(timer);
+  }, [enabled, fetchStatus, inboxActive]);
+
+  useEffect(() => {
+    if (canManage && inboxActive) {
       api
         .get("/users")
-        .then((res) => setUsers(res.data.data ?? res.data ?? []))
+        .then((res) => setUsers(res.data.users ?? []))
         .catch(() => setUsers([]));
     }
-  }, [canManage]);
+  }, [canManage, inboxActive]);
 
   async function openConversation(id: string) {
     if (id !== selectedId) {

@@ -53,9 +53,13 @@ Open the **`.env`** file in the folder where you installed OficinaOS
 ```bash
 TUNNEL_TOKEN=eyJhIjoixxxxx…        # paste the token from step 2
 EXTRA_TRUSTED_ORIGINS=https://oficina.minhaloja.pt   # your public address
-TRUST_PROXY=true                   # the tunnel is a proxy — without this
-                                   # rate limits apply to all visitors
-                                   # collectively
+TRUST_PROXY=172.16.0.0/12          # trust X-Forwarded-For only when it comes
+                                   # from Docker's private proxy network. If you
+                                   # know the exact compose subnet/proxy IP, use
+                                   # that narrower CIDR instead. Without this,
+                                   # rate limits apply to all visitors jointly.
+                                   # TRUST_PROXY=true still works but trusts
+                                   # every upstream hop — prefer the CIDR.
 ```
 
 > `APP_URL` stays as is (`http://192.168…:4000`) — so the shop keeps
