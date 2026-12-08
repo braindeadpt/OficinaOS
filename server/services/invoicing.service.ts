@@ -274,7 +274,10 @@ async function callProvider<T>(call: () => Promise<T>): Promise<T> {
   }
 }
 
-async function loadInvoicingConfig(prisma: PrismaClient): Promise<{
+async function loadInvoicingConfig(
+  prisma: PrismaClient,
+  options: { preservePreCreateAmbiguity?: boolean } = {}
+): Promise<{
   cloudApiUrl: string;
   cloudCredentialFingerprint: string;
   cloudInvoicingAccountKey: string | null;
@@ -310,7 +313,10 @@ async function loadInvoicingConfig(prisma: PrismaClient): Promise<{
     try {
       connection = await callProvider(() => provider.fetchConnection());
     } catch (err) {
-      preCreateProviderFailure(err);
+      preCreateProviderFailure(
+        err,
+        options.preservePreCreateAmbiguity === true
+      );
     }
     if (!(connection.status === "connected" && connection.accountKey)) {
       throw new AppError("INVOICING_NOT_CONFIGURED");
@@ -356,10 +362,16 @@ function hasConnectionProbe(
   );
 }
 
-function preCreateProviderFailure(err: unknown): never {
-  // Esta leitura acontece antes de qualquer escrita fiscal nova: ainda não
-  // existe documento para recuperar, por isso até uma falha de rede aqui é
-  // definitiva e não pode ser reportada como resultado de emissão desconhecido.
+function preCreateProviderFailure(
+  err: unknown,
+  preserveAmbiguity = false
+): never {
+  // Uma emissão nova sem qualquer sinal de tentativa anterior não pode ter
+  // criado documento: até uma falha de rede aqui é definitiva. Com evidência
+  // de tentativa anterior/recuperação, a mesma falha continua desconhecida.
+  if (preserveAmbiguity) {
+    throw err;
+  }
   if (
     isAppError(err) &&
     err.code === "INVOICING_PROVIDER_FAILED" &&
@@ -375,7 +387,8 @@ function preCreateProviderFailure(err: unknown): never {
 
 async function assertSnapshotConnectionCurrent(
   provider: InvoicingProvider,
-  snapshot?: InvoicingConfigSnapshot
+  snapshot: InvoicingConfigSnapshot | undefined,
+  preserveAmbiguity = false
 ): Promise<void> {
   if (!(snapshot && hasConnectionProbe(provider))) {
     return;
@@ -384,7 +397,7 @@ async function assertSnapshotConnectionCurrent(
   try {
     connection = await callProvider(() => provider.fetchConnection());
   } catch (err) {
-    preCreateProviderFailure(err);
+    preCreateProviderFailure(err, preserveAmbiguity);
   }
   if (
     connection.status !== "connected" ||
@@ -1517,6 +1530,16 @@ async function syncIssueDocumentCustomer(
   );
 }
 
+function hasPossiblePriorDocument(input: {
+  draftPending?: boolean;
+  possiblePriorDocument?: boolean;
+  preferRecovery?: boolean;
+}): boolean {
+  return Boolean(
+    input.preferRecovery || input.draftPending || input.possiblePriorDocument
+  );
+}
+
 function documentKindForIssue(
   hasTaxId: boolean,
   matchedDraftKind?: DocumentKind
@@ -1558,6 +1581,9 @@ async function issueDocument(
     /** Reparações persistem o desconto do documento — a adoção relê-o e
      * uma leitura impossível falha como ambíguo. Vendas não o usam. */
     trackDocumentDiscount?: boolean;
+    /** Marca persistente/retry de uma tentativa anterior que pode ter chegado
+     * ao provider; falhas de leitura pré-create continuam ambíguas. */
+    possiblePriorDocument?: boolean;
     /** Snapshot único lido no pré-voo; sem ele a emissão não pode reler uma
      * seleção de imposto diferente a meio da mesma operação. */
     config?: InvoicingConfigSnapshot;
@@ -1570,11 +1596,19 @@ async function issueDocument(
   const settings = await getOrCreateShopSettings(prisma);
   assertInvoicingEnabled(settings);
   assertCloudPairingCurrent(settings, input.config);
+  const preserveConnectionAmbiguity = hasPossiblePriorDocument(input);
   const { provider, ratePercent, taxExternalId, taxName } =
-    input.config ?? (await loadInvoicingConfig(prisma));
+    input.config ??
+    (await loadInvoicingConfig(prisma, {
+      preservePreCreateAmbiguity: preserveConnectionAmbiguity,
+    }));
   // O snapshot fixa o imposto, não a autorização: uma revogação/alteração
   // da ligação depois do pré-voo bloqueia qualquer escrita fiscal nova.
-  await assertSnapshotConnectionCurrent(provider, input.config);
+  await assertSnapshotConnectionCurrent(
+    provider,
+    input.config,
+    preserveConnectionAmbiguity
+  );
   const recoveredBeforeTaxSelection = await recoverOrRejectMissingMoloniTax({
     input,
     log,
@@ -2943,6 +2977,7 @@ async function discardStaleDraftIfLinesChanged(
     jobCode: string;
     jobId: string;
     lines: InvoiceLine[];
+    possiblePriorDocument?: boolean;
     prisma: PrismaClient;
     userId?: string;
   }
@@ -2956,7 +2991,9 @@ async function discardStaleDraftIfLinesChanged(
   const { claimKey, discount, jobCode, jobId, lines, prisma, userId } = input;
   let config: InvoicingConfigSnapshot | undefined;
   try {
-    const preflightConfig = await loadInvoicingConfig(prisma);
+    const preflightConfig = await loadInvoicingConfig(prisma, {
+      preservePreCreateAmbiguity: input.possiblePriorDocument === true,
+    });
     config = preflightConfig;
     if (missingMoloniTaxSelection(preflightConfig)) {
       // Sem imposto escolhido a tentativa vai falhar antes do create; não
@@ -3082,9 +3119,15 @@ async function discardStaleDraftIfLinesChanged(
 async function claimJobForIssuance(
   prisma: PrismaClient,
   jobId: string
-): Promise<{ id: string; jobCode: string }> {
+): Promise<{ id: string; invoiceIssuingAt: Date | null; jobCode: string }> {
   const job = await prisma.job.findUnique({
-    select: { id: true, invoiceDocId: true, jobCode: true, status: true },
+    select: {
+      id: true,
+      invoiceDocId: true,
+      invoiceIssuingAt: true,
+      jobCode: true,
+      status: true,
+    },
     where: { id: jobId },
   });
   if (!job) {
@@ -3219,6 +3262,7 @@ export async function issueInvoiceForJob(
       jobCode: job.jobCode,
       jobId,
       lines,
+      possiblePriorDocument: recoveryRetry || Boolean(job.invoiceIssuingAt),
       prisma,
       userId: options.userId,
     });
@@ -3232,6 +3276,7 @@ export async function issueInvoiceForJob(
         method: pay.method,
       })),
       config: preflight.config,
+      possiblePriorDocument: recoveryRetry || Boolean(job.invoiceIssuingAt),
       draftPending: Boolean(preflight.matchedDraftId),
       disallowDraftFinalization: preflight.disallowDraftFinalization,
       matchedDraft: preflight.matchedDraft,

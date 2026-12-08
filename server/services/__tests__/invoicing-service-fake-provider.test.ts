@@ -346,7 +346,10 @@ function saleFor(input: { id: string; saleCode: string; margin?: boolean }) {
   };
 }
 
-function fakeJobPrisma(settingsPatch: Record<string, unknown> = {}) {
+function fakeJobPrisma(
+  settingsPatch: Record<string, unknown> = {},
+  jobPatch: Record<string, unknown> = {}
+) {
   return {
     customer: { update: vi.fn(async () => ({})) },
     job: {
@@ -364,6 +367,7 @@ function fakeJobPrisma(settingsPatch: Record<string, unknown> = {}) {
         jobCode: "JOB-77",
         payments: [{ amount: 129, method: "CARD" }],
         status: "IN_PROGRESS",
+        ...jobPatch,
       })),
       update: vi.fn(async () => ({})),
       updateMany: vi.fn(async () => ({ count: 1 })),
@@ -604,6 +608,29 @@ describe("invoicing.service com fornecedor falso em memória", () => {
 
     await expect(issueInvoiceForJob(prisma, "j1", log)).rejects.toMatchObject({
       code: "CLOUD_NOT_PAIRED",
+    });
+
+    expect(provider.createInputs).toHaveLength(0);
+    expect(provider.finalizeCalls).toBe(0);
+    expect(provider.documents).toHaveLength(0);
+  });
+
+  it("falha da ligação com marca de emissão anterior continua um resultado desconhecido", async () => {
+    const prisma = fakeJobPrisma(
+      {},
+      { invoiceIssuingAt: new Date(Date.now() - 10 * 60 * 1000) }
+    );
+    const fetchConnection = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new ProviderError({ ambiguous: true, kind: "network" })
+      );
+    Object.assign(provider, { fetchConnection });
+
+    await expect(
+      issueInvoiceForJob(prisma, "j-stale-lock", log)
+    ).rejects.toMatchObject({
+      code: "INVOICING_OUTCOME_UNKNOWN",
     });
 
     expect(provider.createInputs).toHaveLength(0);
