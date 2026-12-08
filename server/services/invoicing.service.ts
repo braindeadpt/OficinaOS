@@ -3176,7 +3176,8 @@ export async function issueInvoiceForJob(
   options: IssueInvoiceOptions = {}
 ): Promise<IssuedInvoice> {
   const claimKey = `job:${jobId}`;
-  const recoveryRetry = beginIssuanceClaim(claimKey);
+  const memoryRecoveryRetry = beginIssuanceClaim(claimKey);
+  let recoveryRetry = memoryRecoveryRetry;
   let ambiguousFailure = false;
   let definiteFailure = false;
   // Só se limpa a marca de emissão quando foi ESTA emissão que a reclamou —
@@ -3186,6 +3187,11 @@ export async function issueInvoiceForJob(
   try {
     const job = await claimJobForIssuance(prisma, jobId);
     lockAcquired = true;
+    // Uma marca durável expirada é evidência de uma tentativa anterior que
+    // pode ter chegado ao fornecedor. O retry entra desde logo em modo de
+    // recuperação: procura/adota pela referência antes de qualquer create e
+    // uma falha definitiva desta tentativa não consome essa evidência.
+    recoveryRetry = recoveryRetry || Boolean(job.invoiceIssuingAt);
 
     const [lockedJob, repairs, parts] = await Promise.all([
       prisma.job.findUnique({
@@ -3262,7 +3268,7 @@ export async function issueInvoiceForJob(
       jobCode: job.jobCode,
       jobId,
       lines,
-      possiblePriorDocument: recoveryRetry || Boolean(job.invoiceIssuingAt),
+      possiblePriorDocument: recoveryRetry,
       prisma,
       userId: options.userId,
     });
@@ -3276,7 +3282,7 @@ export async function issueInvoiceForJob(
         method: pay.method,
       })),
       config: preflight.config,
-      possiblePriorDocument: recoveryRetry || Boolean(job.invoiceIssuingAt),
+      possiblePriorDocument: recoveryRetry,
       draftPending: Boolean(preflight.matchedDraftId),
       disallowDraftFinalization: preflight.disallowDraftFinalization,
       matchedDraft: preflight.matchedDraft,

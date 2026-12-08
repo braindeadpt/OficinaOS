@@ -38,6 +38,7 @@ import {
   issueInvoiceForJob,
   issueInvoiceForSale,
   recheckDocumentSettlement,
+  resettleJobIssuanceLock,
   sendDocumentEmail,
 } from "../invoicing.service.js";
 
@@ -635,6 +636,45 @@ describe("invoicing.service com fornecedor falso em memória", () => {
 
     expect(provider.createInputs).toHaveLength(0);
     expect(provider.finalizeCalls).toBe(0);
+    expect(provider.documents).toHaveLength(0);
+  });
+
+  it("recusa da ligação com marca anterior mantém a reparação bloqueada para recuperação", async () => {
+    const prisma = fakeJobPrisma(
+      {},
+      { invoiceIssuingAt: new Date(Date.now() - 10 * 60 * 1000) }
+    );
+    const connection = {
+      account: "Empresa Demonstração",
+      accountKey: "10",
+      capabilities: {
+        customers: true,
+        modifiedSince: false,
+        nativeIdempotency: false,
+        sendEmail: false,
+        stock: false,
+      },
+      provider: "moloni",
+      status: "connected",
+    } as const;
+    const fetchConnection = vi
+      .fn()
+      .mockResolvedValueOnce(connection)
+      .mockResolvedValueOnce({ ...connection, accountKey: "11" });
+    Object.assign(provider, { fetchConnection });
+
+    await expect(
+      issueInvoiceForJob(prisma, "j-stale-mismatch", log)
+    ).rejects.toMatchObject({ code: "INVOICING_NOT_CONFIGURED" });
+
+    await expect(
+      resettleJobIssuanceLock(prisma, {
+        id: "j-stale-mismatch",
+        invoiceDocId: null,
+        invoiceIssuingAt: null,
+      })
+    ).resolves.toBe("unknown");
+    expect(provider.createInputs).toHaveLength(0);
     expect(provider.documents).toHaveLength(0);
   });
 
