@@ -203,7 +203,9 @@ describe("issueInvoiceForSale", () => {
     fetchSpy
       .mockResolvedValueOnce(okTaxes())
       .mockResolvedValueOnce(
-        okDoc({ simplified_invoice: { id: 42, items: createdItems } })
+        okDoc({
+          simplified_invoice: { id: 42, items: createdItems, state: "draft" },
+        })
       )
       .mockResolvedValueOnce(
         okDoc({
@@ -307,7 +309,9 @@ describe("issueInvoiceForSale", () => {
       });
       fetchSpy
         .mockResolvedValueOnce(okTaxes())
-        .mockResolvedValueOnce(okDoc({ simplified_invoice: { id: 42 } }))
+        .mockResolvedValueOnce(
+          okDoc({ simplified_invoice: { id: 42, state: "draft" } })
+        )
         .mockResolvedValueOnce(
           okDoc({
             simplified_invoice: {
@@ -453,6 +457,7 @@ it("500 com envelope na emissão é ambíguo e o retry recupera antes de criar",
       if (url.pathname === "/shops/invoicing-connection") {
         return Promise.resolve(
           json(200, {
+            accountKey: "loja-fix",
             capabilities: { customers: true, sendEmail: true },
             provider: "invoicexpress",
             status: "connected",
@@ -555,7 +560,9 @@ describe("issueInvoiceForJob", () => {
         return Promise.resolve(okTaxes());
       }
       if (init?.method === "POST" && u.includes(".json")) {
-        return Promise.resolve(okDoc({ simplified_invoice: { id: 55 } }));
+        return Promise.resolve(
+          okDoc({ simplified_invoice: { id: 55, state: "draft" } })
+        );
       }
       if (u.includes("change-state")) {
         return Promise.resolve(

@@ -532,7 +532,11 @@ describe("FX3 — FS liquidada no InvoiceXpress", () => {
       if (u.includes("simplified_invoices.json") && init?.method === "POST") {
         order.push("create-doc");
         return jsonRes(200, {
-          simplified_invoice: { id: 55, inverted_sequence_number: "FS 2026/9" },
+          simplified_invoice: {
+            id: 55,
+            inverted_sequence_number: "FS 2026/9",
+            state: "draft",
+          },
         });
       }
       if (u.includes("change-state")) {
@@ -541,6 +545,16 @@ describe("FX3 — FS liquidada no InvoiceXpress", () => {
         ).state;
         order.push(`state-${state}`);
         return jsonRes(200, {});
+      }
+      if (u.includes("simplified_invoices/55.json")) {
+        order.push("read-doc");
+        return jsonRes(200, {
+          simplified_invoice: {
+            id: 55,
+            inverted_sequence_number: "FS 2026/9",
+            state: "settled",
+          },
+        });
       }
       return jsonRes(500, null);
     });
@@ -563,7 +577,12 @@ describe("FX3 — FS liquidada no InvoiceXpress", () => {
     const issued = await issueInvoiceForJob(prisma, "j1", log);
     expect(issued.docType).toBe("FS");
     expect(issued.settled).toBe(true);
-    expect(order).toEqual(["create-doc", "state-finalized", "state-settled"]);
+    expect(order).toEqual([
+      "create-doc",
+      "state-finalized",
+      "state-settled",
+      "read-doc",
+    ]);
   });
 
   it("liquidação falhada não derruba a emissão — FS finalizada com aviso", async () => {

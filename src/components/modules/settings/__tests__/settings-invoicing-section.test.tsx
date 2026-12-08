@@ -1,7 +1,24 @@
 // @vitest-environment jsdom
 
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("react-router", () => ({
+  Link: ({
+    children,
+    className,
+    to,
+  }: {
+    children: ReactNode;
+    className?: string;
+    to: string;
+  }) => (
+    <a className={className} href={to}>
+      {children}
+    </a>
+  ),
+}));
 
 vi.mock("react-i18next", () => {
   const t = (key: string, opts?: Record<string, unknown>) =>
@@ -277,6 +294,9 @@ describe("SettingsInvoicingSection", () => {
       resolve: (value: { data: ReturnType<typeof moloniStatus> }) => void;
     }> = [];
     mocks.get.mockImplementation((url: string) => {
+      if (url === "/invoicing/pending-settlements") {
+        return Promise.resolve({ data: { items: [] } });
+      }
       if (url === "/settings/invoicing/moloni/companies") {
         return Promise.resolve({
           data: { companies: [{ id: "10", name: "Empresa" }] },
@@ -684,6 +704,93 @@ describe("SettingsInvoicingSection", () => {
         })
       )
     );
+  });
+
+  it("falha da lista durável mostra erro e permite retry", async () => {
+    let pendingReads = 0;
+    mocks.get.mockImplementation((url: string) => {
+      if (url === "/invoicing/pending-settlements") {
+        pendingReads += 1;
+        return Promise.reject(new Error("falha"));
+      }
+      if (url === "/settings/invoicing/taxes") {
+        return Promise.resolve({ data: { taxes: defaultTaxes() } });
+      }
+      return Promise.resolve({ data: invoicingStatusData() });
+    });
+    render(<SettingsInvoicingSection onToast={vi.fn()} />);
+
+    expect(
+      await screen.findByText("invoicing.pending_settlements_load_error")
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "retry" }));
+
+    await waitFor(() => expect(pendingReads).toBe(2));
+  });
+
+  it("re-verificações na lista durável são independentes por linha", async () => {
+    const first = deferred<{ data: { settled: boolean } }>();
+    const second = deferred<{ data: { settled: boolean } }>();
+    mocks.get.mockImplementation((url: string) => {
+      if (url === "/invoicing/pending-settlements") {
+        return Promise.resolve({
+          data: {
+            items: [
+              {
+                code: "JOB-1",
+                customerName: null,
+                docId: "doc-1",
+                docType: "FS",
+                entity: "job",
+                entityId: "job-1",
+                invoicedAt: null,
+                number: null,
+              },
+              {
+                code: "JOB-2",
+                customerName: null,
+                docId: "doc-2",
+                docType: "FS",
+                entity: "job",
+                entityId: "job-2",
+                invoicedAt: null,
+                number: null,
+              },
+            ],
+          },
+        });
+      }
+      if (url === "/settings/invoicing/taxes") {
+        return Promise.resolve({ data: { taxes: defaultTaxes() } });
+      }
+      return Promise.resolve({ data: invoicingStatusData() });
+    });
+    mocks.post.mockImplementation((url: string) => {
+      if (url.includes("/doc-1/")) {
+        return first.promise;
+      }
+      if (url.includes("/doc-2/")) {
+        return second.promise;
+      }
+      return Promise.reject(new Error(`POST inesperado: ${url}`));
+    });
+    render(<SettingsInvoicingSection onToast={vi.fn()} />);
+
+    const buttons = await screen.findAllByRole("button", {
+      name: "payments.invoice_settlement_recheck",
+    });
+    const [firstButton, secondButton] = buttons;
+    if (!(firstButton && secondButton)) {
+      throw new Error("expected two settlement buttons");
+    }
+    fireEvent.click(firstButton);
+    fireEvent.click(secondButton);
+    await waitFor(() => expect(mocks.post).toHaveBeenCalledTimes(2));
+
+    first.resolve({ data: { settled: false } });
+    await waitFor(() => expect(firstButton).toBeEnabled());
+    expect(secondButton).toBeDisabled();
+    second.resolve({ data: { settled: false } });
   });
 
   it("associa a etiqueta e a ajuda da purga ao input de anos", async () => {

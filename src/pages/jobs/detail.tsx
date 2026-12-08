@@ -218,8 +218,12 @@ function buildFaturarJob(job: Job, balanceDue: number, deposit: number) {
 
 function invoiceProps(job: Job) {
   return {
+    invoiceDocId: job.invoiceDocId ?? null,
+    invoiceDocType:
+      job.invoiceDocType === "FR" ? ("FR" as const) : ("FS" as const),
     invoiceNumber: job.invoiceNumber ?? null,
     invoicePermalink: job.invoicePermalink ?? null,
+    invoiceSettlementPending: job.invoiceSettlementPending === true,
     invoiced: Boolean(job.invoiceDocId),
   };
 }

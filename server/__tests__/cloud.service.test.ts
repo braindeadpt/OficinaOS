@@ -13,6 +13,7 @@ import {
   syncCloudEntitlements,
   unpairCloud,
 } from "../services/cloud.service.js";
+import { acquireInvoicingConfigLock } from "../utils/invoicing-config-lock.js";
 
 const log = {
   error: vi.fn(),
@@ -192,6 +193,42 @@ describe("pairWithCloud", () => {
         log
       )
     ).rejects.toMatchObject({ code: "CLOUD_INVALID_CODE" });
+  });
+
+  it("serializa a substituição da ligação com as escritas fiscais", async () => {
+    const { prisma } = fakePrisma();
+    let redeemStarted = false;
+    vi.stubGlobal("fetch", (url: string) => {
+      if (url.endsWith("/pairing/redeem")) {
+        redeemStarted = true;
+        return okJson({
+          shopToken: "tok-secret",
+          shopId: "shop-1",
+          shopName: "Loja Cloud",
+        });
+      }
+      return okJson({ modules: [], shopName: "Loja Cloud" });
+    });
+    const release = await acquireInvoicingConfigLock();
+    const pairing = pairWithCloud(
+      prisma as never,
+      { apiUrl: "https://cloud.example.com", code: "ABCD-1234" },
+      log
+    );
+    try {
+      await new Promise((resolve) => {
+        setImmediate(resolve);
+      });
+      expect(redeemStarted).toBe(false);
+      expect(prisma.shopSettings.update).not.toHaveBeenCalled();
+    } finally {
+      release();
+    }
+
+    const status = await pairing;
+    expect(status.paired).toBe(true);
+    expect(redeemStarted).toBe(true);
+    expect(prisma.shopSettings.update).toHaveBeenCalled();
   });
 
   it("throws CLOUD_UNREACHABLE when the server cannot be contacted", async () => {

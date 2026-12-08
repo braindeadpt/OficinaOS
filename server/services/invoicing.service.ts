@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { AuditAction, type PrismaClient } from "@generated/client";
 import { AppError, isAppError } from "@shared/errors/app-error.js";
 import {
@@ -15,13 +16,15 @@ import { decryptSecret } from "../lib/crypto.js";
 import { isEmailConfigured, sendEmail } from "../lib/email.js";
 import { getOrCreateShopSettings } from "../repositories/settings.repository.js";
 import type { DbClient } from "../repositories/types.js";
+import { acquireInvoicingConfigLock } from "../utils/invoicing-config-lock.js";
 import { ambiguousIssuingKeys, issuingKeys } from "../utils/issuing-claims.js";
 import { logger } from "../utils/logger.js";
 import { dayRange } from "../utils/time-range.js";
 import { createAuditLog } from "./audit.service.js";
-import { CloudInvoicingProvider } from "./invoicing/cloud.provider.js";
+import type { CloudInvoicingProvider } from "./invoicing/cloud.provider.js";
 import { getInvoicingProvider } from "./invoicing/factory.js";
 import type {
+  CreateInvoiceInput,
   CreateInvoiceLineInput,
   DocumentKind,
   ExternalCustomer,
@@ -117,6 +120,9 @@ export interface IssuedInvoice {
   /** FS liquidada no fornecedor (a FR nasce sempre liquidada). false =
    * a liquidação falhou e convém confirmar no backoffice do provider. */
   settled: boolean;
+  /** true quando uma escrita de liquidação pode ter chegado ao fornecedor:
+   * uma releitura «por pagar» não prova que já não há liquidação em curso. */
+  settlementOutcomeUnknown: boolean;
   /** Percentagem de IVA usada nas linhas do documento (23 = 23%). */
   taxRate: number | null;
 }
@@ -212,6 +218,7 @@ const CLOSED_PROVIDER_FIELDS = new Set([
   "line_price",
   "line_quantity",
   "line_tax",
+  "discount",
   "document_date",
   "document_series",
   "other",
@@ -272,7 +279,14 @@ async function callProvider<T>(call: () => Promise<T>): Promise<T> {
   }
 }
 
-async function loadInvoicingConfig(prisma: PrismaClient): Promise<{
+async function loadInvoicingConfig(
+  prisma: PrismaClient,
+  options: { preservePreCreateAmbiguity?: boolean } = {}
+): Promise<{
+  cloudApiUrl: string;
+  cloudCredentialFingerprint: string;
+  cloudInvoicingAccountKey: string | null;
+  cloudInvoicingProvider: string | null;
   provider: InvoicingProvider;
   ratePercent: number;
   taxExternalId: string;
@@ -297,11 +311,23 @@ async function loadInvoicingConfig(prisma: PrismaClient): Promise<{
   });
   // Lida uma vez por emissão: as capacidades ficam no provider e a Cloud é
   // quem enforce o módulo Pro (403), não a cache local de entitlements.
-  if (provider instanceof CloudInvoicingProvider) {
-    const connection = await callProvider(() => provider.fetchConnection());
-    if (connection.status !== "connected") {
+  let cloudInvoicingAccountKey: string | null = null;
+  let cloudInvoicingProvider: string | null = null;
+  if (hasConnectionProbe(provider)) {
+    let connection: Awaited<ReturnType<typeof provider.fetchConnection>>;
+    try {
+      connection = await callProvider(() => provider.fetchConnection());
+    } catch (err) {
+      preCreateProviderFailure(
+        err,
+        options.preservePreCreateAmbiguity === true
+      );
+    }
+    if (!(connection.status === "connected" && connection.accountKey)) {
       throw new AppError("INVOICING_NOT_CONFIGURED");
     }
+    cloudInvoicingAccountKey = connection.accountKey;
+    cloudInvoicingProvider = connection.provider;
   }
   const configuredExternalId = norm(settings.invoicingTaxExternalId);
   const legacyTaxName = expectedInvoicingTaxName(
@@ -312,6 +338,10 @@ async function loadInvoicingConfig(prisma: PrismaClient): Promise<{
     configuredExternalId ||
     (provider.provider === "moloni" ? "" : legacyTaxName);
   return {
+    cloudApiUrl: settings.cloudApiUrl,
+    cloudCredentialFingerprint: cloudCredentialFingerprint(token),
+    cloudInvoicingAccountKey,
+    cloudInvoicingProvider,
     provider,
     ratePercent: normalVatRatePercent(settings.fiscalRegion),
     taxExternalId,
@@ -319,6 +349,168 @@ async function loadInvoicingConfig(prisma: PrismaClient): Promise<{
       ? norm(settings.invoicingTaxName) || taxExternalId
       : legacyTaxName,
   };
+}
+
+type InvoicingConfigSnapshot = Awaited<ReturnType<typeof loadInvoicingConfig>>;
+
+function cloudCredentialFingerprint(token: string): string {
+  return createHash("sha256").update(token).digest("hex");
+}
+
+function hasConnectionProbe(
+  provider: InvoicingProvider
+): provider is InvoicingProvider &
+  Pick<CloudInvoicingProvider, "fetchConnection"> {
+  return (
+    typeof (provider as { fetchConnection?: unknown }).fetchConnection ===
+    "function"
+  );
+}
+
+function preCreateProviderFailure(
+  err: unknown,
+  preserveAmbiguity = false
+): never {
+  // Uma emissão nova sem qualquer sinal de tentativa anterior não pode ter
+  // criado documento: até uma falha de rede aqui é definitiva. Com evidência
+  // de tentativa anterior/recuperação, a mesma falha continua desconhecida.
+  if (preserveAmbiguity) {
+    throw err;
+  }
+  if (
+    isAppError(err) &&
+    err.code === "INVOICING_PROVIDER_FAILED" &&
+    err.details?.ambiguous === true
+  ) {
+    throw new AppError("INVOICING_PROVIDER_FAILED", {
+      ...err.details,
+      ambiguous: false,
+    });
+  }
+  throw err;
+}
+
+async function assertSnapshotConnectionCurrent(
+  provider: InvoicingProvider,
+  snapshot: InvoicingConfigSnapshot | undefined,
+  preserveAmbiguity = false
+): Promise<void> {
+  if (!(snapshot && hasConnectionProbe(provider))) {
+    return;
+  }
+  let connection: Awaited<ReturnType<typeof provider.fetchConnection>>;
+  try {
+    connection = await callProvider(() => provider.fetchConnection());
+  } catch (err) {
+    preCreateProviderFailure(err, preserveAmbiguity);
+  }
+  if (
+    connection.status !== "connected" ||
+    connection.accountKey !== snapshot.cloudInvoicingAccountKey ||
+    connection.provider !== snapshot.cloudInvoicingProvider
+  ) {
+    throw new AppError("INVOICING_NOT_CONFIGURED");
+  }
+}
+
+function assertCloudPairingCurrent(
+  settings: {
+    cloudApiUrl: string | null;
+    cloudShopTokenEncrypted: string | null;
+  },
+  snapshot?: InvoicingConfigSnapshot
+): void {
+  if (!(settings.cloudApiUrl && settings.cloudShopTokenEncrypted)) {
+    throw new AppError("CLOUD_NOT_PAIRED");
+  }
+  const token = decryptSecret(settings.cloudShopTokenEncrypted);
+  if (!token) {
+    throw new AppError("CLOUD_NOT_PAIRED");
+  }
+  if (
+    snapshot &&
+    (settings.cloudApiUrl !== snapshot.cloudApiUrl ||
+      cloudCredentialFingerprint(token) !== snapshot.cloudCredentialFingerprint)
+  ) {
+    throw new AppError("CLOUD_NOT_PAIRED");
+  }
+}
+
+function assertInvoicingEnabled(settings: {
+  invoicingEnabled?: unknown;
+}): void {
+  if (!settings.invoicingEnabled) {
+    throw new AppError("INVOICING_NOT_CONFIGURED");
+  }
+}
+
+/** Revalidação imediatamente antes de atravessar a fronteira de escrita
+ * fiscal. O snapshot continua a fixar a empresa/imposto; esta leitura só
+ * confirma que a autorização local e a ligação não foram substituídas durante
+ * as leituras externas da operação. */
+async function assertInvoicingWriteAuthorization(
+  prisma: PrismaClient,
+  provider: InvoicingProvider,
+  snapshot: InvoicingConfigSnapshot,
+  options: { ambiguousOnFailure?: boolean; preserveAmbiguity?: boolean } = {}
+): Promise<void> {
+  try {
+    const settings = await getOrCreateShopSettings(prisma);
+    assertInvoicingEnabled(settings);
+    assertCloudPairingCurrent(settings, snapshot);
+    await assertSnapshotConnectionCurrent(
+      provider,
+      snapshot,
+      options.preserveAmbiguity === true
+    );
+  } catch (err) {
+    if (options.ambiguousOnFailure === true) {
+      if (isAppError(err) && err.code === "INVOICING_OUTCOME_UNKNOWN") {
+        throw err;
+      }
+      throw new AppError("INVOICING_OUTCOME_UNKNOWN", {
+        phase: "authorization",
+      });
+    }
+    throw err;
+  }
+}
+
+/** Adquire o mutex partilhado com as alterações de configuração e só o
+ * devolve depois da escrita fiscal começar/terminar no chamador. Assim, uma
+ * desativação que ganhe o mutex primeiro é sempre vista pela validação; uma
+ * escrita que já esteja dentro do mutex começou antes da desativação. */
+async function acquireInvoicingWriteAuthorization(
+  prisma: PrismaClient,
+  provider: InvoicingProvider,
+  snapshot: InvoicingConfigSnapshot,
+  options: { ambiguousOnFailure?: boolean; preserveAmbiguity?: boolean } = {}
+): Promise<() => void> {
+  const release = await acquireInvoicingConfigLock();
+  try {
+    await assertInvoicingWriteAuthorization(
+      prisma,
+      provider,
+      snapshot,
+      options
+    );
+    return release;
+  } catch (err) {
+    release();
+    throw err;
+  }
+}
+
+async function withInvoicingWriteGuard<T>(
+  acquireGuard: () => Promise<() => void>,
+  write: () => Promise<T>
+): Promise<T> {
+  const release = await acquireGuard();
+  try {
+    return await write();
+  } finally {
+    release();
+  }
 }
 
 // A data fiscal de emissão é a do dia civil da loja, não a do fuso do
@@ -895,36 +1087,165 @@ async function createWithEmailRetry({
   }
 }
 
-/** Adoção de documento em recuperação ambígua: procura pela chave de
- * emissão/referência, finaliza o rascunho se preciso, relê o desconto real
- * (reparações) e devolve o documento adotado. */
+interface SettlementAttempt {
+  outcomeUnknown: boolean;
+  settled: boolean;
+}
+
+async function settleDocumentAndConfirm(
+  provider: InvoicingProvider,
+  kind: DocumentKind,
+  docId: string,
+  beforeWrite?: () => Promise<() => void>
+): Promise<SettlementAttempt> {
+  let writeErr: unknown = null;
+  let settledDocument: ExternalDocument | null = null;
+  const releaseWriteGuard = await beforeWrite?.();
+  try {
+    settledDocument = await callProvider(() =>
+      provider.settleDocument(docId, kind)
+    );
+  } catch (err) {
+    writeErr = err;
+  } finally {
+    releaseWriteGuard?.();
+  }
+  if (settledDocument?.state === "settled") {
+    return { outcomeUnknown: false, settled: true };
+  }
+  // Uma rejeição definitiva prova que o estado não foi alterado; timeout,
+  // 5xx ou uma resposta de sucesso sem estado exigem confirmação por releitura.
+  const definitelyRejected = Boolean(
+    writeErr && !isAmbiguousProviderFailure(writeErr)
+  );
+  try {
+    const reread = await callProvider(() => provider.getDocument(docId, kind));
+    if (reread.state === "settled") {
+      return { outcomeUnknown: false, settled: true };
+    }
+    return { outcomeUnknown: !definitelyRejected, settled: false };
+  } catch {
+    return { outcomeUnknown: !definitelyRejected, settled: false };
+  }
+}
+
+/** Uma recusa de autorização acontece antes da fronteira de escrita. Nesse
+ * caso o documento finalizado existe e deve ficar ligado como liquidável;
+ * «incógnito» reserva-se para chamadas que podem ter chegado ao serviço. */
+async function settleDocumentAndConfirmWhenAuthorized(
+  provider: InvoicingProvider,
+  kind: DocumentKind,
+  docId: string,
+  log: FastifyBaseLogger,
+  beforeWrite?: () => Promise<() => void>
+): Promise<SettlementAttempt> {
+  try {
+    return await settleDocumentAndConfirm(provider, kind, docId, beforeWrite);
+  } catch (err) {
+    log.warn(
+      { docId, err },
+      "settlement write refused before dispatch — keeping it retryable"
+    );
+    return { outcomeUnknown: false, settled: false };
+  }
+}
+
+/** Um create 2xx sem estado não prova que o documento nasceu rascunho. Antes
+ * da finalização relê-se o documento: só uma leitura positiva de rascunho
+ * permite tratar a finalização desta tentativa como prova para liquidar. */
+async function readCreatedDocumentState(
+  provider: InvoicingProvider,
+  kind: DocumentKind,
+  docId: string,
+  created: ExternalDocument,
+  log: FastifyBaseLogger
+): Promise<ExternalDocument> {
+  if (kind !== "FS" || created.state != null) {
+    return created;
+  }
+  const reread = await callProvider(() =>
+    provider.getDocument(docId, kind)
+  ).catch(() => null);
+  if (!reread) {
+    log.warn(
+      { docId },
+      "create response omitted the document state and the reread was inconclusive"
+    );
+    return created;
+  }
+  return { ...created, ...reread };
+}
+
+async function settlementForCreatedDocument(input: {
+  alreadyFinal: boolean;
+  beforeWrite: () => Promise<() => void>;
+  created: ExternalDocument;
+  docId: string;
+  finalized: ExternalDocument;
+  kind: DocumentKind;
+  log: FastifyBaseLogger;
+  provider: InvoicingProvider;
+}): Promise<SettlementAttempt> {
+  if (input.kind !== "FS") {
+    return { outcomeUnknown: false, settled: true };
+  }
+  if (
+    input.finalized.state === "settled" ||
+    input.created.state === "settled"
+  ) {
+    return { outcomeUnknown: false, settled: true };
+  }
+  // Só uma transição observada de rascunho para final nesta tentativa prova
+  // que não existe uma liquidação anterior em curso. Um replay já final pode
+  // ter passado por essa escrita antes do crash; nunca se repete às cegas.
+  const finalizedByThisAttempt =
+    !input.alreadyFinal && input.created.state === "draft";
+  if (!finalizedByThisAttempt) {
+    input.log.warn(
+      { docId: input.docId, state: input.created.state ?? null },
+      "FS replayed already final — settlement left read-only"
+    );
+    return { outcomeUnknown: true, settled: false };
+  }
+  const attempt = await settleDocumentAndConfirmWhenAuthorized(
+    input.provider,
+    input.kind,
+    input.docId,
+    input.log,
+    input.beforeWrite
+  );
+  if (!attempt.settled) {
+    input.log.warn(
+      { docId: input.docId },
+      "FS finalizada mas a liquidação falhou"
+    );
+  }
+  return attempt;
+}
+
+/** Adoção de documento em recuperação ambígua: a liquidação só é enviada
+ * quando a própria tentativa provou que finalizou o rascunho. */
 async function settleAdoptedDocumentIfNeeded(
   provider: InvoicingProvider,
   kind: DocumentKind,
   docId: string,
-  log: FastifyBaseLogger
-): Promise<boolean> {
+  log: FastifyBaseLogger,
+  beforeWrite?: () => Promise<() => void>
+): Promise<SettlementAttempt> {
   if (kind !== "FS") {
-    return true;
+    return { outcomeUnknown: false, settled: true };
   }
-  try {
-    await callProvider(() => provider.settleDocument(docId, kind));
-    return true;
-  } catch (err) {
-    try {
-      const reread = await callProvider(() =>
-        provider.getDocument(docId, kind)
-      );
-      if (reread.state === "settled") {
-        return true;
-      }
-    } catch {
-      // A falha original já distingue a liquidação incerta; sem releitura
-      // mantemos o aviso operacional conservador.
-    }
-    log.warn({ docId, err }, "FS adotada finalizada mas a liquidação falhou");
-    return false;
+  const attempt = await settleDocumentAndConfirmWhenAuthorized(
+    provider,
+    kind,
+    docId,
+    log,
+    beforeWrite
+  );
+  if (!attempt.settled) {
+    log.warn({ docId }, "FS adotada finalizada mas a liquidação falhou");
   }
+  return attempt;
 }
 
 function assertRecoveredDocumentMatchesJob(input: {
@@ -1035,28 +1356,67 @@ function assertDraftBeforeFinalize(input: {
 
 async function adoptedSettlementState(input: {
   allowFinalize: boolean;
+  beforeWrite?: () => Promise<() => void>;
   docId: string;
+  finalizedByThisAttempt: boolean;
+  foundState: string | null;
   kind: DocumentKind;
   log: FastifyBaseLogger;
   observedState: string | null;
   provider: InvoicingProvider;
-}): Promise<boolean> {
+}): Promise<SettlementAttempt> {
   if (input.kind !== "FS" || input.observedState === "settled") {
-    return true;
+    return { outcomeUnknown: false, settled: true };
   }
-  if (!input.allowFinalize) {
-    return false;
+  const provablySafeToSettle =
+    input.allowFinalize &&
+    input.foundState === "draft" &&
+    input.finalizedByThisAttempt;
+  if (!provablySafeToSettle) {
+    // Uma FS encontrada já final (ou com estado omitido) pode já ter passado
+    // pela escrita de liquidação antes do crash/timeout. Sem uma leitura
+    // `settled`, não há prova de que nenhuma liquidação esteja em curso.
+    return { outcomeUnknown: input.kind === "FS", settled: false };
   }
   return await settleAdoptedDocumentIfNeeded(
     input.provider,
     input.kind,
     input.docId,
-    input.log
+    input.log,
+    input.beforeWrite
   );
+}
+
+async function finalizeAdoptedDocument(input: {
+  allowFinalize: boolean;
+  beforeWrite?: () => Promise<() => void>;
+  docId: string;
+  kind: DocumentKind;
+  log: FastifyBaseLogger;
+  provider: InvoicingProvider;
+}): Promise<ExternalDocument | null> {
+  if (!input.allowFinalize) {
+    return null;
+  }
+  const releaseWriteGuard = await input.beforeWrite?.();
+  try {
+    return await callProvider(() =>
+      input.provider.finalizeDocument(input.docId, input.kind)
+    );
+  } catch (err) {
+    input.log.info(
+      { docId: input.docId, err },
+      "recovered invoice finalize attempt failed — likely already finalized"
+    );
+    return null;
+  } finally {
+    releaseWriteGuard?.();
+  }
 }
 
 async function adoptFoundDocument({
   allowFinalize = true,
+  beforeWrite,
   createEmailRefused,
   err,
   foundDocument,
@@ -1067,6 +1427,7 @@ async function adoptFoundDocument({
   syncedEmailRefused,
 }: {
   allowFinalize?: boolean;
+  beforeWrite?: () => Promise<() => void>;
   createEmailRefused: boolean;
   err: unknown;
   foundDocument?: ExternalDocument;
@@ -1110,25 +1471,21 @@ async function adoptFoundDocument({
   });
   // O documento adotado pode ser um RASCUNHO (se a falha aconteceu no
   // create): sem o finalizar, a app registava uma «fatura emitida» que
-  // não vale fiscalmente e já não podia ser finalizada na app. Tenta
-  // finalizar; se já estiver finalizado o provider recusa e seguimos —
-  // o documento existe e é esse que interessa.
+  // não vale fiscalmente e já não podia ser finalizada na app. Um documento
+  // já final não precisa de nova escrita de finalização.
   // O rascunho não tem número nem link — quem os tem é o documento
   // finalizado, por isso a resposta do finalize é a fonte certa (com
   // fallback para o que o rascunho tiver).
-  let finalizedMeta: ExternalDocument | null = null;
-  if (allowFinalize) {
-    try {
-      finalizedMeta = await callProvider(() =>
-        provider.finalizeDocument(found.externalId, kind)
-      );
-    } catch (finalizeErr) {
-      log.info(
-        { docId: found.externalId, err: finalizeErr },
-        "recovered invoice finalize attempt failed — likely already finalized"
-      );
-    }
-  }
+  const foundAlreadyFinal =
+    found.state === "final" || found.state === "settled";
+  const finalizedMeta = await finalizeAdoptedDocument({
+    allowFinalize: allowFinalize && !foundAlreadyFinal,
+    beforeWrite,
+    docId: String(found.externalId),
+    kind,
+    log,
+    provider,
+  });
   // O documento adotado pode ter sido criado por uma tentativa com um
   // desconto diferente do pedido atual — gravar o desconto do pedido novo
   // deixava a contabilidade local diferente da fatura. Relê o documento
@@ -1185,6 +1542,17 @@ async function adoptFoundDocument({
     }
   }
 
+  const settlement = await adoptedSettlementState({
+    allowFinalize,
+    beforeWrite,
+    docId: String(found.externalId),
+    finalizedByThisAttempt: finalizedMeta !== null && !foundAlreadyFinal,
+    foundState: found.state ?? null,
+    kind,
+    log,
+    observedState,
+    provider,
+  });
   return {
     adoptedDiscount,
     docId: String(found.externalId),
@@ -1201,14 +1569,8 @@ async function adoptFoundDocument({
       null,
     // Uma FS adotada segue a mesma regra de uma FS recém-criada: depois
     // de finalizada, liquida-se explicitamente no serviço de faturação.
-    settled: await adoptedSettlementState({
-      allowFinalize,
-      docId: String(found.externalId),
-      kind,
-      log,
-      observedState,
-      provider,
-    }),
+    settled: settlement.settled,
+    settlementOutcomeUnknown: settlement.outcomeUnknown,
     taxRate: recoveredTaxRatePercentFromSources(
       found,
       finalizedMeta,
@@ -1412,6 +1774,16 @@ async function syncIssueDocumentCustomer(
   );
 }
 
+function hasPossiblePriorDocument(input: {
+  draftPending?: boolean;
+  possiblePriorDocument?: boolean;
+  preferRecovery?: boolean;
+}): boolean {
+  return Boolean(
+    input.preferRecovery || input.draftPending || input.possiblePriorDocument
+  );
+}
+
 function documentKindForIssue(
   hasTaxId: boolean,
   matchedDraftKind?: DocumentKind
@@ -1453,10 +1825,40 @@ async function issueDocument(
     /** Reparações persistem o desconto do documento — a adoção relê-o e
      * uma leitura impossível falha como ambíguo. Vendas não o usam. */
     trackDocumentDiscount?: boolean;
+    /** Marca persistente/retry de uma tentativa anterior que pode ter chegado
+     * ao provider; falhas de leitura pré-create continuam ambíguas. */
+    possiblePriorDocument?: boolean;
+    /** Snapshot único lido no pré-voo; sem ele a emissão não pode reler uma
+     * seleção de imposto diferente a meio da mesma operação. */
+    config?: InvoicingConfigSnapshot;
   }
 ): Promise<IssuedInvoice> {
-  const { provider, ratePercent, taxExternalId, taxName } =
-    await loadInvoicingConfig(prisma);
+  // O snapshot do pré-voo fixa o imposto, mas não pode congelar a permissão
+  // local de faturar: se ela foi desligada depois do pré-voo, nenhuma escrita
+  // fiscal nova pode arrancar. A leitura é só de enablement/timezone — a
+  // seleção de imposto continua a vir do snapshot único.
+  const settings = await getOrCreateShopSettings(prisma);
+  assertInvoicingEnabled(settings);
+  assertCloudPairingCurrent(settings, input.config);
+  const preserveConnectionAmbiguity = hasPossiblePriorDocument(input);
+  const config =
+    input.config ??
+    (await loadInvoicingConfig(prisma, {
+      preservePreCreateAmbiguity: preserveConnectionAmbiguity,
+    }));
+  const { provider, ratePercent, taxExternalId, taxName } = config;
+  // O snapshot fixa o imposto, não a autorização: uma revogação/alteração
+  // da ligação depois do pré-voo bloqueia qualquer escrita fiscal nova.
+  await assertSnapshotConnectionCurrent(
+    provider,
+    input.config,
+    preserveConnectionAmbiguity
+  );
+  const acquireWriteAuthorization = (ambiguousOnFailure: boolean) =>
+    acquireInvoicingWriteAuthorization(prisma, provider, config, {
+      ambiguousOnFailure,
+      preserveAmbiguity: preserveConnectionAmbiguity,
+    });
   const recoveredBeforeTaxSelection = await recoverOrRejectMissingMoloniTax({
     input,
     log,
@@ -1468,7 +1870,6 @@ async function issueDocument(
   }
   const hasTaxId = Boolean(input.customer?.taxId?.trim());
   const kind = documentKindForIssue(hasTaxId, input.matchedDraftKind);
-  const settings = await getOrCreateShopSettings(prisma);
   const date = toIsoDateString(new Date(), resolveShopTimezone(settings));
 
   const hasMarginLines = input.lines.some((line) => line.marginScheme);
@@ -1503,39 +1904,42 @@ async function issueDocument(
     zeroRatedTaxName,
   });
 
-  const createCall = (includeEmail = true) =>
-    callProvider(() =>
-      provider.createDocument({
-        customer: input.customer
-          ? {
-              code: clientCode,
-              email:
-                includeEmail && input.customer?.email
-                  ? input.customer.email
-                  : undefined,
-              name: input.customer.name,
-              taxId: input.customer.taxId?.trim() || undefined,
-            }
-          : null,
-        date,
-        discount,
-        documentTaxExemptionCode: hasMarginLines
-          ? MARGIN_EXEMPTION_CODE
-          : undefined,
-        dueDate: date,
-        idempotencyKey: input.idempotencyKey,
-        kind,
-        lines: documentLines,
-        observations:
-          [
-            hasMarginLines ? MARGIN_EXEMPTION_MENTION : null,
-            input.observations || null,
-          ]
-            .filter(Boolean)
-            .join("\n") || undefined,
-        payments: input.payments,
-        reference: input.reference,
-      })
+  const createInput = (includeEmail: boolean): CreateInvoiceInput => ({
+    customer: input.customer
+      ? {
+          code: clientCode,
+          email:
+            includeEmail && input.customer?.email
+              ? input.customer.email
+              : undefined,
+          name: input.customer.name,
+          taxId: input.customer.taxId?.trim() || undefined,
+        }
+      : null,
+    date,
+    discount,
+    documentTaxExemptionCode: hasMarginLines
+      ? MARGIN_EXEMPTION_CODE
+      : undefined,
+    dueDate: date,
+    idempotencyKey: input.idempotencyKey,
+    kind,
+    lines: documentLines,
+    observations:
+      [
+        hasMarginLines ? MARGIN_EXEMPTION_MENTION : null,
+        input.observations || null,
+      ]
+        .filter(Boolean)
+        .join("\n") || undefined,
+    payments: input.payments,
+    reference: input.reference,
+  });
+  const createCall = async (includeEmail = true) =>
+    await withInvoicingWriteGuard(
+      () => acquireWriteAuthorization(preserveConnectionAmbiguity),
+      () =>
+        callProvider(() => provider.createDocument(createInput(includeEmail)))
     );
 
   if (input.matchedDraft?.externalId) {
@@ -1549,6 +1953,7 @@ async function issueDocument(
       provider,
       syncedEmailRefused: synced.emailRefused,
       allowFinalize: !input.disallowDraftFinalization,
+      beforeWrite: () => acquireWriteAuthorization(true),
     });
   }
 
@@ -1575,6 +1980,7 @@ async function issueDocument(
         provider,
         syncedEmailRefused: synced.emailRefused,
         allowFinalize: !input.disallowDraftFinalization,
+        beforeWrite: () => acquireWriteAuthorization(true),
       });
     }
   }
@@ -1604,6 +2010,7 @@ async function issueDocument(
       provider,
       syncedEmailRefused: synced.emailRefused,
       allowFinalize: !input.disallowDraftFinalization,
+      beforeWrite: () => acquireWriteAuthorization(true),
     });
   }
 
@@ -1618,8 +2025,19 @@ async function issueDocument(
   // ambígua para efeitos de retry, mesmo uma rejeição definitiva.
   // Replay idempotente (documento original já finalizado): não se manda
   // finalize a um documento final — o provider recusa e a emissão caía em
-  // ambíguo sem gravar o documento existente.
-  const alreadyFinal = created.state === "final" || created.state === "settled";
+  // ambíguo sem gravar o documento existente. Se o create omitir o estado,
+  // uma leitura positiva antes da finalização decide qual dos casos é este.
+  const observedCreated = await readCreatedDocumentState(
+    provider,
+    kind,
+    String(docId),
+    created,
+    log
+  );
+  const alreadyFinal =
+    observedCreated.state === "final" ||
+    observedCreated.state === "finalized" ||
+    observedCreated.state === "settled";
   if (input.disallowDraftFinalization && !alreadyFinal) {
     // O pré-voo não conseguiu reconciliar rascunhos por falta de imposto.
     // Mesmo que o create/replay devolva um rascunho existente, este pedido
@@ -1630,27 +2048,33 @@ async function issueDocument(
     );
     throw new AppError("INVOICING_PROVIDER_FAILED", { ambiguous: true });
   }
-  const finalized = alreadyFinal
-    ? created
-    : await callProvider(() => provider.finalizeDocument(docId, kind)).catch(
-        () => {
+  let finalized = observedCreated;
+  if (!alreadyFinal) {
+    finalized = await withInvoicingWriteGuard(
+      () => acquireWriteAuthorization(true),
+      () =>
+        callProvider(() => provider.finalizeDocument(docId, kind)).catch(() => {
           throw new AppError("INVOICING_PROVIDER_FAILED", { ambiguous: true });
-        }
-      );
+        })
+    );
+  }
 
   // FS (sem NIF) pode nascer «por pagar» mesmo depois de paga — liquida-a
   // explicitamente (a FR, fatura-recibo, já nasce liquidada pela natureza
   // do documento). Best-effort: a FS finalizada é válida; se a liquidação
   // falhar, o operador é avisado e pode liquidá-la manualmente no provider.
-  let settled = true;
-  if (kind === "FS") {
-    try {
-      await callProvider(() => provider.settleDocument(docId, kind));
-    } catch (err) {
-      settled = false;
-      log.warn({ docId, err }, "FS finalizada mas a liquidação falhou");
-    }
-  }
+  const settlement = await settlementForCreatedDocument({
+    alreadyFinal,
+    beforeWrite: () => acquireWriteAuthorization(true),
+    created: observedCreated,
+    docId: String(docId),
+    finalized,
+    kind,
+    log,
+    provider,
+  });
+  const settled = settlement.settled;
+  const settlementOutcomeUnknown = settlement.outcomeUnknown;
 
   return {
     docId: String(docId),
@@ -1659,6 +2083,7 @@ async function issueDocument(
     number: finalized.number ?? null,
     permalink: finalized.permalink ?? created.permalink ?? null,
     settled,
+    settlementOutcomeUnknown,
     taxRate: itemTaxRatePercent(finalized) ?? itemTaxRatePercent(created),
   };
 }
@@ -2067,6 +2492,9 @@ export async function resettleJobIssuanceLock(
         data: {
           invoiceDiscountCents: discountCents,
           invoiceDocId: adopted.docId,
+          invoiceDocType: adopted.docType,
+          invoiceSettlementOutcomeUnknown: adopted.settlementOutcomeUnknown,
+          invoiceSettlementPending: adopted.settled === false,
         },
         where: { id: job.id },
       }),
@@ -2078,12 +2506,208 @@ export async function resettleJobIssuanceLock(
           invoiceDocType: adopted.docType,
           invoiceNumber: adopted.number,
           invoicePermalink: adopted.permalink,
+          invoiceSettlementOutcomeUnknown: adopted.settlementOutcomeUnknown,
+          invoiceSettlementPending: adopted.settled === false,
           invoicedAt: new Date(),
         },
         where: { id: job.id },
       }),
   });
   return "invoiced";
+}
+
+async function writeInvoiceSettlementPending(
+  prisma: PrismaClient,
+  docId: string,
+  kind: DocumentKind,
+  pending: boolean,
+  outcomeUnknown: boolean,
+  onlyIfStillPending = false
+): Promise<number> {
+  const data = {
+    invoiceSettlementOutcomeUnknown: pending ? outcomeUnknown : false,
+    invoiceSettlementPending: pending,
+  };
+  const where = {
+    invoiceDocId: docId,
+    invoiceDocType: kind,
+    ...(onlyIfStillPending ? { invoiceSettlementPending: true } : {}),
+  };
+  // Job e sale ficam na mesma transação: uma gravação parcial nunca deixa a
+  // marca de incógnita visível só numa das entidades. Se a transação falhar
+  // com commit incerto, o provider ainda não foi chamado; a marca eventualmente
+  // gravada fica conservadoramente em read-only até uma liquidação manual no
+  // serviço de faturação ser confirmada pela releitura.
+  const [jobResult, saleResult] = await prisma.$transaction([
+    prisma.job.updateMany({
+      data,
+      where,
+    }),
+    prisma.sale.updateMany({
+      data,
+      where,
+    }),
+  ]);
+  return jobResult.count + saleResult.count;
+}
+
+const settlementRecheckLocks = new Map<string, Promise<void>>();
+
+async function withSettlementRecheckLock<T>(
+  docId: string,
+  kind: DocumentKind,
+  operation: () => Promise<T>
+): Promise<T> {
+  const key = `${kind}:${docId}`;
+  const previous = settlementRecheckLocks.get(key) ?? Promise.resolve();
+  const scheduled = previous.catch(() => undefined).then(operation);
+  // Entrada settled por documento, como no lock de emissões da Cloud: evita a
+  // corrida de remoção quando já existe um sucessor encadeado.
+  settlementRecheckLocks.set(
+    key,
+    scheduled.then(
+      () => undefined,
+      () => undefined
+    )
+  );
+  return await scheduled;
+}
+
+/** Re-verificação operacional de uma liquidação incógnita: primeiro lê o
+ * documento (uma liquidação manual no backoffice limpa a pendência sem novo
+ * write); só se continuar finalizada por liquidar tenta a liquidação real.
+ * O resultado é gravado localmente para a pendência sobreviver a refresh,
+ * reinício e falha intermitente do provider. */
+async function recheckDocumentSettlementLocked(
+  prisma: PrismaClient,
+  docId: string,
+  kind: DocumentKind
+): Promise<{ settled: boolean }> {
+  const config = await loadInvoicingConfig(prisma);
+  const { provider } = config;
+  const localWhere = { invoiceDocId: docId, invoiceDocType: kind };
+  const [job, sale] = await Promise.all([
+    prisma.job.findFirst({
+      select: { invoiceSettlementOutcomeUnknown: true },
+      where: localWhere,
+    }),
+    prisma.sale.findFirst({
+      select: { invoiceSettlementOutcomeUnknown: true },
+      where: localWhere,
+    }),
+  ]);
+  const current = await callProvider(() => provider.getDocument(docId, kind));
+  if (kind === "FR" || current.state === "settled") {
+    await writeInvoiceSettlementPending(
+      prisma,
+      docId,
+      kind,
+      false,
+      false,
+      true
+    );
+    return { settled: true };
+  }
+  if (
+    job?.invoiceSettlementOutcomeUnknown ||
+    sale?.invoiceSettlementOutcomeUnknown
+  ) {
+    // «Por pagar» depois de um timeout não prova que a primeira liquidação já
+    // não está em curso no fornecedor. Sem chave de idempotência própria, a
+    // recuperação só reconcilia leituras; nunca escreve uma segunda liquidação.
+    await writeInvoiceSettlementPending(prisma, docId, kind, true, true, true);
+    return { settled: false };
+  }
+  if (!(current.state === "final" || current.state === "finalized")) {
+    // Uma resposta sem estado não prova que o documento está finalizado e
+    // liquidável. Também um rascunho nunca pode ser liquidado pela recuperação.
+    await writeInvoiceSettlementPending(prisma, docId, kind, true, false, true);
+    return { settled: false };
+  }
+  // A autorização é adquirida antes de gravar a intenção e fica retida até
+  // à liquidação terminar: se a configuração for recusada, nenhuma intenção
+  // falsa fica gravada; se a gravação falhar, o serviço nunca é chamado.
+  const releaseWriteGuard = await acquireInvoicingWriteAuthorization(
+    prisma,
+    provider,
+    config
+  );
+  try {
+    // Antes de atravessar a fronteira de escrita, a própria intenção fica
+    // durável como incógnita. Se o processo cair aqui, a próxima recuperação
+    // entra no ramo read-only em vez de repetir uma liquidação possivelmente
+    // já enviada. Se esta gravação falhar, o provider nem sequer é chamado.
+    const claimedRows = await writeInvoiceSettlementPending(
+      prisma,
+      docId,
+      kind,
+      true,
+      true,
+      true
+    );
+    if (claimedRows === 0) {
+      // A pendência pode ter sido limpa por outra verificação antes desta
+      // gravação. Relê o vínculo exato: só uma pendência já limpa confirma;
+      // um vínculo ausente nunca é tratado como liquidação confirmada.
+      const [jobAfter, saleAfter] = await Promise.all([
+        prisma.job.findFirst({
+          select: { invoiceSettlementPending: true },
+          where: localWhere,
+        }),
+        prisma.sale.findFirst({
+          select: { invoiceSettlementPending: true },
+          where: localWhere,
+        }),
+      ]);
+      const linked = jobAfter ?? saleAfter;
+      return { settled: linked?.invoiceSettlementPending === false };
+    }
+    const attempt = await settleDocumentAndConfirm(provider, kind, docId);
+    await writeInvoiceSettlementPending(
+      prisma,
+      docId,
+      kind,
+      !attempt.settled,
+      attempt.outcomeUnknown,
+      true
+    );
+    if (!attempt.settled && attempt.outcomeUnknown) {
+      throw new AppError("INVOICING_OUTCOME_UNKNOWN", { phase: "settle" });
+    }
+    return { settled: attempt.settled };
+  } finally {
+    releaseWriteGuard();
+  }
+}
+
+export async function recheckDocumentSettlement(
+  prisma: PrismaClient,
+  docId: string,
+  kind: DocumentKind
+): Promise<{ settled: boolean }> {
+  // Duas verificações autorizadas do mesmo documento nunca se sobrepõem: a
+  // segunda lê o estado já depois da primeira terminar, em vez de repetir uma
+  // liquidação que podia estar em curso.
+  return await withSettlementRecheckLock(docId, kind, () =>
+    recheckDocumentSettlementLocked(prisma, docId, kind)
+  );
+}
+
+/** Confirma um vínculo antigo sem tipo antes de o reparar: o ID sequencial
+ * só passa a valer para PDF/email/liquidação se o documento lido no tipo
+ * pedido trouxer a referência local esperada. Sem essa prova, um tipo errado
+ * nunca é gravado nem autorizado. */
+export async function verifyDocumentTypeForReconciliation(
+  prisma: PrismaClient,
+  input: { docId: string; docType: DocumentKind; reference: string }
+): Promise<void> {
+  const { provider } = await loadInvoicingConfig(prisma);
+  const document = await callProvider(() =>
+    provider.getDocument(input.docId, input.docType)
+  );
+  if (document.reference !== input.reference) {
+    throw new AppError("NOT_FOUND");
+  }
 }
 
 /** Envia o documento por email através do serviço de faturação quando essa
@@ -2280,7 +2904,12 @@ export async function issueInvoiceForSale(
       ref: sale.saleCode,
       writeDocIdOnly: () =>
         prisma.sale.update({
-          data: { invoiceDocId: issued.docId },
+          data: {
+            invoiceDocId: issued.docId,
+            invoiceDocType: issued.docType,
+            invoiceSettlementOutcomeUnknown: issued.settlementOutcomeUnknown,
+            invoiceSettlementPending: issued.settled === false,
+          },
           where: { id: sale.id },
         }),
       writeFull: () =>
@@ -2290,6 +2919,8 @@ export async function issueInvoiceForSale(
             invoiceDocType: issued.docType,
             invoiceNumber: issued.number,
             invoicePermalink: issued.permalink,
+            invoiceSettlementOutcomeUnknown: issued.settlementOutcomeUnknown,
+            invoiceSettlementPending: issued.settled === false,
             invoiceTaxRate: issued.taxRate,
             invoicedAt: new Date(),
           },
@@ -2707,22 +3338,32 @@ async function discardStaleDraftIfLinesChanged(
     jobCode: string;
     jobId: string;
     lines: InvoiceLine[];
+    possiblePriorDocument?: boolean;
     prisma: PrismaClient;
     userId?: string;
   }
 ): Promise<{
+  config?: InvoicingConfigSnapshot;
   disallowDraftFinalization?: boolean;
   matchedDraft?: ExternalDocument;
   matchedDraftKind?: DocumentKind;
   matchedDraftId: string | null;
 }> {
   const { claimKey, discount, jobCode, jobId, lines, prisma, userId } = input;
+  let config: InvoicingConfigSnapshot | undefined;
   try {
-    const preflightConfig = await loadInvoicingConfig(prisma);
+    const preflightConfig = await loadInvoicingConfig(prisma, {
+      preservePreCreateAmbiguity: input.possiblePriorDocument === true,
+    });
+    config = preflightConfig;
     if (missingMoloniTaxSelection(preflightConfig)) {
       // Sem imposto escolhido a tentativa vai falhar antes do create; não
       // pode descartar um rascunho que o operador ainda pode reconciliar.
-      return { disallowDraftFinalization: true, matchedDraftId: null };
+      return {
+        config: preflightConfig,
+        disallowDraftFinalization: true,
+        matchedDraftId: null,
+      };
     }
     const kinds: DocumentKind[] = ["FR", "FS"];
     for (const kind of kinds) {
@@ -2781,6 +3422,7 @@ async function discardStaleDraftIfLinesChanged(
           "pending invoice draft matches the job — finalizing and adopting"
         );
         return {
+          config: preflightConfig,
           matchedDraft: draftEntity,
           matchedDraftId: String(pending.externalId),
           matchedDraftKind: kind,
@@ -2790,8 +3432,24 @@ async function discardStaleDraftIfLinesChanged(
       // descartado antes de emitir (um documento final nunca se apaga, mas
       // o rascunho sim). Se falhar, nada é emitido: dois documentos nunca
       // coexistem.
-      await callProvider(() =>
-        preflightConfig.provider.discardDraftDocument(pending.externalId, kind)
+      await withInvoicingWriteGuard(
+        () =>
+          acquireInvoicingWriteAuthorization(
+            prisma,
+            preflightConfig.provider,
+            preflightConfig,
+            {
+              ambiguousOnFailure: true,
+              preserveAmbiguity: input.possiblePriorDocument === true,
+            }
+          ),
+        () =>
+          callProvider(() =>
+            preflightConfig.provider.discardDraftDocument(
+              pending.externalId,
+              kind
+            )
+          )
       );
       const reason = draftDiscardReason({ sameDiscount, sameLines, sameTax });
       log.warn(
@@ -2812,8 +3470,9 @@ async function discardStaleDraftIfLinesChanged(
         { draftLineCount, jobLineCount, reason },
         userId
       );
-      return { matchedDraftId: null };
+      return { config: preflightConfig, matchedDraftId: null };
     }
+    return { config: preflightConfig, matchedDraftId: null };
   } catch (preflightErr) {
     if (preflightErr instanceof AppError) {
       throw preflightErr;
@@ -2823,7 +3482,7 @@ async function discardStaleDraftIfLinesChanged(
       "draft preflight failed — proceeding; recovery still prevents duplicates"
     );
   }
-  return { matchedDraftId: null };
+  return config ? { config, matchedDraftId: null } : { matchedDraftId: null };
 }
 
 // Validação leve ANTES do claim — os dados financeiros (pagamentos,
@@ -2837,9 +3496,15 @@ async function discardStaleDraftIfLinesChanged(
 async function claimJobForIssuance(
   prisma: PrismaClient,
   jobId: string
-): Promise<{ id: string; jobCode: string }> {
+): Promise<{ id: string; invoiceIssuingAt: Date | null; jobCode: string }> {
   const job = await prisma.job.findUnique({
-    select: { id: true, invoiceDocId: true, jobCode: true, status: true },
+    select: {
+      id: true,
+      invoiceDocId: true,
+      invoiceIssuingAt: true,
+      jobCode: true,
+      status: true,
+    },
     where: { id: jobId },
   });
   if (!job) {
@@ -2888,7 +3553,8 @@ export async function issueInvoiceForJob(
   options: IssueInvoiceOptions = {}
 ): Promise<IssuedInvoice> {
   const claimKey = `job:${jobId}`;
-  const recoveryRetry = beginIssuanceClaim(claimKey);
+  const memoryRecoveryRetry = beginIssuanceClaim(claimKey);
+  let recoveryRetry = memoryRecoveryRetry;
   let ambiguousFailure = false;
   let definiteFailure = false;
   // Só se limpa a marca de emissão quando foi ESTA emissão que a reclamou —
@@ -2898,6 +3564,11 @@ export async function issueInvoiceForJob(
   try {
     const job = await claimJobForIssuance(prisma, jobId);
     lockAcquired = true;
+    // Uma marca durável expirada é evidência de uma tentativa anterior que
+    // pode ter chegado ao fornecedor. O retry entra desde logo em modo de
+    // recuperação: procura/adota pela referência antes de qualquer create e
+    // uma falha definitiva desta tentativa não consome essa evidência.
+    recoveryRetry = recoveryRetry || Boolean(job.invoiceIssuingAt);
 
     const [lockedJob, repairs, parts] = await Promise.all([
       prisma.job.findUnique({
@@ -2974,6 +3645,7 @@ export async function issueInvoiceForJob(
       jobCode: job.jobCode,
       jobId,
       lines,
+      possiblePriorDocument: recoveryRetry,
       prisma,
       userId: options.userId,
     });
@@ -2986,6 +3658,8 @@ export async function issueInvoiceForJob(
         amount: Number(pay.amount),
         method: pay.method,
       })),
+      config: preflight.config,
+      possiblePriorDocument: recoveryRetry,
       draftPending: Boolean(preflight.matchedDraftId),
       disallowDraftFinalization: preflight.disallowDraftFinalization,
       matchedDraft: preflight.matchedDraft,
@@ -3018,6 +3692,9 @@ export async function issueInvoiceForJob(
           data: {
             invoiceDiscountCents: discountCents,
             invoiceDocId: issued.docId,
+            invoiceDocType: issued.docType,
+            invoiceSettlementOutcomeUnknown: issued.settlementOutcomeUnknown,
+            invoiceSettlementPending: issued.settled === false,
           },
           where: { id: job.id },
         }),
@@ -3029,6 +3706,8 @@ export async function issueInvoiceForJob(
             invoiceDocType: issued.docType,
             invoiceNumber: issued.number,
             invoicePermalink: issued.permalink,
+            invoiceSettlementOutcomeUnknown: issued.settlementOutcomeUnknown,
+            invoiceSettlementPending: issued.settled === false,
             invoiceTaxRate: issued.taxRate,
             invoicedAt: new Date(),
           },

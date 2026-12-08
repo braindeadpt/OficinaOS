@@ -263,6 +263,7 @@ describe("emissão em curso bloqueia mutações (revisão — race das linhas)",
         const body = href.endsWith("/shops/invoicing-connection")
           ? {
               account: "loja",
+              accountKey: "loja",
               capabilities: { customers: true, sendEmail: true },
               provider: "invoicexpress",
               status: "connected",

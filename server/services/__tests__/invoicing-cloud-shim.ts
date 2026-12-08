@@ -452,6 +452,7 @@ export function installInvoicingCloudShim(fetchSpy: unknown): void {
     if (req.operation === "connection") {
       return response(200, {
         account: "loja-fix",
+        accountKey: "loja-fix",
         capabilities: { customers: true, sendEmail: true },
         provider: "invoicexpress",
         status: "connected",

@@ -77,6 +77,7 @@ function mockCloud(opts: {
     if (u.endsWith("/shops/invoicing-connection")) {
       return jsonRes(200, {
         account: "loja-fix",
+        accountKey: "loja-fix",
         capabilities: { customers: true, sendEmail: true },
         provider: "invoicexpress",
         status: "connected",

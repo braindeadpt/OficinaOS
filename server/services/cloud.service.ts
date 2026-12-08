@@ -8,6 +8,7 @@ import { create as createIntakeRequest } from "../repositories/intake-request.re
 import { findManyUsers } from "../repositories/notification.repository.js";
 import { getOrCreateShopSettings } from "../repositories/settings.repository.js";
 import { generateIntakeRequestCode } from "../utils/intake-request-code.js";
+import { withInvoicingConfigLock } from "../utils/invoicing-config-lock.js";
 import { HINT_TTL_MS } from "../utils/modules.js";
 import { isUniqueViolation } from "../utils/prisma-errors.js";
 import type { NotifyContext } from "./job.service.js";
@@ -194,7 +195,7 @@ function toStatus(settings: {
  * bearer token that authorizes this shop on all cloud endpoints.
  * The token is stored encrypted — same scheme as the AI API key.
  */
-export async function pairWithCloud(
+async function pairWithCloudLocked(
   prisma: PrismaClient,
   input: { apiUrl: string; code: string; hostedSlug?: string },
   log: FastifyBaseLogger
@@ -259,6 +260,19 @@ export async function pairWithCloud(
 
   const updated = await getOrCreateShopSettings(prisma);
   return toStatus(updated);
+}
+
+/** O pairing inteiro entra no mutex das escritas fiscais: se uma liquidação
+ * já validou a ligação, a substituição espera; se a substituição arrancar
+ * primeiro, a validação seguinte recusa a escrita na conta antiga. */
+export async function pairWithCloud(
+  prisma: PrismaClient,
+  input: { apiUrl: string; code: string; hostedSlug?: string },
+  log: FastifyBaseLogger
+): Promise<CloudStatus> {
+  return await withInvoicingConfigLock(() =>
+    pairWithCloudLocked(prisma, input, log)
+  );
 }
 
 /** Poll the cloud for the current entitlements and cache them locally. */
@@ -548,7 +562,7 @@ export async function getCloudStatus(
  * `cloudDeleted` reports the remote outcome: `true` deletion confirmed,
  * `false` attempted but unconfirmed (data may remain), `null` nothing
  * was ever sent — distinguishable from a confirmed cleanup. */
-export async function unpairCloud(
+async function unpairCloudLocked(
   prisma: PrismaClient,
   log?: FastifyBaseLogger
 ): Promise<{ cloudDeleted: boolean | null }> {
@@ -608,6 +622,13 @@ export async function unpairCloud(
     },
   });
   return { cloudDeleted };
+}
+
+export async function unpairCloud(
+  prisma: PrismaClient,
+  log?: FastifyBaseLogger
+): Promise<{ cloudDeleted: boolean | null }> {
+  return await withInvoicingConfigLock(() => unpairCloudLocked(prisma, log));
 }
 
 // ── Customer diagnostic intake (Pro module: diag-intake) ────────────

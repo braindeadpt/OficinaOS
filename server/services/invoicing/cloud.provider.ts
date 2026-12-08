@@ -28,6 +28,7 @@ type ConnectionStatus =
 
 export interface CloudInvoicingConnection {
   account: string | null;
+  accountKey: string | null;
   capabilities: ProviderCapabilities;
   provider: InvoicingProviderId;
   status: ConnectionStatus;
@@ -281,6 +282,7 @@ function parseConnection(body: unknown): CloudInvoicingConnection {
   }
   return {
     account: typeof row.account === "string" ? row.account : null,
+    accountKey: typeof row.accountKey === "string" ? row.accountKey : null,
     capabilities: parseCapabilities(row.capabilities),
     provider: provider === "moloni" ? "moloni" : "invoicexpress",
     status,

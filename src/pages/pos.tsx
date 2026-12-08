@@ -18,7 +18,11 @@ import api, {
   isInvoicingCustomerSyncError,
   isResponselessRequestError,
 } from "@/lib/api";
-import { fetchInvoicingStatus, issueSaleInvoice } from "@/lib/api-invoicing";
+import {
+  fetchInvoicingStatus,
+  issueSaleInvoice,
+  recheckInvoiceSettlement,
+} from "@/lib/api-invoicing";
 import { fetchAllPurchasedTradeIns, type TradeIn } from "@/lib/api-trade-ins";
 import { printSaleReceipt, usesThermalPrinter } from "@/lib/print";
 import { usePartsCatalogStore } from "@/stores/parts-catalog";
@@ -147,7 +151,8 @@ function SaleCompletedDialog({
 
 function issueInvoiceToast(
   saleId: string,
-  t: (key: string, opts?: Record<string, unknown>) => string
+  t: (key: string, opts?: Record<string, unknown>) => string,
+  canRecheckSettlement: boolean
 ) {
   const pendingToastId = `sale-invoice-pending-${saleId}`;
   issueSaleInvoice(saleId)
@@ -165,9 +170,47 @@ function issueInvoiceToast(
           : undefined
       );
       // A FS finalizada é válida mesmo sem liquidação — mas fica «por
-      // pagar» no InvoiceXpress e o operador tem de a liquidar lá.
+      // pagar» no serviço de faturação até a app confirmar/liquidar.
       if (inv.settled === false) {
-        toast.warning(t("pos.invoice_settle_failed"));
+        const settlementToastId = toast.warning(
+          canRecheckSettlement
+            ? t("pos.invoice_settle_failed")
+            : t("pos.invoice_settle_failed_handoff"),
+          {
+            ...(canRecheckSettlement
+              ? {
+                  action: {
+                    label: t("payments.invoice_settlement_recheck"),
+                    onClick: (event) => {
+                      // Sem preventDefault o Sonner fecha o aviso ao primeiro
+                      // clique e a recuperação desaparece se a liquidação
+                      // continuar pendente ou o pedido falhar.
+                      event.preventDefault();
+                      recheckInvoiceSettlement(inv.docType, inv.docId)
+                        .then((result) => {
+                          if (result.settled) {
+                            toast.dismiss(settlementToastId);
+                            toast.success(
+                              t("payments.invoice_settlement_confirmed")
+                            );
+                          } else {
+                            toast.warning(
+                              t("payments.invoice_settlement_still_pending")
+                            );
+                          }
+                        })
+                        .catch(() => {
+                          toast.error(
+                            t("payments.invoice_settlement_recheck_failed")
+                          );
+                        });
+                    },
+                  },
+                }
+              : {}),
+            duration: Number.POSITIVE_INFINITY,
+          }
+        );
       }
     })
     .catch((e: unknown) => {
@@ -189,7 +232,7 @@ function issueInvoiceToast(
               // Impede o Sonner de fechar o aviso durante o retry; ele só
               // sai quando a emissão fica resolvida ou por escolha do operador.
               event.preventDefault();
-              issueInvoiceToast(saleId, t);
+              issueInvoiceToast(saleId, t, canRecheckSettlement);
             },
           },
           duration: Number.POSITIVE_INFINITY,
@@ -209,7 +252,7 @@ function issueInvoiceToast(
             label: t("invoicing.retry_pending"),
             onClick: (event) => {
               event.preventDefault();
-              issueInvoiceToast(saleId, t);
+              issueInvoiceToast(saleId, t, canRecheckSettlement);
             },
           },
           duration: Number.POSITIVE_INFINITY,
@@ -239,6 +282,7 @@ export default function PosPage() {
 
   const { parts, isLoading, fetchParts } = usePartsCatalogStore();
   const canOverridePrice = useCan({ parts: ["overridePrice"] });
+  const canRecheckSettlement = useCan({ payments: ["create"] });
 
   const [search, setSearch] = useState("");
   const debounced = useDebounce(search, 300);
@@ -418,7 +462,8 @@ export default function PosPage() {
         action: invoicingReady
           ? {
               label: t("pos.issue_invoice"),
-              onClick: () => issueInvoiceToast(sale.id, t),
+              onClick: () =>
+                issueInvoiceToast(sale.id, t, canRecheckSettlement),
             }
           : undefined,
       });
@@ -463,6 +508,7 @@ export default function PosPage() {
     loadTradeIns,
     validateTradeInPrices,
     t,
+    canRecheckSettlement,
   ]);
 
   return (

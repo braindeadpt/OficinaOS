@@ -1449,10 +1449,11 @@
     "invoice_open": "Ouvrir le document",
     "invoice_already": "Cette vente a déjà une facture",
     "invoice_failed": "Impossible d'émettre la facture : vérifiez les paramètres de facturation",
-    "invoice_settle_failed": "Document finalisé mais le règlement a échoué dans InvoiceXpress — confirmez-le dans le backoffice du fournisseur.",
+    "invoice_settle_failed": "Document finalisé, mais le règlement a échoué dans le service de facturation — confirmez-le dans le backoffice du service.",
     "used_tradeins": "Appareils d’occasion en stock",
     "tradein_price_prompt": "Prix de vente de {{device}}",
-    "invoice_pending": "En attente — confirmation avec le service de facturation"
+    "invoice_pending": "En attente — confirmation avec le service de facturation",
+    "invoice_settle_failed_handoff": "Document finalisé, mais le règlement n’est pas confirmé. Demandez à un opérateur autorisé aux paiements ou confirmez-le dans le backoffice du service."
   },
   "payments": {
     "add_payment": "Ajouter un paiement",
@@ -1479,7 +1480,13 @@
     "invoice_issued": "Facture {{number}} émise",
     "invoice_open": "Ouvrir le document",
     "invoice_balance_due_hint": "Il reste {{amount}} à encaisser — enregistrez le paiement avant de facturer",
-    "invoice_failed": "Impossible d'émettre la facture : vérifiez les paramètres de facturation"
+    "invoice_failed": "Impossible d'émettre la facture : vérifiez les paramètres de facturation",
+    "invoice_settlement_pending": "Le règlement n'est toujours pas confirmé dans le service de facturation",
+    "invoice_settlement_recheck": "Vérifier et régler",
+    "invoice_settlement_recheck_only": "Vérifier",
+    "invoice_settlement_confirmed": "Règlement de la facture confirmé",
+    "invoice_settlement_still_pending": "Le règlement n’est toujours pas confirmé",
+    "invoice_settlement_recheck_failed": "Impossible de confirmer le règlement pour l'instant"
   },
   "quotes": {
     "section_title": "Devis",
@@ -2843,7 +2850,13 @@
     "moloni_options_failed": "Impossible de charger les options Moloni",
     "moloni_company_failed": "Impossible de sauver la société Moloni",
     "moloni_company_unconfirmed": "Impossible de confirmer si la société Moloni a été sauvée. ",
-    "moloni_open_authorization": "Ouvrir l’autorisation"
+    "moloni_open_authorization": "Ouvrir l’autorisation",
+    "pending_settlements_title": "Règlements à confirmer",
+    "pending_settlements_subtitle": "Documents émis dont le règlement peut être vérifié et finalisé en toute sécurité.",
+    "pending_settlements_load_error": "Impossible de charger les règlements en attente.",
+    "pending_entity_job": "Réparation",
+    "pending_entity_sale": "Vente",
+    "pending_open_job": "Ouvrir la réparation"
   },
   "channels_settings": "Canaux",
   "errors.sms_not_configured": "La passerelle SMS n'est pas configurée",
@@ -3581,6 +3594,7 @@
     "line_price": "Un prix ligne a été refusé par le service de facturation.",
     "line_quantity": "Une quantité ligne a été refusée par le service facturation.",
     "line_tax": "Une taxe de ligne a été refusée par le service facturation.",
+    "discount": "La remise du document a été refusée par le service de facturation.",
     "document_date": "La date du document a été refusée par le service facturation.",
     "document_series": "La série de documents a été refusée par le service facturation.",
     "other": "Le service de facturation a refusé un des champs du document."

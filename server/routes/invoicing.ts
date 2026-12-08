@@ -5,7 +5,9 @@ import { requirePermission } from "../middlewares/rbac.js";
 import {
   fetchDocumentPdf,
   invoicingEmailAvailable,
+  recheckDocumentSettlement,
   sendDocumentEmail,
+  verifyDocumentTypeForReconciliation,
 } from "../services/invoicing.service.js";
 import { isModuleEnabled } from "../utils/modules.js";
 
@@ -13,24 +15,84 @@ import { isModuleEnabled } from "../utils/modules.js";
  * desta loja — o id do provider é sequencial e adivinhável. */
 async function assertLocalDocument(
   prisma: {
-    job: { findFirst: (a: never) => Promise<unknown> };
-    sale: { findFirst: (a: never) => Promise<unknown> };
+    job: {
+      findFirst: (a: never) => Promise<unknown>;
+      updateMany: (a: never) => Promise<unknown>;
+    };
+    sale: {
+      findFirst: (a: never) => Promise<unknown>;
+      updateMany: (a: never) => Promise<unknown>;
+    };
   },
-  docId: string
-): Promise<void> {
+  docId: string,
+  docType: "FS" | "FR"
+): Promise<{ settlementPending: boolean }> {
+  const exactWhere = { invoiceDocId: docId, invoiceDocType: docType };
   const [job, sale] = await Promise.all([
     prisma.job.findFirst({
-      select: { id: true },
-      where: { invoiceDocId: docId },
+      select: { id: true, invoiceSettlementPending: true },
+      where: exactWhere,
     } as never),
     prisma.sale.findFirst({
-      select: { id: true },
-      where: { invoiceDocId: docId },
+      select: { id: true, invoiceSettlementPending: true },
+      where: exactWhere,
     } as never),
   ]);
-  if (!(job || sale)) {
+  const local = (job ?? sale) as { invoiceSettlementPending?: boolean } | null;
+  if (local) {
+    return { settlementPending: local.invoiceSettlementPending === true };
+  }
+
+  // Gravações antigas de fallback podiam guardar só o ID. Antes de aceitar o
+  // tipo pedido, o documento é relido no serviço e tem de trazer a referência
+  // local; só essa prova autoriza e repara o tipo em falta.
+  const legacyWhere = { invoiceDocId: docId, invoiceDocType: null };
+  const [legacyJob, legacySale] = await Promise.all([
+    prisma.job.findFirst({
+      select: {
+        id: true,
+        invoiceSettlementPending: true,
+        jobCode: true,
+      },
+      where: legacyWhere,
+    } as never),
+    prisma.sale.findFirst({
+      select: {
+        id: true,
+        invoiceSettlementPending: true,
+        saleCode: true,
+      },
+      where: legacyWhere,
+    } as never),
+  ]);
+  const legacy = (legacyJob ?? legacySale) as {
+    id: string;
+    invoiceSettlementPending?: boolean;
+    jobCode?: string;
+    saleCode?: string;
+  } | null;
+  if (!legacy) {
     throw new AppError("NOT_FOUND");
   }
+  const reference = legacy.jobCode ?? legacy.saleCode;
+  if (!reference) {
+    throw new AppError("NOT_FOUND");
+  }
+  await verifyDocumentTypeForReconciliation(prisma as never, {
+    docId,
+    docType,
+    reference,
+  });
+  const repair = {
+    data: { invoiceDocType: docType },
+    where: { id: legacy.id, invoiceDocType: null },
+  };
+  if (legacyJob) {
+    await prisma.job.updateMany(repair as never);
+  } else {
+    await prisma.sale.updateMany(repair as never);
+  }
+  return { settlementPending: legacy.invoiceSettlementPending === true };
 }
 
 const docParams = z.object({
@@ -67,6 +129,84 @@ export const invoicingRoutes: FastifyPluginAsync = async (app) => {
     }
   );
 
+  // Lista durável das liquidações que ficaram por confirmar. É a porta de
+  // recuperação depois de refresh/reinício, incluindo vendas POS que já não
+  // têm o toast imediato da emissão.
+  app.get(
+    "/pending-settlements",
+    {
+      schema: { tags: ["invoicing"] },
+      preHandler: [requirePermission({ payments: ["create"] })],
+    },
+    async (_req, reply) => {
+      const [jobs, sales] = await Promise.all([
+        app.prisma.job.findMany({
+          select: {
+            customer: { select: { name: true } },
+            id: true,
+            invoiceDocId: true,
+            invoiceDocType: true,
+            invoiceNumber: true,
+            invoiceSettlementOutcomeUnknown: true,
+            invoicedAt: true,
+            jobCode: true,
+          },
+          where: { invoiceSettlementPending: true },
+        }),
+        app.prisma.sale.findMany({
+          select: {
+            customer: { select: { name: true } },
+            id: true,
+            invoiceDocId: true,
+            invoiceDocType: true,
+            invoiceNumber: true,
+            invoiceSettlementOutcomeUnknown: true,
+            invoicedAt: true,
+            saleCode: true,
+          },
+          where: { invoiceSettlementPending: true },
+        }),
+      ]);
+      const items = [
+        ...jobs.map((job) => ({
+          code: job.jobCode,
+          customerName: job.customer.name,
+          docId: job.invoiceDocId,
+          docType: job.invoiceDocType,
+          entity: "job" as const,
+          entityId: job.id,
+          invoicedAt: job.invoicedAt,
+          number: job.invoiceNumber,
+          outcomeUnknown: job.invoiceSettlementOutcomeUnknown,
+        })),
+        ...sales.map((sale) => ({
+          code: sale.saleCode,
+          customerName: sale.customer?.name ?? null,
+          docId: sale.invoiceDocId,
+          docType: sale.invoiceDocType,
+          entity: "sale" as const,
+          entityId: sale.id,
+          invoicedAt: sale.invoicedAt,
+          number: sale.invoiceNumber,
+          outcomeUnknown: sale.invoiceSettlementOutcomeUnknown,
+        })),
+      ]
+        .filter(
+          (
+            item
+          ): item is typeof item & { docId: string; docType: "FS" | "FR" } =>
+            typeof item.docId === "string" &&
+            (item.docType === "FS" || item.docType === "FR")
+        )
+        .sort((a, b) => {
+          const left = a.invoicedAt ? new Date(a.invoicedAt).getTime() : 0;
+          const right = b.invoicedAt ? new Date(b.invoicedAt).getTime() : 0;
+          return right - left;
+        });
+      return reply.send({ items });
+    }
+  );
+
   // Envia o documento emitido por email ao cliente (InvoiceXpress
   // email-document). Só faz sentido quando o cliente tem email — a UI
   // esconde a opção caso contrário.
@@ -88,7 +228,7 @@ export const invoicingRoutes: FastifyPluginAsync = async (app) => {
     },
     async (req, reply) => {
       const params = docParams.parse(req.params);
-      await assertLocalDocument(app.prisma, params.docId);
+      await assertLocalDocument(app.prisma, params.docId, params.docType);
       const body = req.body as { email: string; name?: string };
       await sendDocumentEmail(app.prisma, {
         docId: params.docId,
@@ -97,6 +237,37 @@ export const invoicingRoutes: FastifyPluginAsync = async (app) => {
         name: body.name ?? "",
       });
       return reply.status(204).send();
+    }
+  );
+
+  // Re-verificação explícita de uma FS cuja liquidação ficou incógnita.
+  // Não emite nada: lê primeiro e só liquida o documento já ligado à venda
+  // ou reparação local.
+  app.post(
+    "/documents/:docType/:docId/settle",
+    {
+      schema: { tags: ["invoicing"] },
+      preHandler: [requirePermission({ payments: ["create"] })],
+    },
+    async (req, reply) => {
+      const params = docParams.parse(req.params);
+      const local = await assertLocalDocument(
+        app.prisma,
+        params.docId,
+        params.docType
+      );
+      if (!local.settlementPending) {
+        // Uma ação antiga pode ficar visível depois de outra verificação já
+        // ter confirmado a liquidação. O documento local certo responde como
+        // confirmado; só vínculos ausentes/errados continuam 404.
+        return reply.send({ pending: false, settled: true });
+      }
+      const result = await recheckDocumentSettlement(
+        app.prisma,
+        params.docId,
+        params.docType
+      );
+      return reply.send({ pending: !result.settled, settled: result.settled });
     }
   );
 
@@ -110,7 +281,7 @@ export const invoicingRoutes: FastifyPluginAsync = async (app) => {
     },
     async (req, reply) => {
       const params = docParams.parse(req.params);
-      await assertLocalDocument(app.prisma, params.docId);
+      await assertLocalDocument(app.prisma, params.docId, params.docType);
       const pdf = await fetchDocumentPdf(
         app.prisma,
         params.docId,

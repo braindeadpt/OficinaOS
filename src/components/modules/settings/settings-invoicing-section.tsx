@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import SettingsInvoicingPendingSettlements from "@/components/modules/settings/settings-invoicing-pending-settlements";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -845,6 +846,8 @@ export default function SettingsInvoicingSection({
           </span>
         </div>
       )}
+
+      <SettingsInvoicingPendingSettlements />
 
       <Field label={t("invoicing.provider")}>
         <Select

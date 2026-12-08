@@ -1449,10 +1449,11 @@
     "invoice_open": "Open document",
     "invoice_already": "This sale already has an invoice",
     "invoice_failed": "Could not issue the invoice — check invoicing settings",
-    "invoice_settle_failed": "Document finalized but settlement failed in InvoiceXpress — confirm it in the provider's backoffice.",
+    "invoice_settle_failed": "Document finalized but settlement failed in the invoicing service — confirm it in the provider backoffice.",
     "used_tradeins": "Used devices in stock",
     "tradein_price_prompt": "Sale price for {{device}}",
-    "invoice_pending": "Pending — confirming with the invoicing service"
+    "invoice_pending": "Pending — confirming with the invoicing service",
+    "invoice_settle_failed_handoff": "Document finalized but settlement is unconfirmed. Ask an operator with payments permission or confirm it in the provider backoffice."
   },
   "payments": {
     "add_payment": "Add Payment",
@@ -1479,7 +1480,13 @@
     "invoice_issued": "Invoice {{number}} issued",
     "invoice_open": "Open document",
     "invoice_balance_due_hint": "{{amount}} still to receive — record the payment before invoicing",
-    "invoice_failed": "Could not issue the invoice — check invoicing settings"
+    "invoice_failed": "Could not issue the invoice — check invoicing settings",
+    "invoice_settlement_pending": "Settlement is still unconfirmed in the invoicing service",
+    "invoice_settlement_recheck": "Check and settle",
+    "invoice_settlement_recheck_only": "Check",
+    "invoice_settlement_confirmed": "Invoice settlement confirmed",
+    "invoice_settlement_still_pending": "Settlement is still unconfirmed",
+    "invoice_settlement_recheck_failed": "Could not confirm settlement yet"
   },
   "quotes": {
     "section_title": "Quotes",
@@ -2843,7 +2850,13 @@
     "moloni_options_failed": "Could not load Moloni options",
     "moloni_company_failed": "Could not save the Moloni company",
     "moloni_company_unconfirmed": "Could not confirm whether the Moloni company was saved. Check the connection status before trying again.",
-    "moloni_open_authorization": "Open authorization"
+    "moloni_open_authorization": "Open authorization",
+    "pending_settlements_title": "Settlements still unconfirmed",
+    "pending_settlements_subtitle": "Issued documents whose settlement can be checked and completed safely.",
+    "pending_settlements_load_error": "Could not load pending settlements.",
+    "pending_entity_job": "Repair",
+    "pending_entity_sale": "Sale",
+    "pending_open_job": "Open repair"
   },
   "channels_settings": "Channels",
   "errors.sms_not_configured": "SMS gateway is not configured",
@@ -3581,6 +3594,7 @@
     "line_price": "A line price was refused by the invoicing service.",
     "line_quantity": "A line quantity was refused by the invoicing service.",
     "line_tax": "A line tax was refused by the invoicing service.",
+    "discount": "The document discount was refused by the invoicing service.",
     "document_date": "The document date was refused by the invoicing service.",
     "document_series": "The document series was refused by the invoicing service.",
     "other": "The invoicing service refused one of the document fields."

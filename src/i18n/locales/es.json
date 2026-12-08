@@ -1449,10 +1449,11 @@
     "invoice_open": "Abrir documento",
     "invoice_already": "Esta venta ya tiene factura.",
     "invoice_failed": "No se pudo emitir la factura: verifique la configuración de facturación",
-    "invoice_settle_failed": "Documento finalizado pero la liquidación falló en InvoiceXpress; confírmelo en el backoffice del proveedor.",
+    "invoice_settle_failed": "Documento finalizado, pero la liquidación falló en el servicio de facturación — confírmelo en el backoffice del servicio.",
     "used_tradeins": "Usados en stock",
     "tradein_price_prompt": "Precio de venta de {{device}}",
-    "invoice_pending": "Pendiente — confirmando con el servicio de facturación"
+    "invoice_pending": "Pendiente — confirmando con el servicio de facturación",
+    "invoice_settle_failed_handoff": "Documento finalizado, pero la liquidación no está confirmada. Pida a un operador con permiso de pagos o confírmelo en el backoffice del servicio."
   },
   "payments": {
     "add_payment": "Agregar pago",
@@ -1479,7 +1480,13 @@
     "invoice_issued": "Factura {{number}} emitida",
     "invoice_open": "Abrir documento",
     "invoice_balance_due_hint": "Aún faltan {{amount}} por cobrar — registre el pago antes de facturar",
-    "invoice_failed": "No se pudo emitir la factura: verifique la configuración de facturación"
+    "invoice_failed": "No se pudo emitir la factura: verifique la configuración de facturación",
+    "invoice_settlement_pending": "La liquidación aún no está confirmada en el servicio de facturación.",
+    "invoice_settlement_recheck": "Comprobar y liquidar",
+    "invoice_settlement_recheck_only": "Comprobar",
+    "invoice_settlement_confirmed": "Liquidación de factura confirmada",
+    "invoice_settlement_still_pending": "La liquidación aún no está confirmada",
+    "invoice_settlement_recheck_failed": "Aún no se ha podido confirmar la liquidación"
   },
   "quotes": {
     "section_title": "Presupuestos",
@@ -2843,7 +2850,13 @@
     "moloni_options_failed": "No se pudieron cargar las opciones de Moloni",
     "moloni_company_failed": "No se pudo salvar la empresa Moloni",
     "moloni_company_unconfirmed": "No se pudo confirmar si la empresa Moloni se salvó. ",
-    "moloni_open_authorization": "Abrir autorización"
+    "moloni_open_authorization": "Abrir autorización",
+    "pending_settlements_title": "Liquidaciones pendientes de confirmar",
+    "pending_settlements_subtitle": "Documentos emitidos cuya liquidación puede verificarse y completarse de forma segura.",
+    "pending_settlements_load_error": "No se pudieron cargar las liquidaciones pendientes.",
+    "pending_entity_job": "Reparación",
+    "pending_entity_sale": "Venta",
+    "pending_open_job": "Abrir reparación"
   },
   "channels_settings": "Canales",
   "errors.sms_not_configured": "La puerta de enlace SMS no está configurada",
@@ -3581,6 +3594,7 @@
     "line_price": "El servicio de facturación rechazó un precio de línea.",
     "line_quantity": "El servicio de facturación rechazó una cantidad de línea.",
     "line_tax": "El servicio de facturación rechazó un impuesto de línea.",
+    "discount": "El servicio de facturación rechazó el descuento del documento.",
     "document_date": "La fecha del documento fue rechazada por el servicio de facturación.",
     "document_series": "El servicio de facturación rechazó la serie de documentos.",
     "other": "El servicio de facturación rechazó uno de los campos del documento."
