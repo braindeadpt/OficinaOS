@@ -216,6 +216,20 @@ function errorRowCount(errors: ImportRowError[]): number {
   return new Set(errors.map((error) => error.row)).size;
 }
 
+export function physicalImportErrorRow(
+  details: unknown,
+  lines: number[] | undefined
+): number | undefined {
+  if (typeof details !== "object" || details === null) {
+    return;
+  }
+  const row = (details as { row?: unknown }).row;
+  if (typeof row !== "number" || !Number.isInteger(row) || row < 2) {
+    return;
+  }
+  return lines?.[row - 2] ?? row;
+}
+
 function remapPreviewRow(
   row: ImportPreviewResult["rows"][number],
   lines: number[]
@@ -462,10 +476,22 @@ function ImportCard({ entity }: { entity: ImportEntity }) {
       typeof err === "object" && err !== null
         ? (err as { code?: unknown; message?: unknown })
         : {};
-    if (
-      apiError.code === "IMPORT_PREVIEW_STALE" ||
-      apiError.code === "IMPORT_WRITE_FAILED"
-    ) {
+    if (apiError.code === "IMPORT_WRITE_FAILED") {
+      const row = physicalImportErrorRow(
+        (apiError as { details?: unknown }).details,
+        preview?.lines
+      );
+      forgetPreview();
+      let message = t("data_io.import_failed");
+      if (row) {
+        message = t("errors.import_write_failed", { row });
+      } else if (typeof apiError.message === "string") {
+        message = apiError.message;
+      }
+      toast.error(message);
+      return;
+    }
+    if (apiError.code === "IMPORT_PREVIEW_STALE") {
       forgetPreview();
       toast.error(
         typeof apiError.message === "string"

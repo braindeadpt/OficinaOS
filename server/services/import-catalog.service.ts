@@ -200,6 +200,21 @@ function partSnapshotForCreate(
   };
 }
 
+export function partDecisionTargetKey(
+  partId: string,
+  row: PartImportRow,
+  supplierId: string | null
+): string {
+  const base = previewTargetKey("part", partId);
+  if (row.supplier === undefined) {
+    return base;
+  }
+  const supplier = supplierId
+    ? previewTargetKey("supplier", supplierId)
+    : "supplier:none";
+  return `${base}:${supplier}`;
+}
+
 function repairSnapshotForCreate(
   row: RepairImportRow
 ): Record<string, unknown> & CatalogNameRecord {
@@ -263,7 +278,11 @@ export async function previewParts(
     } else if (matches.length === 1) {
       const existingRow = matches[0] as unknown as Record<string, unknown>;
       const supplierId = await resolveSupplierId(parsed.data.supplier);
-      const targetId = previewTargetKey("part", String(existingRow.id ?? ""));
+      const targetId = partDecisionTargetKey(
+        String(existingRow.id ?? ""),
+        parsed.data,
+        supplierId
+      );
       if (partHasChanges(existingRow, parsed.data, supplierId)) {
         recordRow(result, rowNo, "update", [], undefined, targetId);
         applyPartPreviewUpdate(existingRow, parsed.data, supplierId);
@@ -287,7 +306,7 @@ export async function previewParts(
         "create",
         [],
         undefined,
-        previewTargetKey("part", created.id)
+        partDecisionTargetKey(created.id, parsed.data, supplierId)
       );
     }
   }

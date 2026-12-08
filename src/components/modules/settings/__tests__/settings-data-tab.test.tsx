@@ -2,7 +2,9 @@
 
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import SettingsDataTab from "@/components/modules/settings/settings-data-tab";
+import SettingsDataTab, {
+  physicalImportErrorRow,
+} from "@/components/modules/settings/settings-data-tab";
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -44,5 +46,13 @@ describe("SettingsDataTab — aviso de transferência insegura", () => {
 
     expect(screen.getAllByText("download_insecure_note")).toHaveLength(3);
     expect(screen.getAllByRole("button", { name: "Excel" })).toHaveLength(3);
+  });
+});
+
+describe("physicalImportErrorRow", () => {
+  it("maps the logical row to the physical file line after multiline CSV fields", () => {
+    expect(physicalImportErrorRow({ row: 3 }, [2, 4])).toBe(4);
+    expect(physicalImportErrorRow({ row: 3 }, undefined)).toBe(3);
+    expect(physicalImportErrorRow({}, [2, 4])).toBeUndefined();
   });
 });

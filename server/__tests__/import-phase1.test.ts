@@ -431,6 +431,26 @@ describe("catalogue previews", () => {
     ).not.toHaveBeenCalled();
   });
 
+  it("parts decision fingerprint changes when the resolved supplier changes", async () => {
+    const supplierFindMany = vi
+      .fn()
+      .mockResolvedValueOnce([{ id: "s1" }])
+      .mockResolvedValueOnce([{ id: "s1" }, { id: "s2" }]);
+    const makeDb = () =>
+      ({
+        partsCatalog: { findMany: vi.fn(async () => []) },
+        supplier: { findMany: supplierFindMany },
+      }) as never;
+    const row = { name: "Screen", supplier: "Fornecedor Fictício" };
+    const before = await previewParts(makeDb(), [row], "en");
+    const after = await previewParts(makeDb(), [row], "en");
+    expect(before.rows[0]?.action).toBe("create");
+    expect(after.rows[0]?.action).toBe("create");
+    expect(before.rows[0]?.targetId).toBeTruthy();
+    expect(after.rows[0]?.targetId).toBeTruthy();
+    expect(before.rows[0]?.targetId).not.toBe(after.rows[0]?.targetId);
+  });
+
   it("parts preview skips an exact reimport instead of counting a fake update", async () => {
     const db = {
       partsCatalog: {
