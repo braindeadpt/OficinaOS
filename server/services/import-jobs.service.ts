@@ -1,0 +1,395 @@
+import type { Prisma } from "@generated/client";
+import type { JobStatusType } from "@shared/constants/job-statuses";
+import type {
+  CustomerImportRow,
+  ImportOptions,
+  ImportPreviewResult,
+  ImportRowError,
+  JobImportRow,
+} from "@shared/schemas/data-io.schema";
+import {
+  isTerminalJobStatus,
+  jobImportRowSchema,
+} from "@shared/schemas/data-io.schema";
+import type { DbClient } from "../repositories/types.js";
+import {
+  CustomerImportMatcher,
+  customerDecisionTargetKey,
+} from "./import-customers.service.js";
+import {
+  rethrowImportWriteFailure,
+  withImportRowSavepoint,
+} from "./import-transaction.js";
+import {
+  emptyPreviewResult,
+  previewTargetKey,
+  pushIssues,
+  pushRowError,
+  recordRow,
+} from "./import-utils.js";
+import { createImportedJobInTransaction } from "./job.service.js";
+
+interface PreparedJobRow {
+  errors: ImportRowError[];
+  row?: JobImportRow;
+  rowNo: number;
+}
+
+type CustomerDecision = ReturnType<CustomerImportMatcher["decide"]>;
+
+function addValidation(
+  errors: ImportRowError[],
+  rowNo: number,
+  field: string,
+  key: string,
+  locale: string
+) {
+  pushRowError(rowNo, field, key, errors, locale);
+}
+
+function validateOpenJob(
+  row: JobImportRow,
+  rowNo: number,
+  errors: ImportRowError[],
+  locale: string
+) {
+  if (!row.status) {
+    addValidation(
+      errors,
+      rowNo,
+      "status",
+      "validations.import_status_required",
+      locale
+    );
+  } else if (isTerminalJobStatus(row.status)) {
+    addValidation(
+      errors,
+      rowNo,
+      "status",
+      "validations.import_open_terminal_status",
+      locale
+    );
+  }
+  if (row.deliveredAt) {
+    addValidation(
+      errors,
+      rowNo,
+      "deliveredAt",
+      "validations.import_open_delivered_at",
+      locale
+    );
+  }
+}
+
+function dateTime(value: string | undefined): number | undefined {
+  if (!value) {
+    return;
+  }
+  const time = new Date(value).getTime();
+  return Number.isNaN(time) ? Number.NaN : time;
+}
+
+function validateJobDates(
+  row: JobImportRow,
+  rowNo: number,
+  errors: ImportRowError[],
+  locale: string
+) {
+  const created = dateTime(row.createdAt);
+  const delivered = dateTime(row.deliveredAt);
+  if (created !== undefined && Number.isNaN(created)) {
+    addValidation(
+      errors,
+      rowNo,
+      "createdAt",
+      "validations.invalid_date",
+      locale
+    );
+  }
+  if (delivered !== undefined && Number.isNaN(delivered)) {
+    addValidation(
+      errors,
+      rowNo,
+      "deliveredAt",
+      "validations.invalid_date",
+      locale
+    );
+  }
+  if (
+    created !== undefined &&
+    delivered !== undefined &&
+    !Number.isNaN(created) &&
+    !Number.isNaN(delivered) &&
+    delivered < created
+  ) {
+    addValidation(
+      errors,
+      rowNo,
+      "deliveredAt",
+      "validations.import_delivered_before_created",
+      locale
+    );
+  }
+}
+
+function prepareRow(
+  raw: unknown,
+  index: number,
+  entity: "jobs-open" | "jobs-history",
+  options: ImportOptions,
+  locale: string
+): PreparedJobRow {
+  const rowNo = index + 2;
+  const parsed = jobImportRowSchema.safeParse(raw);
+  if (!parsed.success) {
+    const errors: ImportRowError[] = [];
+    pushIssues(parsed.error, rowNo, errors, locale);
+    return { errors, rowNo };
+  }
+
+  const row = parsed.data;
+  const errors: ImportRowError[] = [];
+  if (entity === "jobs-open") {
+    validateOpenJob(row, rowNo, errors, locale);
+  } else if (!row.status && options.historyDelivered !== true) {
+    addValidation(
+      errors,
+      rowNo,
+      "status",
+      "validations.import_history_confirmation_required",
+      locale
+    );
+  }
+  validateJobDates(row, rowNo, errors, locale);
+  return errors.length > 0 ? { errors, rowNo } : { errors, row, rowNo };
+}
+
+function prepareRows(
+  rows: unknown[],
+  entity: "jobs-open" | "jobs-history",
+  options: ImportOptions,
+  locale: string
+): PreparedJobRow[] {
+  return rows.map((raw, index) =>
+    prepareRow(raw, index, entity, options, locale)
+  );
+}
+
+async function existingJobRefs(db: DbClient, rows: JobImportRow[]) {
+  const jobCodes = [
+    ...new Set(
+      rows.map((r) => r.jobCode).filter((v): v is string => Boolean(v))
+    ),
+  ];
+  const externalRefs = [
+    ...new Set(
+      rows.map((r) => r.externalRef).filter((v): v is string => Boolean(v))
+    ),
+  ];
+  const clauses = [
+    ...(jobCodes.length > 0 ? [{ jobCode: { in: jobCodes } }] : []),
+    ...(externalRefs.length > 0 ? [{ externalRef: { in: externalRefs } }] : []),
+  ];
+  if (clauses.length === 0) {
+    return { externalRefs: new Set<string>(), jobCodes: new Set<string>() };
+  }
+  const rowsFound = await db.job.findMany({
+    select: { externalRef: true, jobCode: true },
+    where: { OR: clauses },
+  });
+  return {
+    externalRefs: new Set(
+      rowsFound.map((r) => r.externalRef).filter((v): v is string => Boolean(v))
+    ),
+    jobCodes: new Set(rowsFound.map((r) => r.jobCode)),
+  };
+}
+
+interface RefState {
+  existingExternalRefs: Set<string>;
+  existingJobCodes: Set<string>;
+  seenExternalRefs: Set<string>;
+  seenJobCodes: Set<string>;
+}
+
+function isDuplicateRef(row: JobImportRow, refs: RefState): boolean {
+  return Boolean(
+    (row.jobCode &&
+      (refs.existingJobCodes.has(row.jobCode) ||
+        refs.seenJobCodes.has(row.jobCode))) ||
+      (row.externalRef &&
+        (refs.existingExternalRefs.has(row.externalRef) ||
+          refs.seenExternalRefs.has(row.externalRef)))
+  );
+}
+
+function markRefs(row: JobImportRow, refs: RefState) {
+  if (row.jobCode) {
+    refs.seenJobCodes.add(row.jobCode);
+  }
+  if (row.externalRef) {
+    refs.seenExternalRefs.add(row.externalRef);
+  }
+}
+
+function statusForRow(
+  row: JobImportRow,
+  entity: "jobs-open" | "jobs-history"
+): JobStatusType | undefined {
+  return (row.status ??
+    (entity === "jobs-history" ? "DELIVERED" : undefined)) as
+    | JobStatusType
+    | undefined;
+}
+
+async function writeJobWithCustomer(
+  db: DbClient,
+  matcher: CustomerImportMatcher,
+  decision: CustomerDecision,
+  row: JobImportRow,
+  status: JobStatusType,
+  userId: string,
+  rowNo: number,
+  inOuterTransaction = false
+) {
+  let writtenRecord: Awaited<
+    ReturnType<CustomerImportMatcher["writeDecision"]>
+  >;
+  const writeAll = async (txDb: DbClient) => {
+    writtenRecord = await matcher.writeDecision(decision, txDb, true);
+    const customerId = writtenRecord?.id;
+    if (!customerId) {
+      throw new Error("import_customer_resolution_failed");
+    }
+    await createImportedJobInTransaction(
+      txDb as unknown as Prisma.TransactionClient,
+      {
+        ...row,
+        customerId,
+        status,
+      },
+      userId
+    );
+  };
+  if (inOuterTransaction) {
+    await withImportRowSavepoint(db, rowNo, () => writeAll(db));
+  } else {
+    await db.$transaction(async (tx) => {
+      await writeAll(tx as unknown as DbClient);
+    });
+  }
+  matcher.applyDecision(decision, writtenRecord);
+  return writtenRecord;
+}
+
+function customerRowForJob(row: JobImportRow): CustomerImportRow {
+  return {
+    email: row.customerEmail,
+    name: row.customerName,
+    phone: row.customerPhone,
+    taxId: row.customerTaxId,
+  };
+}
+
+function jobImportError(rowNo: number, locale: string): ImportRowError[] {
+  const errors: ImportRowError[] = [];
+  pushRowError(rowNo, "", "validations.import_error", errors, locale);
+  return errors;
+}
+
+export async function processJobRows(
+  db: DbClient,
+  rows: unknown[],
+  entity: "jobs-open" | "jobs-history",
+  locale: string,
+  options: ImportOptions,
+  write: boolean,
+  userId: string,
+  inOuterTransaction = false
+): Promise<ImportPreviewResult> {
+  const result = emptyPreviewResult();
+  result.totalRows = rows.length;
+  const prepared = prepareRows(rows, entity, options, locale);
+  const validRows = prepared.flatMap((p) => (p.row ? [p.row] : []));
+  const existingRefs = await existingJobRefs(db, validRows);
+  const refs: RefState = {
+    existingExternalRefs: existingRefs.externalRefs,
+    existingJobCodes: existingRefs.jobCodes,
+    seenExternalRefs: new Set<string>(),
+    seenJobCodes: new Set<string>(),
+  };
+  const matcher = await CustomerImportMatcher.load(db);
+
+  for (const item of prepared) {
+    if (!item.row) {
+      recordRow(result, item.rowNo, "error", item.errors);
+      continue;
+    }
+    const row = item.row;
+    if (isDuplicateRef(row, refs)) {
+      recordRow(
+        result,
+        item.rowNo,
+        "skip",
+        [],
+        "import_skip_existing_job",
+        previewTargetKey("job", row.jobCode ?? row.externalRef ?? "")
+      );
+      continue;
+    }
+
+    const decision = matcher.decide(customerRowForJob(row), options);
+    const targetId = customerDecisionTargetKey(decision);
+    if (
+      decision.action !== "review" &&
+      matcher.hasTrackingPhoneMismatch(decision)
+    ) {
+      recordRow(
+        result,
+        item.rowNo,
+        "review",
+        [],
+        "import_review_tracking_phone",
+        targetId
+      );
+      continue;
+    }
+    if (decision.action === "review") {
+      recordRow(result, item.rowNo, "review", [], decision.reason, targetId);
+      continue;
+    }
+    const status = statusForRow(row, entity);
+    if (!status) {
+      recordRow(result, item.rowNo, "error", []);
+      continue;
+    }
+
+    try {
+      if (write) {
+        await writeJobWithCustomer(
+          db,
+          matcher,
+          decision,
+          row,
+          status,
+          userId,
+          item.rowNo,
+          inOuterTransaction
+        );
+      } else {
+        await matcher.materialize(decision, db, false);
+      }
+      markRefs(row, refs);
+      recordRow(result, item.rowNo, "create", [], undefined, targetId);
+    } catch (error) {
+      rethrowImportWriteFailure(error, inOuterTransaction, item.rowNo);
+      recordRow(
+        result,
+        item.rowNo,
+        "error",
+        jobImportError(item.rowNo, locale)
+      );
+    }
+  }
+  return result;
+}

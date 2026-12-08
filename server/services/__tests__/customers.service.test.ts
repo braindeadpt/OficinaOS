@@ -63,6 +63,44 @@ describe("create", () => {
     expect(upsertCall[0].create.email).toBeNull();
   });
 
+  it("refuses to create a customer with address or notes without personal-data permission", async () => {
+    await expect(
+      create(
+        prisma,
+        {
+          address: "Rua Nova 1",
+          name: "Jane Doe",
+          notes: "Nota nova",
+          phone: "+0987654321",
+        },
+        { canWritePersonalData: false }
+      )
+    ).rejects.toMatchObject({ code: "CUSTOMER_PERSONAL_FIELDS_FORBIDDEN" });
+    expect(prisma.customer.upsert).not.toHaveBeenCalled();
+  });
+
+  it("creates address and notes when the actor has personal-data permission", async () => {
+    (prisma.customer.upsert as ReturnType<typeof vi.fn>).mockResolvedValue({
+      id: "cust-1",
+    });
+
+    await create(
+      prisma,
+      {
+        address: "Rua Nova 1",
+        name: "Jane Doe",
+        notes: "Nota nova",
+        phone: "+0987654321",
+      },
+      { canWritePersonalData: true }
+    );
+
+    const upsertCall = (prisma.customer.upsert as ReturnType<typeof vi.fn>).mock
+      .calls[0][0];
+    expect(upsertCall.create.address).toBe("Rua Nova 1");
+    expect(upsertCall.create.notes).toBe("Nota nova");
+  });
+
   it("rejects a phone that matches an existing customer in another format", async () => {
     (prisma.$queryRaw as ReturnType<typeof vi.fn>).mockResolvedValue([
       { id: "cust-9", name: "Maria Silva", phone: "912345678" },
@@ -104,12 +142,16 @@ describe("create", () => {
       phone: "912345678",
     });
 
-    const result = await create(prisma, {
-      name: "Maria S.",
-      phone: "912 345 678",
-      useExisting: true,
-      whatsappConsent: true,
-    });
+    const result = await create(
+      prisma,
+      {
+        name: "Maria S.",
+        phone: "912 345 678",
+        useExisting: true,
+        whatsappConsent: true,
+      },
+      { canEditExisting: true }
+    );
 
     expect(result).toHaveProperty("id", "cust-9");
     const call = (prisma.customer.upsert as ReturnType<typeof vi.fn>).mock
@@ -117,6 +159,32 @@ describe("create", () => {
     expect(call.where).toEqual({ phone: "912345678" });
     expect(call.update).not.toHaveProperty("name");
     expect(call.update).toHaveProperty("whatsappConsent", true);
+  });
+
+  it("reuses an existing customer without edits when the caller cannot edit customers", async () => {
+    (prisma.$queryRaw as ReturnType<typeof vi.fn>).mockResolvedValue([
+      { id: "cust-9", name: "Maria Silva", phone: "912345678" },
+    ]);
+    (prisma.customer.upsert as ReturnType<typeof vi.fn>).mockResolvedValue({
+      id: "cust-9",
+      name: "Maria Silva",
+      phone: "912345678",
+    });
+
+    await create(prisma, {
+      address: "Rua Nova 1",
+      email: "nova@example.com",
+      name: "Maria S.",
+      notes: "Nota nova",
+      phone: "912 345 678",
+      taxId: "123456789",
+      useExisting: true,
+      whatsappConsent: true,
+    });
+
+    const call = (prisma.customer.upsert as ReturnType<typeof vi.fn>).mock
+      .calls[0][0];
+    expect(call.update).toEqual({});
   });
 });
 
@@ -212,6 +280,30 @@ describe("list", () => {
     expect(result.customers).toHaveLength(2);
     expect(result.totalCount).toBe(2);
     expect(result.nextCursor).toBeNull();
+  });
+
+  it("does not serialize imported address and notes in list rows", async () => {
+    (prisma.customer.findMany as ReturnType<typeof vi.fn>).mockResolvedValue([
+      {
+        _count: { jobs: 0 },
+        address: "Rua Fictícia 1",
+        email: null,
+        id: "1",
+        name: "Alice",
+        notes: "Nota interna",
+        phone: "+111",
+      },
+    ]);
+    (prisma.customer.count as ReturnType<typeof vi.fn>).mockResolvedValue(1);
+
+    const result = await list(prisma, {
+      cursor: undefined,
+      limit: 10,
+      search: undefined,
+    });
+
+    expect(result.customers[0]).not.toHaveProperty("address");
+    expect(result.customers[0]).not.toHaveProperty("notes");
   });
 
   it("searches by name or phone", async () => {

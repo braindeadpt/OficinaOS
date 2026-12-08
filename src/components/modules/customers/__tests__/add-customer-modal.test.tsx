@@ -7,7 +7,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
@@ -17,6 +17,11 @@ vi.mock("react-i18next", () => ({
 
 const mockCreate = vi.fn();
 const mockClearError = vi.fn();
+const mockUseCan = vi.fn();
+
+vi.mock("@/hooks/use-can", () => ({
+  useCan: () => mockUseCan(),
+}));
 
 vi.mock("@/hooks/use-create-customer", () => ({
   useCreateCustomer: () => ({
@@ -32,6 +37,10 @@ vi.mock("@/hooks/use-modal-effects", () => ({
 }));
 
 import AddCustomerModal from "../add-customer-modal";
+
+beforeEach(() => {
+  mockUseCan.mockReturnValue(true);
+});
 
 afterEach(() => {
   cleanup();
@@ -63,6 +72,29 @@ describe("AddCustomerModal", () => {
     ).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: "add_customer_modal.submit" })
+    ).toBeInTheDocument();
+  });
+
+  it("hides address and notes without personal-data permission", () => {
+    mockUseCan.mockReturnValue(false);
+    render(<AddCustomerModal {...defaultProps} />);
+
+    expect(
+      screen.queryByLabelText("add_customer_modal.address")
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByLabelText("add_customer_modal.notes")
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows address and notes with personal-data permission", () => {
+    render(<AddCustomerModal {...defaultProps} />);
+
+    expect(
+      screen.getByLabelText("add_customer_modal.address")
+    ).toBeInTheDocument();
+    expect(
+      screen.getByLabelText("add_customer_modal.notes")
     ).toBeInTheDocument();
   });
 

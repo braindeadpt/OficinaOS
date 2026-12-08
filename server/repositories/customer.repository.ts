@@ -1,4 +1,5 @@
 import type { Prisma } from "@generated/client";
+import { customerOperationalSelect } from "./customer-select.js";
 import type { DbClient } from "./types.js";
 
 type CustomerWhereInput = Prisma.CustomerWhereInput;
@@ -74,19 +75,28 @@ export async function findByNormalizedPhone(
 
 export async function findUniqueWithJobs(prisma: DbClient, id: string) {
   return await prisma.customer.findUnique({
-    where: { id },
-    include: {
+    select: {
+      ...customerOperationalSelect,
+      address: true,
       jobs: {
-        include: {
-          device: {
-            select: { model: true, brand: { select: { name: true } } },
-          },
-          repairs: { select: { repairName: true, price: true } },
-          partsUsed: { select: { partName: true, totalCost: true } },
-        },
         orderBy: { createdAt: "desc" },
+        select: {
+          createdAt: true,
+          device: {
+            select: { brand: { select: { name: true } }, model: true },
+          },
+          estimatedCost: true,
+          id: true,
+          jobCode: true,
+          partsUsed: { select: { partName: true, totalCost: true } },
+          repairs: { select: { price: true, repairName: true } },
+          reportedProblem: true,
+          status: true,
+        },
       },
+      notes: true,
     },
+    where: { id },
   });
 }
 

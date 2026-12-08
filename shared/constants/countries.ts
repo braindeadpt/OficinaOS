@@ -1,5 +1,6 @@
 export const COUNTRY_DIAL_CODES: Record<string, string> = {
   PT: "351",
+  ES: "34",
   FR: "33",
   GB: "44",
   US: "1",
@@ -8,6 +9,7 @@ export const COUNTRY_DIAL_CODES: Record<string, string> = {
 /** Significant digits in a national number (trunk "0" excluded). */
 export const NATIONAL_NUMBER_LENGTHS: Record<string, number> = {
   PT: 9,
+  ES: 9,
   FR: 9,
   GB: 10,
   US: 10,
@@ -27,6 +29,7 @@ export function effectiveDialCode(
 
 export const COUNTRIES = [
   { code: "PT", label: "PT — Portugal" },
+  { code: "ES", label: "ES — Spain" },
   { code: "FR", label: "FR — France" },
   { code: "US", label: "US — United States" },
   { code: "GB", label: "GB — United Kingdom" },

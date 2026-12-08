@@ -7,6 +7,7 @@ import {
   loanerAgreementMatches,
 } from "@shared/loaner-agreement-document.js";
 import { resolveRemoteSignUrl } from "../lib/remote-sign-url.js";
+import { customerOperationalSelect } from "../repositories/customer-select.js";
 import { findShopSettingsUnique } from "../repositories/settings.repository.js";
 import type { DbClient } from "../repositories/types.js";
 import { isModuleEnabled } from "../utils/modules.js";
@@ -126,7 +127,7 @@ export async function sendSignatureLink(
     const job = await app.prisma.job.findUnique({
       where: { jobCode: loanerDoc.jobCode },
       include: {
-        customer: true,
+        customer: { select: customerOperationalSelect },
         device: { include: { brand: true } },
         loanerDevice: true,
       },

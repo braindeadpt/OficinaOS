@@ -1,4 +1,5 @@
 import type { Prisma, RepairCategory } from "@generated/client";
+import { customerOperationalSelect } from "./customer-select.js";
 import type { DbClient } from "./types.js";
 
 type JobWhereInput = Prisma.JobWhereInput;
@@ -50,7 +51,7 @@ export async function findUniqueSimple(prisma: DbClient, id: string) {
 export async function findUniqueWithCustomer(prisma: DbClient, id: string) {
   return await prisma.job.findUnique({
     where: { id },
-    include: { customer: true },
+    include: { customer: { select: customerOperationalSelect } },
   });
 }
 

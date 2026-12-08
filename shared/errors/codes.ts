@@ -7,6 +7,10 @@ export const ERRORS = {
   // ── Auth ───────────────────────────────────────────────────────────────
   UNAUTHORIZED: { status: 401, message: "errors.unauthorized" },
   FORBIDDEN: { status: 403, message: "errors.forbidden" },
+  CUSTOMER_PERSONAL_FIELDS_FORBIDDEN: {
+    status: 403,
+    message: "errors.customer_personal_fields_forbidden",
+  },
   ACCOUNT_DISABLED: { status: 403, message: "errors.account_disabled" },
   ACCOUNT_LOCKED: { status: 423, message: "errors.account_locked" },
   FORBIDDEN_STATUS_TRANSITION: {
@@ -88,6 +92,14 @@ export const ERRORS = {
 
   // ── Conflict ───────────────────────────────────────────────────────────
   CONFLICT: { status: 409, message: "errors.conflict" },
+  IMPORT_PREVIEW_STALE: {
+    status: 409,
+    message: "errors.import_preview_stale",
+  },
+  IMPORT_WRITE_FAILED: {
+    status: 409,
+    message: "errors.import_write_failed",
+  },
   DUPLICATE_BRAND: { status: 409, message: "errors.duplicate_brand" },
   DUPLICATE_CUSTOMER_PHONE: {
     status: 409,

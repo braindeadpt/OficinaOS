@@ -15,11 +15,13 @@ interface CustomerJob {
 }
 
 interface CustomerDetail {
+  address: string | null;
   createdAt: string;
   email: string | null;
   id: string;
   jobs: CustomerJob[];
   name: string;
+  notes: string | null;
   phone: string;
   updatedAt: string;
 }
@@ -63,8 +65,10 @@ interface CustomersState {
   updateCustomer: (
     id: string,
     data: {
+      address?: string;
       email?: string;
       name?: string;
+      notes?: string;
       phone?: string;
       taxId?: string;
       whatsappConsent?: boolean;
@@ -240,8 +244,10 @@ export const useCustomersStore = create<CustomersState>((set) => ({
           state.currentCustomer?.id === id
             ? {
                 ...state.currentCustomer,
+                address: updated.address,
                 email: updated.email,
                 name: updated.name,
+                notes: updated.notes,
                 phone: updated.phone,
               }
             : state.currentCustomer,

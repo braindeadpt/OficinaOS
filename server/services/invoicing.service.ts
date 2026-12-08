@@ -14,6 +14,7 @@ import { resolveShopTimezone } from "../../shared/timezones";
 import { getAppInstance } from "../jobs/app-registry.js";
 import { decryptSecret } from "../lib/crypto.js";
 import { isEmailConfigured, sendEmail } from "../lib/email.js";
+import { customerOperationalSelect } from "../repositories/customer-select.js";
 import { getOrCreateShopSettings } from "../repositories/settings.repository.js";
 import type { DbClient } from "../repositories/types.js";
 import { acquireInvoicingConfigLock } from "../utils/invoicing-config-lock.js";
@@ -2347,7 +2348,7 @@ export async function resettleJobIssuanceLock(
   }
   const log = getAppInstance()?.log;
   const full = await prisma.job.findUnique({
-    include: { customer: true },
+    include: { customer: { select: customerOperationalSelect } },
     where: { id: job.id },
   });
   if (!full) {
@@ -2835,7 +2836,7 @@ export async function issueInvoiceForSale(
   try {
     const sale = await prisma.sale.findUnique({
       include: {
-        customer: true,
+        customer: { select: customerOperationalSelect },
         items: true,
         payments: { select: { amount: true, method: true } },
       },
@@ -3573,7 +3574,7 @@ export async function issueInvoiceForJob(
     const [lockedJob, repairs, parts] = await Promise.all([
       prisma.job.findUnique({
         select: {
-          customer: true,
+          customer: { select: customerOperationalSelect },
           depositAmount: true,
           payments: { select: { amount: true, method: true } },
         },
