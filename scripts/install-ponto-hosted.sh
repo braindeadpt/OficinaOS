@@ -181,6 +181,9 @@ fi
 
 # A subnet do proxy é validada antes de substituir a configuração ativa: uma
 # falha de descoberta não pode deixar um TRUST_PROXY=false temporário no .env.
+# Também removemos TRUST_PROXY do ambiente do operador: no Compose, uma variável
+# herdada teria precedência sobre o .env e podia reintroduzir "true" sem se ver.
+unset TRUST_PROXY
 if ! docker network inspect "$PONTO_NETWORK" >/dev/null 2>&1; then
   docker network create "$PONTO_NETWORK" >/dev/null
 fi

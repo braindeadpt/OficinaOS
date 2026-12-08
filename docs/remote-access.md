@@ -54,13 +54,18 @@ Open the **`.env`** file in the folder where you installed OficinaOS
 TUNNEL_TOKEN=eyJhIjoixxxxx…        # paste the token from step 2
 EXTRA_TRUSTED_ORIGINS=https://oficina.minhaloja.pt   # your public address
 TRUST_PROXY=172.16.0.0/12          # trust X-Forwarded-For only when it comes
-                                   # from Docker's private proxy network. If you
-                                   # know the exact compose subnet/proxy IP, use
-                                   # that narrower CIDR instead. Without this,
-                                   # rate limits apply to all visitors jointly.
+                                   # from Docker's usual private network range.
+                                   # If Docker uses custom network pools, replace
+                                   # this with the exact subnet shown by
+                                   # `docker network inspect <network>`.
                                    # TRUST_PROXY=true still works but trusts
                                    # every upstream hop — prefer the CIDR.
 ```
+
+CIDR lists require an app image with list support. Older boolean-only images
+interpret a CIDR as `false`; on those, keep `TRUST_PROXY=true` only until the
+app is updated. If `/health` does not include a `clientIp` field, the image is
+too old for this verification.
 
 > `APP_URL` stays as is (`http://192.168…:4000`) — so the shop keeps
 > working **even if the internet fails**, with remote access on top.
@@ -82,7 +87,11 @@ Restart with the tunnel:
   ```
 
 **Test:** open `https://oficina.minhaloja.pt` on your phone — if the login
-appears, it's done. ✅
+appears, it's done. Then open `https://oficina.minhaloja.pt/health` once on
+mobile data and once on Wi-Fi: `clientIp` should be the public IP of each
+connection and should change, never a private Docker address (`172.x`, `10.x`
+or `192.168.x`). If it does not, fix the `TRUST_PROXY` subnet before treating
+remote access as ready. ✅
 
 ## Step 4 — Enable customer links
 

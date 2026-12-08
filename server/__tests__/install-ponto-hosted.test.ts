@@ -72,7 +72,10 @@ case "$args" in
   "exec "*) exit 0 ;;
   *"ps -q caddy"*) echo fake-caddy; exit 0 ;;
   *"ps -q app"*) echo fake-app; exit 0 ;;
-  "compose"*) exit 0 ;;
+  "compose"*)
+    if [ "\${TRUST_PROXY+x}" = "x" ]; then touch "$root_dir/trust-proxy-leaked"; fi
+    exit 0
+    ;;
   *) exit 0 ;;
 esac
 `;
@@ -136,7 +139,7 @@ describe("install-ponto-hosted.sh", () => {
       writeFakeDocker(binDir);
 
       writeFileSync(join(root, "fail-backup"), "1");
-      const first = runInstaller(root, binDir);
+      const first = runInstaller(root, binDir, { TRUST_PROXY: "true" });
       expect(first.status, first.stderr).toBe(0);
       expect(first.stderr).toContain("backup pós-bootstrap falhou");
       const clientDir = join(root, "clientes", "empresa-teste");
@@ -147,7 +150,7 @@ describe("install-ponto-hosted.sh", () => {
         "utf8"
       );
 
-      const second = runInstaller(root, binDir);
+      const second = runInstaller(root, binDir, { TRUST_PROXY: "true" });
       expect(second.status, second.stderr).toBe(0);
       const envAfter = readFileSync(join(clientDir, ".env"), "utf8");
       const caddyAfter = readFileSync(join(root, "proxy", "Caddyfile"), "utf8");
@@ -160,12 +163,13 @@ describe("install-ponto-hosted.sh", () => {
       expect(envAfter).toContain("COMPOSE_PROJECT_NAME=ponto-empresa-teste");
       expect(envAfter).toContain("APP_URL=https://empresa-teste.clientes.test");
       expect(envAfter).toContain("TRUST_PROXY=172.31.0.0/16");
+      expect(existsSync(join(root, "trust-proxy-leaked"))).toBe(false);
       expect(existsSync(join(clientDir, ".bootstrap-backup-done"))).toBe(true);
       expect(
         readFileSync(join(root, "backup-count"), "utf8").trim().split("\n")
       ).toHaveLength(1);
 
-      const third = runInstaller(root, binDir);
+      const third = runInstaller(root, binDir, { TRUST_PROXY: "true" });
       expect(third.status, third.stderr).toBe(0);
       expect(
         readFileSync(join(root, "backup-count"), "utf8").trim().split("\n")
