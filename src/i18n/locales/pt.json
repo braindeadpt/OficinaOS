@@ -524,6 +524,7 @@
     "instruction_not_found": "Instrução não encontrada",
     "insufficient_stock": "Stock insuficiente para esta peça",
     "import_preview_stale": "Os dados mudaram depois desta pré-visualização. Prepare uma nova pré-visualização antes de importar.",
+    "import_write_failed": "Não foi possível gravar a linha {{row}}, por isso a importação parou antes de alterar decisões não revistas. Corrija a causa e prepare uma nova pré-visualização.",
     "internal_error": "Ocorreu um erro inesperado",
     "invalid_claimed_line": "A reparação ou peça selecionada não pertence ao trabalho original",
     "invalid_cursor": "Cursor inválido",

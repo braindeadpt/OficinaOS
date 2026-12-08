@@ -477,7 +477,7 @@ export async function processCustomerRows(
       }
       recordRow(result, rowNo, decision.action, [], undefined, targetId);
     } catch (error) {
-      rethrowImportWriteFailure(error, inOuterTransaction);
+      rethrowImportWriteFailure(error, inOuterTransaction, rowNo);
       const errors: ImportRowError[] = [];
       pushRowError(rowNo, "", "validations.import_error", errors, locale);
       recordRow(result, rowNo, "error", errors);

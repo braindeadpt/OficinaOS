@@ -382,7 +382,7 @@ export async function processJobRows(
       markRefs(row, refs);
       recordRow(result, item.rowNo, "create", [], undefined, targetId);
     } catch (error) {
-      rethrowImportWriteFailure(error, inOuterTransaction);
+      rethrowImportWriteFailure(error, inOuterTransaction, item.rowNo);
       recordRow(
         result,
         item.rowNo,

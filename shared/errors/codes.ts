@@ -92,6 +92,10 @@ export const ERRORS = {
     status: 409,
     message: "errors.import_preview_stale",
   },
+  IMPORT_WRITE_FAILED: {
+    status: 409,
+    message: "errors.import_write_failed",
+  },
   DUPLICATE_BRAND: { status: 409, message: "errors.duplicate_brand" },
   DUPLICATE_CUSTOMER_PHONE: {
     status: 409,

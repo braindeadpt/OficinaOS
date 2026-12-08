@@ -1113,7 +1113,7 @@ describe("preview session store", () => {
 });
 
 describe("import row savepoints", () => {
-  it("write failures abort a reviewed batch as stale instead of becoming row errors", async () => {
+  it("transaction conflicts abort a reviewed batch as stale instead of becoming row errors", async () => {
     const db = customerDb() as never as Record<string, unknown> & {
       customer: { create: ReturnType<typeof vi.fn> };
     };
@@ -1135,6 +1135,44 @@ describe("import row savepoints", () => {
       )
     ).rejects.toMatchObject({ code: "IMPORT_PREVIEW_STALE" });
     expect(db.customer.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("write failures identify the row that requires correction in a reviewed batch", async () => {
+    const db = customerDb() as never as Record<string, unknown> & {
+      customer: { create: ReturnType<typeof vi.fn> };
+    };
+    db.customer.create.mockRejectedValueOnce(new Error("write failed"));
+    await expect(
+      processCustomerRows(db as never, [VALID_CUSTOMER], "en", {}, true, true)
+    ).rejects.toMatchObject({
+      code: "IMPORT_WRITE_FAILED",
+      details: { row: 2 },
+    });
+  });
+
+  it("direct imports keep conflicts on the failed row and preserve successful rows", async () => {
+    const db = customerDb() as never as Record<string, unknown> & {
+      customer: { create: ReturnType<typeof vi.fn> };
+    };
+    const conflict = Object.assign(new Error("serialization"), {
+      code: "P2034",
+    });
+    db.customer.create
+      .mockResolvedValueOnce({ id: "c-first", ...VALID_CUSTOMER })
+      .mockRejectedValueOnce(conflict);
+    const result = await processCustomerRows(
+      db as never,
+      [VALID_CUSTOMER, { name: "Cliente Independente", phone: "913456789" }],
+      "en",
+      {},
+      true,
+      false
+    );
+    expect(result.created).toBe(1);
+    expect(result.errors).toHaveLength(1);
+    expect(result.rows[0]?.action).toBe("create");
+    expect(result.rows[1]?.action).toBe("error");
+    expect(db.customer.create).toHaveBeenCalledTimes(2);
   });
 
   it("rolls back and releases the row boundary after a row-local failure", async () => {

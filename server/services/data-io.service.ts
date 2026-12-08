@@ -546,7 +546,7 @@ export async function importParts(
         summary[outcome] += 1;
       }
     } catch (error) {
-      rethrowImportWriteFailure(error, inOuterTransaction);
+      rethrowImportWriteFailure(error, inOuterTransaction, rowNo);
       pushRowError(
         rowNo,
         "",
@@ -707,7 +707,7 @@ export async function importRepairs(
         summary[outcome] += 1;
       }
     } catch (error) {
-      rethrowImportWriteFailure(error, inOuterTransaction);
+      rethrowImportWriteFailure(error, inOuterTransaction, rowNo);
       pushRowError(
         rowNo,
         "",

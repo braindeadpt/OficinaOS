@@ -7,7 +7,9 @@ export function isImportTransactionConflict(error: unknown): boolean {
   }
   const err = error as { code?: unknown; meta?: { code?: unknown } };
   return (
+    err.code === "P2002" ||
     err.code === "P2034" ||
+    err.meta?.code === "23505" ||
     err.meta?.code === "40001" ||
     err.meta?.code === "40P01"
   );
@@ -15,17 +17,19 @@ export function isImportTransactionConflict(error: unknown): boolean {
 
 export function rethrowImportWriteFailure(
   error: unknown,
-  inOuterTransaction: boolean
+  inOuterTransaction: boolean,
+  rowNo: number
 ): void {
   if (inOuterTransaction) {
     // A failed row can change how later rows resolve duplicates. Inside a
     // reviewed batch there is no safe way to continue from the same snapshot,
-    // so abort the transaction and require a fresh preview instead of writing
-    // decisions the owner did not review.
-    throw new AppError("IMPORT_PREVIEW_STALE");
-  }
-  if (isImportTransactionConflict(error)) {
-    throw error;
+    // so abort the transaction instead of writing decisions the owner did not
+    // review. Transaction conflicts are retryable as-is; other write failures
+    // need the row number so the shop can correct the cause before a new preview.
+    if (isImportTransactionConflict(error)) {
+      throw new AppError("IMPORT_PREVIEW_STALE");
+    }
+    throw new AppError("IMPORT_WRITE_FAILED", { row: rowNo });
   }
 }
 

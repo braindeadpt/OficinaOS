@@ -462,12 +462,15 @@ function ImportCard({ entity }: { entity: ImportEntity }) {
       typeof err === "object" && err !== null
         ? (err as { code?: unknown; message?: unknown })
         : {};
-    if (apiError.code === "IMPORT_PREVIEW_STALE") {
+    if (
+      apiError.code === "IMPORT_PREVIEW_STALE" ||
+      apiError.code === "IMPORT_WRITE_FAILED"
+    ) {
       forgetPreview();
       toast.error(
         typeof apiError.message === "string"
           ? apiError.message
-          : t("errors.import_preview_stale")
+          : t("data_io.import_failed")
       );
       return;
     }
