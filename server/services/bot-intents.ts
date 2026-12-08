@@ -1180,7 +1180,7 @@ async function finalizeInboundReply(args: {
       aiRepliesForSummary,
       handoffRequired && !handoffRetry.completed
     ));
-  await persistInboundReceipt({
+  const receiptPersisted = await persistInboundReceipt({
     ctx,
     handoffComplete,
     handoffRequired,
@@ -1189,7 +1189,7 @@ async function finalizeInboundReply(args: {
     sent,
     t,
   });
-  return { reply: out, sent: sent && handoffComplete };
+  return { reply: out, sent: sent && handoffComplete && receiptPersisted };
 }
 
 async function persistInboundReceipt(args: {

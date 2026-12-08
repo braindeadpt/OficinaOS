@@ -937,6 +937,31 @@ describe("composeReply — transporte WP0.4 (regras na Cloud)", () => {
     expect(mocks.askBotAi).not.toHaveBeenCalled();
   });
 
+  it("falha ao persistir o recibo final não confirma a mensagem", async () => {
+    mocks.askBotAi.mockReset();
+    mocks.askBotAi.mockResolvedValue({ escalate: false, reply: "ok" });
+    const { ctx, prisma } = makeCtx({
+      ai: aiCfg,
+      customers: [cust],
+      jobs: [job()],
+    });
+    prisma.botInboundReceipt.upsert
+      .mockImplementationOnce(
+        ({ create }: { create: Record<string, unknown> }) =>
+          Promise.resolve({ id: "receipt-1", ...create })
+      )
+      .mockRejectedValueOnce(new Error("db down"));
+    const send = vi.fn(async () => true);
+    const out = await handleInboundMessage(ctx, msg("olá"), {
+      channelLabel: "whatsapp",
+      plainText: false,
+      rateLimitPerHour: 10,
+      send,
+    });
+    expect(out?.sent).toBe(false);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
   it("falha ao ler o recibo não confirma a mensagem", async () => {
     mocks.askBotAi.mockReset();
     const { ctx, prisma } = makeCtx({
