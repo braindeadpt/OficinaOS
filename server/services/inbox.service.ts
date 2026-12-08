@@ -523,15 +523,22 @@ const WA_DELIVERY_RANK: Record<string, number> = {
   FAILED: 4,
 };
 const UNMATCHED_STATUS_RETRY_WINDOW_MS = 5 * 60 * 1000;
+const unmatchedStatusFirstSeen = new Map<string, number>();
 
 function isRecentUnmatchedStatus(
   update: WhatsAppDeliveryStatusUpdate
 ): boolean {
   const occurredAt = Date.parse(update.createdAt ?? update.statusAt ?? "");
-  return (
-    !Number.isFinite(occurredAt) ||
-    Date.now() - occurredAt < UNMATCHED_STATUS_RETRY_WINDOW_MS
-  );
+  if (Number.isFinite(occurredAt)) {
+    return Date.now() - occurredAt < UNMATCHED_STATUS_RETRY_WINDOW_MS;
+  }
+  // Sem timestamp do produtor não há prova de idade. A primeira observação
+  // local passa a ser o limite — caso contrário um estado permanentemente
+  // sem correspondência nunca era consumido.
+  const firstSeen =
+    unmatchedStatusFirstSeen.get(update.waMessageId) ?? Date.now();
+  unmatchedStatusFirstSeen.set(update.waMessageId, firstSeen);
+  return Date.now() - firstSeen < UNMATCHED_STATUS_RETRY_WINDOW_MS;
 }
 
 function waStatusErrorData(
@@ -591,12 +598,14 @@ export async function applyWhatsAppDeliveryStatus(
         // perdia-se; ao fim da janela assume-se envio legado e consome.
         return false;
       }
+      unmatchedStatusFirstSeen.delete(update.waMessageId);
       log.warn(
         { waMessageIdSuffix: update.waMessageId.slice(-6) },
         "inbox: estado WhatsApp sem mensagem local"
       );
       return true;
     }
+    unmatchedStatusFirstSeen.delete(update.waMessageId);
     const currentRank = WA_DELIVERY_RANK[message.waDeliveryStatus ?? ""] ?? 0;
     if (currentRank >= nextRank) {
       return true;

@@ -180,13 +180,27 @@ async function consumeDeliveryStatuses(
   if (ackIds.length === 0) {
     return;
   }
-  await cloudFetch(apiUrl, "/whatsapp/inbound/ack", {
-    body: { ids: ackIds },
-    method: "POST",
-    token,
-  }).catch((err) => {
+  await ackInboundIds(apiUrl, token, ackIds).catch((err) => {
     log.warn({ err }, "whatsapp-bot: ack de estados falhou");
   });
+}
+
+const ACK_BATCH_SIZE = 100;
+
+async function ackInboundIds(
+  apiUrl: string,
+  token: string,
+  ids: string[]
+): Promise<void> {
+  // O Cloud antigo validava no máximo 100 ids. Manter esse teto por pedido
+  // torna o ack seguro mesmo durante rollback/mixed-version deployment.
+  for (let start = 0; start < ids.length; start += ACK_BATCH_SIZE) {
+    await cloudFetch(apiUrl, "/whatsapp/inbound/ack", {
+      body: { ids: ids.slice(start, start + ACK_BATCH_SIZE) },
+      method: "POST",
+      token,
+    });
+  }
 }
 
 function statusesFromBody(body: unknown): CloudDeliveryStatus[] {
@@ -498,11 +512,7 @@ async function drainInboxOnly(
   }
   try {
     if (ackIds.length) {
-      await cloudFetch(apiUrl, "/whatsapp/inbound/ack", {
-        body: { ids: ackIds },
-        method: "POST",
-        token,
-      });
+      await ackInboundIds(apiUrl, token, ackIds);
     }
   } finally {
     for (const id of processed) {
@@ -547,11 +557,7 @@ async function drainStopOnly(
   }
   try {
     if (ackIds.length) {
-      await cloudFetch(apiUrl, "/whatsapp/inbound/ack", {
-        body: { ids: ackIds },
-        method: "POST",
-        token,
-      });
+      await ackInboundIds(apiUrl, token, ackIds);
     }
   } finally {
     for (const id of processed) {
@@ -590,11 +596,7 @@ async function drainInbound(
 
   try {
     if (ackIds.length) {
-      await cloudFetch(ctx.apiUrl, "/whatsapp/inbound/ack", {
-        body: { ids: ackIds },
-        method: "POST",
-        token: ctx.token,
-      });
+      await ackInboundIds(ctx.apiUrl, ctx.token, ackIds);
     }
   } finally {
     for (const id of processed) {

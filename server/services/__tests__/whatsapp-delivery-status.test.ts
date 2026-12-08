@@ -104,6 +104,22 @@ describe("applyWhatsAppDeliveryStatus", () => {
     expect(old).toBe(true);
   });
 
+  it("estado sem timestamp também expira ao fim da janela de retry", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-01T10:00:00.000Z"));
+    const { prisma } = prismaFor({
+      id: "bm-1",
+      waDeliveryStatus: "SENT",
+      waMessageId: "wamid.fake.known",
+    });
+    const update = { status: "read", waMessageId: "wamid.fake.no-time" };
+
+    expect(await applyWhatsAppDeliveryStatus(prisma, log, update)).toBe(false);
+    vi.setSystemTime(new Date("2026-12-01T10:06:00.000Z"));
+    expect(await applyWhatsAppDeliveryStatus(prisma, log, update)).toBe(true);
+    vi.useRealTimers();
+  });
+
   it("delivered depois de read não faz o estado andar para trás", async () => {
     const { prisma, update } = prismaFor({
       id: "bm-1",

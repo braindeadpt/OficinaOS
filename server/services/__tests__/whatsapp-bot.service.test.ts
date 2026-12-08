@@ -358,6 +358,40 @@ describe("pollWhatsAppInbound — contrato da fila oficial", () => {
     );
   });
 
+  it("divide acks grandes em lotes de 100 compatíveis com rollback", async () => {
+    mocks.getOrCreateShopSettings.mockResolvedValue({
+      whatsappEnabled: true,
+      whatsappTransport: "meta",
+    });
+    mocks.resolveWhatsAppChannel.mockReturnValue({
+      apiUrl: "https://cloud",
+      mode: "cloud",
+      shopToken: "tok",
+    });
+    const messages = Array.from({ length: 101 }, (_, i) => ({
+      fromPhone: "351900000001",
+      id: `m-${i}`,
+      text: "olá",
+    }));
+    mocks.cloudFetch
+      .mockResolvedValueOnce({ body: { messages }, ok: true })
+      .mockResolvedValue({ body: {}, ok: true });
+
+    await pollWhatsAppInbound(prisma, "https://cloud", "tok", log, undefined);
+
+    const ackCalls = (
+      mocks.cloudFetch.mock.calls as unknown as [
+        string,
+        string,
+        { body: { ids: string[] } },
+      ][]
+    ).filter((call) => call[1] === "/whatsapp/inbound/ack");
+    expect(ackCalls).toHaveLength(2);
+    expect(ackCalls.map((call) => call[2]?.body?.ids?.length)).toEqual([
+      100, 1,
+    ]);
+  });
+
   it("sentAt ISO da row chega intacto ao handler (messageAt do ponto)", async () => {
     // GET /whatsapp/inbound devolve sentAt por row — o poller passa a
     // row inteira e o ponto usa-a como messageAt no /ponto/evaluate
