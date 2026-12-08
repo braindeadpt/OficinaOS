@@ -1471,8 +1471,8 @@
     "invoice_settlement_recheck": "Comprobar y liquidar",
     "invoice_settlement_recheck_only": "Comprobar",
     "invoice_settlement_confirmed": "Liquidación de factura confirmada",
-    "invoice_settlement_still_pending": "El acuerdo aún no está confirmado",
-    "invoice_settlement_recheck_failed": "Aún no se ha podido confirmar el acuerdo"
+    "invoice_settlement_still_pending": "La liquidación aún no está confirmada",
+    "invoice_settlement_recheck_failed": "Aún no se ha podido confirmar la liquidación"
   },
   "quotes": {
     "section_title": "Presupuestos",

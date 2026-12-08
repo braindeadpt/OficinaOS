@@ -294,25 +294,63 @@ function fakePrisma(
   sale: Record<string, unknown>,
   settingsPatch: Record<string, unknown> = {}
 ) {
-  return {
+  const matchesWhere = (
+    row: Record<string, unknown>,
+    where: Record<string, unknown> = {}
+  ) =>
+    Object.entries(where).every(([key, value]) =>
+      value === null ? row[key] === null : row[key] === value
+    );
+  const projectRow = (
+    row: Record<string, unknown>,
+    select?: Record<string, boolean>
+  ) => {
+    if (!select) {
+      return { ...row };
+    }
+    return Object.fromEntries(
+      Object.keys(select).map((key) => [key, row[key]])
+    );
+  };
+  const saleStore = {
+    findFirst: vi.fn(
+      async (args?: {
+        select?: Record<string, boolean>;
+        where?: Record<string, unknown>;
+      }) =>
+        matchesWhere(sale, args?.where) ? projectRow(sale, args?.select) : null
+    ),
+    findUnique: vi.fn(async () => sale),
+    update: vi.fn(async (args: { data?: Record<string, unknown> }) => {
+      await Promise.resolve();
+      Object.assign(sale, args?.data);
+      return { ...sale };
+    }),
+    updateMany: vi.fn(
+      async (args?: {
+        data?: Record<string, unknown>;
+        where?: Record<string, unknown>;
+      }) => {
+        await Promise.resolve();
+        if (!matchesWhere(sale, args?.where)) {
+          return { count: 0 };
+        }
+        Object.assign(sale, args?.data);
+        return { count: 1 };
+      }
+    ),
+  };
+  const prisma = {
     customer: { update: vi.fn(async () => ({})) },
     job: {
       findFirst: vi.fn(async () => null),
       findUnique: vi.fn(async () => null),
       update: vi.fn(async () => ({})),
-      updateMany: vi.fn(async () => ({ count: 1 })),
+      updateMany: vi.fn(async () => ({ count: 0 })),
     },
     jobPart: { findMany: vi.fn(async () => []) },
     jobRepair: { findMany: vi.fn(async () => []) },
-    sale: {
-      findFirst: vi.fn(async () => ({
-        invoiceSettlementOutcomeUnknown:
-          sale.invoiceSettlementOutcomeUnknown === true,
-      })),
-      findUnique: vi.fn(async () => sale),
-      update: vi.fn(async () => ({})),
-      updateMany: vi.fn(async () => ({ count: 1 })),
-    },
+    sale: saleStore,
     shopSettings: {
       findUnique: vi.fn(async () => ({
         cloudEntitlements: ["invoicing"],
@@ -327,6 +365,12 @@ function fakePrisma(
         ...settingsPatch,
       })),
     },
+  };
+  return {
+    ...prisma,
+    $transaction: vi.fn(async (operations: Promise<unknown>[]) =>
+      Promise.all(operations)
+    ),
   } as never;
 }
 
@@ -352,6 +396,9 @@ function saleFor(input: { id: string; saleCode: string; margin?: boolean }) {
     customer: null,
     id: input.id,
     invoiceDocId: null,
+    invoiceDocType: null,
+    invoiceSettlementOutcomeUnknown: false,
+    invoiceSettlementPending: false,
     items: [item],
     payments: [{ amount: item.lineTotal, method: "CARD" }],
     saleCode: input.saleCode,
@@ -715,6 +762,82 @@ describe("invoicing.service com fornecedor falso em memória", () => {
     expect(provider.documents).toHaveLength(0);
   });
 
+  it("desativação depois do pré-voo bloqueia o create", async () => {
+    const prisma = fakeJobPrisma();
+    let invoicingEnabled = true;
+    const settingsMock = (
+      prisma as unknown as {
+        shopSettings: { findUnique: ReturnType<typeof vi.fn> };
+      }
+    ).shopSettings.findUnique;
+    settingsMock.mockImplementation(() =>
+      Promise.resolve({
+        cloudEntitlements: ["invoicing"],
+        cloudSyncedAt: new Date(),
+        fiscalRegion: "CONTINENTE",
+        cloudApiUrl: "https://cloud.example.test",
+        cloudShopTokenEncrypted: "enc-cloud-token",
+        invoicingEnabled,
+        invoicingProvider: "memory",
+        invoicingTaxExternalId: "3967793",
+        invoicingTaxName: "IVA Normal",
+      })
+    );
+    vi.spyOn(provider, "listTaxes").mockImplementation(async () => {
+      invoicingEnabled = false;
+      return await MemoryProvider.prototype.listTaxes.call(provider);
+    });
+
+    await expect(issueInvoiceForJob(prisma, "j1", log)).rejects.toMatchObject({
+      code: "INVOICING_NOT_CONFIGURED",
+    });
+
+    expect(provider.createInputs).toHaveLength(0);
+    expect(provider.finalizeCalls).toBe(0);
+    expect(provider.documents).toHaveLength(0);
+  });
+
+  it("desativação depois do create bloqueia o finalize como resultado desconhecido", async () => {
+    const prisma = fakePrisma(
+      saleFor({ id: "s-disable-finalize", saleCode: "VND-DISABLE-FINALIZE" })
+    );
+    let invoicingEnabled = true;
+    const settingsMock = (
+      prisma as unknown as {
+        shopSettings: { findUnique: ReturnType<typeof vi.fn> };
+      }
+    ).shopSettings.findUnique;
+    settingsMock.mockImplementation(() =>
+      Promise.resolve({
+        cloudEntitlements: ["invoicing"],
+        cloudSyncedAt: new Date(),
+        fiscalRegion: "CONTINENTE",
+        cloudApiUrl: "https://cloud.example.test",
+        cloudShopTokenEncrypted: "enc-cloud-token",
+        invoicingEnabled,
+        invoicingProvider: "memory",
+        invoicingTaxExternalId: "3967793",
+        invoicingTaxName: "IVA Normal",
+      })
+    );
+    vi.spyOn(provider, "createDocument").mockImplementation(async (input) => {
+      const document = await MemoryProvider.prototype.createDocument.call(
+        provider,
+        input
+      );
+      invoicingEnabled = false;
+      return document;
+    });
+
+    await expect(
+      issueInvoiceForSale(prisma, "s-disable-finalize", log)
+    ).rejects.toMatchObject({ code: "INVOICING_OUTCOME_UNKNOWN" });
+
+    expect(provider.createInputs).toHaveLength(1);
+    expect(provider.finalizeCalls).toBe(0);
+    expect(provider.documents[0]?.state).toBe("draft");
+  });
+
   it("snapshot do pré-voo não reutiliza credenciais substituídas antes da escrita", async () => {
     const prisma = fakeJobPrisma();
     mocks.decryptSecret.mockImplementation((value: string) =>
@@ -948,9 +1071,13 @@ describe("invoicing.service com fornecedor falso em memória", () => {
   });
 
   it("serializa re-verificações sobrepostas do mesmo documento", async () => {
-    const prisma = fakePrisma(
-      saleFor({ id: "s-settle-lock", saleCode: "VND-SETTLE-LOCK" })
-    );
+    const sale = saleFor({ id: "s-settle-lock", saleCode: "VND-SETTLE-LOCK" });
+    Object.assign(sale, {
+      invoiceDocId: "doc-settle-lock",
+      invoiceDocType: "FS",
+      invoiceSettlementPending: true,
+    });
+    const prisma = fakePrisma(sale);
     provider.documents.push({
       externalId: "doc-settle-lock",
       kind: "FS",
@@ -981,6 +1108,88 @@ describe("invoicing.service com fornecedor falso em memória", () => {
     });
     await expect(first).resolves.toEqual({ settled: true });
     await expect(second).resolves.toEqual({ settled: true });
+    expect(settleSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("não liquida se a empresa da ligação mudar antes da escrita", async () => {
+    const sale = saleFor({
+      id: "s-settle-config",
+      saleCode: "VND-SETTLE-CONFIG",
+    });
+    Object.assign(sale, {
+      invoiceDocId: "doc-settle-config",
+      invoiceDocType: "FS",
+      invoiceSettlementPending: true,
+    });
+    const prisma = fakePrisma(sale);
+    provider.documents.push({
+      externalId: "doc-settle-config",
+      kind: "FS",
+      reference: "VND-SETTLE-CONFIG",
+      state: "final",
+    });
+    const connection = {
+      account: "Empresa Demonstração",
+      capabilities: {
+        customers: true,
+        modifiedSince: false,
+        nativeIdempotency: false,
+        sendEmail: false,
+        stock: false,
+      },
+      provider: "moloni",
+      status: "connected",
+    } as const;
+    const fetchConnection = vi
+      .fn()
+      .mockResolvedValueOnce({ ...connection, accountKey: "10" })
+      .mockResolvedValueOnce({ ...connection, accountKey: "11" });
+    Object.assign(provider, { fetchConnection });
+    const settleSpy = vi.spyOn(provider, "settleDocument");
+
+    await expect(
+      recheckDocumentSettlement(prisma, "doc-settle-config", "FS")
+    ).rejects.toMatchObject({ code: "INVOICING_NOT_CONFIGURED" });
+
+    expect(settleSpy).not.toHaveBeenCalled();
+    expect(sale.invoiceSettlementPending).toBe(true);
+  });
+
+  it("não liquida quando a intenção não apanha nenhuma linha pendente", async () => {
+    const sale = saleFor({
+      id: "s-settle-stale",
+      saleCode: "VND-SETTLE-STALE",
+    });
+    Object.assign(sale, {
+      invoiceDocId: "doc-settle-stale",
+      invoiceDocType: "FS",
+      invoiceSettlementPending: true,
+    });
+    const prisma = fakePrisma(sale);
+    provider.documents.push({
+      externalId: "doc-settle-stale",
+      kind: "FS",
+      reference: "VND-SETTLE-STALE",
+      state: "final",
+    });
+    const staleDocument = {
+      externalId: "doc-settle-stale",
+      kind: "FS" as const,
+      reference: "VND-SETTLE-STALE",
+      state: "final",
+    };
+    const settleSpy = vi
+      .spyOn(provider, "settleDocument")
+      .mockImplementationOnce(async () => ({
+        ...staleDocument,
+        state: "settled",
+      }));
+
+    const first = recheckDocumentSettlement(prisma, "doc-settle-stale", "FS");
+    const second = recheckDocumentSettlement(prisma, "doc-settle-stale", "FS");
+
+    await expect(first).resolves.toEqual({ settled: true });
+    await expect(second).resolves.toEqual({ settled: false });
     expect(settleSpy).toHaveBeenCalledTimes(1);
   });
 
@@ -1768,6 +1977,81 @@ describe("recuperação de rascunho Moloni", () => {
       provider.documents.find((doc) => doc.externalId === "draft-moloni-t1")
         ?.state
     ).toBe("settled");
+  });
+
+  it("desativação antes da finalização da adoção bloqueia a escrita", async () => {
+    provider.documents.push(draftT1({ idempotencyKey: "job:j-disable-adopt" }));
+    const prisma = prismaT1(90, "999999990", {}, "j-disable-adopt");
+    let settingsReads = 0;
+    const settingsMock = (
+      prisma as unknown as {
+        shopSettings: { findUnique: ReturnType<typeof vi.fn> };
+      }
+    ).shopSettings.findUnique;
+    settingsMock.mockImplementation(() => {
+      settingsReads += 1;
+      return Promise.resolve({
+        cloudEntitlements: ["invoicing"],
+        cloudSyncedAt: new Date(),
+        fiscalRegion: "CONTINENTE",
+        cloudApiUrl: "https://cloud.example.test",
+        cloudShopTokenEncrypted: "enc-cloud-token",
+        invoicingEnabled: settingsReads <= 3,
+        invoicingProvider: "memory",
+        invoicingTaxExternalId: "3967793",
+        invoicingTaxName: "IVA Normal",
+      });
+    });
+
+    await expect(
+      issueInvoiceForJob(prisma as never, "j-disable-adopt", log, {
+        discount: { value: 10, valueType: "percentage" },
+      })
+    ).rejects.toMatchObject({ code: "INVOICING_OUTCOME_UNKNOWN" });
+
+    expect(provider.finalizeCalls).toBe(0);
+    expect(provider.createInputs).toHaveLength(0);
+  });
+
+  it("FS adotada já final não recebe uma segunda liquidação", async () => {
+    const prisma = prismaT1(90, null, {}, "j-final-adopt");
+    provider.failCreateAmbiguousOnce = true;
+    provider.recoveryEmptyOnce = true;
+
+    await expect(
+      issueInvoiceForJob(prisma as never, "j-final-adopt", log, {
+        discount: { value: 10, valueType: "percentage" },
+      })
+    ).rejects.toMatchObject({ code: "INVOICING_OUTCOME_UNKNOWN" });
+    const created = provider.documents[0];
+    if (!created) {
+      throw new Error("documento da primeira tentativa em falta");
+    }
+    created.lines = draftT1().lines;
+    created.netTotal = 73.17;
+    created.state = "final";
+    created.taxTotal = 16.83;
+    const settleSpy = vi.spyOn(provider, "settleDocument");
+    const finalizeCallsBeforeRetry = provider.finalizeCalls;
+
+    const issued = await issueInvoiceForJob(
+      prisma as never,
+      "j-final-adopt",
+      log,
+      {
+        discount: { value: 10, valueType: "percentage" },
+      }
+    );
+
+    expect(issued).toMatchObject({
+      docId: created.externalId,
+      docType: "FS",
+      settled: false,
+      settlementOutcomeUnknown: true,
+    });
+    expect(provider.finalizeCalls).toBe(finalizeCallsBeforeRetry + 1);
+    expect(settleSpy).not.toHaveBeenCalled();
+    expect(created.state).toBe("final");
   });
 
   it("preço diferente numa linha → descarta com reason lines", async () => {

@@ -442,6 +442,38 @@ function assertInvoicingEnabled(settings: {
   }
 }
 
+/** Revalidação imediatamente antes de atravessar a fronteira de escrita
+ * fiscal. O snapshot continua a fixar a empresa/imposto; esta leitura só
+ * confirma que a autorização local e a ligação não foram substituídas durante
+ * as leituras externas da operação. */
+async function assertInvoicingWriteAuthorization(
+  prisma: PrismaClient,
+  provider: InvoicingProvider,
+  snapshot: InvoicingConfigSnapshot,
+  options: { ambiguousOnFailure?: boolean; preserveAmbiguity?: boolean } = {}
+): Promise<void> {
+  try {
+    const settings = await getOrCreateShopSettings(prisma);
+    assertInvoicingEnabled(settings);
+    assertCloudPairingCurrent(settings, snapshot);
+    await assertSnapshotConnectionCurrent(
+      provider,
+      snapshot,
+      options.preserveAmbiguity === true
+    );
+  } catch (err) {
+    if (options.ambiguousOnFailure === true) {
+      if (isAppError(err) && err.code === "INVOICING_OUTCOME_UNKNOWN") {
+        throw err;
+      }
+      throw new AppError("INVOICING_OUTCOME_UNKNOWN", {
+        phase: "authorization",
+      });
+    }
+    throw err;
+  }
+}
+
 // A data fiscal de emissão é a do dia civil da loja, não a do fuso do
 // processo — um contentor em UTC emitia com a data errada perto da
 // meia-noite de Lisboa.
@@ -1024,10 +1056,12 @@ interface SettlementAttempt {
 async function settleDocumentAndConfirm(
   provider: InvoicingProvider,
   kind: DocumentKind,
-  docId: string
+  docId: string,
+  beforeWrite?: () => Promise<void>
 ): Promise<SettlementAttempt> {
   let writeErr: unknown = null;
   let settledDocument: ExternalDocument | null = null;
+  await beforeWrite?.();
   try {
     settledDocument = await callProvider(() =>
       provider.settleDocument(docId, kind)
@@ -1061,12 +1095,18 @@ async function settleAdoptedDocumentIfNeeded(
   provider: InvoicingProvider,
   kind: DocumentKind,
   docId: string,
-  log: FastifyBaseLogger
+  log: FastifyBaseLogger,
+  beforeWrite?: () => Promise<void>
 ): Promise<SettlementAttempt> {
   if (kind !== "FS") {
     return { outcomeUnknown: false, settled: true };
   }
-  const attempt = await settleDocumentAndConfirm(provider, kind, docId);
+  const attempt = await settleDocumentAndConfirm(
+    provider,
+    kind,
+    docId,
+    beforeWrite
+  );
   if (!attempt.settled) {
     log.warn({ docId }, "FS adotada finalizada mas a liquidação falhou");
   }
@@ -1181,7 +1221,10 @@ function assertDraftBeforeFinalize(input: {
 
 async function adoptedSettlementState(input: {
   allowFinalize: boolean;
+  beforeWrite?: () => Promise<void>;
   docId: string;
+  finalizedByThisAttempt: boolean;
+  foundState: string | null;
   kind: DocumentKind;
   log: FastifyBaseLogger;
   observedState: string | null;
@@ -1190,22 +1233,28 @@ async function adoptedSettlementState(input: {
   if (input.kind !== "FS" || input.observedState === "settled") {
     return { outcomeUnknown: false, settled: true };
   }
-  if (!input.allowFinalize) {
-    // Na adoção recovery-first uma FS final pode já ter passado pela escrita
-    // de liquidação antes do crash/timeout. Sem uma leitura `settled`, não há
-    // prova de que nenhuma liquidação esteja em curso.
+  const provablySafeToSettle =
+    input.allowFinalize &&
+    input.foundState === "draft" &&
+    input.finalizedByThisAttempt;
+  if (!provablySafeToSettle) {
+    // Uma FS encontrada já final (ou com estado omitido) pode já ter passado
+    // pela escrita de liquidação antes do crash/timeout. Sem uma leitura
+    // `settled`, não há prova de que nenhuma liquidação esteja em curso.
     return { outcomeUnknown: input.kind === "FS", settled: false };
   }
   return await settleAdoptedDocumentIfNeeded(
     input.provider,
     input.kind,
     input.docId,
-    input.log
+    input.log,
+    input.beforeWrite
   );
 }
 
 async function adoptFoundDocument({
   allowFinalize = true,
+  beforeWrite,
   createEmailRefused,
   err,
   foundDocument,
@@ -1216,6 +1265,7 @@ async function adoptFoundDocument({
   syncedEmailRefused,
 }: {
   allowFinalize?: boolean;
+  beforeWrite?: () => Promise<void>;
   createEmailRefused: boolean;
   err: unknown;
   foundDocument?: ExternalDocument;
@@ -1266,7 +1316,10 @@ async function adoptFoundDocument({
   // finalizado, por isso a resposta do finalize é a fonte certa (com
   // fallback para o que o rascunho tiver).
   let finalizedMeta: ExternalDocument | null = null;
+  const foundAlreadyFinal =
+    found.state === "final" || found.state === "settled";
   if (allowFinalize) {
+    await beforeWrite?.();
     try {
       finalizedMeta = await callProvider(() =>
         provider.finalizeDocument(found.externalId, kind)
@@ -1336,7 +1389,10 @@ async function adoptFoundDocument({
 
   const settlement = await adoptedSettlementState({
     allowFinalize,
+    beforeWrite,
     docId: String(found.externalId),
+    finalizedByThisAttempt: finalizedMeta !== null && !foundAlreadyFinal,
+    foundState: found.state ?? null,
     kind,
     log,
     observedState,
@@ -1630,11 +1686,12 @@ async function issueDocument(
   assertInvoicingEnabled(settings);
   assertCloudPairingCurrent(settings, input.config);
   const preserveConnectionAmbiguity = hasPossiblePriorDocument(input);
-  const { provider, ratePercent, taxExternalId, taxName } =
+  const config =
     input.config ??
     (await loadInvoicingConfig(prisma, {
       preservePreCreateAmbiguity: preserveConnectionAmbiguity,
     }));
+  const { provider, ratePercent, taxExternalId, taxName } = config;
   // O snapshot fixa o imposto, não a autorização: uma revogação/alteração
   // da ligação depois do pré-voo bloqueia qualquer escrita fiscal nova.
   await assertSnapshotConnectionCurrent(
@@ -1642,6 +1699,11 @@ async function issueDocument(
     input.config,
     preserveConnectionAmbiguity
   );
+  const assertWriteAuthorization = (ambiguousOnFailure: boolean) =>
+    assertInvoicingWriteAuthorization(prisma, provider, config, {
+      ambiguousOnFailure,
+      preserveAmbiguity: preserveConnectionAmbiguity,
+    });
   const recoveredBeforeTaxSelection = await recoverOrRejectMissingMoloniTax({
     input,
     log,
@@ -1687,8 +1749,9 @@ async function issueDocument(
     zeroRatedTaxName,
   });
 
-  const createCall = (includeEmail = true) =>
-    callProvider(() =>
+  const createCall = async (includeEmail = true) => {
+    await assertWriteAuthorization(preserveConnectionAmbiguity);
+    return await callProvider(() =>
       provider.createDocument({
         customer: input.customer
           ? {
@@ -1721,6 +1784,7 @@ async function issueDocument(
         reference: input.reference,
       })
     );
+  };
 
   if (input.matchedDraft?.externalId) {
     return await adoptFoundDocument({
@@ -1733,6 +1797,7 @@ async function issueDocument(
       provider,
       syncedEmailRefused: synced.emailRefused,
       allowFinalize: !input.disallowDraftFinalization,
+      beforeWrite: () => assertWriteAuthorization(true),
     });
   }
 
@@ -1759,6 +1824,7 @@ async function issueDocument(
         provider,
         syncedEmailRefused: synced.emailRefused,
         allowFinalize: !input.disallowDraftFinalization,
+        beforeWrite: () => assertWriteAuthorization(true),
       });
     }
   }
@@ -1788,6 +1854,7 @@ async function issueDocument(
       provider,
       syncedEmailRefused: synced.emailRefused,
       allowFinalize: !input.disallowDraftFinalization,
+      beforeWrite: () => assertWriteAuthorization(true),
     });
   }
 
@@ -1814,13 +1881,15 @@ async function issueDocument(
     );
     throw new AppError("INVOICING_PROVIDER_FAILED", { ambiguous: true });
   }
-  const finalized = alreadyFinal
-    ? created
-    : await callProvider(() => provider.finalizeDocument(docId, kind)).catch(
-        () => {
-          throw new AppError("INVOICING_PROVIDER_FAILED", { ambiguous: true });
-        }
-      );
+  let finalized = created;
+  if (!alreadyFinal) {
+    await assertWriteAuthorization(true);
+    finalized = await callProvider(() =>
+      provider.finalizeDocument(docId, kind)
+    ).catch(() => {
+      throw new AppError("INVOICING_PROVIDER_FAILED", { ambiguous: true });
+    });
+  }
 
   // FS (sem NIF) pode nascer «por pagar» mesmo depois de paga — liquida-a
   // explicitamente (a FR, fatura-recibo, já nasce liquidada pela natureza
@@ -1829,7 +1898,9 @@ async function issueDocument(
   let settled = true;
   let settlementOutcomeUnknown = false;
   if (kind === "FS") {
-    const attempt = await settleDocumentAndConfirm(provider, kind, docId);
+    const attempt = await settleDocumentAndConfirm(provider, kind, docId, () =>
+      assertWriteAuthorization(true)
+    );
     settled = attempt.settled;
     settlementOutcomeUnknown = attempt.outcomeUnknown;
     if (!settled) {
@@ -2284,7 +2355,7 @@ async function writeInvoiceSettlementPending(
   pending: boolean,
   outcomeUnknown: boolean,
   onlyIfStillPending = false
-): Promise<void> {
+): Promise<number> {
   const data = {
     invoiceSettlementOutcomeUnknown: pending ? outcomeUnknown : false,
     invoiceSettlementPending: pending,
@@ -2294,7 +2365,12 @@ async function writeInvoiceSettlementPending(
     invoiceDocType: kind,
     ...(onlyIfStillPending ? { invoiceSettlementPending: true } : {}),
   };
-  await Promise.all([
+  // Job e sale ficam na mesma transação: uma gravação parcial nunca deixa a
+  // marca de incógnita visível só numa das entidades. Se a transação falhar
+  // com commit incerto, o provider ainda não foi chamado; a marca eventualmente
+  // gravada fica conservadoramente em read-only até uma liquidação manual no
+  // serviço de faturação ser confirmada pela releitura.
+  const [jobResult, saleResult] = await prisma.$transaction([
     prisma.job.updateMany({
       data,
       where,
@@ -2304,6 +2380,7 @@ async function writeInvoiceSettlementPending(
       where,
     }),
   ]);
+  return jobResult.count + saleResult.count;
 }
 
 const settlementRecheckLocks = new Map<string, Promise<void>>();
@@ -2338,7 +2415,8 @@ async function recheckDocumentSettlementLocked(
   docId: string,
   kind: DocumentKind
 ): Promise<{ settled: boolean }> {
-  const { provider } = await loadInvoicingConfig(prisma);
+  const config = await loadInvoicingConfig(prisma);
+  const { provider } = config;
   const localWhere = { invoiceDocId: docId, invoiceDocType: kind };
   const [job, sale] = await Promise.all([
     prisma.job.findFirst({
@@ -2382,8 +2460,23 @@ async function recheckDocumentSettlementLocked(
   // durável como incógnita. Se o processo cair aqui, a próxima recuperação
   // entra no ramo read-only em vez de repetir uma liquidação possivelmente
   // já enviada. Se esta gravação falhar, o provider nem sequer é chamado.
-  await writeInvoiceSettlementPending(prisma, docId, kind, true, true, true);
-  const attempt = await settleDocumentAndConfirm(provider, kind, docId);
+  await assertInvoicingWriteAuthorization(prisma, provider, config);
+  const claimedRows = await writeInvoiceSettlementPending(
+    prisma,
+    docId,
+    kind,
+    true,
+    true,
+    true
+  );
+  if (claimedRows === 0) {
+    // A pendência foi limpa por outra verificação antes desta gravação. Sem
+    // posse durável da intenção, esta verificação não pode escrever no serviço.
+    return { settled: false };
+  }
+  const attempt = await settleDocumentAndConfirm(provider, kind, docId, () =>
+    assertInvoicingWriteAuthorization(prisma, provider, config)
+  );
   await writeInvoiceSettlementPending(
     prisma,
     docId,
