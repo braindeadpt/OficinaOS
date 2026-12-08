@@ -124,20 +124,6 @@ export function secureCookieForHttps(cookieValue: string): string {
   return out;
 }
 
-function addLanHttpsHsts(
-  baseUrlIsHttps: boolean,
-  request: FastifyRequest,
-  reply: FastifyReply
-): void {
-  if (baseUrlIsHttps || !requestArrivedOverHttps(request)) {
-    return;
-  }
-  reply.header(
-    "Strict-Transport-Security",
-    "max-age=31536000; includeSubDomains; preload"
-  );
-}
-
 // An origin is only advertised in connect-src to clients that arrived on it.
 // This keeps the CSP from leaking other trusted origins (e.g. the LAN
 // APP_URL's private IP) to requests that came in via a different host (e.g.
@@ -266,7 +252,6 @@ const securityPlugin: FastifyPluginAsync = async (app: FastifyInstance) => {
     const nonce = generateNonce();
     request.cspNonce = nonce;
     const isHttpsRequest = IS_HTTPS || requestArrivedOverHttps(request);
-    addLanHttpsHsts(IS_HTTPS, request, reply);
 
     // /embed/* pages exist to be iframed on the shop's own website — they get
     // a configurable frame-ancestors. Everything else stays clickjacking-proof.

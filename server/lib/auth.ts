@@ -11,8 +11,31 @@ import {
   resolveUrls,
 } from "../config/env.js";
 import { logger } from "../utils/logger.js";
+import { isModuleEnabled } from "../utils/modules.js";
 import { sendPasswordResetEmail } from "./email.js";
 import { buildPasswordResetLink, localeFromRequest } from "./reset-link.js";
+
+interface LanHttpsTrustRow {
+  cloudEntitlements?: unknown;
+  cloudSyncedAt?: Date | null;
+  lanHttpsHostname?: string | null;
+  lanHttpsManualUpdatedAt?: Date | null;
+}
+
+/** A origem LAN só é confiável enquanto há uma configuração autorizada que a
+ * possa servir: módulo Pro fresco ou fallback manual instalado. Isto evita
+ * manter confiança num hostname antigo depois de unpair/revogação da Cloud. */
+export function lanHttpsTrustedOrigin(
+  row: LanHttpsTrustRow | null,
+  publicPort: number | null
+): string | null {
+  if (!(row?.lanHttpsHostname && publicPort)) {
+    return null;
+  }
+  const authorized =
+    isModuleEnabled(row, "lan-https") || Boolean(row.lanHttpsManualUpdatedAt);
+  return authorized ? `https://${row.lanHttpsHostname}:${publicPort}` : null;
+}
 
 /**
  * Creates a Better Auth instance configured for OficinaOS.
@@ -34,14 +57,18 @@ export function createAuth(prisma: PrismaClient) {
     // origem exata é lida da configuração local em cada pedido auth.
     trustedOrigins: async () => {
       const row = await prisma.shopSettings.findUnique({
-        select: { lanHttpsHostname: true },
+        select: {
+          cloudEntitlements: true,
+          cloudSyncedAt: true,
+          lanHttpsHostname: true,
+          lanHttpsManualUpdatedAt: true,
+        },
         where: { id: "default" },
       });
-      const lanPublicPort = resolveLanHttpsPublicPort(env);
-      const lanOrigin =
-        row?.lanHttpsHostname && lanPublicPort
-          ? `https://${row.lanHttpsHostname}:${lanPublicPort}`
-          : null;
+      const lanOrigin = lanHttpsTrustedOrigin(
+        row,
+        resolveLanHttpsPublicPort(env)
+      );
       return lanOrigin ? [...trustedOrigins, lanOrigin] : trustedOrigins;
     },
     advanced: {

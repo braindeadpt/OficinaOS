@@ -131,7 +131,7 @@ Se a porta 4443 já estiver ocupada por outro serviço, escolhe uma porta livre 
 
 Quando um pedido entra pelo listener HTTPS:
 
-- HSTS e `upgrade-insecure-requests` são ativados para essa resposta;
+- `upgrade-insecure-requests` é ativado para essa resposta. HSTS não é usado no hostname LAN porque o HTTP permanente é uma reserva explícita no mesmo nome;
 - cookies emitidos nessa resposta são reforçados com `Secure` e `SameSite=None`;
 - o hostname exato da loja é aceite para autenticação e WebSocket same-origin.
 
