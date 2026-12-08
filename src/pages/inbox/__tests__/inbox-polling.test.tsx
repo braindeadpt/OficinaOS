@@ -20,6 +20,8 @@ vi.mock("@/lib/api", () => ({
 }));
 vi.mock("@/hooks/use-can", () => ({ useCan: () => true }));
 
+const realFetchStatus = useAiInboxStore.getState().fetchStatus;
+
 function conversationCalls() {
   return mocks.get.mock.calls.filter(([url]) =>
     String(url).startsWith("/inbox/conversations?")
@@ -118,5 +120,33 @@ describe("inbox polling by module state", () => {
 
     expect(mocks.fetchStatus).toHaveBeenCalled();
     expect(conversationCalls()).toBeGreaterThan(1);
+  });
+
+  it("restores polling through the real status store action", async () => {
+    let inboxEnabled = false;
+    useAiInboxStore.setState({
+      enabled: false,
+      fetchStatus: realFetchStatus,
+    });
+    mocks.get.mockImplementation((url: string) => {
+      if (url === "/inbox/status") {
+        return Promise.resolve({ data: { enabled: inboxEnabled } });
+      }
+      if (url === "/users") {
+        return Promise.resolve({ data: { users: [] } });
+      }
+      return Promise.resolve({ data: { data: [] } });
+    });
+
+    render(<InboxPage />);
+    await flush();
+    expect(conversationCalls()).toBe(0);
+
+    inboxEnabled = true;
+    await advance(60_000);
+    await flush();
+
+    expect(useAiInboxStore.getState().enabled).toBe(true);
+    expect(conversationCalls()).toBe(1);
   });
 });

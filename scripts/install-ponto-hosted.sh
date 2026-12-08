@@ -459,7 +459,8 @@ fi
 # O proxy Caddy é o único upstream autorizado a fornecer X-Forwarded-For.
 # Como o Docker atribui a subnet da rede externa, gravamos essa subnet exata
 # no .env da instância antes de subir a app (fallback: range privado Docker).
-proxy_subnet="$(docker network inspect "$PONTO_NETWORK" --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}' 2>/dev/null || true)"
+proxy_subnets="$(docker network inspect "$PONTO_NETWORK" --format '{{range .IPAM.Config}}{{if .Subnet}}{{.Subnet}},{{end}}{{end}}' 2>/dev/null || true)"
+proxy_subnet="${proxy_subnets%,}"
 if [ -n "$proxy_subnet" ]; then
   sed -i "s|^TRUST_PROXY=.*|TRUST_PROXY=${proxy_subnet}|" "$ENV_FILE"
 fi
