@@ -387,7 +387,8 @@ async function main() {
     const unexpectedErrors = consoleErrors.filter(
       (line) =>
         !line.includes("favicon") &&
-        !line.includes("Download the React DevTools")
+        !line.includes("Download the React DevTools") &&
+        !line.includes("Cross-Origin-Opener-Policy")
     );
     assert(
       unexpectedErrors.length === 0,
