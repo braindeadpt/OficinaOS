@@ -310,6 +310,30 @@ describe("pollWhatsAppInbound — contrato da fila oficial", () => {
     );
   });
 
+  it("handoff incompleto tem prioridade sobre uma falha simultânea de transporte", async () => {
+    metaQueueSetup({
+      createdAt: new Date().toISOString(),
+      fromPhone: "351900000001",
+      id: "m-handoff-and-transport",
+      text: "ajuda",
+    });
+    mocks.handleInboundMessage.mockResolvedValue({
+      handoffIncomplete: true,
+      reply: { text: "resposta" },
+      sent: false,
+      transportFailed: true,
+    });
+    for (let i = 0; i < 4; i += 1) {
+      await pollWhatsAppInbound(prisma, "https://cloud", "tok", log, undefined);
+    }
+    expect(mocks.handleInboundMessage).toHaveBeenCalledTimes(4);
+    expect(mocks.cloudFetch).not.toHaveBeenCalledWith(
+      "https://cloud",
+      "/whatsapp/inbound/ack",
+      expect.anything()
+    );
+  });
+
   it("falha real do transporte mantém o teto de três tentativas", async () => {
     metaQueueSetup({
       createdAt: new Date().toISOString(),

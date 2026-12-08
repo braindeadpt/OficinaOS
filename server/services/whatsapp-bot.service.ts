@@ -579,7 +579,11 @@ async function processInbound(
     if (out.sent) {
       return true;
     }
-    if (!out.transportFailed) {
+    if (
+      out.handoffIncomplete ||
+      out.receiptIncomplete ||
+      !out.transportFailed
+    ) {
       // Recibo/handoff local incompleto não é uma falha do transporte:
       // reentra sem consumir o teto de tentativas de envio.
       ctx.log.warn(
