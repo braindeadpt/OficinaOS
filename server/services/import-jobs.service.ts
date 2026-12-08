@@ -17,6 +17,10 @@ import {
   customerDecisionTargetKey,
 } from "./import-customers.service.js";
 import {
+  isImportTransactionConflict,
+  withImportRowSavepoint,
+} from "./import-transaction.js";
+import {
   emptyPreviewResult,
   previewTargetKey,
   pushIssues,
@@ -245,6 +249,7 @@ async function writeJobWithCustomer(
   row: JobImportRow,
   status: JobStatusType,
   userId: string,
+  rowNo: number,
   inOuterTransaction = false
 ) {
   let writtenRecord: Awaited<
@@ -267,7 +272,7 @@ async function writeJobWithCustomer(
     );
   };
   if (inOuterTransaction) {
-    await writeAll(db);
+    await withImportRowSavepoint(db, rowNo, () => writeAll(db));
   } else {
     await db.$transaction(async (tx) => {
       await writeAll(tx as unknown as DbClient);
@@ -368,6 +373,7 @@ export async function processJobRows(
           row,
           status,
           userId,
+          item.rowNo,
           inOuterTransaction
         );
       } else {
@@ -375,7 +381,10 @@ export async function processJobRows(
       }
       markRefs(row, refs);
       recordRow(result, item.rowNo, "create", [], undefined, targetId);
-    } catch {
+    } catch (error) {
+      if (isImportTransactionConflict(error)) {
+        throw error;
+      }
       recordRow(
         result,
         item.rowNo,

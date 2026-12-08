@@ -14,6 +14,10 @@ import { normalizePhoneE164 } from "@shared/utils/phone";
 import { normalizeTaxId } from "@shared/utils/tax-id";
 import type { DbClient } from "../repositories/types.js";
 import {
+  isImportTransactionConflict,
+  withImportRowSavepoint,
+} from "./import-transaction.js";
+import {
   emptyPreviewResult,
   previewTargetKey,
   pushIssues,
@@ -436,7 +440,8 @@ export async function processCustomerRows(
   rows: unknown[],
   locale: string,
   options: ImportOptions,
-  write: boolean
+  write: boolean,
+  inOuterTransaction = false
 ): Promise<ImportPreviewResult> {
   const result = emptyPreviewResult();
   result.totalRows = rows.length;
@@ -464,9 +469,17 @@ export async function processCustomerRows(
     }
 
     try {
-      await matcher.materialize(decision, db, write);
+      const writeCustomer = () => matcher.materialize(decision, db, write);
+      if (write && inOuterTransaction) {
+        await withImportRowSavepoint(db, rowNo, writeCustomer);
+      } else {
+        await writeCustomer();
+      }
       recordRow(result, rowNo, decision.action, [], undefined, targetId);
-    } catch {
+    } catch (error) {
+      if (isImportTransactionConflict(error)) {
+        throw error;
+      }
       const errors: ImportRowError[] = [];
       pushRowError(rowNo, "", "validations.import_error", errors, locale);
       recordRow(result, rowNo, "error", errors);

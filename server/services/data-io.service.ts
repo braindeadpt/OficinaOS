@@ -9,6 +9,7 @@ import type {
   ImportRowError,
   ImportSummary,
   PartImportRow,
+  RepairImportRow,
 } from "@shared/schemas/data-io.schema";
 import {
   partImportRowSchema,
@@ -36,6 +37,10 @@ import {
 } from "./import-catalog.service.js";
 import { processCustomerRows } from "./import-customers.service.js";
 import { processJobRows } from "./import-jobs.service.js";
+import {
+  isImportTransactionConflict,
+  withImportRowSavepoint,
+} from "./import-transaction.js";
 import { isImportedTerminalAudit } from "./import-utils.js";
 
 const CSV_NEEDS_QUOTES = /[",\n\r;]/;
@@ -301,10 +306,12 @@ async function updatePartFromRow(
   existing: { id: string; name: string },
   row: PartImportRow,
   userId: string,
-  supplierId: string | null
+  supplierId: string | null,
+  rowNo: number,
+  inOuterTransaction: boolean
 ): Promise<boolean> {
   let changed = false;
-  await prisma.$transaction(async (tx) => {
+  const writePart = async (tx: DbClient) => {
     const locked = await tx.$queryRaw<
       Array<Record<string, unknown> & { name: string; stockQuantity: unknown }>
     >`
@@ -361,7 +368,14 @@ async function updatePartFromRow(
       },
     });
     changed = true;
-  });
+  };
+  if (inOuterTransaction) {
+    await withImportRowSavepoint(prisma, rowNo, () => writePart(prisma));
+  } else {
+    await prisma.$transaction(async (tx) => {
+      await writePart(tx as unknown as DbClient);
+    });
+  }
   return changed;
 }
 
@@ -369,39 +383,47 @@ async function createPartFromRow(
   prisma: DbClient,
   row: PartImportRow,
   userId: string,
-  supplierId: string | null
+  supplierId: string | null,
+  rowNo: number,
+  inOuterTransaction: boolean
 ) {
-  return await retryGeneratedCodeCollision(() =>
-    prisma.$transaction(async (tx) => {
-      const part = await tx.partsCatalog.create({
+  const createPart = async (tx: DbClient) => {
+    const part = await tx.partsCatalog.create({
+      data: {
+        code: await generateUniquePartCode(tx),
+        name: row.name.trim(),
+        category: (row.category ?? "OTHER") as PartCategoryType,
+        defaultPrice: row.price ?? 0,
+        stockQuantity: row.stock ?? 0,
+        reorderLevel: row.reorderLevel ?? 0,
+        supplier: row.supplier ?? null,
+        supplierId,
+        isActive: row.active ?? true,
+      },
+    });
+    const stock = row.stock ?? 0;
+    if (stock > 0) {
+      await tx.stockMovement.create({
         data: {
-          code: await generateUniquePartCode(tx),
-          name: row.name.trim(),
-          category: (row.category ?? "OTHER") as PartCategoryType,
-          defaultPrice: row.price ?? 0,
-          stockQuantity: row.stock ?? 0,
-          reorderLevel: row.reorderLevel ?? 0,
-          supplier: row.supplier ?? null,
-          supplierId,
-          isActive: row.active ?? true,
+          partId: part.id,
+          type: "ADJUSTMENT",
+          quantity: stock,
+          balanceAfter: stock,
+          note: "import",
+          createdById: userId,
         },
       });
-      const stock = row.stock ?? 0;
-      if (stock > 0) {
-        await tx.stockMovement.create({
-          data: {
-            partId: part.id,
-            type: "ADJUSTMENT",
-            quantity: stock,
-            balanceAfter: stock,
-            note: "import",
-            createdById: userId,
-          },
-        });
-      }
-      return part;
-    })
-  );
+    }
+    return part;
+  };
+  return await retryGeneratedCodeCollision(() => {
+    if (inOuterTransaction) {
+      return withImportRowSavepoint(prisma, rowNo, () => createPart(prisma));
+    }
+    return prisma.$transaction(async (tx) =>
+      createPart(tx as unknown as DbClient)
+    );
+  });
 }
 
 type CatalogNameMap = Map<
@@ -416,7 +438,9 @@ async function importPartRow(
   names: CatalogNameMap,
   row: PartImportRow,
   userId: string,
-  resolveSupplierId: SupplierResolver
+  resolveSupplierId: SupplierResolver,
+  rowNo: number,
+  inOuterTransaction: boolean
 ): Promise<"created" | "duplicate" | "skipped" | "updated"> {
   // Preview and write share the same trim+case rule, including legacy
   // stored names with surrounding whitespace.
@@ -427,13 +451,28 @@ async function importPartRow(
   const existing = matches[0];
   const supplierId = await resolveSupplierId(row.supplier);
   if (existing) {
-    return (await updatePartFromRow(prisma, existing, row, userId, supplierId))
+    return (await updatePartFromRow(
+      prisma,
+      existing,
+      row,
+      userId,
+      supplierId,
+      rowNo,
+      inOuterTransaction
+    ))
       ? "updated"
       : "skipped";
   }
   // A brand-new part that arrives with stock still needs the ledger
   // entry — the opening balance is an ADJUSTMENT like any other.
-  const createdPart = await createPartFromRow(prisma, row, userId, supplierId);
+  const createdPart = await createPartFromRow(
+    prisma,
+    row,
+    userId,
+    supplierId,
+    rowNo,
+    inOuterTransaction
+  );
   if (createdPart?.id) {
     addCatalogName(names, {
       id: createdPart.id,
@@ -454,7 +493,8 @@ export async function importParts(
   prisma: DbClient,
   rows: unknown[],
   userId: string,
-  locale: string
+  locale: string,
+  inOuterTransaction = false
 ): Promise<ImportSummary> {
   const summary = emptySummary();
   const resolveSupplierId = makeSupplierResolver(prisma);
@@ -490,7 +530,9 @@ export async function importParts(
         names,
         parsed.data,
         userId,
-        resolveSupplierId
+        resolveSupplierId,
+        rowNo,
+        inOuterTransaction
       );
       if (outcome === "duplicate") {
         pushRowError(
@@ -503,7 +545,10 @@ export async function importParts(
       } else {
         summary[outcome] += 1;
       }
-    } catch {
+    } catch (error) {
+      if (isImportTransactionConflict(error)) {
+        throw error;
+      }
       pushRowError(
         rowNo,
         "",
@@ -516,10 +561,109 @@ export async function importParts(
   return summary;
 }
 
+async function updateRepairFromRow(
+  prisma: DbClient,
+  existing: { id: string; name: string },
+  row: RepairImportRow,
+  rowNo: number,
+  inOuterTransaction: boolean
+): Promise<boolean> {
+  let changed = false;
+  const writeRepair = async (tx: DbClient) => {
+    const locked = await tx.$queryRaw<
+      Array<Record<string, unknown> & { name: string }>
+    >`
+      SELECT "name", "category", "defaultPrice", "warrantyDays", "isActive"
+      FROM "repair_catalog"
+      WHERE "id" = ${existing.id}
+      FOR UPDATE
+    `;
+    const lockedRow = locked[0];
+    if (
+      !lockedRow ||
+      normalizedCatalogName(lockedRow.name) !==
+        normalizedCatalogName(existing.name)
+    ) {
+      throw new AppError("CONFLICT");
+    }
+    const patch = changedPatch(lockedRow, repairCatalogPatch(row));
+    if (Object.keys(patch).length > 0) {
+      await tx.repairCatalog.update({
+        where: { id: existing.id },
+        data: patch,
+      });
+      changed = true;
+    }
+  };
+  if (inOuterTransaction) {
+    await withImportRowSavepoint(prisma, rowNo, () => writeRepair(prisma));
+  } else {
+    await prisma.$transaction(async (tx) => {
+      await writeRepair(tx as unknown as DbClient);
+    });
+  }
+  return changed;
+}
+
+async function importRepairRow(
+  prisma: DbClient,
+  names: CatalogNameMap,
+  row: RepairImportRow,
+  rowNo: number,
+  inOuterTransaction: boolean
+): Promise<"created" | "duplicate" | "skipped" | "updated"> {
+  const matches = catalogNameMatches(names, row.name);
+  if (matches.length > 1) {
+    return "duplicate";
+  }
+  const existing = matches[0];
+  if (existing) {
+    return (await updateRepairFromRow(
+      prisma,
+      existing,
+      row,
+      rowNo,
+      inOuterTransaction
+    ))
+      ? "updated"
+      : "skipped";
+  }
+  const createRepairOnce = async () => {
+    const createRepair = async () =>
+      prisma.repairCatalog.create({
+        data: {
+          code: await generateUniqueServiceCode(prisma),
+          name: row.name.trim(),
+          category: (row.category ?? "OTHER") as RepairCategoryType,
+          defaultPrice: row.price ?? 0,
+          warrantyDays: row.warrantyDays ?? 0,
+          isActive: row.active ?? true,
+        },
+      });
+    if (inOuterTransaction) {
+      return await withImportRowSavepoint(prisma, rowNo, createRepair);
+    }
+    return await createRepair();
+  };
+  const createdRepair = await retryGeneratedCodeCollision(createRepairOnce);
+  if (createdRepair?.id) {
+    addCatalogName(names, {
+      id: createdRepair.id,
+      name: row.name.trim(),
+      category: row.category ?? "OTHER",
+      defaultPrice: row.price ?? 0,
+      warrantyDays: row.warrantyDays ?? 0,
+      isActive: row.active ?? true,
+    });
+  }
+  return "created";
+}
+
 export async function importRepairs(
   prisma: DbClient,
   rows: unknown[],
-  locale: string
+  locale: string,
+  inOuterTransaction = false
 ): Promise<ImportSummary> {
   const summary = emptySummary();
   const existingCatalog = await prisma.repairCatalog.findMany({
@@ -545,10 +689,15 @@ export async function importRepairs(
       pushIssues(parsed.error, rowNo, summary.errors, locale);
       continue;
     }
-    const row = parsed.data;
     try {
-      const matches = catalogNameMatches(names, row.name);
-      if (matches.length > 1) {
+      const outcome = await importRepairRow(
+        prisma,
+        names,
+        parsed.data,
+        rowNo,
+        inOuterTransaction
+      );
+      if (outcome === "duplicate") {
         pushRowError(
           rowNo,
           "name",
@@ -556,68 +705,13 @@ export async function importRepairs(
           summary.errors,
           locale
         );
-        continue;
-      }
-      const existing = matches[0];
-      if (existing) {
-        let changed = false;
-        await prisma.$transaction(async (tx) => {
-          const locked = await tx.$queryRaw<
-            Array<Record<string, unknown> & { name: string }>
-          >`
-            SELECT "name", "category", "defaultPrice", "warrantyDays", "isActive"
-            FROM "repair_catalog"
-            WHERE "id" = ${existing.id}
-            FOR UPDATE
-          `;
-          const lockedRow = locked[0];
-          if (
-            !lockedRow ||
-            normalizedCatalogName(lockedRow.name) !==
-              normalizedCatalogName(existing.name)
-          ) {
-            throw new AppError("CONFLICT");
-          }
-          const patch = changedPatch(lockedRow, repairCatalogPatch(row));
-          if (Object.keys(patch).length > 0) {
-            await tx.repairCatalog.update({
-              where: { id: existing.id },
-              data: patch,
-            });
-            changed = true;
-          }
-        });
-        if (changed) {
-          summary.updated += 1;
-        } else {
-          summary.skipped += 1;
-        }
       } else {
-        const createdRepair = await retryGeneratedCodeCollision(async () =>
-          prisma.repairCatalog.create({
-            data: {
-              code: await generateUniqueServiceCode(prisma),
-              name: row.name.trim(),
-              category: (row.category ?? "OTHER") as RepairCategoryType,
-              defaultPrice: row.price ?? 0,
-              warrantyDays: row.warrantyDays ?? 0,
-              isActive: row.active ?? true,
-            },
-          })
-        );
-        if (createdRepair?.id) {
-          addCatalogName(names, {
-            id: createdRepair.id,
-            name: row.name.trim(),
-            category: row.category ?? "OTHER",
-            defaultPrice: row.price ?? 0,
-            warrantyDays: row.warrantyDays ?? 0,
-            isActive: row.active ?? true,
-          });
-        }
-        summary.created += 1;
+        summary[outcome] += 1;
       }
-    } catch {
+    } catch (error) {
+      if (isImportTransactionConflict(error)) {
+        throw error;
+      }
       pushRowError(
         rowNo,
         "",
@@ -664,13 +758,20 @@ export function runImport(
   inOuterTransaction = false
 ): Promise<ImportSummary> {
   if (entity === "customers") {
-    return processCustomerRows(prisma, rows, locale, options, true);
+    return processCustomerRows(
+      prisma,
+      rows,
+      locale,
+      options,
+      true,
+      inOuterTransaction
+    );
   }
   if (entity === "parts") {
-    return importParts(prisma, rows, userId, locale);
+    return importParts(prisma, rows, userId, locale, inOuterTransaction);
   }
   if (entity === "repairs") {
-    return importRepairs(prisma, rows, locale);
+    return importRepairs(prisma, rows, locale, inOuterTransaction);
   }
   return processJobRows(
     prisma,

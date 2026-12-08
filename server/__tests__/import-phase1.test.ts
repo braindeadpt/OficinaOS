@@ -23,6 +23,7 @@ import {
   markPreviewReady,
   stagePreviewChunk,
 } from "../services/import-preview-store.js";
+import { withImportRowSavepoint } from "../services/import-transaction.js";
 
 interface CustomerFixture {
   address: string | null;
@@ -50,6 +51,7 @@ function customer(overrides: Partial<CustomerFixture>): CustomerFixture {
 function customerDb(existing: CustomerFixture[] = [], countryCode = "PT") {
   let nextId = 1;
   const db = {
+    $executeRawUnsafe: vi.fn(async (_sql: string) => 1),
     customer: {
       create: vi.fn(async (args: { data: Record<string, unknown> }) => ({
         id: `c-new-${nextId++}`,
@@ -1110,9 +1112,41 @@ describe("preview session store", () => {
   });
 });
 
+describe("import row savepoints", () => {
+  it("transaction conflicts escape instead of becoming row errors", async () => {
+    const db = customerDb() as never as Record<string, unknown> & {
+      customer: { create: ReturnType<typeof vi.fn> };
+    };
+    const conflict = Object.assign(new Error("serialization"), {
+      code: "P2034",
+    });
+    db.customer.create.mockRejectedValueOnce(conflict);
+    await expect(
+      processCustomerRows(db as never, [VALID_CUSTOMER], "en", {}, true, true)
+    ).rejects.toBe(conflict);
+  });
+
+  it("rolls back and releases the row boundary after a row-local failure", async () => {
+    const executeRawUnsafe = vi.fn(async (_sql: string) => 1);
+    await expect(
+      withImportRowSavepoint(
+        { $executeRawUnsafe: executeRawUnsafe } as never,
+        2,
+        () => Promise.reject(new Error("row write failed"))
+      )
+    ).rejects.toThrow("row write failed");
+    expect(executeRawUnsafe.mock.calls.map((call) => call[0])).toEqual([
+      "SAVEPOINT import_row_2",
+      "ROLLBACK TO SAVEPOINT import_row_2",
+      "RELEASE SAVEPOINT import_row_2",
+    ]);
+  });
+});
+
 describe("two-phase preview API", () => {
   it("stages chunks, previews cross-chunk duplicates without writes, then confirms once", async () => {
     const db = customerDb() as never as Record<string, unknown> & {
+      $executeRawUnsafe: ReturnType<typeof vi.fn>;
       $transaction: ReturnType<typeof vi.fn>;
       customer: {
         create: ReturnType<typeof vi.fn>;
@@ -1184,6 +1218,10 @@ describe("two-phase preview API", () => {
       expect.any(Function),
       expect.objectContaining({ isolationLevel: "Serializable" })
     );
+    expect(db.$executeRawUnsafe.mock.calls.map((call) => call[0])).toEqual([
+      "SAVEPOINT import_row_2",
+      "RELEASE SAVEPOINT import_row_2",
+    ]);
 
     const repeated = await app.inject({
       method: "POST",
@@ -1333,6 +1371,61 @@ describe("two-phase preview API", () => {
     });
     expect(confirm.statusCode).toBe(409);
     expect(confirm.json().code).toBe("IMPORT_PREVIEW_STALE");
+  });
+
+  it("confirms catalogue previews inside the same serializable transaction", async () => {
+    const db = {
+      $executeRawUnsafe: vi.fn(async (_sql: string) => 1),
+      auditLog: { create: vi.fn(async () => ({})) },
+      repairCatalog: {
+        create: vi.fn(async (args: { data: Record<string, unknown> }) => ({
+          id: "repair-new-1",
+          ...args.data,
+        })),
+        findMany: vi.fn(async () => []),
+        findUnique: vi.fn(async () => null),
+      },
+    };
+    const txDb = {
+      ...db,
+      $transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn(db)),
+    };
+    const app = buildApiApp(txDb);
+    const previewId = "preview-catalogue-atomic";
+    const row = { name: "Troca de ecrã", price: 39.9, warrantyDays: 365 };
+    const preview = await app.inject({
+      method: "POST",
+      url: "/api/import/repairs/preview",
+      payload: {
+        chunkIndex: 0,
+        options: {},
+        previewId,
+        rows: [row],
+        totalChunks: 1,
+      },
+    });
+    expect(preview.statusCode).toBe(200);
+    expect(preview.json().result.created).toBe(1);
+
+    const confirm = await app.inject({
+      method: "POST",
+      url: "/api/import/repairs",
+      payload: {
+        previewId,
+        previewToken: preview.json().previewToken,
+      },
+    });
+    expect(confirm.statusCode).toBe(200);
+    expect(confirm.json().created).toBe(1);
+    expect(txDb.$transaction).toHaveBeenCalledWith(
+      expect.any(Function),
+      expect.objectContaining({ isolationLevel: "Serializable" })
+    );
+    expect(db.repairCatalog.create).toHaveBeenCalledTimes(1);
+    expect(db.$executeRawUnsafe.mock.calls.map((call) => call[0])).toEqual([
+      "SAVEPOINT import_row_2",
+      "RELEASE SAVEPOINT import_row_2",
+    ]);
   });
 
   it("rejects a mixed preview/direct-write payload instead of stripping previewId", async () => {

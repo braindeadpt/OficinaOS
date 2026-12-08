@@ -32,6 +32,7 @@ import {
   markPreviewReady,
   stagePreviewChunk,
 } from "../services/import-preview-store.js";
+import { isImportTransactionConflict } from "../services/import-transaction.js";
 import { importDecisionFingerprint } from "../services/import-utils.js";
 import { getUserId } from "../utils/request.js";
 import { resolveZodErrors } from "../utils/resolve-validation-messages.js";
@@ -80,26 +81,6 @@ function assertDemoRows(rows: unknown[]) {
   }
 }
 
-function usesCustomerIdentity(entity: ImportEntity): boolean {
-  return (
-    entity === "customers" ||
-    entity === "jobs-open" ||
-    entity === "jobs-history"
-  );
-}
-
-function isTransactionConflict(error: unknown): boolean {
-  if (typeof error !== "object" || error === null) {
-    return false;
-  }
-  const err = error as { code?: unknown; meta?: { code?: unknown } };
-  return (
-    err.code === "P2034" ||
-    err.meta?.code === "40001" ||
-    err.meta?.code === "40P01"
-  );
-}
-
 async function assertPreviewCurrent(
   prisma: DbClient,
   entity: ImportEntity,
@@ -129,7 +110,7 @@ function handleImportWriteError(error: unknown, previewId?: string): never {
   if (previewId) {
     discardPreview(previewId);
   }
-  if (isTransactionConflict(error)) {
+  if (isImportTransactionConflict(error)) {
     throw new AppError("IMPORT_PREVIEW_STALE");
   }
   throw error;
@@ -145,11 +126,10 @@ async function runConfirmedImport(
   previewId: string | undefined,
   expectedFingerprint: string | undefined
 ): Promise<ImportSummary> {
-  if (previewId && usesCustomerIdentity(entity)) {
-    // Customer identity decides both deduplication and public tracking
-    // access. Revalidate and write inside one serializable transaction so
-    // an intervening customer/job write cannot replace the reviewed
-    // destination between the check and the mutation.
+  if (previewId) {
+    // Revalidate and write inside one serializable transaction so an
+    // intervening write cannot replace a reviewed destination between the
+    // check and the mutation, for customer identities and catalogue targets.
     return await app.prisma.$transaction(
       async (tx) => {
         const txDb = tx as unknown as DbClient;
