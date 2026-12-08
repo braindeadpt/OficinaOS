@@ -969,6 +969,7 @@ function BotCard() {
     fallback: "",
     info: "",
     maxReplies: "15",
+    typing: false,
   });
   const [saving, setSaving] = useState(false);
   const [loaded, setLoaded] = useState(false);
@@ -981,6 +982,7 @@ function BotCard() {
         fallback: shopSettings.botClosedFallbackText ?? "",
         info: shopSettings.botInfoText ?? "",
         maxReplies: String(shopSettings.botAiMaxRepliesPerConv ?? 15),
+        typing: shopSettings.botWhatsAppTypingEnabled ?? false,
       });
       setLoaded(true);
     }
@@ -1008,6 +1010,7 @@ function BotCard() {
             : Math.max(0, Number.parseInt(form.avgDays, 10) || 0),
         botClosedFallbackText: form.fallback || null,
         botInfoText: form.info || null,
+        botWhatsAppTypingEnabled: form.typing,
       });
       setForm((f) => ({ ...f, maxReplies: String(botAiMaxRepliesPerConv) }));
     } finally {
@@ -1092,6 +1095,21 @@ function BotCard() {
               value={form.fallback}
             />
           </Field>
+          <div>
+            <div className="flex select-none items-center gap-3">
+              <Switch
+                ariaLabel={t("bot_whatsapp_typing")}
+                checked={form.typing}
+                onChange={(typing) => setForm((f) => ({ ...f, typing }))}
+              />
+              <span className="font-medium text-on-surface text-sm">
+                {t("bot_whatsapp_typing")}
+              </span>
+            </div>
+            <p className="mt-1 text-on-surface-variant text-xs">
+              {t("bot_whatsapp_typing_help")}
+            </p>
+          </div>
           <Button
             className="flex min-h-11"
             disabled={saving}

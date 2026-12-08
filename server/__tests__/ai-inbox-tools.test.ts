@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   canReplayStaffInboxTool,
+  reconcileStaleSending,
   runStaffInboxTool,
   STALE_SENDING_MS,
   sendApprovedDraft,
@@ -369,6 +370,21 @@ describe("rascunhar_resposta / enviar_rascunho — §G.5", () => {
         }),
       })
     );
+  });
+
+  it("reconciliação de SENDING ignora registo FAILED", async () => {
+    const findFirst = vi.fn(async () => null);
+    const prisma = fakePrisma({ businessMessage: { findFirst } });
+
+    const reconciled = await reconcileStaleSending(prisma as never, {
+      id: "draft-1",
+    });
+
+    expect(reconciled).toBe(false);
+    expect(findFirst).toHaveBeenCalledWith({
+      select: { id: true, receivedAt: true },
+      where: { deliveryStatus: "SENT", externalId: "draft:draft-1" },
+    });
   });
 
   it("SENDING stale com mensagem já gravada reconcilia para SENT sem reenviar", async () => {

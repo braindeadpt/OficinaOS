@@ -69,7 +69,7 @@ export async function reconcileStaleSending(
 ): Promise<boolean> {
   const sent = await prisma.businessMessage.findFirst({
     select: { id: true, receivedAt: true },
-    where: { externalId: `draft:${draft.id}` },
+    where: { deliveryStatus: "SENT", externalId: `draft:${draft.id}` },
   });
   if (!sent) {
     return false;
@@ -770,6 +770,91 @@ async function revertDraftClaim(
   });
 }
 
+interface DraftSendMetaError {
+  category?: string;
+  code?: number;
+  fbtraceId?: string;
+  retryable?: boolean;
+  subcode?: number;
+}
+
+async function markDraftSendFailed(
+  prisma: PrismaClient,
+  log: FastifyBaseLogger,
+  draftId: string,
+  draftText: string,
+  conv: { channel: string; id: string; phone: string },
+  approvedById: string,
+  error: string | undefined,
+  metaError?: DraftSendMetaError
+): Promise<void> {
+  await prisma.inboxDraft.update({
+    data: { error: error ?? "send failed", status: "FAILED" },
+    where: { id: draftId },
+  });
+  await recordOutboundMessage(prisma, log, {
+    channel: conv.channel,
+    conversationId: conv.id,
+    createdById: approvedById,
+    deliveryStatus: "FAILED",
+    externalId: `draft:${draftId}`,
+    handledBy: INBOX_HANDLED_STAFF,
+    phone: conv.phone,
+    text: draftText,
+    ...(conv.channel === "whatsapp" && metaError
+      ? {
+          waErrorCategory: metaError.category ?? "unknown",
+          waErrorCode: metaError.code ?? null,
+          waErrorFbtraceId: metaError.fbtraceId ?? null,
+          waErrorRetryable: metaError.retryable ?? null,
+          waErrorSubcode: metaError.subcode ?? null,
+        }
+      : {}),
+  }).catch(() => undefined);
+}
+
+async function markDraftSendSucceeded(
+  prisma: PrismaClient,
+  log: FastifyBaseLogger,
+  draftId: string,
+  draftText: string,
+  conv: { channel: string; id: string; phone: string },
+  approvedById: string,
+  messageId: string | undefined
+): Promise<void> {
+  const recorded = await recordOutboundMessage(prisma, log, {
+    channel: conv.channel,
+    conversationId: conv.id,
+    createdById: approvedById,
+    deliveryStatus: "SENT",
+    externalId: `draft:${draftId}`,
+    handledBy: INBOX_HANDLED_STAFF,
+    phone: conv.phone,
+    text: draftText,
+    ...(conv.channel === "whatsapp" && messageId
+      ? { waMessageId: messageId }
+      : {}),
+  });
+  await prisma.inboxDraft.update({
+    data: {
+      messageId: recorded?.messageId ?? null,
+      sentAt: new Date(),
+      status: "SENT",
+    },
+    where: { id: draftId },
+  });
+  await createAuditLog(prisma, {
+    action: AuditAction.INBOX_MESSAGE_SENT,
+    jobId: null,
+    metadata: {
+      canal: conv.channel,
+      conversa_id: conv.id,
+      rascunho_id: draftId,
+    },
+    userId: approvedById,
+  }).catch(() => undefined);
+}
+
 /**
  * Envia o rascunho aprovado — EXATAMENTE uma vez (§G.5): o updateMany
  * guardado por status é o lock; só quem ganha a corrida envia.
@@ -866,40 +951,27 @@ export async function sendApprovedDraft(
       await revertDraftClaim(prisma, draftId, preClaim);
       return err("cancelado");
     }
-    await prisma.inboxDraft.update({
-      data: { error: result.error ?? "send failed", status: "FAILED" },
-      where: { id: draftId },
-    });
+    await markDraftSendFailed(
+      prisma,
+      log,
+      draftId,
+      draft.text,
+      conv,
+      approvedById,
+      result.error,
+      result.metaError
+    );
     return err(result.error ?? "envio falhou");
   }
-  const recorded = await recordOutboundMessage(prisma, log, {
-    channel: conv.channel,
-    conversationId: conv.id,
-    createdById: approvedById,
-    deliveryStatus: "SENT",
-    externalId: `draft:${draftId}`,
-    handledBy: INBOX_HANDLED_STAFF,
-    phone: conv.phone,
-    text: draft.text,
-  });
-  await prisma.inboxDraft.update({
-    data: {
-      messageId: recorded?.messageId ?? null,
-      sentAt: new Date(),
-      status: "SENT",
-    },
-    where: { id: draftId },
-  });
-  await createAuditLog(prisma, {
-    action: AuditAction.INBOX_MESSAGE_SENT,
-    jobId: null,
-    metadata: {
-      canal: conv.channel,
-      conversa_id: conv.id,
-      rascunho_id: draftId,
-    },
-    userId: approvedById,
-  }).catch(() => undefined);
+  await markDraftSendSucceeded(
+    prisma,
+    log,
+    draftId,
+    draft.text,
+    conv,
+    approvedById,
+    result.messageId
+  );
   return ok({ enviado: true, rascunho_id: draftId });
 }
 
@@ -914,7 +986,18 @@ async function sendConversationText(
   text: string,
   draftId: string,
   signal?: AbortSignal
-): Promise<{ error?: string; success: boolean }> {
+): Promise<{
+  error?: string;
+  messageId?: string;
+  metaError?: {
+    category?: string;
+    code?: number;
+    fbtraceId?: string;
+    retryable?: boolean;
+    subcode?: number;
+  };
+  success: boolean;
+}> {
   if (channel === INBOX_CHANNEL_SMS) {
     return sendSmsForConversation(
       settings,
@@ -962,7 +1045,12 @@ async function sendConversationText(
     settings.countryCode ?? undefined,
     settings
   );
-  return { error: res.error, success: res.success };
+  return {
+    error: res.error,
+    ...(res.messageId ? { messageId: res.messageId } : {}),
+    ...(res.metaError ? { metaError: res.metaError } : {}),
+    success: res.success,
+  };
 }
 
 async function enviarRascunho(

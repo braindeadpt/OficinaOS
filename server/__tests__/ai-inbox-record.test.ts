@@ -156,6 +156,22 @@ function fakePrisma() {
         )
     ),
     findMany: vi.fn(() => Promise.resolve([])),
+    update: vi.fn(
+      ({
+        data,
+        where,
+      }: {
+        data: Record<string, unknown>;
+        where: { id: string };
+      }) => {
+        const msg = messages.find((m) => m.id === where.id);
+        if (!msg) {
+          throw new Error("not found");
+        }
+        Object.assign(msg, data);
+        return Promise.resolve(msg);
+      }
+    ),
     updateMany: vi.fn(
       ({
         data,
@@ -385,6 +401,127 @@ describe("recordInboundMessage", () => {
 
     expect(conv?.lastOutboundAt?.getTime()).toBe(outboundAt.getTime());
     expect(conv?.lastMessageAt?.getTime()).toBe(noteAt.getTime());
+  });
+
+  it("falha outbound fica visível sem contar como resposta ao cliente", async () => {
+    const { tx } = fakePrisma();
+    const at = new Date("2026-12-01T10:00:00.000Z");
+    const out = await recordOutboundMessage(tx, log, {
+      at,
+      channel: "whatsapp",
+      deliveryStatus: "FAILED",
+      externalId: "draft:fail-visible",
+      handledBy: "STAFF",
+      phone: "+351912345678",
+      text: "resposta que não saiu",
+    });
+    const conv = await (
+      tx as never as {
+        inboxConversation: {
+          findUnique: (a: { where: { id: string } }) => Promise<{
+            lastMessageAt?: Date | null;
+            lastOutboundAt?: Date | null;
+          } | null>;
+        };
+      }
+    ).inboxConversation.findUnique({
+      where: { id: out?.conversationId as string },
+    });
+
+    expect(conv?.lastMessageAt?.getTime()).toBe(at.getTime());
+    expect(conv?.lastOutboundAt ?? null).toBeNull();
+  });
+
+  it("retry falhado atualiza diagnóstico; retry com sucesso limpa-o e conta resposta", async () => {
+    const { tx, messages } = fakePrisma();
+    const firstAt = new Date("2026-12-01T10:00:00.000Z");
+    const secondAt = new Date("2026-12-01T10:05:00.000Z");
+    const sentAt = new Date("2026-12-01T10:10:00.000Z");
+    const base = {
+      channel: "whatsapp",
+      externalId: "draft:retry-diagnostics",
+      handledBy: "STAFF",
+      phone: "+351912345678",
+      text: "resposta",
+    };
+    const first = await recordOutboundMessage(tx, log, {
+      ...base,
+      at: firstAt,
+      deliveryStatus: "FAILED",
+      waErrorCategory: "token_invalid",
+      waErrorFbtraceId: "trace-old",
+    });
+    await recordOutboundMessage(tx, log, {
+      ...base,
+      at: secondAt,
+      deliveryStatus: "FAILED",
+      waErrorCategory: "rate_limited",
+      waErrorFbtraceId: "trace-new",
+    });
+
+    let message = messages.find((m) => m.externalId === base.externalId);
+    expect(messages).toHaveLength(1);
+    expect(message?.waErrorCategory).toBe("rate_limited");
+    expect(message?.waErrorFbtraceId).toBe("trace-new");
+
+    await recordOutboundMessage(tx, log, {
+      ...base,
+      at: sentAt,
+      deliveryStatus: "SENT",
+      waMessageId: "wamid.fake.retry",
+    });
+    message = messages.find((m) => m.externalId === base.externalId);
+    const conv = await (
+      tx as never as {
+        inboxConversation: {
+          findUnique: (a: {
+            where: { id: string };
+          }) => Promise<{ lastOutboundAt?: Date | null } | null>;
+        };
+      }
+    ).inboxConversation.findUnique({
+      where: { id: first?.conversationId as string },
+    });
+
+    expect(message?.deliveryStatus).toBe("SENT");
+    expect(
+      (message as { receivedAt?: Date } | undefined)?.receivedAt?.getTime()
+    ).toBe(sentAt.getTime());
+    expect(message?.waMessageId).toBe("wamid.fake.retry");
+    expect(message?.waErrorCategory).toBeNull();
+    expect(message?.waErrorFbtraceId).toBeNull();
+    expect(conv?.lastOutboundAt?.getTime()).toBe(sentAt.getTime());
+  });
+
+  it("falha na liquidação atómica do retry não devolve a mensagem como gravada", async () => {
+    const { tx, messages } = fakePrisma();
+    const base = {
+      channel: "whatsapp",
+      externalId: "draft:retry-settlement",
+      handledBy: "STAFF",
+      phone: "+351912345678",
+      text: "resposta",
+    };
+    await recordOutboundMessage(tx, log, {
+      ...base,
+      deliveryStatus: "FAILED",
+    });
+    (
+      tx as never as {
+        $transaction: (arg: unknown) => Promise<unknown>;
+      }
+    ).$transaction = () => Promise.reject(new Error("db down"));
+
+    const retry = await recordOutboundMessage(tx, log, {
+      ...base,
+      deliveryStatus: "SENT",
+      waMessageId: "wamid.fake.retry",
+    });
+
+    expect(retry).toBeNull();
+    expect(
+      messages.find((m) => m.externalId === base.externalId)?.deliveryStatus
+    ).toBe("FAILED");
   });
 
   it("markConversationRead zera não-lidas e marca readAt nas inbound", async () => {
