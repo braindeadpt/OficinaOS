@@ -493,6 +493,37 @@ describe("recordInboundMessage", () => {
     expect(conv?.lastOutboundAt?.getTime()).toBe(sentAt.getTime());
   });
 
+  it("falha na liquidação atómica do retry não devolve a mensagem como gravada", async () => {
+    const { tx, messages } = fakePrisma();
+    const base = {
+      channel: "whatsapp",
+      externalId: "draft:retry-settlement",
+      handledBy: "STAFF",
+      phone: "+351912345678",
+      text: "resposta",
+    };
+    await recordOutboundMessage(tx, log, {
+      ...base,
+      deliveryStatus: "FAILED",
+    });
+    (
+      tx as never as {
+        $transaction: (arg: unknown) => Promise<unknown>;
+      }
+    ).$transaction = () => Promise.reject(new Error("db down"));
+
+    const retry = await recordOutboundMessage(tx, log, {
+      ...base,
+      deliveryStatus: "SENT",
+      waMessageId: "wamid.fake.retry",
+    });
+
+    expect(retry).toBeNull();
+    expect(
+      messages.find((m) => m.externalId === base.externalId)?.deliveryStatus
+    ).toBe("FAILED");
+  });
+
   it("markConversationRead zera não-lidas e marca readAt nas inbound", async () => {
     const { tx } = fakePrisma();
     const rec = await recordInboundMessage(tx, log, {

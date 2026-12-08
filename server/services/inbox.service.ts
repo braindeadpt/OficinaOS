@@ -296,38 +296,51 @@ async function markFailedOutboundSent(
     text: string;
     waMessageId?: string | null;
   }
-): Promise<void> {
+): Promise<boolean> {
   if (
     existing.deliveryStatus !== "FAILED" ||
     (opts.deliveryStatus ?? "SENT") !== "SENT"
   ) {
-    return;
+    return true;
   }
   try {
-    await prisma.businessMessage.update({
-      data: {
-        body: opts.text,
-        deliveryStatus: "SENT",
-        receivedAt: opts.at ?? new Date(),
-        waErrorCategory: null,
-        waErrorCode: null,
-        waErrorFbtraceId: null,
-        waErrorRetryable: null,
-        waErrorSubcode: null,
-        ...(opts.waMessageId ? { waMessageId: opts.waMessageId } : {}),
-      },
-      where: { id: existing.id },
+    const sentAt = opts.at ?? new Date();
+    await prisma.$transaction(async (tx) => {
+      await tx.businessMessage.update({
+        data: {
+          body: opts.text,
+          deliveryStatus: "SENT",
+          receivedAt: sentAt,
+          waErrorCategory: null,
+          waErrorCode: null,
+          waErrorFbtraceId: null,
+          waErrorRetryable: null,
+          waErrorSubcode: null,
+          ...(opts.waMessageId ? { waMessageId: opts.waMessageId } : {}),
+        },
+        where: { id: existing.id },
+      });
+      if (existing.conversationId) {
+        await tx.inboxConversation.updateMany({
+          data: { lastMessageAt: sentAt },
+          where: { id: existing.conversationId, lastMessageAt: { lt: sentAt } },
+        });
+        await tx.inboxConversation.updateMany({
+          data: { lastOutboundAt: sentAt },
+          where: {
+            id: existing.conversationId,
+            OR: [
+              { lastOutboundAt: { equals: null } },
+              { lastOutboundAt: { lt: sentAt } },
+            ],
+          },
+        });
+      }
     });
-    if (existing.conversationId) {
-      await touchConversationForOutbound(
-        prisma,
-        existing.conversationId,
-        opts.at ?? new Date(),
-        true
-      );
-    }
+    return true;
   } catch (err) {
     log.warn({ err }, "inbox: atualização do outbound falhou");
+    return false;
   }
 }
 
@@ -398,7 +411,10 @@ async function reconcileExistingOutbound(
     return null;
   }
   if (!(await refreshFailedOutbound(prisma, log, existing, opts))) {
-    await markFailedOutboundSent(prisma, log, existing, opts);
+    const settled = await markFailedOutboundSent(prisma, log, existing, opts);
+    if (!settled) {
+      return null;
+    }
   }
   return {
     conversationId: existing.conversationId,
