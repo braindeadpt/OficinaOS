@@ -95,6 +95,48 @@ export function parseOriginList(raw: string | null | undefined): string[] {
 }
 
 const EMBED_ORIGINS_TTL_MS = 60_000;
+const COOKIE_SECURE_RE = /;\s*secure\s*(?:;|$)/i;
+const COOKIE_SAMESITE_LAX_STRICT_TEST_RE =
+  /;\s*samesite=(lax|strict)\s*(?:;|$)/i;
+const COOKIE_SAMESITE_LAX_STRICT_REPLACE_RE =
+  /;\s*samesite=(lax|strict)\s*(?=;|$)/i;
+const COOKIE_SAMESITE_ANY_RE = /;\s*samesite=/i;
+
+/** True only for a request that entered through the LAN HTTPS listener (or
+ * a real TLS socket), independent of the public APP_URL scheme. */
+export function requestArrivedOverHttps(request: FastifyRequest): boolean {
+  return Boolean((request.raw.socket as { encrypted?: boolean }).encrypted);
+}
+
+/** Cookies set while answering HTTPS must not depend on APP_URL being HTTPS:
+ * a LAN install can keep APP_URL HTTP for the permanent fallback and still
+ * answer TLS on 4443. Rewrites only the response currently leaving by TLS. */
+export function secureCookieForHttps(cookieValue: string): string {
+  let out = cookieValue;
+  if (!COOKIE_SECURE_RE.test(out)) {
+    out += "; Secure";
+  }
+  if (COOKIE_SAMESITE_LAX_STRICT_TEST_RE.test(out)) {
+    out = out.replace(COOKIE_SAMESITE_LAX_STRICT_REPLACE_RE, "; SameSite=None");
+  } else if (!COOKIE_SAMESITE_ANY_RE.test(out)) {
+    out += "; SameSite=None";
+  }
+  return out;
+}
+
+function addLanHttpsHsts(
+  baseUrlIsHttps: boolean,
+  request: FastifyRequest,
+  reply: FastifyReply
+): void {
+  if (baseUrlIsHttps || !requestArrivedOverHttps(request)) {
+    return;
+  }
+  reply.header(
+    "Strict-Transport-Security",
+    "max-age=31536000; includeSubDomains; preload"
+  );
+}
 
 // An origin is only advertised in connect-src to clients that arrived on it.
 // This keeps the CSP from leaking other trusted origins (e.g. the LAN
@@ -223,6 +265,8 @@ const securityPlugin: FastifyPluginAsync = async (app: FastifyInstance) => {
   app.addHook("onRequest", async (request, reply) => {
     const nonce = generateNonce();
     request.cspNonce = nonce;
+    const isHttpsRequest = IS_HTTPS || requestArrivedOverHttps(request);
+    addLanHttpsHsts(IS_HTTPS, request, reply);
 
     // /embed/* pages exist to be iframed on the shop's own website — they get
     // a configurable frame-ancestors. Everything else stays clickjacking-proof.
@@ -265,7 +309,7 @@ const securityPlugin: FastifyPluginAsync = async (app: FastifyInstance) => {
         `object-src 'none'`,
         `base-uri 'self'`,
         `form-action 'self'`,
-        ...(IS_HTTPS ? ["upgrade-insecure-requests"] : []),
+        ...(isHttpsRequest ? ["upgrade-insecure-requests"] : []),
       ].join(";")
     );
   });
@@ -275,6 +319,17 @@ const securityPlugin: FastifyPluginAsync = async (app: FastifyInstance) => {
   app.addHook("onSend", (request, reply, _payload, done) => {
     if (isEmbedPath((request.raw.url ?? "").split("?", 1)[0])) {
       reply.removeHeader("x-frame-options");
+    }
+    if (requestArrivedOverHttps(request)) {
+      const setCookie = reply.getHeader("set-cookie");
+      if (typeof setCookie === "string") {
+        reply.header("set-cookie", secureCookieForHttps(setCookie));
+      } else if (Array.isArray(setCookie)) {
+        reply.header(
+          "set-cookie",
+          setCookie.map((value) => secureCookieForHttps(String(value)))
+        );
+      }
     }
     done();
   });

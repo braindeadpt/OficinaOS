@@ -1,0 +1,189 @@
+import "reflect-metadata";
+import {
+  createPrivateKey,
+  createPublicKey,
+  generateKeyPairSync,
+} from "node:crypto";
+import net from "node:net";
+import tls from "node:tls";
+import websocketPlugin from "@fastify/websocket";
+import {
+  SubjectAlternativeNameExtension,
+  X509CertificateGenerator,
+} from "@peculiar/x509";
+import Fastify from "fastify";
+import { afterEach, describe, expect, it } from "vitest";
+import WebSocket from "ws";
+import { resetEnvForTests } from "../config/env.js";
+import {
+  lanHttpsListenerState,
+  startLanHttpsListener,
+  stopLanHttpsListener,
+  updateLanHttpsCertificate,
+} from "../services/lan-https-listener.js";
+
+async function freePort(): Promise<number> {
+  const server = net.createServer();
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  const port = typeof address === "object" && address ? address.port : 0;
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  return port;
+}
+
+async function makeCertificate(hostname: string): Promise<{
+  cert: string;
+  key: string;
+}> {
+  const pair = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  const keyObject = createPrivateKey(
+    pair.privateKey.export({ format: "pem", type: "pkcs8" })
+  );
+  const privateKey = await crypto.subtle.importKey(
+    "pkcs8",
+    keyObject.export({ format: "der", type: "pkcs8" }),
+    { name: "ECDSA", namedCurve: "P-256" },
+    false,
+    ["sign"]
+  );
+  const publicKey = await crypto.subtle.importKey(
+    "jwk",
+    createPublicKey(keyObject).export({ format: "jwk" }),
+    { name: "ECDSA", namedCurve: "P-256" },
+    true,
+    ["verify"]
+  );
+  const cert = await X509CertificateGenerator.createSelfSigned({
+    extensions: [
+      new SubjectAlternativeNameExtension([{ type: "dns", value: hostname }]),
+    ],
+    keys: { privateKey, publicKey },
+    name: `CN=${hostname}`,
+    notAfter: new Date(Date.now() + 24 * 60 * 60 * 1000),
+    notBefore: new Date(Date.now() - 1000),
+    serialNumber: Math.floor(Math.random() * 1_000_000_000).toString(16),
+    signingAlgorithm: { hash: { name: "SHA-256" }, name: "ECDSA" },
+  });
+  return {
+    cert: cert.toString("pem"),
+    key: keyObject.export({ format: "pem", type: "pkcs8" }).toString(),
+  };
+}
+
+function peerCertificateSan(port: number, servername: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const socket = tls.connect(
+      {
+        host: "127.0.0.1",
+        port,
+        rejectUnauthorized: false,
+        servername,
+      },
+      () => {
+        const certificate = socket.getPeerCertificate();
+        socket.end();
+        resolve(certificate.subjectaltname ?? "");
+      }
+    );
+    socket.once("error", reject);
+  });
+}
+
+afterEach(async () => {
+  await stopLanHttpsListener();
+  process.env.HTTPS_PORT = "4443";
+  process.env.HOST = "127.0.0.1";
+  process.env.PORT = "4000";
+  resetEnvForTests();
+});
+
+describe("listener HTTPS LAN", () => {
+  it("troca o certificado por setSecureContext sem reiniciar o servidor", async () => {
+    const port = await freePort();
+    process.env.HTTPS_PORT = String(port);
+    process.env.HOST = "127.0.0.1";
+    resetEnvForTests();
+
+    const app = Fastify({ logger: false });
+    app.get("/api/health", async () => ({ ok: true }));
+    await startLanHttpsListener(app);
+    expect(lanHttpsListenerState().listening).toBe(true);
+
+    const first = await makeCertificate("one.test.local");
+    const second = await makeCertificate("two.test.local");
+    expect(
+      updateLanHttpsCertificate({
+        cert: first.cert,
+        expiresAt: new Date(Date.now() + 60_000),
+        key: first.key,
+      })
+    ).toBe(true);
+    await expect(peerCertificateSan(port, "one.test.local")).resolves.toContain(
+      "DNS:one.test.local"
+    );
+
+    expect(
+      updateLanHttpsCertificate({
+        cert: second.cert,
+        expiresAt: new Date(Date.now() + 60_000),
+        key: second.key,
+      })
+    ).toBe(true);
+    await expect(peerCertificateSan(port, "two.test.local")).resolves.toContain(
+      "DNS:two.test.local"
+    );
+    expect(lanHttpsListenerState().certificateLoaded).toBe(true);
+  });
+
+  it("encaminha upgrades /ws do TLS para o listener HTTP interno", async () => {
+    const httpPort = await freePort();
+    const httpsPort = await freePort();
+    process.env.PORT = String(httpPort);
+    process.env.HTTPS_PORT = String(httpsPort);
+    process.env.HOST = "127.0.0.1";
+    resetEnvForTests();
+
+    const app = Fastify({ logger: false });
+    await app.register(websocketPlugin);
+    app.get("/ws", { websocket: true }, (socket) => {
+      socket.on("message", (message) => {
+        socket.send(`echo:${String(message)}`);
+      });
+    });
+    await app.listen({ host: "127.0.0.1", port: httpPort });
+    try {
+      await startLanHttpsListener(app);
+      const material = await makeCertificate("ws.test.local");
+      expect(
+        updateLanHttpsCertificate({
+          cert: material.cert,
+          expiresAt: new Date(Date.now() + 60_000),
+          key: material.key,
+        })
+      ).toBe(true);
+
+      const reply = await new Promise<string>((resolve, reject) => {
+        const ws = new WebSocket(`wss://127.0.0.1:${httpsPort}/ws`, {
+          rejectUnauthorized: false,
+        });
+        const timer = setTimeout(() => {
+          ws.terminate();
+          reject(new Error("websocket timeout"));
+        }, 3000);
+        ws.once("open", () => ws.send("ping"));
+        ws.once("message", (message) => {
+          clearTimeout(timer);
+          ws.close();
+          resolve(String(message));
+        });
+        ws.once("error", (err) => {
+          clearTimeout(timer);
+          reject(err);
+        });
+      });
+      expect(reply).toBe("echo:ping");
+    } finally {
+      await app.close();
+    }
+  });
+});

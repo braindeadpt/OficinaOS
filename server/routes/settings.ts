@@ -65,6 +65,12 @@ import {
   saveCloudInvoicingCredentials,
   startCloudMoloni,
 } from "../services/invoicing/cloud-credentials.service.js";
+import {
+  getLanHttpsStatus,
+  installManualLanHttpsCertificate,
+  maintainLanHttps,
+  removeManualLanHttpsCertificate,
+} from "../services/lan-https.service.js";
 import { pushPontoCloudConfig } from "../services/ponto/config-sync.js";
 import {
   clearInvoicingTaxSelection,
@@ -374,6 +380,9 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
       await pushPontoCloudConfig(app.prisma, app.log).catch((err) =>
         app.log.warn({ err }, "ponto config sync no pairing falhou")
       );
+      maintainLanHttps(app.prisma, app.log).catch((err) =>
+        app.log.warn({ err }, "lan-https maintenance after pairing failed")
+      );
       return reply.send(status);
     }
   );
@@ -441,6 +450,11 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
           app.log.warn({ err }, "ponto config sync após sync manual falhou")
         );
       }
+      if (status.modules.includes("lan-https")) {
+        maintainLanHttps(app.prisma, app.log).catch((err) =>
+          app.log.warn({ err }, "lan-https maintenance after sync failed")
+        );
+      }
       return reply.send(status);
     }
   );
@@ -454,6 +468,81 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
       },
     },
     async (_req, reply) => reply.send(await getSmsDeviceStatus(app.prisma))
+  );
+
+  app.get(
+    "/lan-https",
+    {
+      schema: {
+        tags: ["settings"],
+        summary:
+          "LAN HTTPS certificate, DNS and listener state — never the private key",
+      },
+    },
+    async (_req, reply) => reply.send(await getLanHttpsStatus(app.prisma))
+  );
+
+  app.post(
+    "/lan-https/refresh",
+    {
+      preHandler: [requirePermission({ settings: ["edit"] })],
+      schema: {
+        tags: ["settings"],
+        summary: "Run LAN HTTPS maintenance now (DNS, issuance or renewal)",
+      },
+    },
+    async (_req, reply) => {
+      assertNotDemoMode();
+      await maintainLanHttps(app.prisma, app.log);
+      return reply.send(await getLanHttpsStatus(app.prisma));
+    }
+  );
+
+  const manualLanHttpsSchema = z.object({
+    certificatePem: z.string().trim().min(100).max(32_000),
+    hostname: z.string().trim().max(253).optional(),
+    keyPem: z.string().trim().min(100).max(16_000),
+  });
+
+  app.post(
+    "/lan-https/manual",
+    {
+      preHandler: [requirePermission({ settings: ["edit"] })],
+      schema: {
+        tags: ["settings"],
+        summary: "Install a shop-supplied LAN HTTPS certificate and key",
+      },
+    },
+    async (req, reply) => {
+      assertNotDemoMode();
+      const parsed = manualLanHttpsSchema.safeParse(req.body);
+      if (!parsed.success) {
+        throw new AppError("VALIDATION_ERROR", {
+          errors: resolveZodErrors(
+            parsed.error.flatten().fieldErrors,
+            req.locale
+          ),
+        });
+      }
+      return reply.send(
+        await installManualLanHttpsCertificate(app.prisma, parsed.data)
+      );
+    }
+  );
+
+  app.delete(
+    "/lan-https/manual",
+    {
+      preHandler: [requirePermission({ settings: ["edit"] })],
+      schema: {
+        tags: ["settings"],
+        summary: "Remove the shop-supplied LAN HTTPS certificate",
+      },
+    },
+    async (_req, reply) => {
+      assertNotDemoMode();
+      return reply.send(await removeManualLanHttpsCertificate(app.prisma));
+    }
   );
 
   app.delete(

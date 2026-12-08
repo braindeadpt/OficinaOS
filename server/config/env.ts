@@ -91,6 +91,20 @@ const schema = z
       "development"
     ),
     PORT: portNumber,
+    // HTTPS LAN corre ao lado do HTTP — nunca o substitui. A porta pode ser
+    // mudada quando 4443 já está ocupada por outro serviço da loja.
+    HTTPS_PORT: z.preprocess(
+      (v) => (typeof v === "string" && v.trim() === "" ? undefined : v),
+      z.coerce.number().int().positive().default(4443)
+    ),
+    // Override operacional para Docker sem host networking: a app dentro do
+    // contentor não consegue descobrir o IPv4 LAN do anfitrião. Quando unset
+    // tenta-se APP_URL e depois os adaptadores locais.
+    LAN_HTTPS_ADVERTISE_IP: z.string().optional(),
+    // Diretório privado da chave/certificados. Normalmente derivado fora de
+    // UPLOAD_DIR; explícito em Docker/instalações empacotadas para sobreviver
+    // a atualizações que substituem a pasta da aplicação.
+    LAN_HTTPS_DIR: z.string().optional(),
     HOST: z.string().default("0.0.0.0"),
     LOG_LEVEL: z
       .enum(["fatal", "error", "warn", "info", "debug", "trace"])

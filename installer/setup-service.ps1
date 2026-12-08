@@ -118,6 +118,7 @@ COOKIE_SECRET=$(New-Secret)
 SETUP_TOKEN=$(New-Secret 40)
 
 UPLOAD_DIR=$dataRoot\uploads
+LAN_HTTPS_DIR=$dataRoot\lan-https
 TZ=Europe/Lisbon
 "@
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)

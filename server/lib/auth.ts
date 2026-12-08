@@ -24,7 +24,20 @@ export function createAuth(prisma: PrismaClient) {
     baseURL: apiUrl,
     basePath: "/api/auth",
     secret: env.BETTER_AUTH_SECRET,
-    trustedOrigins,
+    // O hostname LAN HTTPS é aleatório e específico de cada loja. Adicionar
+    // um wildcard a todo o lan.oficinaos.app enfraquecia o CSRF/origin check:
+    // qualquer outra loja Pro controlaria um subdomínio confiável. Por isso a
+    // origem exata é lida da configuração local em cada pedido auth.
+    trustedOrigins: async () => {
+      const row = await prisma.shopSettings.findUnique({
+        select: { lanHttpsHostname: true },
+        where: { id: "default" },
+      });
+      const lanOrigin = row?.lanHttpsHostname
+        ? `https://${row.lanHttpsHostname}:${env.HTTPS_PORT}`
+        : null;
+      return lanOrigin ? [...trustedOrigins, lanOrigin] : trustedOrigins;
+    },
     advanced: {
       // Cookie security follows the public origin's scheme instead of a
       // hardcoded value: HTTPS (public deploy, incl. Android Capacitor's

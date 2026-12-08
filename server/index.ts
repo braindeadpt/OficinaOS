@@ -10,6 +10,7 @@ import { loadEnv } from "./config/env.js";
 import { startAiInboxLink } from "./jobs/ai-inbox-link.js";
 import { setAppInstance } from "./jobs/app-registry.js";
 import { startCloudPoller } from "./jobs/cloud-poller.js";
+import { startLanHttpsScheduler } from "./jobs/lan-https-scheduler.js";
 import { startMessagingPoller } from "./jobs/messaging-poller.js";
 import { startOverdueScheduler } from "./jobs/overdue-scheduler.js";
 import { startPickupReminderScheduler } from "./jobs/pickup-reminder-scheduler.js";
@@ -30,6 +31,11 @@ import { registerApiRoutes } from "./register-api-routes.js";
 import { cleanupOldAuditLogs } from "./services/audit.service.js";
 import { syncDeviceCatalogIfStale } from "./services/device-catalog.service.js";
 import { cleanupBotInboundReceipts } from "./services/inbox.service.js";
+import { reapplyLanHttpsCertificate } from "./services/lan-https.service.js";
+import {
+  startLanHttpsListener,
+  stopLanHttpsListener,
+} from "./services/lan-https-listener.js";
 import { startLowStockScheduler } from "./services/low-stock.service.js";
 import { cleanupReadNotifications } from "./services/notification-inapp.service.js";
 import { startOutboxWorker } from "./services/notification-outbox.service.js";
@@ -179,6 +185,7 @@ const noop = () => undefined;
 const stopOverdue = startOverdueScheduler(app);
 const stopPickupReminder = startPickupReminderScheduler(app);
 const stopCloudPoller = env.DEMO_MODE ? noop : startCloudPoller(app);
+const stopLanHttps = env.DEMO_MODE ? noop : startLanHttpsScheduler(app);
 const stopMessagingPoller = env.DEMO_MODE ? noop : startMessagingPoller(app);
 const stopLowStock = startLowStockScheduler(app);
 const stopRemarketing = env.DEMO_MODE ? noop : startRemarketingScheduler(app);
@@ -337,6 +344,7 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
     stopOverdue();
     stopPickupReminder();
     stopCloudPoller();
+    stopLanHttps();
     stopMessagingPoller();
     stopLowStock();
     stopRemarketing();
@@ -346,6 +354,7 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
     stopAiInboxLink();
     clearInterval(cleanupHandle);
     mdns?.close();
+    await stopLanHttpsListener();
     await app.close();
     process.exit(0);
   });
@@ -353,6 +362,10 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
 
 try {
   await app.listen({ port: env.PORT, host: env.HOST });
+  // HTTPS LAN corre ao lado do HTTP permanente. Mesmo sem certificado o
+  // bind é best-effort; um certificado válido é aplicado por hot reload.
+  await startLanHttpsListener(app);
+  await reapplyLanHttpsCertificate(app.prisma, app.log);
   // Servidor MCP só de leitura — EXCLUSIVO loopback (127.0.0.1), nunca na
   // LAN da loja. Quem liga o seu LLM na mesma máquina chega aqui; em Docker
   // usa-se o stdio via `docker compose exec`.

@@ -37,6 +37,8 @@ services:
       start_period: 30s
     ports:
       - "4000:4000"
+      # HTTPS LAN opcional ao lado do HTTP permanente (fallback).
+      - "4443:4443"
     env_file: .env
     environment:
       # A imagem é de produção; sem isto um .env de desenvolvimento copiado
@@ -45,8 +47,10 @@ services:
       DATABASE_URL: postgresql://reparilo:reparilo@db:5432/reparilo
       BACKUP_DIR: /app/backups
       BACKUP_HEARTBEAT_DIR: /app/backups-status
+      LAN_HTTPS_DIR: /app/lan-https
     volumes:
       - uploads:/app/uploads
+      - lan-https-data:/app/lan-https
       # Settings → Backups reads the sidecar's heartbeat + dump count.
       # Read-only and OUTSIDE /app/uploads: everything under UPLOAD_DIR is
       # reachable at /api/uploads/ by any logged-in user.
@@ -188,6 +192,7 @@ services:
 
 volumes:
   pgdata:
+  lan-https-data:
   uploads:
   backups:
   backups-heartbeat:
