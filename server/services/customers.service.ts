@@ -25,6 +25,11 @@ import {
   findUniqueWithJobs,
 } from "../repositories/customer.repository.js";
 
+function omitCustomerFileFields<T extends Record<string, unknown>>(row: T) {
+  const { address: _address, notes: _notes, ...rest } = row;
+  return rest;
+}
+
 /** Upper bound on phone matches folded into a search; plenty for a shop. */
 const PHONE_MATCH_LIMIT = 200;
 
@@ -64,7 +69,46 @@ async function phoneMatchClause(
   return ids.length > 0 ? { id: { in: ids } } : null;
 }
 
-export async function create(prisma: PrismaClient, input: CreateCustomerInput) {
+function buildReuseUpdateData(
+  input: CreateCustomerInput,
+  canEditExisting: boolean,
+  canWritePersonalData: boolean
+): Record<string, unknown> {
+  const updateData: Record<string, unknown> = {};
+  if (!canEditExisting) {
+    return updateData;
+  }
+  const email = input.email?.trim() || null;
+  if (email) {
+    updateData.email = email;
+  }
+  // Granting consent via the quick-add upsert is fine; revoking is not — a
+  // quick-add form with the box unchecked must not silently opt out an
+  // existing opted-in customer. Revocation goes through update().
+  if (input.whatsappConsent) {
+    updateData.whatsappConsent = true;
+    updateData.whatsappConsentAt = new Date();
+  }
+  const taxId = input.taxId?.trim() || null;
+  if (taxId) {
+    updateData.taxId = taxId;
+  }
+  const address = input.address?.trim() || null;
+  const notes = input.notes?.trim() || null;
+  if (canWritePersonalData && address) {
+    updateData.address = address;
+  }
+  if (canWritePersonalData && notes) {
+    updateData.notes = notes;
+  }
+  return updateData;
+}
+
+export async function create(
+  prisma: PrismaClient,
+  input: CreateCustomerInput,
+  options: { canEditExisting?: boolean; canWritePersonalData?: boolean } = {}
+) {
   const email = input.email?.trim() || null;
 
   // Same phone in another format ("912 345 678" vs "912345678") would slip
@@ -88,22 +132,22 @@ export async function create(prisma: PrismaClient, input: CreateCustomerInput) {
   }
 
   // Only reached for an existing customer the caller chose to reuse — keep
-  // their name, fill in what the form added.
-  const updateData: Record<string, unknown> = {};
-  if (email) {
-    updateData.email = email;
-  }
-  // Granting consent via the quick-add upsert is fine; revoking is not — a
-  // quick-add form with the box unchecked must not silently opt out an
-  // existing opted-in customer. Revocation goes through update().
-  if (input.whatsappConsent) {
-    updateData.whatsappConsent = true;
-    updateData.whatsappConsentAt = new Date();
+  // their name, fill in what the form added. Reusing a match is part of
+  // create, but changing it is an edit; create-only roles must not overwrite
+  // customer-file data through quick-add.
+  const canEditExisting = existing && options.canEditExisting === true;
+  const canWritePersonalData = options.canWritePersonalData === true;
+  const address = input.address?.trim() || null;
+  const notes = input.notes?.trim() || null;
+  if (!(existing || canWritePersonalData) && (address || notes)) {
+    throw new AppError("CUSTOMER_PERSONAL_FIELDS_FORBIDDEN");
   }
   const taxId = input.taxId?.trim() || null;
-  if (taxId) {
-    updateData.taxId = taxId;
-  }
+  const updateData = buildReuseUpdateData(
+    input,
+    canEditExisting === true,
+    canWritePersonalData
+  );
 
   const phone = existing?.phone ?? e164;
   return await customerUpsert(prisma, { phone }, updateData, {
@@ -111,6 +155,8 @@ export async function create(prisma: PrismaClient, input: CreateCustomerInput) {
     name: input.name,
     phone,
     taxId,
+    address: canWritePersonalData ? address : null,
+    notes: canWritePersonalData ? notes : null,
     whatsappConsent: input.whatsappConsent ?? false,
     whatsappConsentAt: input.whatsappConsent ? new Date() : null,
   });
@@ -141,6 +187,12 @@ export async function update(
   }
   if (data.taxId !== undefined) {
     updateData.taxId = data.taxId?.trim() || null;
+  }
+  if (data.address !== undefined) {
+    updateData.address = data.address?.trim() || null;
+  }
+  if (data.notes !== undefined) {
+    updateData.notes = data.notes?.trim() || null;
   }
   if (data.whatsappConsent !== undefined) {
     updateData.whatsappConsent = data.whatsappConsent;
@@ -212,7 +264,14 @@ export async function list(
     }
   }
 
-  return { consentSummary, customers, nextCursor, totalCount };
+  return {
+    consentSummary,
+    customers: customers.map((row) =>
+      omitCustomerFileFields(row as unknown as Record<string, unknown>)
+    ),
+    nextCursor,
+    totalCount,
+  };
 }
 
 export async function search(

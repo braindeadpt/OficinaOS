@@ -318,6 +318,10 @@ model Customer {
   // NIF — needed to issue proper invoices (fatura/fatura-recibo) instead
   // of a simplified "consumidor final" document.
   taxId                String?
+  // Importação/migração: morada e notas operacionais do cliente. Nunca
+  // guardam consentimentos — esses só nascem de recolha explícita na app.
+  address              String?
+  notes                String?               @db.Text
   // Código do cliente InvoiceXpress em uso — ver migração
   // 20261129120000_customer_invoicing_client_code.
   invoicingClientCode  String?

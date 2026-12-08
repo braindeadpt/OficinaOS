@@ -25,6 +25,23 @@ import { usersRoutes } from "../routes/users.js";
  * 3. Allows access when user has required permissions
  */
 
+const CUSTOMER_ROW = vi.hoisted(() => ({
+  id: "cust-1",
+  name: "Cliente Teste",
+  phone: "+351912345678",
+  email: "cliente@example.test",
+  address: "Rua das Flores 10, Lisboa",
+  notes: "Prefere contacto ao final do dia",
+}));
+
+const JOB_ROW = vi.hoisted(() => ({
+  id: "job-1",
+  status: "IN_REPAIR",
+  customer: { ...CUSTOMER_ROW },
+  partsUsed: [],
+  repairs: [],
+}));
+
 // Simple mock factory - we only need to verify auth, not service logic
 const mocks = vi.hoisted(() => ({
   getSession: vi.fn(),
@@ -37,17 +54,16 @@ vi.mock("better-auth/node", () => ({
 
 // Mock all services to return success (we're testing auth, not services)
 vi.mock("../services/job.service.js", () => ({
-  list: vi.fn().mockResolvedValue({ jobs: [], nextCursor: null }),
-  getMetrics: vi.fn().mockResolvedValue({ total: 0 }),
-  create: vi.fn().mockResolvedValue({ id: "job-1" }),
-  getById: vi.fn().mockResolvedValue({
-    id: "job-1",
-    status: "IN_REPAIR",
-    partsUsed: [],
-    repairs: [],
+  list: vi.fn().mockResolvedValue({
+    jobs: [{ ...JOB_ROW }],
+    nextCursor: null,
+    totalCount: 1,
   }),
-  update: vi.fn().mockResolvedValue({ id: "job-1" }),
-  transitionStatus: vi.fn().mockResolvedValue({ id: "job-1" }),
+  getMetrics: vi.fn().mockResolvedValue({ total: 0 }),
+  create: vi.fn().mockResolvedValue({ ...JOB_ROW }),
+  getById: vi.fn().mockResolvedValue({ ...JOB_ROW }),
+  update: vi.fn().mockResolvedValue({ ...JOB_ROW }),
+  transitionStatus: vi.fn().mockResolvedValue({ ...JOB_ROW }),
   lookupByCode: vi.fn().mockResolvedValue(null),
   computeMargin: vi.fn(),
   computeFinalCost: vi.fn(),
@@ -84,9 +100,10 @@ vi.mock("../services/job-waiting-parts.service.js", () => ({
 
 vi.mock("../services/customers.service.js", () => ({
   list: vi.fn().mockResolvedValue({ customers: [], nextCursor: null }),
-  create: vi.fn().mockResolvedValue({ id: "cust-1" }),
+  create: vi.fn().mockResolvedValue({ ...CUSTOMER_ROW }),
+  getById: vi.fn().mockResolvedValue({ ...CUSTOMER_ROW, jobs: [] }),
   search: vi.fn().mockResolvedValue([]),
-  update: vi.fn().mockResolvedValue({ id: "cust-1" }),
+  update: vi.fn().mockResolvedValue({ ...CUSTOMER_ROW }),
 }));
 
 vi.mock("../services/parts-catalog.service.js", () => ({
@@ -481,6 +498,44 @@ describe("RBAC Matrix", () => {
         const res = await app.inject({ method: "GET", url: "/api/jobs" });
         expect(res.statusCode).toBe(200);
       });
+
+      it.each([
+        Role.OWNER,
+        Role.FRONT_DESK,
+      ])("%s sees customer personal data in job lists", async (role) => {
+        const app = buildApp("user-1", role);
+        const res = await app.inject({ method: "GET", url: "/api/jobs" });
+        expect(res.statusCode).toBe(200);
+        expect(res.json().jobs[0].customer.address).toBe(CUSTOMER_ROW.address);
+        expect(res.json().jobs[0].customer.notes).toBe(CUSTOMER_ROW.notes);
+      });
+
+      it("TECHNICIAN does not see customer personal data in job lists", async () => {
+        const app = buildApp("user-1", Role.TECHNICIAN);
+        const res = await app.inject({ method: "GET", url: "/api/jobs" });
+        expect(res.statusCode).toBe(200);
+        expect(res.json().jobs[0].customer).not.toHaveProperty("address");
+        expect(res.json().jobs[0].customer).not.toHaveProperty("notes");
+      });
+
+      it.each([
+        Role.OWNER,
+        Role.FRONT_DESK,
+      ])("%s sees customer personal data in job detail", async (role) => {
+        const app = buildApp("user-1", role);
+        const res = await app.inject({ method: "GET", url: "/api/jobs/job-1" });
+        expect(res.statusCode).toBe(200);
+        expect(res.json().customer.address).toBe(CUSTOMER_ROW.address);
+        expect(res.json().customer.notes).toBe(CUSTOMER_ROW.notes);
+      });
+
+      it("TECHNICIAN does not see customer personal data in job detail", async () => {
+        const app = buildApp("user-1", Role.TECHNICIAN);
+        const res = await app.inject({ method: "GET", url: "/api/jobs/job-1" });
+        expect(res.statusCode).toBe(200);
+        expect(res.json().customer).not.toHaveProperty("address");
+        expect(res.json().customer).not.toHaveProperty("notes");
+      });
     });
 
     describe("POST /api/jobs (create)", () => {
@@ -780,6 +835,62 @@ describe("RBAC Matrix", () => {
         const app = buildApp("user-1", Role.FRONT_DESK);
         const res = await app.inject({ method: "GET", url: "/api/customers" });
         expect(res.statusCode).toBe(200);
+      });
+    });
+
+    describe("GET /api/customers/:id", () => {
+      it.each([
+        Role.OWNER,
+        Role.FRONT_DESK,
+      ])("%s sees customer personal data in the customer file", async (role) => {
+        const app = buildApp("user-1", role);
+        const res = await app.inject({
+          method: "GET",
+          url: "/api/customers/cust-1",
+        });
+        expect(res.statusCode).toBe(200);
+        expect(res.json().address).toBe(CUSTOMER_ROW.address);
+        expect(res.json().notes).toBe(CUSTOMER_ROW.notes);
+      });
+
+      it("TECHNICIAN does not see customer personal data in the customer file", async () => {
+        const app = buildApp("user-1", Role.TECHNICIAN);
+        const res = await app.inject({
+          method: "GET",
+          url: "/api/customers/cust-1",
+        });
+        expect(res.statusCode).toBe(200);
+        expect(res.json()).not.toHaveProperty("address");
+        expect(res.json()).not.toHaveProperty("notes");
+      });
+    });
+
+    describe("POST /api/customers", () => {
+      it.each([
+        Role.OWNER,
+        Role.FRONT_DESK,
+      ])("%s receives customer personal data after create", async (role) => {
+        const app = buildApp("user-1", role);
+        const res = await app.inject({
+          method: "POST",
+          url: "/api/customers",
+          payload: { name: "Cliente Teste", phone: "912345678" },
+        });
+        expect(res.statusCode).toBe(201);
+        expect(res.json().address).toBe(CUSTOMER_ROW.address);
+        expect(res.json().notes).toBe(CUSTOMER_ROW.notes);
+      });
+
+      it("TECHNICIAN does not receive customer personal data after create", async () => {
+        const app = buildApp("user-1", Role.TECHNICIAN);
+        const res = await app.inject({
+          method: "POST",
+          url: "/api/customers",
+          payload: { name: "Cliente Teste", phone: "912345678" },
+        });
+        expect(res.statusCode).toBe(201);
+        expect(res.json()).not.toHaveProperty("address");
+        expect(res.json()).not.toHaveProperty("notes");
       });
     });
 

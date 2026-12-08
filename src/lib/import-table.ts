@@ -64,11 +64,23 @@ function detectDelimiter(headerLine: string): Delimiter {
   return comma >= tab ? "," : "\t";
 }
 
-/** Splits the text into physical lines (handles \n and \r\n, keeps \r out). */
-function splitLines(src: string): string[] {
-  const lines: string[] = [];
+interface CsvLogicalLine {
+  startLine: number;
+  text: string;
+}
+
+/**
+ * Splits the text into logical CSV lines (handles \n and \r\n, keeps \r
+ * out) while remembering the physical line where each record started. A
+ * newline inside a quoted field still advances the physical line counter, so
+ * error rows after it point at the line the user sees in the spreadsheet.
+ */
+function splitLines(src: string): CsvLogicalLine[] {
+  const lines: CsvLogicalLine[] = [];
   let cur = "";
   let inQuotes = false;
+  let physicalLine = 1;
+  let startLine = 1;
   for (let i = 0; i < src.length; i++) {
     const ch = src[i];
     if (inQuotes) {
@@ -80,18 +92,23 @@ function splitLines(src: string): string[] {
           inQuotes = false;
         }
         cur += ch;
+        if (ch === "\n") {
+          physicalLine++;
+        }
       }
     } else if (ch === '"') {
       inQuotes = true;
       cur += ch;
     } else if (ch === "\n") {
-      lines.push(cur);
+      lines.push({ startLine, text: cur });
       cur = "";
+      physicalLine++;
+      startLine = physicalLine;
     } else if (ch !== "\r") {
       cur += ch;
     }
   }
-  lines.push(cur);
+  lines.push({ startLine, text: cur });
   return lines;
 }
 
@@ -136,14 +153,14 @@ export interface ParsedTable {
 function parseCsvDetailed(text: string): ParsedTable {
   const src = text.replace(BOM_RE, "");
   const lines = splitLines(src);
-  const delimiter = detectDelimiter(lines[0] ?? "");
+  const delimiter = detectDelimiter(lines[0]?.text ?? "");
   const rows: string[][] = [];
   const lineNos: number[] = [];
-  for (const [idx, line] of lines.entries()) {
-    const cells = parseLine(line, delimiter);
+  for (const line of lines) {
+    const cells = parseLine(line.text, delimiter);
     if (cells.length > 1 || cells[0] !== "") {
       rows.push(cells);
-      lineNos.push(idx + 1);
+      lineNos.push(line.startLine);
     }
   }
   return { lines: lineNos, rows };
@@ -319,7 +336,16 @@ async function readXlsx(file: File): Promise<ParsedTable> {
   return {
     // Sheet row numbers are contiguous — nothing is skipped.
     lines: rows.map((_, i) => i + 1),
-    rows: rows.map((r) => r.map((c) => (c === null ? "" : String(c)))),
+    rows: rows.map((r) =>
+      r.map((c) => {
+        if (c === null) {
+          return "";
+        }
+        // Excel date cells arrive as Date objects; String(date) is a locale
+        // string the server cannot validate, while ISO round-trips cleanly.
+        return c instanceof Date ? c.toISOString() : String(c);
+      })
+    ),
   };
 }
 
@@ -336,7 +362,11 @@ export async function readTableFile(file: File): Promise<ImportedTable> {
     throw new ImportFileError("data_io.file_too_large");
   }
   if (XLSX_RE.test(file.name)) {
-    return toObjects(await readXlsx(file));
+    const objects = toObjects(await readXlsx(file));
+    if (objects.rows.length > MAX_IMPORT_ROWS) {
+      throw new ImportFileError("data_io.too_many_rows");
+    }
+    return objects;
   }
   const text = decodeTableBuffer(await file.arrayBuffer());
   const table = parseCsvDetailed(text);
@@ -347,17 +377,121 @@ export async function readTableFile(file: File): Promise<ImportedTable> {
 }
 
 /** Header aliases → canonical field names per import target. */
+const JOB_ALIASES: Record<string, string> = {
+  jobcode: "jobCode",
+  job_code: "jobCode",
+  codigo: "jobCode",
+  código: "jobCode",
+  ref: "externalRef",
+  externalref: "externalRef",
+  external_ref: "externalRef",
+  referencia: "externalRef",
+  referência: "externalRef",
+  customer_name: "customerName",
+  customername: "customerName",
+  nome_cliente: "customerName",
+  nombre_cliente: "customerName",
+  cliente: "customerName",
+  customer_phone: "customerPhone",
+  customerphone: "customerPhone",
+  telefone: "customerPhone",
+  telefono: "customerPhone",
+  teléfono: "customerPhone",
+  phone: "customerPhone",
+  customer_email: "customerEmail",
+  customeremail: "customerEmail",
+  email: "customerEmail",
+  correo: "customerEmail",
+  correo_electronico: "customerEmail",
+  correo_electrónico: "customerEmail",
+  customer_tax_id: "customerTaxId",
+  customertaxid: "customerTaxId",
+  customer_nif: "customerTaxId",
+  customernif: "customerTaxId",
+  customer_cif: "customerTaxId",
+  customercif: "customerTaxId",
+  nif: "customerTaxId",
+  nie: "customerTaxId",
+  cif: "customerTaxId",
+  nif_cliente: "customerTaxId",
+  nie_cliente: "customerTaxId",
+  cif_cliente: "customerTaxId",
+  taxid: "customerTaxId",
+  tax_id: "customerTaxId",
+  device_brand: "deviceBrand",
+  devicebrand: "deviceBrand",
+  marca: "deviceBrand",
+  brand: "deviceBrand",
+  device_model: "deviceModel",
+  devicemodel: "deviceModel",
+  modelo: "deviceModel",
+  model: "deviceModel",
+  problema: "problem",
+  avaria: "problem",
+  avaria_reportada: "problem",
+  problem: "problem",
+  status: "status",
+  estado: "status",
+  createdat: "createdAt",
+  created_at: "createdAt",
+  data: "createdAt",
+  data_entrada: "createdAt",
+  fecha: "createdAt",
+  fecha_entrada: "createdAt",
+  deliveredat: "deliveredAt",
+  delivered_at: "deliveredAt",
+  data_entrega: "deliveredAt",
+  fecha_entrega: "deliveredAt",
+};
+
 const ALIASES: Record<string, Record<string, string>> = {
+  customers: {
+    name: "name",
+    nome: "name",
+    nombre: "name",
+    customer_name: "name",
+    phone: "phone",
+    telefone: "phone",
+    telefono: "phone",
+    teléfono: "phone",
+    email: "email",
+    correo: "email",
+    correo_electronico: "email",
+    correo_electrónico: "email",
+    nif: "taxId",
+    nie: "taxId",
+    cif: "taxId",
+    taxid: "taxId",
+    tax_id: "taxId",
+    vat: "taxId",
+    vat_number: "taxId",
+    morada: "address",
+    endereco: "address",
+    endereço: "address",
+    direccion: "address",
+    dirección: "address",
+    address: "address",
+    notes: "notes",
+    notas: "notes",
+  },
   parts: {
     name: "name",
     nome: "name",
+    nombre: "name",
+    artigo: "name",
+    articulo: "name",
+    artículo: "name",
     categoria: "category",
+    categoría: "category",
     preco: "price",
     preço: "price",
+    precio: "price",
     stock: "stock",
     stockquantity: "stock",
     quantidade: "stock",
+    cantidad: "stock",
     fornecedor: "supplier",
+    proveedor: "supplier",
     supplier: "supplier",
     category: "category",
     price: "price",
@@ -371,62 +505,26 @@ const ALIASES: Record<string, Record<string, string>> = {
   repairs: {
     name: "name",
     nome: "name",
+    nombre: "name",
     servico: "name",
     serviço: "name",
+    servicio: "name",
     categoria: "category",
+    categoría: "category",
     category: "category",
     preco: "price",
     preço: "price",
+    precio: "price",
     price: "price",
     garantia_dias: "warrantyDays",
+    garantía_dias: "warrantyDays",
     warrantydays: "warrantyDays",
     warranty_days: "warrantyDays",
     active: "active",
     ativo: "active",
   },
-  jobs: {
-    jobcode: "jobCode",
-    job_code: "jobCode",
-    codigo: "jobCode",
-    código: "jobCode",
-    ref: "externalRef",
-    externalref: "externalRef",
-    external_ref: "externalRef",
-    referencia: "externalRef",
-    referência: "externalRef",
-    customer_name: "customerName",
-    customername: "customerName",
-    nome_cliente: "customerName",
-    cliente: "customerName",
-    customer_phone: "customerPhone",
-    customerphone: "customerPhone",
-    telefone: "customerPhone",
-    phone: "customerPhone",
-    customer_email: "customerEmail",
-    customeremail: "customerEmail",
-    email: "customerEmail",
-    device_brand: "deviceBrand",
-    devicebrand: "deviceBrand",
-    marca: "deviceBrand",
-    brand: "deviceBrand",
-    device_model: "deviceModel",
-    devicemodel: "deviceModel",
-    modelo: "deviceModel",
-    model: "deviceModel",
-    problema: "problem",
-    avaria: "problem",
-    avaria_reportada: "problem",
-    problem: "problem",
-    status: "status",
-    estado: "status",
-    createdat: "createdAt",
-    created_at: "createdAt",
-    data: "createdAt",
-    data_entrada: "createdAt",
-    deliveredat: "deliveredAt",
-    delivered_at: "deliveredAt",
-    data_entrega: "deliveredAt",
-  },
+  "jobs-open": JOB_ALIASES,
+  "jobs-history": JOB_ALIASES,
 };
 
 export type ImportTarget = keyof typeof ALIASES;

@@ -10,8 +10,10 @@ interface CreatedCustomer {
 }
 
 interface CreateCustomerInput {
+  address?: string;
   email?: string;
   name: string;
+  notes?: string;
   phone: string;
   taxId?: string;
   useExisting?: boolean;

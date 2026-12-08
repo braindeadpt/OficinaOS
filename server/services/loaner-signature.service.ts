@@ -11,6 +11,7 @@ import type { FastifyBaseLogger } from "fastify";
 import { resolveShopTimezone } from "../../shared/timezones";
 import { resolveDocumentLocale } from "../lib/document-locale.js";
 import { resolveRemoteSignUrl } from "../lib/remote-sign-url.js";
+import { customerOperationalSelect } from "../repositories/customer-select.js";
 import { createAuditLog } from "./audit.service.js";
 import {
   publishSignatureRelay,
@@ -31,7 +32,7 @@ import {
 // input), so the customer can only sign what the server already holds.
 
 const LOANER_SIGN_INCLUDE = {
-  customer: true,
+  customer: { select: customerOperationalSelect },
   device: { include: { brand: true } },
   loanerDevice: true,
 } satisfies Prisma.JobInclude;

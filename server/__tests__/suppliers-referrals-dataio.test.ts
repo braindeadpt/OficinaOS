@@ -691,7 +691,7 @@ describe("data-io routes", () => {
         const text = Array.isArray(query) ? query.join(" ") : String(query);
         return Promise.resolve(
           text.includes("FOR UPDATE")
-            ? [{ stockQuantity: 3 }]
+            ? [{ name: "Screen", stockQuantity: 3 }]
             : [{ stockQuantity: 5 }]
         );
       }),
@@ -700,7 +700,9 @@ describe("data-io routes", () => {
       partsCatalog: {
         findMany: vi
           .fn()
-          .mockResolvedValueOnce([{ id: "p1", stockQuantity: 3 }])
+          .mockResolvedValueOnce([
+            { id: "p1", name: "Screen", stockQuantity: 3 },
+          ])
           .mockResolvedValueOnce([]),
         update,
         create,

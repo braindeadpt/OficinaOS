@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import ConfirmDiscardDialog from "@/components/ui/confirm-discard-dialog";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { useModalEffects } from "@/hooks/use-modal-effects";
 import { useCustomersStore } from "@/stores/customers";
 
@@ -16,16 +17,20 @@ interface EditCustomerDialogProps {
 }
 
 interface FormData {
+  address: string;
   email: string;
   name: string;
+  notes: string;
   phone: string;
   taxId: string;
   whatsappConsent: boolean;
 }
 
 interface UpdatePayload {
+  address?: string;
   email?: string;
   name?: string;
+  notes?: string;
   phone?: string;
   taxId?: string;
   whatsappConsent?: boolean;
@@ -45,6 +50,12 @@ function buildUpdatePayload(form: FormData, customer: Customer): UpdatePayload {
   if ((form.taxId.trim() || null) !== (customer.taxId ?? null)) {
     data.taxId = form.taxId.trim();
   }
+  if ((form.address.trim() || null) !== (customer.address ?? null)) {
+    data.address = form.address.trim();
+  }
+  if ((form.notes.trim() || null) !== (customer.notes ?? null)) {
+    data.notes = form.notes.trim();
+  }
   if (form.whatsappConsent !== (customer.whatsappConsent ?? false)) {
     data.whatsappConsent = form.whatsappConsent;
   }
@@ -57,6 +68,8 @@ function isDirty(form: FormData, customer: Customer): boolean {
     form.phone !== customer.phone ||
     form.email !== (customer.email ?? "") ||
     form.taxId !== (customer.taxId ?? "") ||
+    form.address !== (customer.address ?? "") ||
+    form.notes !== (customer.notes ?? "") ||
     form.whatsappConsent !== (customer.whatsappConsent ?? false)
   );
 }
@@ -73,6 +86,8 @@ export default function EditCustomerDialog({
     name: customer.name,
     phone: customer.phone,
     taxId: customer.taxId ?? "",
+    address: customer.address ?? "",
+    notes: customer.notes ?? "",
     whatsappConsent: customer.whatsappConsent ?? false,
   });
   const [submitting, setSubmitting] = useState(false);
@@ -108,6 +123,8 @@ export default function EditCustomerDialog({
       name: customer.name,
       phone: customer.phone,
       taxId: customer.taxId ?? "",
+      address: customer.address ?? "",
+      notes: customer.notes ?? "",
       whatsappConsent: customer.whatsappConsent ?? false,
     });
     setSubmitError(null);
@@ -154,6 +171,10 @@ export default function EditCustomerDialog({
       : null;
   const canSubmit =
     form.name.trim().length > 0 && form.phone.trim().length > 0 && !phoneError;
+  // Job projections intentionally omit customer-file free text. Do not show
+  // blank editors there — typing into them would overwrite notes the dialog
+  // never loaded. The customer detail endpoint is the canonical editor.
+  const hasCustomerFileFields = "address" in customer && "notes" in customer;
 
   return (
     <div
@@ -243,6 +264,32 @@ export default function EditCustomerDialog({
                 value={form.taxId}
               />
             </Field>
+
+            {hasCustomerFileFields && (
+              <>
+                <Field label={t("customer_edit_address")}>
+                  <Textarea
+                    maxLength={300}
+                    onChange={(e) =>
+                      setForm((p) => ({ ...p, address: e.target.value }))
+                    }
+                    rows={2}
+                    value={form.address}
+                  />
+                </Field>
+
+                <Field label={t("customer_edit_notes")}>
+                  <Textarea
+                    maxLength={2000}
+                    onChange={(e) =>
+                      setForm((p) => ({ ...p, notes: e.target.value }))
+                    }
+                    rows={3}
+                    value={form.notes}
+                  />
+                </Field>
+              </>
+            )}
 
             <Field horizontal label={t("add_customer_modal.whatsapp_consent")}>
               <input

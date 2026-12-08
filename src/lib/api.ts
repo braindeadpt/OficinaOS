@@ -189,6 +189,8 @@ async function redirectOnSessionExpiry(url: string): Promise<void> {
 }
 
 api.interceptors.request.use(async (config) => {
+  config.headers["Accept-Language"] =
+    i18n.resolvedLanguage ?? i18n.language ?? "pt";
   if (MUTATION_METHODS.has(config.method?.toLowerCase() ?? "")) {
     const token = await fetchCsrfToken();
     if (token) {

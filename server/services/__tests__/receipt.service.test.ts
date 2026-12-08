@@ -12,7 +12,7 @@ import {
 
 function mockPrisma(settings: Record<string, unknown> | null) {
   return {
-    auditLog: { findFirst: vi.fn().mockResolvedValue(null) },
+    auditLog: { findMany: vi.fn().mockResolvedValue([]) },
     shopSettings: {
       findUnique: vi.fn().mockResolvedValue(settings),
     },
@@ -407,9 +407,12 @@ describe("renderLoanerAgreementHtml signature integrity", () => {
     try {
       const prisma = {
         auditLog: {
-          findFirst: vi.fn().mockResolvedValue({
-            createdAt: new Date("2026-02-27T23:30:00.000Z"),
-          }),
+          findMany: vi.fn().mockResolvedValue([
+            {
+              createdAt: new Date("2026-02-27T23:30:00.000Z"),
+              toValue: "DELIVERED",
+            },
+          ]),
         },
         shopSettings: {
           findUnique: vi.fn().mockResolvedValue({
@@ -444,6 +447,55 @@ describe("renderLoanerAgreementHtml signature integrity", () => {
         process.env.TZ = original;
       }
     }
+  });
+
+  it("recibo usa a data terminal importada de RETURNED na garantia", async () => {
+    const prisma = {
+      auditLog: {
+        findMany: vi.fn().mockResolvedValue([
+          {
+            createdAt: new Date("2026-01-10T12:00:00.000Z"),
+            metadata: { importedTerminalDate: true },
+            toValue: "RETURNED",
+          },
+        ]),
+      },
+      shopSettings: {
+        findUnique: vi.fn().mockResolvedValue({
+          ...FULL_SETTINGS,
+          countryCode: "PT",
+          timezone: null,
+        }),
+      },
+    } as unknown as PrismaClient;
+
+    const html = await renderReceiptHtml(prisma, BASE_JOB, "", {});
+
+    expect(html).toContain("10/04/2026");
+  });
+
+  it("recibo não trata um RETURNED normal como entrega", async () => {
+    const prisma = {
+      auditLog: {
+        findMany: vi.fn().mockResolvedValue([
+          {
+            createdAt: new Date("2026-01-10T12:00:00.000Z"),
+            toValue: "RETURNED",
+          },
+        ]),
+      },
+      shopSettings: {
+        findUnique: vi.fn().mockResolvedValue({
+          ...FULL_SETTINGS,
+          countryCode: "PT",
+          timezone: null,
+        }),
+      },
+    } as unknown as PrismaClient;
+
+    const html = await renderReceiptHtml(prisma, BASE_JOB, "", {});
+
+    expect(html).not.toContain("10/04/2026");
   });
 
   it("reimpressão assinada usa o fuso congelado no snapshot, não o fuso atual", async () => {
