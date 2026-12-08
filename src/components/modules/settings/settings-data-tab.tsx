@@ -18,6 +18,7 @@ import { Field } from "@/components/ui/field";
 import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import InsecureDownloadNote from "@/components/ui/insecure-download-note";
+import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import api from "@/lib/api";
@@ -445,7 +446,7 @@ function ImportCard({ entity }: { entity: ImportEntity }) {
             </p>
             <div className="flex flex-wrap gap-x-4 gap-y-1">
               {CUSTOMER_OVERWRITE_FIELDS.map((field) => (
-                <label
+                <Label
                   className="flex items-center gap-1 text-on-surface text-xs"
                   htmlFor={`overwrite-${field}`}
                   key={field}
@@ -456,14 +457,14 @@ function ImportCard({ entity }: { entity: ImportEntity }) {
                     onChange={() => toggleOverwrite(field)}
                   />
                   <span>{t(`data_io.field_${field}`)}</span>
-                </label>
+                </Label>
               ))}
             </div>
           </div>
         )}
 
       {entity === "jobs-history" && (
-        <label
+        <Label
           className="mt-4 flex items-start gap-1 text-on-surface text-xs"
           htmlFor="history-delivered"
         >
@@ -473,7 +474,7 @@ function ImportCard({ entity }: { entity: ImportEntity }) {
             onChange={(e) => setHistoryDelivered(e.target.checked)}
           />
           <span className="pt-3">{t("data_io.history_delivered_confirm")}</span>
-        </label>
+        </Label>
       )}
 
       <Input
