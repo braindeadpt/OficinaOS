@@ -8,6 +8,7 @@ import type {
   UpsertCustomerInput,
 } from "../invoicing/provider.js";
 import { ProviderError } from "../invoicing/provider.js";
+import { upsertInvoicingSettings } from "../settings.service.js";
 
 const mocks = vi.hoisted(() => ({
   decryptSecret: vi.fn(),
@@ -836,6 +837,75 @@ describe("invoicing.service com fornecedor falso em memória", () => {
     expect(provider.createInputs).toHaveLength(1);
     expect(provider.finalizeCalls).toBe(0);
     expect(provider.documents[0]?.state).toBe("draft");
+  });
+
+  it("a desativação espera pelo write em curso e bloqueia o seguinte", async () => {
+    const prisma = fakePrisma(
+      saleFor({ id: "s-disable-mutex", saleCode: "VND-DISABLE-MUTEX" })
+    );
+    const settingsStore = (
+      prisma as unknown as {
+        shopSettings: {
+          findUnique: ReturnType<typeof vi.fn>;
+          upsert?: ReturnType<typeof vi.fn>;
+        };
+      }
+    ).shopSettings;
+    let invoicingEnabled = true;
+    settingsStore.findUnique.mockImplementation(() =>
+      Promise.resolve({
+        cloudEntitlements: ["invoicing"],
+        cloudSyncedAt: new Date(),
+        fiscalRegion: "CONTINENTE",
+        cloudApiUrl: "https://cloud.example.test",
+        cloudShopTokenEncrypted: "enc-cloud-token",
+        invoicingEnabled,
+        invoicingProvider: "memory",
+        invoicingTaxExternalId: "3967793",
+        invoicingTaxName: "IVA Normal",
+      })
+    );
+    const upsertSpy = vi.fn(async () => {
+      await Promise.resolve();
+      invoicingEnabled = false;
+      return {};
+    });
+    settingsStore.upsert = upsertSpy;
+    let createStarted!: () => void;
+    let releaseCreate!: () => void;
+    const started = new Promise<void>((resolve) => {
+      createStarted = resolve;
+    });
+    const blockedCreate = new Promise<void>((resolve) => {
+      releaseCreate = resolve;
+    });
+    vi.spyOn(provider, "createDocument").mockImplementationOnce(
+      async (input) => {
+        createStarted();
+        await blockedCreate;
+        return await MemoryProvider.prototype.createDocument.call(
+          provider,
+          input
+        );
+      }
+    );
+
+    const issuance = issueInvoiceForSale(prisma, "s-disable-mutex", log);
+    await started;
+    const disableUpdate = upsertInvoicingSettings(prisma, { enabled: false });
+    await new Promise((resolve) => {
+      setImmediate(resolve);
+    });
+
+    expect(upsertSpy).not.toHaveBeenCalled();
+
+    releaseCreate();
+    await expect(issuance).rejects.toMatchObject({
+      code: "INVOICING_OUTCOME_UNKNOWN",
+    });
+    await disableUpdate;
+    expect(upsertSpy).toHaveBeenCalledTimes(1);
+    expect(provider.finalizeCalls).toBe(0);
   });
 
   it("snapshot do pré-voo não reutiliza credenciais substituídas antes da escrita", async () => {

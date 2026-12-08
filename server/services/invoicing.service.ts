@@ -16,6 +16,7 @@ import { decryptSecret } from "../lib/crypto.js";
 import { isEmailConfigured, sendEmail } from "../lib/email.js";
 import { getOrCreateShopSettings } from "../repositories/settings.repository.js";
 import type { DbClient } from "../repositories/types.js";
+import { acquireInvoicingConfigLock } from "../utils/invoicing-config-lock.js";
 import { ambiguousIssuingKeys, issuingKeys } from "../utils/issuing-claims.js";
 import { logger } from "../utils/logger.js";
 import { dayRange } from "../utils/time-range.js";
@@ -23,6 +24,7 @@ import { createAuditLog } from "./audit.service.js";
 import type { CloudInvoicingProvider } from "./invoicing/cloud.provider.js";
 import { getInvoicingProvider } from "./invoicing/factory.js";
 import type {
+  CreateInvoiceInput,
   CreateInvoiceLineInput,
   DocumentKind,
   ExternalCustomer,
@@ -471,6 +473,43 @@ async function assertInvoicingWriteAuthorization(
       });
     }
     throw err;
+  }
+}
+
+/** Adquire o mutex partilhado com as alterações de configuração e só o
+ * devolve depois da escrita fiscal começar/terminar no chamador. Assim, uma
+ * desativação que ganhe o mutex primeiro é sempre vista pela validação; uma
+ * escrita que já esteja dentro do mutex começou antes da desativação. */
+async function acquireInvoicingWriteAuthorization(
+  prisma: PrismaClient,
+  provider: InvoicingProvider,
+  snapshot: InvoicingConfigSnapshot,
+  options: { ambiguousOnFailure?: boolean; preserveAmbiguity?: boolean } = {}
+): Promise<() => void> {
+  const release = await acquireInvoicingConfigLock();
+  try {
+    await assertInvoicingWriteAuthorization(
+      prisma,
+      provider,
+      snapshot,
+      options
+    );
+    return release;
+  } catch (err) {
+    release();
+    throw err;
+  }
+}
+
+async function withInvoicingWriteGuard<T>(
+  acquireGuard: () => Promise<() => void>,
+  write: () => Promise<T>
+): Promise<T> {
+  const release = await acquireGuard();
+  try {
+    return await write();
+  } finally {
+    release();
   }
 }
 
@@ -1057,17 +1096,19 @@ async function settleDocumentAndConfirm(
   provider: InvoicingProvider,
   kind: DocumentKind,
   docId: string,
-  beforeWrite?: () => Promise<void>
+  beforeWrite?: () => Promise<() => void>
 ): Promise<SettlementAttempt> {
   let writeErr: unknown = null;
   let settledDocument: ExternalDocument | null = null;
-  await beforeWrite?.();
+  const releaseWriteGuard = await beforeWrite?.();
   try {
     settledDocument = await callProvider(() =>
       provider.settleDocument(docId, kind)
     );
   } catch (err) {
     writeErr = err;
+  } finally {
+    releaseWriteGuard?.();
   }
   if (settledDocument?.state === "settled") {
     return { outcomeUnknown: false, settled: true };
@@ -1096,7 +1137,7 @@ async function settleAdoptedDocumentIfNeeded(
   kind: DocumentKind,
   docId: string,
   log: FastifyBaseLogger,
-  beforeWrite?: () => Promise<void>
+  beforeWrite?: () => Promise<() => void>
 ): Promise<SettlementAttempt> {
   if (kind !== "FS") {
     return { outcomeUnknown: false, settled: true };
@@ -1221,7 +1262,7 @@ function assertDraftBeforeFinalize(input: {
 
 async function adoptedSettlementState(input: {
   allowFinalize: boolean;
-  beforeWrite?: () => Promise<void>;
+  beforeWrite?: () => Promise<() => void>;
   docId: string;
   finalizedByThisAttempt: boolean;
   foundState: string | null;
@@ -1252,6 +1293,33 @@ async function adoptedSettlementState(input: {
   );
 }
 
+async function finalizeAdoptedDocument(input: {
+  allowFinalize: boolean;
+  beforeWrite?: () => Promise<() => void>;
+  docId: string;
+  kind: DocumentKind;
+  log: FastifyBaseLogger;
+  provider: InvoicingProvider;
+}): Promise<ExternalDocument | null> {
+  if (!input.allowFinalize) {
+    return null;
+  }
+  const releaseWriteGuard = await input.beforeWrite?.();
+  try {
+    return await callProvider(() =>
+      input.provider.finalizeDocument(input.docId, input.kind)
+    );
+  } catch (err) {
+    input.log.info(
+      { docId: input.docId, err },
+      "recovered invoice finalize attempt failed — likely already finalized"
+    );
+    return null;
+  } finally {
+    releaseWriteGuard?.();
+  }
+}
+
 async function adoptFoundDocument({
   allowFinalize = true,
   beforeWrite,
@@ -1265,7 +1333,7 @@ async function adoptFoundDocument({
   syncedEmailRefused,
 }: {
   allowFinalize?: boolean;
-  beforeWrite?: () => Promise<void>;
+  beforeWrite?: () => Promise<() => void>;
   createEmailRefused: boolean;
   err: unknown;
   foundDocument?: ExternalDocument;
@@ -1315,22 +1383,16 @@ async function adoptFoundDocument({
   // O rascunho não tem número nem link — quem os tem é o documento
   // finalizado, por isso a resposta do finalize é a fonte certa (com
   // fallback para o que o rascunho tiver).
-  let finalizedMeta: ExternalDocument | null = null;
   const foundAlreadyFinal =
     found.state === "final" || found.state === "settled";
-  if (allowFinalize) {
-    await beforeWrite?.();
-    try {
-      finalizedMeta = await callProvider(() =>
-        provider.finalizeDocument(found.externalId, kind)
-      );
-    } catch (finalizeErr) {
-      log.info(
-        { docId: found.externalId, err: finalizeErr },
-        "recovered invoice finalize attempt failed — likely already finalized"
-      );
-    }
-  }
+  const finalizedMeta = await finalizeAdoptedDocument({
+    allowFinalize,
+    beforeWrite,
+    docId: String(found.externalId),
+    kind,
+    log,
+    provider,
+  });
   // O documento adotado pode ter sido criado por uma tentativa com um
   // desconto diferente do pedido atual — gravar o desconto do pedido novo
   // deixava a contabilidade local diferente da fatura. Relê o documento
@@ -1699,8 +1761,8 @@ async function issueDocument(
     input.config,
     preserveConnectionAmbiguity
   );
-  const assertWriteAuthorization = (ambiguousOnFailure: boolean) =>
-    assertInvoicingWriteAuthorization(prisma, provider, config, {
+  const acquireWriteAuthorization = (ambiguousOnFailure: boolean) =>
+    acquireInvoicingWriteAuthorization(prisma, provider, config, {
       ambiguousOnFailure,
       preserveAmbiguity: preserveConnectionAmbiguity,
     });
@@ -1749,42 +1811,43 @@ async function issueDocument(
     zeroRatedTaxName,
   });
 
-  const createCall = async (includeEmail = true) => {
-    await assertWriteAuthorization(preserveConnectionAmbiguity);
-    return await callProvider(() =>
-      provider.createDocument({
-        customer: input.customer
-          ? {
-              code: clientCode,
-              email:
-                includeEmail && input.customer?.email
-                  ? input.customer.email
-                  : undefined,
-              name: input.customer.name,
-              taxId: input.customer.taxId?.trim() || undefined,
-            }
-          : null,
-        date,
-        discount,
-        documentTaxExemptionCode: hasMarginLines
-          ? MARGIN_EXEMPTION_CODE
-          : undefined,
-        dueDate: date,
-        idempotencyKey: input.idempotencyKey,
-        kind,
-        lines: documentLines,
-        observations:
-          [
-            hasMarginLines ? MARGIN_EXEMPTION_MENTION : null,
-            input.observations || null,
-          ]
-            .filter(Boolean)
-            .join("\n") || undefined,
-        payments: input.payments,
-        reference: input.reference,
-      })
+  const createInput = (includeEmail: boolean): CreateInvoiceInput => ({
+    customer: input.customer
+      ? {
+          code: clientCode,
+          email:
+            includeEmail && input.customer?.email
+              ? input.customer.email
+              : undefined,
+          name: input.customer.name,
+          taxId: input.customer.taxId?.trim() || undefined,
+        }
+      : null,
+    date,
+    discount,
+    documentTaxExemptionCode: hasMarginLines
+      ? MARGIN_EXEMPTION_CODE
+      : undefined,
+    dueDate: date,
+    idempotencyKey: input.idempotencyKey,
+    kind,
+    lines: documentLines,
+    observations:
+      [
+        hasMarginLines ? MARGIN_EXEMPTION_MENTION : null,
+        input.observations || null,
+      ]
+        .filter(Boolean)
+        .join("\n") || undefined,
+    payments: input.payments,
+    reference: input.reference,
+  });
+  const createCall = async (includeEmail = true) =>
+    await withInvoicingWriteGuard(
+      () => acquireWriteAuthorization(preserveConnectionAmbiguity),
+      () =>
+        callProvider(() => provider.createDocument(createInput(includeEmail)))
     );
-  };
 
   if (input.matchedDraft?.externalId) {
     return await adoptFoundDocument({
@@ -1797,7 +1860,7 @@ async function issueDocument(
       provider,
       syncedEmailRefused: synced.emailRefused,
       allowFinalize: !input.disallowDraftFinalization,
-      beforeWrite: () => assertWriteAuthorization(true),
+      beforeWrite: () => acquireWriteAuthorization(true),
     });
   }
 
@@ -1824,7 +1887,7 @@ async function issueDocument(
         provider,
         syncedEmailRefused: synced.emailRefused,
         allowFinalize: !input.disallowDraftFinalization,
-        beforeWrite: () => assertWriteAuthorization(true),
+        beforeWrite: () => acquireWriteAuthorization(true),
       });
     }
   }
@@ -1854,7 +1917,7 @@ async function issueDocument(
       provider,
       syncedEmailRefused: synced.emailRefused,
       allowFinalize: !input.disallowDraftFinalization,
-      beforeWrite: () => assertWriteAuthorization(true),
+      beforeWrite: () => acquireWriteAuthorization(true),
     });
   }
 
@@ -1883,12 +1946,13 @@ async function issueDocument(
   }
   let finalized = created;
   if (!alreadyFinal) {
-    await assertWriteAuthorization(true);
-    finalized = await callProvider(() =>
-      provider.finalizeDocument(docId, kind)
-    ).catch(() => {
-      throw new AppError("INVOICING_PROVIDER_FAILED", { ambiguous: true });
-    });
+    finalized = await withInvoicingWriteGuard(
+      () => acquireWriteAuthorization(true),
+      () =>
+        callProvider(() => provider.finalizeDocument(docId, kind)).catch(() => {
+          throw new AppError("INVOICING_PROVIDER_FAILED", { ambiguous: true });
+        })
+    );
   }
 
   // FS (sem NIF) pode nascer «por pagar» mesmo depois de paga — liquida-a
@@ -1899,7 +1963,7 @@ async function issueDocument(
   let settlementOutcomeUnknown = false;
   if (kind === "FS") {
     const attempt = await settleDocumentAndConfirm(provider, kind, docId, () =>
-      assertWriteAuthorization(true)
+      acquireWriteAuthorization(true)
     );
     settled = attempt.settled;
     settlementOutcomeUnknown = attempt.outcomeUnknown;
@@ -2475,7 +2539,7 @@ async function recheckDocumentSettlementLocked(
     return { settled: false };
   }
   const attempt = await settleDocumentAndConfirm(provider, kind, docId, () =>
-    assertInvoicingWriteAuthorization(prisma, provider, config)
+    acquireInvoicingWriteAuthorization(prisma, provider, config)
   );
   await writeInvoiceSettlementPending(
     prisma,

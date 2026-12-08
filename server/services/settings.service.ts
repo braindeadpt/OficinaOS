@@ -27,6 +27,7 @@ import {
   upsertShopSettings as upsertShopSettingsRepo,
 } from "../repositories/settings.repository.js";
 import type { DbClient } from "../repositories/types.js";
+import { withInvoicingConfigLock } from "../utils/invoicing-config-lock.js";
 import { isModuleEnabled } from "../utils/modules.js";
 import { cloudFetch } from "./cloud.service.js";
 import { STAFF_INITIATED_TEMPLATES } from "./notification-outbox.service.js";
@@ -1010,19 +1011,21 @@ export async function upsertInvoicingSettings(
     data.tradeInAutoPurgeYears = input.tradeInAutoPurgeYears;
   }
 
-  return await upsertShopSettingsRepo(prisma, {
-    create: {
-      id: "default",
-      fiscalRegion: data.fiscalRegion ?? "CONTINENTE",
-      invoicingEnabled: data.invoicingEnabled ?? false,
-      invoicingTaxExternalId: data.invoicingTaxExternalId ?? null,
-      invoicingTaxName: data.invoicingTaxName ?? "IVA23",
-      tradeInAutoPurgeYears: data.tradeInAutoPurgeYears ?? null,
-      shopName: "",
-    },
-    update: data,
-    where: { id: "default" },
-  });
+  return await withInvoicingConfigLock(() =>
+    upsertShopSettingsRepo(prisma, {
+      create: {
+        id: "default",
+        fiscalRegion: data.fiscalRegion ?? "CONTINENTE",
+        invoicingEnabled: data.invoicingEnabled ?? false,
+        invoicingTaxExternalId: data.invoicingTaxExternalId ?? null,
+        invoicingTaxName: data.invoicingTaxName ?? "IVA23",
+        tradeInAutoPurgeYears: data.tradeInAutoPurgeYears ?? null,
+        shopName: "",
+      },
+      update: data,
+      where: { id: "default" },
+    })
+  );
 }
 
 /** Uma conta/serviço de faturação novo nunca herda o imposto escolhido na
