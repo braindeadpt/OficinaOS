@@ -1469,6 +1469,7 @@
     "invoice_failed": "Impossible d'émettre la facture : vérifiez les paramètres de facturation",
     "invoice_settlement_pending": "Le règlement n'est toujours pas confirmé dans le service de facturation",
     "invoice_settlement_recheck": "Vérifier et régler",
+    "invoice_settlement_recheck_only": "Vérifier",
     "invoice_settlement_confirmed": "Règlement de la facture confirmé",
     "invoice_settlement_still_pending": "Le règlement n’est toujours pas confirmé",
     "invoice_settlement_recheck_failed": "Impossible de confirmer le règlement pour l'instant"

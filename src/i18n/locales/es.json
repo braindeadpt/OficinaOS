@@ -1469,6 +1469,7 @@
     "invoice_failed": "No se pudo emitir la factura: verifique la configuración de facturación",
     "invoice_settlement_pending": "La liquidación aún no está confirmada en el servicio de facturación.",
     "invoice_settlement_recheck": "Comprobar y liquidar",
+    "invoice_settlement_recheck_only": "Comprobar",
     "invoice_settlement_confirmed": "Liquidación de factura confirmada",
     "invoice_settlement_still_pending": "El acuerdo aún no está confirmado",
     "invoice_settlement_recheck_failed": "Aún no se ha podido confirmar el acuerdo"

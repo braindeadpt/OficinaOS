@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   issueInvoiceForSale: vi.fn(),
   recheckDocumentSettlement: vi.fn(),
   sendDocumentEmail: vi.fn(),
+  verifyDocumentTypeForReconciliation: vi.fn(),
 }));
 
 vi.mock("../services/invoicing.service.js", () => ({
@@ -21,6 +22,8 @@ vi.mock("../services/invoicing.service.js", () => ({
   issueInvoiceForSale: mocks.issueInvoiceForSale,
   recheckDocumentSettlement: mocks.recheckDocumentSettlement,
   sendDocumentEmail: mocks.sendDocumentEmail,
+  verifyDocumentTypeForReconciliation:
+    mocks.verifyDocumentTypeForReconciliation,
 }));
 
 vi.mock("../lib/crypto.js", () => ({
@@ -65,10 +68,12 @@ function fakePrisma(overrides: Partial<SettingsRow> = {}) {
       job: {
         findFirst: vi.fn(async (_args?: unknown) => null),
         findMany: vi.fn(async (_args?: unknown) => []),
+        updateMany: vi.fn(async () => ({ count: 0 })),
       },
       sale: {
         findFirst: vi.fn(async (_args?: unknown) => null),
         findMany: vi.fn(async (_args?: unknown) => []),
+        updateMany: vi.fn(async () => ({ count: 0 })),
       },
       shopSettings: {
         findUnique: vi.fn(async () => ({ ...row })),
@@ -327,6 +332,44 @@ describe("liquidações pendentes", () => {
     });
     expect(wrongType.statusCode).toBe(404);
     expect(mocks.recheckDocumentSettlement).not.toHaveBeenCalled();
+  });
+
+  it("reconcilia um vínculo antigo sem tipo antes de servir o PDF", async () => {
+    mocks.fetchDocumentPdf.mockResolvedValueOnce(Buffer.from("pdf"));
+    const { prisma } = fakePrisma();
+    vi.mocked(prisma.job.findFirst).mockImplementation((args?: unknown) => {
+      const where = (args as { where: { invoiceDocType?: string | null } })
+        .where;
+      if (where.invoiceDocType === null) {
+        return Promise.resolve({
+          id: "j1",
+          invoiceSettlementPending: false,
+          jobCode: "REP-1",
+        });
+      }
+      return Promise.resolve(null);
+    });
+    const app = buildApp(prisma);
+
+    const res = await app.inject({
+      method: "GET",
+      url: "/api/invoicing/documents/FS/55/pdf",
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(mocks.verifyDocumentTypeForReconciliation).toHaveBeenCalledWith(
+      expect.anything(),
+      { docId: "55", docType: "FS", reference: "REP-1" }
+    );
+    expect(prisma.job.updateMany).toHaveBeenCalledWith({
+      data: { invoiceDocType: "FS" },
+      where: { id: "j1", invoiceDocType: null },
+    });
+    expect(mocks.fetchDocumentPdf).toHaveBeenCalledWith(
+      expect.anything(),
+      "55",
+      "FS"
+    );
   });
 
   it("settle não escreve no provider quando já não há pendência local", async () => {

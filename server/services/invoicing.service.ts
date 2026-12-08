@@ -118,6 +118,9 @@ export interface IssuedInvoice {
   /** FS liquidada no fornecedor (a FR nasce sempre liquidada). false =
    * a liquidação falhou e convém confirmar no backoffice do provider. */
   settled: boolean;
+  /** true quando uma escrita de liquidação pode ter chegado ao fornecedor:
+   * uma releitura «por pagar» não prova que já não há liquidação em curso. */
+  settlementOutcomeUnknown: boolean;
   /** Percentagem de IVA usada nas linhas do documento (23 = 23%). */
   taxRate: number | null;
 }
@@ -1013,6 +1016,44 @@ async function createWithEmailRetry({
   }
 }
 
+interface SettlementAttempt {
+  outcomeUnknown: boolean;
+  settled: boolean;
+}
+
+async function settleDocumentAndConfirm(
+  provider: InvoicingProvider,
+  kind: DocumentKind,
+  docId: string
+): Promise<SettlementAttempt> {
+  let writeErr: unknown = null;
+  let settledDocument: ExternalDocument | null = null;
+  try {
+    settledDocument = await callProvider(() =>
+      provider.settleDocument(docId, kind)
+    );
+  } catch (err) {
+    writeErr = err;
+  }
+  if (settledDocument?.state === "settled") {
+    return { outcomeUnknown: false, settled: true };
+  }
+  // Uma rejeição definitiva prova que o estado não foi alterado; timeout,
+  // 5xx ou uma resposta de sucesso sem estado exigem confirmação por releitura.
+  const definitelyRejected = Boolean(
+    writeErr && !isAmbiguousProviderFailure(writeErr)
+  );
+  try {
+    const reread = await callProvider(() => provider.getDocument(docId, kind));
+    if (reread.state === "settled") {
+      return { outcomeUnknown: false, settled: true };
+    }
+    return { outcomeUnknown: !definitelyRejected, settled: false };
+  } catch {
+    return { outcomeUnknown: !definitelyRejected, settled: false };
+  }
+}
+
 /** Adoção de documento em recuperação ambígua: procura pela chave de
  * emissão/referência, finaliza o rascunho se preciso, relê o desconto real
  * (reparações) e devolve o documento adotado. */
@@ -1021,28 +1062,15 @@ async function settleAdoptedDocumentIfNeeded(
   kind: DocumentKind,
   docId: string,
   log: FastifyBaseLogger
-): Promise<boolean> {
+): Promise<SettlementAttempt> {
   if (kind !== "FS") {
-    return true;
+    return { outcomeUnknown: false, settled: true };
   }
-  try {
-    await callProvider(() => provider.settleDocument(docId, kind));
-    return true;
-  } catch (err) {
-    try {
-      const reread = await callProvider(() =>
-        provider.getDocument(docId, kind)
-      );
-      if (reread.state === "settled") {
-        return true;
-      }
-    } catch {
-      // A falha original já distingue a liquidação incerta; sem releitura
-      // mantemos o aviso operacional conservador.
-    }
-    log.warn({ docId, err }, "FS adotada finalizada mas a liquidação falhou");
-    return false;
+  const attempt = await settleDocumentAndConfirm(provider, kind, docId);
+  if (!attempt.settled) {
+    log.warn({ docId }, "FS adotada finalizada mas a liquidação falhou");
   }
+  return attempt;
 }
 
 function assertRecoveredDocumentMatchesJob(input: {
@@ -1158,12 +1186,12 @@ async function adoptedSettlementState(input: {
   log: FastifyBaseLogger;
   observedState: string | null;
   provider: InvoicingProvider;
-}): Promise<boolean> {
+}): Promise<SettlementAttempt> {
   if (input.kind !== "FS" || input.observedState === "settled") {
-    return true;
+    return { outcomeUnknown: false, settled: true };
   }
   if (!input.allowFinalize) {
-    return false;
+    return { outcomeUnknown: false, settled: false };
   }
   return await settleAdoptedDocumentIfNeeded(
     input.provider,
@@ -1303,6 +1331,14 @@ async function adoptFoundDocument({
     }
   }
 
+  const settlement = await adoptedSettlementState({
+    allowFinalize,
+    docId: String(found.externalId),
+    kind,
+    log,
+    observedState,
+    provider,
+  });
   return {
     adoptedDiscount,
     docId: String(found.externalId),
@@ -1319,14 +1355,8 @@ async function adoptFoundDocument({
       null,
     // Uma FS adotada segue a mesma regra de uma FS recém-criada: depois
     // de finalizada, liquida-se explicitamente no serviço de faturação.
-    settled: await adoptedSettlementState({
-      allowFinalize,
-      docId: String(found.externalId),
-      kind,
-      log,
-      observedState,
-      provider,
-    }),
+    settled: settlement.settled,
+    settlementOutcomeUnknown: settlement.outcomeUnknown,
     taxRate: recoveredTaxRatePercentFromSources(
       found,
       finalizedMeta,
@@ -1794,12 +1824,13 @@ async function issueDocument(
   // do documento). Best-effort: a FS finalizada é válida; se a liquidação
   // falhar, o operador é avisado e pode liquidá-la manualmente no provider.
   let settled = true;
+  let settlementOutcomeUnknown = false;
   if (kind === "FS") {
-    try {
-      await callProvider(() => provider.settleDocument(docId, kind));
-    } catch (err) {
-      settled = false;
-      log.warn({ docId, err }, "FS finalizada mas a liquidação falhou");
+    const attempt = await settleDocumentAndConfirm(provider, kind, docId);
+    settled = attempt.settled;
+    settlementOutcomeUnknown = attempt.outcomeUnknown;
+    if (!settled) {
+      log.warn({ docId }, "FS finalizada mas a liquidação falhou");
     }
   }
 
@@ -1810,6 +1841,7 @@ async function issueDocument(
     number: finalized.number ?? null,
     permalink: finalized.permalink ?? created.permalink ?? null,
     settled,
+    settlementOutcomeUnknown,
     taxRate: itemTaxRatePercent(finalized) ?? itemTaxRatePercent(created),
   };
 }
@@ -2219,6 +2251,7 @@ export async function resettleJobIssuanceLock(
           invoiceDiscountCents: discountCents,
           invoiceDocId: adopted.docId,
           invoiceDocType: adopted.docType,
+          invoiceSettlementOutcomeUnknown: adopted.settlementOutcomeUnknown,
           invoiceSettlementPending: adopted.settled === false,
         },
         where: { id: job.id },
@@ -2231,6 +2264,7 @@ export async function resettleJobIssuanceLock(
           invoiceDocType: adopted.docType,
           invoiceNumber: adopted.number,
           invoicePermalink: adopted.permalink,
+          invoiceSettlementOutcomeUnknown: adopted.settlementOutcomeUnknown,
           invoiceSettlementPending: adopted.settled === false,
           invoicedAt: new Date(),
         },
@@ -2245,8 +2279,13 @@ async function writeInvoiceSettlementPending(
   docId: string,
   kind: DocumentKind,
   pending: boolean,
+  outcomeUnknown: boolean,
   onlyIfStillPending = false
 ): Promise<void> {
+  const data = {
+    invoiceSettlementOutcomeUnknown: pending ? outcomeUnknown : false,
+    invoiceSettlementPending: pending,
+  };
   const where = {
     invoiceDocId: docId,
     invoiceDocType: kind,
@@ -2254,11 +2293,11 @@ async function writeInvoiceSettlementPending(
   };
   await Promise.all([
     prisma.job.updateMany({
-      data: { invoiceSettlementPending: pending },
+      data,
       where,
     }),
     prisma.sale.updateMany({
-      data: { invoiceSettlementPending: pending },
+      data,
       where,
     }),
   ]);
@@ -2297,45 +2336,52 @@ async function recheckDocumentSettlementLocked(
   kind: DocumentKind
 ): Promise<{ settled: boolean }> {
   const { provider } = await loadInvoicingConfig(prisma);
+  const localWhere = { invoiceDocId: docId, invoiceDocType: kind };
+  const [job, sale] = await Promise.all([
+    prisma.job.findFirst({
+      select: { invoiceSettlementOutcomeUnknown: true },
+      where: localWhere,
+    }),
+    prisma.sale.findFirst({
+      select: { invoiceSettlementOutcomeUnknown: true },
+      where: localWhere,
+    }),
+  ]);
   const current = await callProvider(() => provider.getDocument(docId, kind));
   if (kind === "FR" || current.state === "settled") {
-    await writeInvoiceSettlementPending(prisma, docId, kind, false, true);
+    await writeInvoiceSettlementPending(
+      prisma,
+      docId,
+      kind,
+      false,
+      false,
+      true
+    );
     return { settled: true };
   }
-  try {
-    const settledDocument = await callProvider(() =>
-      provider.settleDocument(docId, kind)
-    );
-    if (settledDocument.state !== "settled") {
-      const reread = await callProvider(() =>
-        provider.getDocument(docId, kind)
-      );
-      if (reread.state !== "settled") {
-        await writeInvoiceSettlementPending(prisma, docId, kind, true, true);
-        return { settled: false };
-      }
-    }
-    await writeInvoiceSettlementPending(prisma, docId, kind, false, true);
-    return { settled: true };
-  } catch (err) {
-    try {
-      const reread = await callProvider(() =>
-        provider.getDocument(docId, kind)
-      );
-      if (reread.state === "settled") {
-        await writeInvoiceSettlementPending(prisma, docId, kind, false, true);
-        return { settled: true };
-      }
-    } catch {
-      // A pendência conservadora é o resultado correto quando a releitura
-      // também não prova a liquidação.
-    }
-    await writeInvoiceSettlementPending(prisma, docId, kind, true, true);
-    if (isAmbiguousProviderFailure(err)) {
-      throw new AppError("INVOICING_OUTCOME_UNKNOWN", { phase: "settle" });
-    }
+  if (
+    job?.invoiceSettlementOutcomeUnknown ||
+    sale?.invoiceSettlementOutcomeUnknown
+  ) {
+    // «Por pagar» depois de um timeout não prova que a primeira liquidação já
+    // não está em curso no fornecedor. Sem chave de idempotência própria, a
+    // recuperação só reconcilia leituras; nunca escreve uma segunda liquidação.
+    await writeInvoiceSettlementPending(prisma, docId, kind, true, true, true);
     return { settled: false };
   }
+  const attempt = await settleDocumentAndConfirm(provider, kind, docId);
+  await writeInvoiceSettlementPending(
+    prisma,
+    docId,
+    kind,
+    !attempt.settled,
+    attempt.outcomeUnknown,
+    true
+  );
+  if (!attempt.settled && attempt.outcomeUnknown) {
+    throw new AppError("INVOICING_OUTCOME_UNKNOWN", { phase: "settle" });
+  }
+  return { settled: attempt.settled };
 }
 
 export async function recheckDocumentSettlement(
@@ -2349,6 +2395,23 @@ export async function recheckDocumentSettlement(
   return await withSettlementRecheckLock(docId, kind, () =>
     recheckDocumentSettlementLocked(prisma, docId, kind)
   );
+}
+
+/** Confirma um vínculo antigo sem tipo antes de o reparar: o ID sequencial
+ * só passa a valer para PDF/email/liquidação se o documento lido no tipo
+ * pedido trouxer a referência local esperada. Sem essa prova, um tipo errado
+ * nunca é gravado nem autorizado. */
+export async function verifyDocumentTypeForReconciliation(
+  prisma: PrismaClient,
+  input: { docId: string; docType: DocumentKind; reference: string }
+): Promise<void> {
+  const { provider } = await loadInvoicingConfig(prisma);
+  const document = await callProvider(() =>
+    provider.getDocument(input.docId, input.docType)
+  );
+  if (document.reference !== input.reference) {
+    throw new AppError("NOT_FOUND");
+  }
 }
 
 /** Envia o documento por email através do serviço de faturação quando essa
@@ -2548,6 +2611,7 @@ export async function issueInvoiceForSale(
           data: {
             invoiceDocId: issued.docId,
             invoiceDocType: issued.docType,
+            invoiceSettlementOutcomeUnknown: issued.settlementOutcomeUnknown,
             invoiceSettlementPending: issued.settled === false,
           },
           where: { id: sale.id },
@@ -2559,6 +2623,7 @@ export async function issueInvoiceForSale(
             invoiceDocType: issued.docType,
             invoiceNumber: issued.number,
             invoicePermalink: issued.permalink,
+            invoiceSettlementOutcomeUnknown: issued.settlementOutcomeUnknown,
             invoiceSettlementPending: issued.settled === false,
             invoiceTaxRate: issued.taxRate,
             invoicedAt: new Date(),
@@ -3316,6 +3381,7 @@ export async function issueInvoiceForJob(
             invoiceDiscountCents: discountCents,
             invoiceDocId: issued.docId,
             invoiceDocType: issued.docType,
+            invoiceSettlementOutcomeUnknown: issued.settlementOutcomeUnknown,
             invoiceSettlementPending: issued.settled === false,
           },
           where: { id: job.id },
@@ -3328,6 +3394,7 @@ export async function issueInvoiceForJob(
             invoiceDocType: issued.docType,
             invoiceNumber: issued.number,
             invoicePermalink: issued.permalink,
+            invoiceSettlementOutcomeUnknown: issued.settlementOutcomeUnknown,
             invoiceSettlementPending: issued.settled === false,
             invoiceTaxRate: issued.taxRate,
             invoicedAt: new Date(),

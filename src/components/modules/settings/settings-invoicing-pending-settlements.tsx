@@ -118,7 +118,9 @@ export default function SettingsInvoicingPendingSettlements() {
                     onClick={() => handleRecheck(item)}
                     size="sm"
                   >
-                    {t("payments.invoice_settlement_recheck")}
+                    {item.outcomeUnknown
+                      ? t("payments.invoice_settlement_recheck_only")
+                      : t("payments.invoice_settlement_recheck")}
                   </Button>
                 </div>
               </div>

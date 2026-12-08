@@ -58,6 +58,7 @@ export interface PendingInvoiceSettlement {
   entityId: string;
   invoicedAt: string | null;
   number: string | null;
+  outcomeUnknown: boolean;
 }
 
 export async function listPendingInvoiceSettlements(): Promise<

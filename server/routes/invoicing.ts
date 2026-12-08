@@ -7,6 +7,7 @@ import {
   invoicingEmailAvailable,
   recheckDocumentSettlement,
   sendDocumentEmail,
+  verifyDocumentTypeForReconciliation,
 } from "../services/invoicing.service.js";
 import { isModuleEnabled } from "../utils/modules.js";
 
@@ -14,27 +15,84 @@ import { isModuleEnabled } from "../utils/modules.js";
  * desta loja — o id do provider é sequencial e adivinhável. */
 async function assertLocalDocument(
   prisma: {
-    job: { findFirst: (a: never) => Promise<unknown> };
-    sale: { findFirst: (a: never) => Promise<unknown> };
+    job: {
+      findFirst: (a: never) => Promise<unknown>;
+      updateMany: (a: never) => Promise<unknown>;
+    };
+    sale: {
+      findFirst: (a: never) => Promise<unknown>;
+      updateMany: (a: never) => Promise<unknown>;
+    };
   },
   docId: string,
   docType: "FS" | "FR"
 ): Promise<{ settlementPending: boolean }> {
+  const exactWhere = { invoiceDocId: docId, invoiceDocType: docType };
   const [job, sale] = await Promise.all([
     prisma.job.findFirst({
       select: { id: true, invoiceSettlementPending: true },
-      where: { invoiceDocId: docId, invoiceDocType: docType },
+      where: exactWhere,
     } as never),
     prisma.sale.findFirst({
       select: { id: true, invoiceSettlementPending: true },
-      where: { invoiceDocId: docId, invoiceDocType: docType },
+      where: exactWhere,
     } as never),
   ]);
   const local = (job ?? sale) as { invoiceSettlementPending?: boolean } | null;
-  if (!local) {
+  if (local) {
+    return { settlementPending: local.invoiceSettlementPending === true };
+  }
+
+  // Gravações antigas de fallback podiam guardar só o ID. Antes de aceitar o
+  // tipo pedido, o documento é relido no serviço e tem de trazer a referência
+  // local; só essa prova autoriza e repara o tipo em falta.
+  const legacyWhere = { invoiceDocId: docId, invoiceDocType: null };
+  const [legacyJob, legacySale] = await Promise.all([
+    prisma.job.findFirst({
+      select: {
+        id: true,
+        invoiceSettlementPending: true,
+        jobCode: true,
+      },
+      where: legacyWhere,
+    } as never),
+    prisma.sale.findFirst({
+      select: {
+        id: true,
+        invoiceSettlementPending: true,
+        saleCode: true,
+      },
+      where: legacyWhere,
+    } as never),
+  ]);
+  const legacy = (legacyJob ?? legacySale) as {
+    id: string;
+    invoiceSettlementPending?: boolean;
+    jobCode?: string;
+    saleCode?: string;
+  } | null;
+  if (!legacy) {
     throw new AppError("NOT_FOUND");
   }
-  return { settlementPending: local.invoiceSettlementPending === true };
+  const reference = legacy.jobCode ?? legacy.saleCode;
+  if (!reference) {
+    throw new AppError("NOT_FOUND");
+  }
+  await verifyDocumentTypeForReconciliation(prisma as never, {
+    docId,
+    docType,
+    reference,
+  });
+  const repair = {
+    data: { invoiceDocType: docType },
+    where: { id: legacy.id, invoiceDocType: null },
+  };
+  if (legacyJob) {
+    await prisma.job.updateMany(repair as never);
+  } else {
+    await prisma.sale.updateMany(repair as never);
+  }
+  return { settlementPending: legacy.invoiceSettlementPending === true };
 }
 
 const docParams = z.object({
@@ -89,6 +147,7 @@ export const invoicingRoutes: FastifyPluginAsync = async (app) => {
             invoiceDocId: true,
             invoiceDocType: true,
             invoiceNumber: true,
+            invoiceSettlementOutcomeUnknown: true,
             invoicedAt: true,
             jobCode: true,
           },
@@ -101,6 +160,7 @@ export const invoicingRoutes: FastifyPluginAsync = async (app) => {
             invoiceDocId: true,
             invoiceDocType: true,
             invoiceNumber: true,
+            invoiceSettlementOutcomeUnknown: true,
             invoicedAt: true,
             saleCode: true,
           },
@@ -117,6 +177,7 @@ export const invoicingRoutes: FastifyPluginAsync = async (app) => {
           entityId: job.id,
           invoicedAt: job.invoicedAt,
           number: job.invoiceNumber,
+          outcomeUnknown: job.invoiceSettlementOutcomeUnknown,
         })),
         ...sales.map((sale) => ({
           code: sale.saleCode,
@@ -127,6 +188,7 @@ export const invoicingRoutes: FastifyPluginAsync = async (app) => {
           entityId: sale.id,
           invoicedAt: sale.invoicedAt,
           number: sale.invoiceNumber,
+          outcomeUnknown: sale.invoiceSettlementOutcomeUnknown,
         })),
       ]
         .filter(

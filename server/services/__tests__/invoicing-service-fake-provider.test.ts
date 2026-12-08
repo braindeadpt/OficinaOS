@@ -40,6 +40,7 @@ import {
   recheckDocumentSettlement,
   resettleJobIssuanceLock,
   sendDocumentEmail,
+  verifyDocumentTypeForReconciliation,
 } from "../invoicing.service.js";
 
 const SWITCHED_CUSTOMER_CODE_PATTERN = /^OFX-c1/;
@@ -79,6 +80,7 @@ class MemoryProvider implements InvoicingProvider {
   findDocumentPatch: Partial<ExternalDocument> | null = null;
   finalizeCalls = 0;
   replayExistingCreateOnce = false;
+  settleLeavesFinalOnce = false;
   failFindCustomerNonAmbiguousOnce = false;
   findReferences: string[] = [];
   getDocumentPatch: Partial<ExternalDocument> | null = null;
@@ -253,6 +255,10 @@ class MemoryProvider implements InvoicingProvider {
     if (!doc) {
       throw new ProviderError({ kind: "not_found" });
     }
+    if (this.settleLeavesFinalOnce) {
+      this.settleLeavesFinalOnce = false;
+      return { ...doc, state: "final" };
+    }
     doc.state = "settled";
     return { ...doc };
   }
@@ -291,6 +297,7 @@ function fakePrisma(
   return {
     customer: { update: vi.fn(async () => ({})) },
     job: {
+      findFirst: vi.fn(async () => null),
       findUnique: vi.fn(async () => null),
       update: vi.fn(async () => ({})),
       updateMany: vi.fn(async () => ({ count: 1 })),
@@ -298,6 +305,10 @@ function fakePrisma(
     jobPart: { findMany: vi.fn(async () => []) },
     jobRepair: { findMany: vi.fn(async () => []) },
     sale: {
+      findFirst: vi.fn(async () => ({
+        invoiceSettlementOutcomeUnknown:
+          sale.invoiceSettlementOutcomeUnknown === true,
+      })),
       findUnique: vi.fn(async () => sale),
       update: vi.fn(async () => ({})),
       updateMany: vi.fn(async () => ({ count: 1 })),
@@ -445,6 +456,22 @@ describe("invoicing.service com fornecedor falso em memória", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it("resposta de liquidação sem estado liquidado cria pendência recuperável", async () => {
+    const prisma = fakePrisma(
+      saleFor({ id: "s-settle-unconfirmed", saleCode: "VND-SETTLE-UNCONF" })
+    );
+    provider.settleLeavesFinalOnce = true;
+
+    const issued = await issueInvoiceForSale(
+      prisma,
+      "s-settle-unconfirmed",
+      log
+    );
+
+    expect(issued.settled).toBe(false);
+    expect(provider.createInputs).toHaveLength(1);
+  });
+
   it("guarda liquidação pendente e a re-verificação limpa uma FS já liquidada sem novo write", async () => {
     const prisma = fakePrisma(
       saleFor({ id: "s-settle-pending", saleCode: "VND-SETTLE-PENDING" })
@@ -485,7 +512,10 @@ describe("invoicing.service com fornecedor falso em memória", () => {
 
     expect(settleSpy).toHaveBeenCalledTimes(1);
     expect(saleMock.updateMany).toHaveBeenCalledWith({
-      data: { invoiceSettlementPending: false },
+      data: {
+        invoiceSettlementOutcomeUnknown: false,
+        invoiceSettlementPending: false,
+      },
       where: {
         invoiceDocId: issued.docId,
         invoiceDocType: "FS",
@@ -500,9 +530,7 @@ describe("invoicing.service com fornecedor falso em memória", () => {
     );
     const settleSpy = vi
       .spyOn(provider, "settleDocument")
-      .mockRejectedValueOnce(
-        new ProviderError({ ambiguous: true, kind: "network" })
-      );
+      .mockRejectedValueOnce(new ProviderError({ kind: "validation" }));
 
     const issued = await issueInvoiceForSale(prisma, "s-settle-retry", log);
     expect(issued.settled).toBe(false);
@@ -516,7 +544,53 @@ describe("invoicing.service com fornecedor falso em memória", () => {
       prisma as unknown as { sale: { updateMany: ReturnType<typeof vi.fn> } }
     ).sale;
     expect(saleMock.updateMany).toHaveBeenCalledWith({
-      data: { invoiceSettlementPending: false },
+      data: {
+        invoiceSettlementOutcomeUnknown: false,
+        invoiceSettlementPending: false,
+      },
+      where: {
+        invoiceDocId: issued.docId,
+        invoiceDocType: "FS",
+        invoiceSettlementPending: true,
+      },
+    });
+  });
+
+  it("não envia segunda liquidação quando um timeout anterior continua por confirmar", async () => {
+    const prisma = fakePrisma(
+      saleFor({ id: "s-settle-race", saleCode: "VND-SETTLE-RACE" })
+    );
+    const settleSpy = vi
+      .spyOn(provider, "settleDocument")
+      .mockRejectedValueOnce(
+        new ProviderError({ ambiguous: true, kind: "network" })
+      );
+
+    const issued = await issueInvoiceForSale(prisma, "s-settle-race", log);
+    expect(issued).toMatchObject({
+      settled: false,
+      settlementOutcomeUnknown: true,
+    });
+    vi.mocked(
+      (prisma as unknown as { sale: { findFirst: ReturnType<typeof vi.fn> } })
+        .sale.findFirst
+    ).mockResolvedValue({ invoiceSettlementOutcomeUnknown: true });
+
+    // Mesmo lendo a fatura como final/por pagar, a corrida não fica provada:
+    // a primeira liquidação pode ainda estar em curso no fornecedor.
+    await expect(
+      recheckDocumentSettlement(prisma, issued.docId, "FS")
+    ).resolves.toEqual({ settled: false });
+
+    expect(settleSpy).toHaveBeenCalledTimes(1);
+    const saleMock = (
+      prisma as unknown as { sale: { updateMany: ReturnType<typeof vi.fn> } }
+    ).sale;
+    expect(saleMock.updateMany).toHaveBeenCalledWith({
+      data: {
+        invoiceSettlementOutcomeUnknown: true,
+        invoiceSettlementPending: true,
+      },
       where: {
         invoiceDocId: issued.docId,
         invoiceDocType: "FS",
@@ -800,6 +874,33 @@ describe("invoicing.service com fornecedor falso em memória", () => {
     await expect(first).resolves.toEqual({ settled: true });
     await expect(second).resolves.toEqual({ settled: true });
     expect(settleSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("reconciliação de tipo antigo exige a referência local no documento do fornecedor", async () => {
+    const prisma = fakePrisma(
+      saleFor({ id: "s-legacy-type", saleCode: "VND-LEGACY-TYPE" })
+    );
+    provider.documents.push({
+      externalId: "doc-legacy",
+      kind: "FS",
+      reference: "VND-LEGACY-TYPE",
+      state: "final",
+    });
+
+    await expect(
+      verifyDocumentTypeForReconciliation(prisma, {
+        docId: "doc-legacy",
+        docType: "FS",
+        reference: "VND-LEGACY-TYPE",
+      })
+    ).resolves.toBeUndefined();
+    await expect(
+      verifyDocumentTypeForReconciliation(prisma, {
+        docId: "doc-legacy",
+        docType: "FS",
+        reference: "VND-OUTRA",
+      })
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
   });
 
   it("mantém discount na lista fechada de campos normalizados pela Cloud", async () => {

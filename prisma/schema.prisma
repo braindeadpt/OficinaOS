@@ -434,6 +434,9 @@ model Sale {
   // FS emitida cuja liquidação ficou incógnita: a app pode re-verificar e
   // liquidar depois sem repetir nem bloquear o documento fiscal já emitido.
   invoiceSettlementPending Boolean @default(false)
+  // true = a última escrita de liquidação teve resultado incógnito; a
+  // recuperação só reconcilia leituras e nunca envia uma segunda liquidação.
+  invoiceSettlementOutcomeUnknown Boolean @default(false)
   // Taxa de IVA (percentagem) com que o documento foi emitido — congelada
   // para a margem até ao regime por linha do FX2.
   invoiceTaxRate   Decimal?  @db.Decimal(5, 2)
@@ -601,6 +604,9 @@ model Job {
   // FS emitida cuja liquidação ficou incógnita: a app pode re-verificar e
   // liquidar depois sem repetir nem bloquear o documento fiscal já emitido.
   invoiceSettlementPending Boolean @default(false)
+  // true = a última escrita de liquidação teve resultado incógnito; a
+  // recuperação só reconcilia leituras e nunca envia uma segunda liquidação.
+  invoiceSettlementOutcomeUnknown Boolean @default(false)
   // Emissão em curso — bloqueia mutações financeiras enquanto as linhas
   // estão congeladas. Limpa no fim; um encalhe expira passados 5 min.
   invoiceIssuingAt DateTime? @db.Timestamptz

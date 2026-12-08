@@ -1469,6 +1469,7 @@
     "invoice_failed": "Could not issue the invoice — check invoicing settings",
     "invoice_settlement_pending": "Settlement is still unconfirmed in the invoicing service",
     "invoice_settlement_recheck": "Check and settle",
+    "invoice_settlement_recheck_only": "Check",
     "invoice_settlement_confirmed": "Invoice settlement confirmed",
     "invoice_settlement_still_pending": "Settlement is still unconfirmed",
     "invoice_settlement_recheck_failed": "Could not confirm settlement yet"
