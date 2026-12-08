@@ -105,6 +105,9 @@ function makeFakeDb() {
       }
       return Promise.all(arg as Promise<unknown>[]);
     }),
+    auditLog: {
+      findFirst: vi.fn(() => Promise.resolve(null)),
+    },
     botInboundReceipt: {
       findUnique: vi.fn(() => Promise.resolve(null)),
       upsert: vi.fn((args: { create: Record<string, unknown> }) =>
@@ -124,6 +127,9 @@ function makeFakeDb() {
     },
     customer: {
       update: vi.fn(() => Promise.resolve({})),
+    },
+    jobQuote: {
+      findUnique: vi.fn(() => Promise.resolve(null)),
     },
     inAppNotification: {
       createManyAndReturn: vi.fn(() => Promise.resolve([])),
@@ -356,6 +362,32 @@ describe("AT2 — limite de respostas da IA por conversa e Assumir/Devolver", ()
     expect(conv.aiPausedAt).not.toBeNull();
     expect(conv.escalatedAt).not.toBeNull();
     expect(conv.handoffSummary).toContain("Limite de respostas da IA atingido");
+  });
+
+  it("falha ao pré-escrever o recibo no limite reverte a pausa dessa tentativa", async () => {
+    const { conv, prisma } = makeFakeDb();
+    conv.aiReplyCount = 3;
+    conv.aiReplyWindowStart = new Date();
+    const ctx = makeCtx(prisma, 3);
+    mockCloudFetch.mockResolvedValue({
+      body: { escalate: false, reply: "Resposta IA", type: "reply", via: "ia" },
+      ok: true,
+      status: 200,
+    });
+    const upsertReceipt = prisma.botInboundReceipt
+      .upsert as unknown as ReturnType<typeof vi.fn>;
+    upsertReceipt.mockRejectedValueOnce(new Error("db down"));
+    const send = vi.fn(() => Promise.resolve(true));
+    const out = await handleInboundMessage(
+      ctx,
+      makeMsg("m-limit-receipt-failure", "Hello, please check my phone"),
+      { channelLabel: "WhatsApp", send }
+    );
+    expect(out?.sent).toBe(false);
+    expect(out?.receiptIncomplete).toBe(true);
+    expect(send).not.toHaveBeenCalled();
+    expect(conv.aiPausedAt).toBeNull();
+    expect(conv.escalatedAt).toBeNull();
   });
 
   it("ao chegar ao limite: envia um aviso ao cliente, escala e nas mensagens seguintes não há mais IA nem avisos", async () => {

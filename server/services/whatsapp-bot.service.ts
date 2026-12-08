@@ -579,6 +579,15 @@ async function processInbound(
     if (out.sent) {
       return true;
     }
+    if (!out.transportFailed) {
+      // Recibo/handoff local incompleto não é uma falha do transporte:
+      // reentra sem consumir o teto de tentativas de envio.
+      ctx.log.warn(
+        { msgId: msg.id },
+        "whatsapp-bot local processing incomplete"
+      );
+      return false;
+    }
     const attempts = (sendAttempts.get(msg.id) ?? 0) + 1;
     sendAttempts.set(msg.id, attempts);
     if (attempts >= MAX_SEND_ATTEMPTS) {

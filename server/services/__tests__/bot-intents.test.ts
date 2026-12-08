@@ -111,7 +111,9 @@ function makeCtx(opts: {
     $executeRaw: vi.fn(async () => 1),
     $queryRaw: vi.fn(async () => opts.customers ?? []),
     auditLog: {
-      findFirst: vi.fn(async (): Promise<{ id: string } | null> => null),
+      findFirst: vi.fn(
+        async (): Promise<Record<string, unknown> | null> => null
+      ),
     },
     businessMessage: {
       findFirst: vi.fn(async (): Promise<{ id: string } | null> => null),
@@ -143,6 +145,11 @@ function makeCtx(opts: {
     },
     inboxConversation: {
       findUnique: vi.fn(async () => opts.inboxConversation ?? null),
+    },
+    jobQuote: {
+      findUnique: vi.fn(
+        async (): Promise<Record<string, unknown> | null> => null
+      ),
     },
     job: {
       findMany: vi.fn(async () => opts.jobs ?? []),
@@ -962,6 +969,31 @@ describe("composeReply — transporte WP0.4 (regras na Cloud)", () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
 
+  it("PARAR revoga o consentimento antes de uma falha do recibo", async () => {
+    mocks.askBotAi.mockReset();
+    const { ctx, prisma } = makeCtx({
+      ai: aiCfg,
+      customers: [cust],
+      jobs: [job()],
+    });
+    prisma.botInboundReceipt.findUnique.mockRejectedValueOnce(
+      new Error("db down")
+    );
+    const send = vi.fn(async () => true);
+    const out = await handleInboundMessage(ctx, msg("PARAR"), {
+      channelLabel: "whatsapp",
+      plainText: false,
+      rateLimitPerHour: 10,
+      send,
+    });
+    expect(prisma.customer.update).toHaveBeenCalledWith({
+      data: { whatsappConsent: false, whatsappConsentAt: null },
+      where: { id: cust.id },
+    });
+    expect(out?.sent).toBe(false);
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it("falha ao ler o recibo não confirma a mensagem", async () => {
     mocks.askBotAi.mockReset();
     const { ctx, prisma } = makeCtx({
@@ -1362,28 +1394,25 @@ describe("handleInboundMessage — conversa pausada em modo só-regras (AT2b)", 
     expect(out?.sent).toBe(false);
   });
 
-  it("retry da MESMA mensagem já decidida nunca aplica a decisão a outro orçamento", async () => {
+  it("retry da MESMA mensagem já decidida recupera a confirmação sem decidir outra vez", async () => {
     const phone = "351965000019";
-    mocks.askBotAi.mockResolvedValueOnce({
-      action: {
-        decision: "approve",
-        jobCode: "REP-2024-000001-AAA",
-        kind: "quote_decision",
-        quoteId: "q1",
-      },
-      actionSuccessText: "Orçamento aceite ✅",
-      escalate: false,
-      jobId: null,
-      reply: "",
-      via: "regra",
-    });
     const { ctx, prisma } = pausedSetup(phone);
     // Cenário: a decisão commitou e a confirmação falhou — a auditoria
     // (transacional com a decisão) já existe com o id DESTA mensagem.
-    // O retry reconstrói os trabalhos e a Cloud volta a propor uma
-    // decisão, mas uma mensagem só pode decidir um orçamento, sempre o
-    // mesmo: recusa terminal, respondToQuote nem é chamado.
-    prisma.auditLog.findFirst.mockResolvedValueOnce({ id: "audit-1" });
+    // O retry recupera essa decisão em vez de perguntar outra vez à
+    // Cloud, que já não veria o orçamento como SENT.
+    prisma.auditLog.findFirst.mockResolvedValueOnce({
+      id: "audit-1",
+      job: { id: "job-1", jobCode: "REP-2024-000001-AAA" },
+      metadata: {
+        decision: "approve",
+        inboundMessageId: `m-${phone}-sim`,
+        quoteId: "q1",
+      },
+    });
+    prisma.jobQuote.findUnique.mockResolvedValueOnce({
+      amount: { toNumber: () => 100 },
+    });
     const send = vi.fn(async () => true);
     const out = await handleInboundMessage(
       ctx,
@@ -1399,9 +1428,10 @@ describe("handleInboundMessage — conversa pausada em modo só-regras (AT2b)", 
       })
     );
     expect(mocks.respondToQuote).not.toHaveBeenCalled();
-    expect(send).not.toHaveBeenCalled();
-    expect(mocks.recordOutboundMessage).not.toHaveBeenCalled();
-    expect(out?.reply.text).toBe("");
+    expect(mocks.askBotAi).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(out?.reply.text).toContain("aceite");
+    expect(out?.reply.text).toContain("REP-2024-000001-AAA");
     expect(out?.sent).toBe(true);
   });
 

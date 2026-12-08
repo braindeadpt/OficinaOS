@@ -263,6 +263,12 @@ async function processReceived(
     if (out.sent) {
       return true;
     }
+    if (!out.transportFailed) {
+      // Recibo/handoff local incompleto não é falha do transporte nem
+      // mensagem envenenada: mantém-se na fila sem consumir tentativas.
+      ctx.log.warn({ msgId: item.id }, "sms-cloud local processing incomplete");
+      return false;
+    }
     const attempts = (sendAttempts.get(item.id) ?? 0) + 1;
     sendAttempts.set(item.id, attempts);
     if (attempts >= MAX_SEND_ATTEMPTS) {

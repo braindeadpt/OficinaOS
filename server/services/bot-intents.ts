@@ -14,6 +14,7 @@ import type { BotToolCtx } from "./bot-tools.js";
 import {
   CUSTOMER_JOB_VIEW_SELECT,
   type CustomerJobViewRow,
+  formatCustomerViewAmount,
   vistaCliente,
 } from "./customer-job-view.js";
 import {
@@ -366,6 +367,92 @@ async function findCustomerJobs(
   return { customers, jobs };
 }
 
+interface CommittedQuoteDecision {
+  customerName: string | null;
+  decision: "approve" | "reject";
+  jobCode: string;
+  jobId: string;
+  quoteAmount: number;
+}
+
+function quoteDecisionAuditMetadata(
+  raw: unknown
+): { decision: "approve" | "reject"; quoteId: string } | null {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return null;
+  }
+  const metadata = raw as { decision?: unknown; quoteId?: unknown };
+  if (
+    (metadata.decision === "approve" || metadata.decision === "reject") &&
+    typeof metadata.quoteId === "string"
+  ) {
+    return { decision: metadata.decision, quoteId: metadata.quoteId };
+  }
+  return null;
+}
+
+/** Recupera uma decisão SIM/NÃO já commitada por ESTA mensagem. O retry
+ *  não pode voltar a perguntar à Cloud — nessa altura o orçamento já não
+ *  está SENT e a resposta recomposta diria erradamente que tinha sido
+ *  substituído/respondido. A auditoria transacional é a fonte da verdade. */
+async function findCommittedQuoteDecision(
+  ctx: BotReplyCtx,
+  msg: InboundMessage
+): Promise<CommittedQuoteDecision | null> {
+  const customers = await findCustomersByPhone(ctx.prisma, msg.fromPhone);
+  if (customers.length === 0) {
+    return null;
+  }
+  const audit = await ctx.prisma.auditLog.findFirst({
+    select: {
+      job: { select: { id: true, jobCode: true } },
+      metadata: true,
+    },
+    where: {
+      action: AuditAction.QUOTE_RESPONDED,
+      job: { customerId: { in: customers.map((c) => c.id) } },
+      metadata: { path: ["inboundMessageId"], equals: msg.id },
+    },
+  });
+  const parsed = quoteDecisionAuditMetadata(audit?.metadata);
+  if (!(audit?.job && parsed)) {
+    return null;
+  }
+  const quote = await ctx.prisma.jobQuote.findUnique({
+    select: { amount: true },
+    where: { id: parsed.quoteId },
+  });
+  if (!quote) {
+    return null;
+  }
+  return {
+    customerName: customers[0]?.name ?? null,
+    decision: parsed.decision,
+    jobCode: audit.job.jobCode,
+    jobId: audit.job.id,
+    quoteAmount: quote.amount.toNumber(),
+  };
+}
+
+function committedQuoteConfirmation(
+  ctx: BotReplyCtx,
+  decision: CommittedQuoteDecision
+): string {
+  const amount = formatCustomerViewAmount(
+    {
+      currency: ctx.currency,
+      locale: ctx.locale,
+      portalApiUrl: ctx.portalApiUrl ?? null,
+      portalEnabled: ctx.portalEnabled ?? false,
+      timezone: ctx.timezone,
+    },
+    decision.quoteAmount
+  );
+  return decision.decision === "approve"
+    ? `Orçamento de ${amount} aceite ✅ Obrigado — a loja avança com a reparação ${decision.jobCode}.`
+    : `Orçamento de ${amount} recusado. A loja entra em contacto contigo sobre ${decision.jobCode}.`;
+}
+
 export interface BotReply {
   customerName: string | null;
   escalate: boolean;
@@ -373,6 +460,20 @@ export interface BotReply {
   jobId: string | null;
   text: string;
   via?: "ia" | "regra";
+}
+
+export interface InboundResult {
+  /** Handoff local obrigatório ainda por completar — não é falha de
+   *  transporte e não pode contar para o teto de tentativas de envio. */
+  handoffIncomplete?: boolean;
+  /** Leitura/escrita do recibo falhou — infraestrutura temporária, não
+   *  falha do transporte nem mensagem envenenada. */
+  receiptIncomplete?: boolean;
+  reply: BotReply;
+  sent: boolean;
+  /** O transporte do cliente falhou — só este caso consome uma
+   *  tentativa de envio nas filas com teto. */
+  transportFailed?: boolean;
 }
 
 function serializeJobs(
@@ -873,7 +974,7 @@ async function pontoClaimedReply(
   ctx: BotReplyCtx,
   msg: InboundMessage,
   t: InboundTransport
-): Promise<{ reply: BotReply; sent: boolean } | null> {
+): Promise<InboundResult | null> {
   if (!(await tryHandlePonto(ctx, msg, t))) {
     return null;
   }
@@ -1108,7 +1209,7 @@ async function finalizeInboundReply(args: {
   msg: InboundMessage;
   out: BotReply;
   t: InboundTransport;
-}): Promise<{ reply: BotReply; sent: boolean }> {
+}): Promise<InboundResult> {
   const {
     aiRepliesForSummary,
     ctx,
@@ -1130,7 +1231,14 @@ async function finalizeInboundReply(args: {
     t,
   });
   if (!attemptMarked) {
-    return { reply: out, sent: false };
+    if (limitHandled && inboxRecord && limitPausedAt) {
+      await rollbackFailedLimitHandoff(
+        ctx.prisma,
+        inboxRecord.conversationId,
+        limitPausedAt
+      );
+    }
+    return { receiptIncomplete: true, reply: out, sent: false };
   }
   const sent = await sendAndRecordReply(ctx, msg, t, out.text);
   if (limitHandled && !sent && inboxRecord && limitPausedAt) {
@@ -1152,7 +1260,7 @@ async function finalizeInboundReply(args: {
         return false;
       }
     );
-    await upsertBotReceipt(ctx, msg, t, {
+    const receiptPersisted = await upsertBotReceipt(ctx, msg, t, {
       handoffCompletedAt: staffNotified ? new Date() : null,
       handoffPendingAt: staffNotified ? null : new Date(),
       jobCode: out.jobCode ?? null,
@@ -1161,7 +1269,13 @@ async function finalizeInboundReply(args: {
       replyStartedAt: null,
       silentReply: false,
     });
-    return { reply: out, sent: false };
+    return {
+      handoffIncomplete: !staffNotified,
+      receiptIncomplete: !receiptPersisted,
+      reply: out,
+      sent: false,
+      transportFailed: out.text.length > 0,
+    };
   }
   const handoffComplete =
     handoffRetry.completed ||
@@ -1184,7 +1298,13 @@ async function finalizeInboundReply(args: {
     sent,
     t,
   });
-  return { reply: out, sent: sent && handoffComplete && receiptPersisted };
+  return {
+    handoffIncomplete: handoffRequired && !handoffComplete,
+    receiptIncomplete: !receiptPersisted,
+    reply: out,
+    sent: sent && handoffComplete && receiptPersisted,
+    transportFailed: out.text.length > 0 && !sent,
+  };
 }
 
 async function persistInboundReceipt(args: {
@@ -1238,7 +1358,7 @@ async function inboundReceiptGate(args: {
   t: InboundTransport;
 }): Promise<{
   handoffRetry: HandoffRetryState;
-  result?: { reply: BotReply; sent: boolean };
+  result?: InboundResult;
 }> {
   const { convState, ctx, inboxRecord, msg, t } = args;
   const lookup = await loadBotReceipt(ctx, msg, t);
@@ -1255,6 +1375,7 @@ async function inboundReceiptGate(args: {
     return {
       handoffRetry,
       result: {
+        receiptIncomplete: true,
         reply: { customerName: null, escalate: false, jobId: null, text: "" },
         sent: false,
       },
@@ -1335,7 +1456,7 @@ async function handlePausedConversationMessage(
   msg: InboundMessage,
   t: InboundTransport,
   conversationId: string
-): Promise<{ reply: BotReply; sent: boolean }> {
+): Promise<InboundResult> {
   const silent: { reply: BotReply; sent: boolean } = {
     reply: { customerName: null, escalate: false, jobId: null, text: "" },
     sent: true,
@@ -1396,8 +1517,8 @@ async function handlePausedConversationMessage(
   if (executed.quoteError) {
     // Exceção de infraestrutura a aplicar a decisão — nada ficou
     // gravado (decisão+auditoria são transacionais) e um retry repara
-    // tudo: reporta-se falha de envio para as filas SMS/Meta
-    // re-tentarem dentro do teto de tentativas. Nada sai ao cliente —
+    // tudo: é falha local, por isso as filas SMS/Meta re-tentam sem
+    // consumir o teto de tentativas de envio. Nada sai ao cliente —
     // a decisão ainda não existe. Distinta da recusa de negócio (já
     // respondido/substituído), que é terminal e fecha em silêncio.
     return {
@@ -1450,8 +1571,8 @@ async function handlePausedConversationMessage(
   // vazio — sem o texto aqui, cada confirmação em conversa pausada era
   // uma mensagem grátis fora do teto. O sent honesto deixa as filas
   // (SMS/Meta) re-tentar dentro do teto de tentativas; a reentrada
-  // converge para silêncio porque o orçamento já não está por responder
-  // (uma nova decisão nunca se repete).
+  // recupera a decisão já commitada pela auditoria e recompõe a mesma
+  // confirmação, sem propor outra decisão à Cloud.
   return {
     reply: {
       customerName: null,
@@ -1460,14 +1581,90 @@ async function handlePausedConversationMessage(
       text: confirmText,
     },
     sent: confirmSent,
+    transportFailed: confirmText.length > 0 && !confirmSent,
   };
+}
+
+/** Opt-out legal primeiro que tudo: nem inbox nem recibo podem impedir
+ *  PARAR/STOP. Falha da própria revogação é infraestrutura local —
+ *  volta à fila e nunca é tratada como mensagem envenenada. */
+async function prepareStopRevocation(
+  ctx: BotReplyCtx,
+  msg: InboundMessage,
+  t: InboundTransport
+): Promise<{ failure?: InboundResult; isStop: boolean }> {
+  const isStop = isStopText(msg.text ?? "");
+  if (!isStop) {
+    return { isStop };
+  }
+  try {
+    await revokeConsentForPhone(ctx.prisma, msg.fromPhone);
+  } catch (err) {
+    ctx.log.warn({ err }, `${t.channelLabel}: revogação STOP falhou`);
+    return {
+      failure: {
+        receiptIncomplete: true,
+        reply: { customerName: null, escalate: false, jobId: null, text: "" },
+        sent: false,
+      },
+      isStop,
+    };
+  }
+  return { isStop };
+}
+
+async function recoverCommittedQuoteDecision(args: {
+  convState: { aiPausedAt: Date | null; aiReplyCount: number } | null;
+  ctx: BotReplyCtx;
+  handoffRetry: HandoffRetryState;
+  inboxRecord: { conversationId: string } | null;
+  msg: InboundMessage;
+  t: InboundTransport;
+}): Promise<InboundResult | null> {
+  const { convState, ctx, handoffRetry, inboxRecord, msg, t } = args;
+  let committedQuote: CommittedQuoteDecision | null = null;
+  try {
+    committedQuote = await findCommittedQuoteDecision(ctx, msg);
+  } catch (err) {
+    ctx.log.warn(
+      { err },
+      `${t.channelLabel}: leitura da decisão commitada falhou`
+    );
+    return {
+      receiptIncomplete: true,
+      reply: { customerName: null, escalate: false, jobId: null, text: "" },
+      sent: false,
+    };
+  }
+  if (!committedQuote) {
+    return null;
+  }
+  const recovered: BotReply = {
+    customerName: committedQuote.customerName,
+    escalate: false,
+    jobCode: committedQuote.jobCode,
+    jobId: committedQuote.jobId,
+    text: committedQuoteConfirmation(ctx, committedQuote),
+    via: "regra",
+  };
+  return finalizeInboundReply({
+    aiRepliesForSummary: convState?.aiReplyCount ?? 0,
+    ctx,
+    handoffRetry,
+    inboxRecord,
+    limitHandled: false,
+    limitPausedAt: undefined,
+    msg,
+    out: recovered,
+    t,
+  });
 }
 
 export async function handleInboundMessage(
   ctx: BotReplyCtx,
   msg: InboundMessage,
   t: InboundTransport
-): Promise<{ reply: BotReply; sent: boolean } | null> {
+): Promise<InboundResult | null> {
   const pontoReply = await pontoClaimedReply(ctx, msg, t);
   if (pontoReply) {
     return pontoReply;
@@ -1479,12 +1676,11 @@ export async function handleInboundMessage(
     await revokeConsentForStop(ctx.prisma, msg.fromPhone, msg.text);
     return null;
   }
-  // Opt-out legal: PARAR/STOP nunca morre no rate limiter — a revogação
-  // do consentimento tem de correr mesmo quando o número esgotou a
-  // janela horária (senão o cliente continua a receber avisos). A
-  // confirmação, porém, conta para o limite anti-ban: acima do teto
-  // horário a revogação fica gravada mas a resposta não sai.
-  const isStop = STOP_WORDS.has((msg.text ?? "").trim().toLowerCase());
+  const stop = await prepareStopRevocation(ctx, msg, t);
+  if (stop.failure) {
+    return stop.failure;
+  }
+  const isStop = stop.isStop;
   // §G — caixa de entrada: grava TODAS as mensagens inbound antes de
   // qualquer decisão. A mensagem floodada por rate-limit também fica
   // registada — o limite é sobre respostas, não sobre o que a loja vê.
@@ -1509,6 +1705,19 @@ export async function handleInboundMessage(
     return gate.result;
   }
   const handoffRetry = gate.handoffRetry;
+  const recoveredQuote = isStop
+    ? null
+    : await recoverCommittedQuoteDecision({
+        convState,
+        ctx,
+        handoffRetry,
+        inboxRecord,
+        msg,
+        t,
+      });
+  if (recoveredQuote) {
+    return recoveredQuote;
+  }
   if (convState?.aiPausedAt && inboxRecord) {
     // Conversa assumida/pausada: a IA fica calada, mas um SIM/NÃO a um
     // orçamento por responder continua a ser registado (AT2b).
