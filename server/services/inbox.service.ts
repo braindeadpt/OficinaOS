@@ -308,6 +308,7 @@ async function markFailedOutboundSent(
       data: {
         body: opts.text,
         deliveryStatus: "SENT",
+        receivedAt: opts.at ?? new Date(),
         waErrorCategory: null,
         waErrorCode: null,
         waErrorFbtraceId: null,
@@ -565,7 +566,8 @@ function waStatusErrorData(
 
 async function reconcileConversationOutboundAfterFailure(
   prisma: DbClient,
-  conversationId: string | null
+  conversationId: string | null,
+  failedMessageAt: Date
 ): Promise<void> {
   if (!conversationId) {
     return;
@@ -583,9 +585,17 @@ async function reconcileConversationOutboundAfterFailure(
       ],
     },
   });
-  await prisma.inboxConversation.update({
+  await prisma.inboxConversation.updateMany({
     data: { lastOutboundAt: lastSuccessful?.receivedAt ?? null },
-    where: { id: conversationId },
+    where: {
+      id: conversationId,
+      OR: [
+        { lastOutboundAt: { equals: null } },
+        // Uma resposta mais recente que este envio falhado nunca pode ser
+        // substituída por uma reconciliação que ainda não a tinha lido.
+        { lastOutboundAt: { lte: failedMessageAt } },
+      ],
+    },
   });
 }
 
@@ -614,7 +624,12 @@ export async function applyWhatsAppDeliveryStatus(
   }
   try {
     const message = await prisma.businessMessage.findUnique({
-      select: { conversationId: true, id: true, waDeliveryStatus: true },
+      select: {
+        conversationId: true,
+        id: true,
+        receivedAt: true,
+        waDeliveryStatus: true,
+      },
       where: { waMessageId: update.waMessageId },
     });
     if (!message) {
@@ -634,6 +649,15 @@ export async function applyWhatsAppDeliveryStatus(
     unmatchedStatusFirstSeen.delete(update.waMessageId);
     const currentRank = WA_DELIVERY_RANK[message.waDeliveryStatus ?? ""] ?? 0;
     if (currentRank >= nextRank) {
+      if (status === "FAILED" && message.waDeliveryStatus === "FAILED") {
+        // Se uma tentativa anterior gravou FAILED mas falhou a meio da
+        // reconciliação, esta reentrega completa-a antes de consumir o estado.
+        await reconcileConversationOutboundAfterFailure(
+          prisma,
+          message.conversationId,
+          message.receivedAt
+        );
+      }
       return true;
     }
     const parsedAt = update.statusAt ? Date.parse(update.statusAt) : Number.NaN;
@@ -651,7 +675,8 @@ export async function applyWhatsAppDeliveryStatus(
     if (failed) {
       await reconcileConversationOutboundAfterFailure(
         prisma,
-        message.conversationId
+        message.conversationId,
+        message.receivedAt
       );
     }
     return true;

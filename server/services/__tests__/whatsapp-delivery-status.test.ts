@@ -84,7 +84,7 @@ describe("applyWhatsAppDeliveryStatus", () => {
 
   it("um failed assíncrono reconcilia lastOutboundAt com envios não falhados", async () => {
     const previousSuccessAt = new Date("2026-01-01T09:00:00.000Z");
-    const conversationUpdate = vi.fn(async () => ({}));
+    const conversationUpdateMany = vi.fn(async () => ({ count: 1 }));
     const findFirst = vi.fn(async () => ({ receivedAt: previousSuccessAt }));
     const prisma = {
       businessMessage: {
@@ -92,11 +92,12 @@ describe("applyWhatsAppDeliveryStatus", () => {
         findUnique: vi.fn(async () => ({
           conversationId: "conv-1",
           id: "bm-1",
+          receivedAt: new Date("2026-01-01T10:00:00.000Z"),
           waDeliveryStatus: "SENT",
         })),
         update: vi.fn(async () => ({})),
       },
-      inboxConversation: { update: conversationUpdate },
+      inboxConversation: { updateMany: conversationUpdateMany },
     } as unknown as DbClient;
 
     const applied = await applyWhatsAppDeliveryStatus(prisma, log, {
@@ -114,9 +115,48 @@ describe("applyWhatsAppDeliveryStatus", () => {
         }),
       })
     );
-    expect(conversationUpdate).toHaveBeenCalledWith({
+    expect(conversationUpdateMany).toHaveBeenCalledWith({
       data: { lastOutboundAt: previousSuccessAt },
-      where: { id: "conv-1" },
+      where: expect.objectContaining({ id: "conv-1" }),
+    });
+  });
+
+  it("reentrega de um failed já gravado completa a reconciliação pendente", async () => {
+    const failedAt = new Date("2026-01-01T10:00:00.000Z");
+    const messageUpdate = vi.fn(async () => ({}));
+    const conversationUpdateMany = vi.fn(async () => ({ count: 1 }));
+    const findFirst = vi.fn(async () => null);
+    const prisma = {
+      businessMessage: {
+        findFirst,
+        findUnique: vi.fn(async () => ({
+          conversationId: "conv-1",
+          id: "bm-1",
+          receivedAt: failedAt,
+          waDeliveryStatus: "FAILED",
+        })),
+        update: messageUpdate,
+      },
+      inboxConversation: { updateMany: conversationUpdateMany },
+    } as unknown as DbClient;
+
+    const applied = await applyWhatsAppDeliveryStatus(prisma, log, {
+      status: "failed",
+      waMessageId: "wamid.fake.failed",
+    });
+
+    expect(applied).toBe(true);
+    expect(messageUpdate).not.toHaveBeenCalled();
+    expect(findFirst).toHaveBeenCalled();
+    expect(conversationUpdateMany).toHaveBeenCalledWith({
+      data: { lastOutboundAt: null },
+      where: {
+        id: "conv-1",
+        OR: [
+          { lastOutboundAt: { equals: null } },
+          { lastOutboundAt: { lte: failedAt } },
+        ],
+      },
     });
   });
 

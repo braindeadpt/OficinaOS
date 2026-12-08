@@ -484,6 +484,9 @@ describe("recordInboundMessage", () => {
     });
 
     expect(message?.deliveryStatus).toBe("SENT");
+    expect(
+      (message as { receivedAt?: Date } | undefined)?.receivedAt?.getTime()
+    ).toBe(sentAt.getTime());
     expect(message?.waMessageId).toBe("wamid.fake.retry");
     expect(message?.waErrorCategory).toBeNull();
     expect(message?.waErrorFbtraceId).toBeNull();
