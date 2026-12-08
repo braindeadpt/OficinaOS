@@ -319,10 +319,17 @@ async function uploadPreviewChunks(
   }
 }
 
-function ImportCard({ entity }: { entity: ImportEntity }) {
+function ImportCard({
+  busy,
+  entity,
+  setBusy,
+}: {
+  busy: boolean;
+  entity: ImportEntity;
+  setBusy: (busy: boolean) => void;
+}) {
   const { t } = useTranslation();
   const fileRef = useRef<HTMLInputElement>(null);
-  const [busy, setBusy] = useState(false);
   const [duplicatePolicy, setDuplicatePolicy] =
     useState<ImportDuplicatePolicy>("review");
   const [historyDelivered, setHistoryDelivered] = useState(false);
@@ -594,6 +601,7 @@ function ImportCard({ entity }: { entity: ImportEntity }) {
         <div className="mt-4 grid gap-3 sm:grid-cols-2">
           <Field label={t("data_io.duplicate_policy")}>
             <Select
+              disabled={busy}
               onChange={(e) =>
                 changeDuplicatePolicy(e.target.value as ImportDuplicatePolicy)
               }
@@ -626,6 +634,7 @@ function ImportCard({ entity }: { entity: ImportEntity }) {
                 >
                   <Checkbox
                     checked={overwriteFields.includes(field)}
+                    disabled={busy}
                     id={`overwrite-${field}`}
                     onChange={() => toggleOverwrite(field)}
                   />
@@ -643,6 +652,7 @@ function ImportCard({ entity }: { entity: ImportEntity }) {
         >
           <Checkbox
             checked={historyDelivered}
+            disabled={busy}
             id="history-delivered"
             onChange={(e) => changeHistoryDelivered(e.target.checked)}
           />
@@ -946,6 +956,7 @@ const IMPORT_ENTITIES_ORDER: ImportEntity[] = [
 export default function SettingsDataTab() {
   const { t } = useTranslation();
   const [importEntity, setImportEntity] = useState<ImportEntity>("customers");
+  const [importBusy, setImportBusy] = useState(false);
 
   const entityLabel = (e: ImportEntity) => t(IMPORT_LABELS[e]);
 
@@ -975,6 +986,7 @@ export default function SettingsDataTab() {
         <div className="mb-4 max-w-xs">
           <Select
             aria-label={t("data_io.import_what")}
+            disabled={importBusy}
             onChange={(e) => setImportEntity(e.target.value as ImportEntity)}
             value={importEntity}
           >
@@ -985,7 +997,12 @@ export default function SettingsDataTab() {
             ))}
           </Select>
         </div>
-        <ImportCard entity={importEntity} key={importEntity} />
+        <ImportCard
+          busy={importBusy}
+          entity={importEntity}
+          key={importEntity}
+          setBusy={setImportBusy}
+        />
       </section>
 
       <section>

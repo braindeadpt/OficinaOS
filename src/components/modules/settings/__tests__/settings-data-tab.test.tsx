@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import SettingsDataTab, {
   physicalImportErrorRow,
 } from "@/components/modules/settings/settings-data-tab";
+import api from "@/lib/api";
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -46,6 +47,28 @@ describe("SettingsDataTab — aviso de transferência insegura", () => {
 
     expect(screen.getAllByText("download_insecure_note")).toHaveLength(3);
     expect(screen.getAllByRole("button", { name: "Excel" })).toHaveLength(3);
+  });
+
+  it("desativa as opções de importação enquanto uma operação está pendente", async () => {
+    vi.mocked(api.post).mockImplementation(
+      () => new Promise(() => undefined) as never
+    );
+    const { container } = render(<SettingsDataTab />);
+    const input = container.querySelector(
+      'input[type="file"]'
+    ) as HTMLInputElement;
+    const file = new File(
+      ["name;phone\nCliente Teste;912345678"],
+      "clientes.csv",
+      { type: "text/csv" }
+    );
+
+    fireEvent.change(input, { target: { files: [file] } });
+
+    await waitFor(() => {
+      expect(screen.getByLabelText("data_io.duplicate_policy")).toBeDisabled();
+      expect(screen.getByLabelText("data_io.import_what")).toBeDisabled();
+    });
   });
 });
 
