@@ -106,6 +106,14 @@ interface RecordBase {
   externalId?: string | null;
   phone: string;
   text: string;
+  /** Diagnóstico estruturado de uma rejeição síncrona da Meta. */
+  waErrorCategory?: string | null;
+  waErrorCode?: number | null;
+  waErrorFbtraceId?: string | null;
+  waErrorRetryable?: boolean | null;
+  waErrorSubcode?: number | null;
+  /** wamid devolvido pela Meta num envio WhatsApp oficial. */
+  waMessageId?: string | null;
 }
 
 export interface RecordedMessage {
@@ -252,7 +260,7 @@ async function markFailedOutboundSent(
   prisma: DbClient,
   log: InboxLogger,
   existing: { deliveryStatus: string; id: string },
-  opts: { deliveryStatus?: string; text: string }
+  opts: { deliveryStatus?: string; text: string; waMessageId?: string | null }
 ): Promise<void> {
   if (
     existing.deliveryStatus !== "FAILED" ||
@@ -262,7 +270,16 @@ async function markFailedOutboundSent(
   }
   await prisma.businessMessage
     .update({
-      data: { body: opts.text, deliveryStatus: "SENT" },
+      data: {
+        body: opts.text,
+        deliveryStatus: "SENT",
+        waErrorCategory: null,
+        waErrorCode: null,
+        waErrorFbtraceId: null,
+        waErrorRetryable: null,
+        waErrorSubcode: null,
+        ...(opts.waMessageId ? { waMessageId: opts.waMessageId } : {}),
+      },
       where: { id: existing.id },
     })
     .catch((err) => log.warn({ err }, "inbox: atualização do outbound falhou"));
@@ -354,6 +371,12 @@ export async function recordOutboundMessage(
           externalId: opts.externalId ?? null,
           handledBy: opts.handledBy,
           subject: subjectFor(opts.channel),
+          waMessageId: opts.waMessageId ?? null,
+          waErrorCategory: opts.waErrorCategory ?? null,
+          waErrorCode: opts.waErrorCode ?? null,
+          waErrorFbtraceId: opts.waErrorFbtraceId ?? null,
+          waErrorRetryable: opts.waErrorRetryable ?? null,
+          waErrorSubcode: opts.waErrorSubcode ?? null,
         },
       });
       return [conv, msg] as const;
@@ -380,6 +403,79 @@ export async function recordOutboundMessage(
     }
     log.warn({ err }, "inbox: recordOutbound falhou");
     return null;
+  }
+}
+
+export interface WhatsAppDeliveryStatusUpdate {
+  errorCategory?: string | null;
+  errorCode?: number | null;
+  errorRetryable?: boolean | null;
+  errorSubcode?: number | null;
+  fbtraceId?: string | null;
+  status: string;
+  statusAt?: string | null;
+  waMessageId: string;
+}
+
+const WA_DELIVERY_RANK: Record<string, number> = {
+  SENT: 1,
+  DELIVERED: 2,
+  READ: 3,
+  FAILED: 4,
+};
+
+/** Aplica um callback de estado do WhatsApp oficial à mensagem ligada pelo
+ *  wamid. Estados fora de ordem nunca fazem o valor andar para trás
+ *  (`delivered` depois de `read` é ignorado). Devolve false só em falha de
+ *  infraestrutura — a fila Cloud pode então reentregar o estado. */
+export async function applyWhatsAppDeliveryStatus(
+  prisma: DbClient,
+  log: InboxLogger,
+  update: WhatsAppDeliveryStatusUpdate
+): Promise<boolean> {
+  const status = update.status.toUpperCase();
+  const nextRank = WA_DELIVERY_RANK[status];
+  if (!nextRank) {
+    return true;
+  }
+  try {
+    const message = await prisma.businessMessage.findUnique({
+      select: { id: true, waDeliveryStatus: true },
+      where: { waMessageId: update.waMessageId },
+    });
+    if (!message) {
+      // Mensagens enviadas antes desta correlação existir não têm wamid
+      // local; reter o estado para sempre bloqueava a fila da Cloud.
+      log.warn(
+        { waMessageIdSuffix: update.waMessageId.slice(-6) },
+        "inbox: estado WhatsApp sem mensagem local"
+      );
+      return true;
+    }
+    const currentRank = WA_DELIVERY_RANK[message.waDeliveryStatus ?? ""] ?? 0;
+    if (currentRank >= nextRank) {
+      return true;
+    }
+    const parsedAt = update.statusAt ? Date.parse(update.statusAt) : Number.NaN;
+    const failed = status === "FAILED";
+    await prisma.businessMessage.update({
+      data: {
+        waDeliveryAt: Number.isFinite(parsedAt)
+          ? new Date(parsedAt)
+          : new Date(),
+        waDeliveryStatus: status,
+        waErrorCategory: failed ? (update.errorCategory ?? "unknown") : null,
+        waErrorCode: failed ? (update.errorCode ?? null) : null,
+        waErrorFbtraceId: failed ? (update.fbtraceId ?? null) : null,
+        waErrorRetryable: failed ? (update.errorRetryable ?? null) : null,
+        waErrorSubcode: failed ? (update.errorSubcode ?? null) : null,
+      },
+      where: { id: message.id },
+    });
+    return true;
+  } catch (err) {
+    log.warn({ err }, "inbox: estado WhatsApp falhou");
+    return false;
   }
 }
 

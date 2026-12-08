@@ -1,0 +1,100 @@
+import { describe, expect, it, vi } from "vitest";
+import type { DbClient } from "../../repositories/types.js";
+import { applyWhatsAppDeliveryStatus } from "../inbox.service.js";
+
+const log = { info: vi.fn(), warn: vi.fn() };
+
+function prismaFor(message: {
+  id: string;
+  waDeliveryStatus: string | null;
+  waMessageId: string;
+}) {
+  const update = vi.fn(async () => ({}));
+  const prisma = {
+    businessMessage: {
+      findUnique: vi.fn(
+        async ({ where }: { where: { waMessageId: string } }) =>
+          where.waMessageId === message.waMessageId
+            ? {
+                id: message.id,
+                waDeliveryStatus: message.waDeliveryStatus,
+              }
+            : null
+      ),
+      update,
+    },
+  } as unknown as DbClient;
+  return { prisma, update };
+}
+
+describe("applyWhatsAppDeliveryStatus", () => {
+  it("um estado delivered atualiza a mensagem ligada pelo wamid", async () => {
+    const { prisma, update } = prismaFor({
+      id: "bm-1",
+      waDeliveryStatus: "SENT",
+      waMessageId: "wamid.fake.sent",
+    });
+
+    const applied = await applyWhatsAppDeliveryStatus(prisma, log, {
+      status: "delivered",
+      statusAt: "2026-01-01T10:00:00.000Z",
+      waMessageId: "wamid.fake.sent",
+    });
+
+    expect(applied).toBe(true);
+    expect(update).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        waDeliveryAt: new Date("2026-01-01T10:00:00.000Z"),
+        waDeliveryStatus: "DELIVERED",
+        waErrorCategory: null,
+        waErrorFbtraceId: null,
+      }),
+      where: { id: "bm-1" },
+    });
+  });
+
+  it("um estado failed guarda categoria e fbtraceId para suporte", async () => {
+    const { prisma, update } = prismaFor({
+      id: "bm-1",
+      waDeliveryStatus: "DELIVERED",
+      waMessageId: "wamid.fake.failed",
+    });
+
+    const applied = await applyWhatsAppDeliveryStatus(prisma, log, {
+      errorCategory: "outside_24h_window",
+      errorCode: 131_047,
+      errorRetryable: false,
+      fbtraceId: "fake-trace-id",
+      status: "failed",
+      waMessageId: "wamid.fake.failed",
+    });
+
+    expect(applied).toBe(true);
+    expect(update).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        waDeliveryStatus: "FAILED",
+        waErrorCategory: "outside_24h_window",
+        waErrorCode: 131_047,
+        waErrorFbtraceId: "fake-trace-id",
+        waErrorRetryable: false,
+      }),
+      where: { id: "bm-1" },
+    });
+  });
+
+  it("delivered depois de read não faz o estado andar para trás", async () => {
+    const { prisma, update } = prismaFor({
+      id: "bm-1",
+      waDeliveryStatus: "READ",
+      waMessageId: "wamid.fake.read",
+    });
+
+    const applied = await applyWhatsAppDeliveryStatus(prisma, log, {
+      status: "delivered",
+      waMessageId: "wamid.fake.read",
+    });
+
+    expect(applied).toBe(true);
+    expect(update).not.toHaveBeenCalled();
+  });
+});

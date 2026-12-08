@@ -1451,6 +1451,9 @@ model ShopSettings {
   botAvgRepairDaysAfterPart   Int      @default(1)
   botAiMaxRepliesPerConv      Int      @default(15)
   botClosedFallbackText       String?  @db.Text
+  // Indicador «a escrever…» no WhatsApp oficial enquanto a IA prepara a
+  // resposta. Desligado por omissão; só a app pede à Cloud quando ligado.
+  botWhatsAppTypingEnabled    Boolean  @default(false)
   // Remarketing automático (Pro module "remarketing") — proactive WhatsApp
   // re-engagement for customers idle for remarketingDays, throttled by a
   // cooldown and sent as a Meta-approved template message.
@@ -2236,6 +2239,17 @@ model BusinessMessage {
   body           String                @db.Text
   correspondent  String?
   externalId     String?
+  // Correlação e estado do WhatsApp oficial. O wamid é o identificador
+  // devolvido pela Meta no envio; os campos de erro são só metadados de
+  // diagnóstico (nunca token, texto ou número completo do cliente).
+  waMessageId           String?   @unique
+  waDeliveryStatus      String?
+  waDeliveryAt          DateTime? @db.Timestamptz
+  waErrorCategory       String?
+  waErrorCode           Int?
+  waErrorSubcode        Int?
+  waErrorRetryable      Boolean?
+  waErrorFbtraceId      String?
   customerId     String?
   customer       Customer?             @relation(fields: [customerId], references: [id], onDelete: SetNull)
   supplierId     String?

@@ -13,13 +13,18 @@ import {
   revokeConsentForPhone,
 } from "./bot-intents.js";
 import { cloudFetch } from "./cloud.service.js";
-import { recordInboundMessage } from "./inbox.service.js";
+import {
+  applyWhatsAppDeliveryStatus,
+  recordInboundMessage,
+  type WhatsAppDeliveryStatusUpdate,
+} from "./inbox.service.js";
 import type { NotifyContext } from "./job.service.js";
 import { pontoFieldsFromCloudRow } from "./ponto/inbound.js";
 import {
   maskPhone,
   pushCredentialsToCloud,
   resolveWhatsAppChannel,
+  type SendResult,
   sendWhatsAppInteractive,
   sendWhatsAppText,
   type WhatsAppChannel,
@@ -110,6 +115,8 @@ interface BotCtx extends BotReplyCtx {
   apiUrl: string;
   channel: WhatsAppChannel;
   settings: {
+    botAiEnabled?: boolean | null;
+    botWhatsAppTypingEnabled?: boolean | null;
     whatsappApiTokenEncrypted?: string | null;
   };
   token: string;
@@ -119,7 +126,7 @@ async function sendResult(
   ctx: BotCtx,
   to: string,
   text: string
-): Promise<{ error?: string; messageId?: string; success: boolean }> {
+): Promise<SendResult> {
   const res = await sendWhatsAppText(
     ctx.prisma,
     ctx.channel,
@@ -139,6 +146,71 @@ async function sendResult(
 
 async function send(ctx: BotCtx, to: string, text: string): Promise<boolean> {
   return (await sendResult(ctx, to, text)).success;
+}
+
+type CloudDeliveryStatus = WhatsAppDeliveryStatusUpdate & { id?: string };
+
+/** Aplica estados de entrega vindos da fila oficial e confirma só os que
+ *  ficaram persistidos. O ack partilha o endpoint das mensagens porque a
+ *  Cloud mantém as duas filas separadas pelo mesmo consumo. */
+async function consumeDeliveryStatuses(
+  prisma: PrismaClient,
+  apiUrl: string,
+  token: string,
+  log: FastifyBaseLogger,
+  statuses: CloudDeliveryStatus[]
+): Promise<void> {
+  const ackIds: string[] = [];
+  for (const status of statuses) {
+    if (!(status.id && status.waMessageId && status.status)) {
+      continue;
+    }
+    if (await applyWhatsAppDeliveryStatus(prisma, log, status)) {
+      ackIds.push(status.id);
+    }
+  }
+  if (ackIds.length === 0) {
+    return;
+  }
+  await cloudFetch(apiUrl, "/whatsapp/inbound/ack", {
+    body: { ids: ackIds },
+    method: "POST",
+    token,
+  }).catch((err) => {
+    log.warn({ err }, "whatsapp-bot: ack de estados falhou");
+  });
+}
+
+function statusesFromBody(body: unknown): CloudDeliveryStatus[] {
+  return (body as { statuses?: CloudDeliveryStatus[] } | null)?.statuses ?? [];
+}
+
+/** Pedido best-effort do indicador oficial «a escrever…». Falhas não podem
+ *  atrasar nem repetir a resposta da IA — a Meta descarta-o ao responder ou
+ *  ao fim de 25 segundos. */
+function typingIndicatorCallback(
+  ctx: BotCtx,
+  msg: InboundMessage
+): (() => void) | undefined {
+  const waMessageId = msg.waMessageId;
+  if (
+    ctx.channel.mode !== "cloud" ||
+    !ctx.settings.botAiEnabled ||
+    !ctx.settings.botWhatsAppTypingEnabled ||
+    !waMessageId
+  ) {
+    return;
+  }
+  return () => {
+    cloudFetch(ctx.apiUrl, "/whatsapp/typing", {
+      body: { messageId: waMessageId },
+      method: "POST",
+      timeoutMs: 5000,
+      token: ctx.token,
+    }).catch((err) => {
+      ctx.log.warn({ err }, "whatsapp-bot: typing indicator falhou");
+    });
+  };
 }
 
 /** Interativo Meta para o livro de ponto — o `interactive` é o objeto
@@ -278,6 +350,13 @@ async function pollWhatsAppInboundCycle(
     return;
   }
   const messages = (res.body as { messages?: InboundMessage[] }).messages ?? [];
+  await consumeDeliveryStatuses(
+    prisma,
+    apiUrl,
+    token,
+    log,
+    statusesFromBody(res.body)
+  );
   if (messages.length === 0) {
     return;
   }
@@ -380,6 +459,13 @@ async function drainInboxOnly(
     return;
   }
   const messages = (res.body as { messages?: InboundMessage[] }).messages ?? [];
+  await consumeDeliveryStatuses(
+    prisma,
+    apiUrl,
+    token,
+    log,
+    statusesFromBody(res.body)
+  );
   if (messages.length === 0) {
     return;
   }
@@ -439,6 +525,13 @@ async function drainStopOnly(
     return;
   }
   const messages = (res.body as { messages?: InboundMessage[] }).messages ?? [];
+  await consumeDeliveryStatuses(
+    prisma,
+    apiUrl,
+    token,
+    log,
+    statusesFromBody(res.body)
+  );
   const ackIds: string[] = [];
   const processed: string[] = [];
   for (const msg of messages) {
@@ -512,6 +605,50 @@ async function drainInbound(
   }
 }
 
+/** Monta o transporte da mensagem inbound — extraído para manter o
+ *  processamento principal legível e dentro do limite de complexidade. */
+function inboundTransport(
+  ctx: BotCtx,
+  msg: InboundMessage,
+  pontoMsg: InboundMessage,
+  stale: boolean,
+  silent: boolean
+): Parameters<typeof handleInboundMessage>[2] {
+  return {
+    // Fora da janela: SIM/NÃO não decide — o orçamento pendente pode
+    // ter sido enviado depois desta mensagem e a decisão ficaria
+    // registada no errado sem confirmação ao cliente.
+    allowQuoteDecision: !(stale || silent),
+    channelLabel: "WhatsApp",
+    onAiStart:
+      stale || silent ? undefined : typingIndicatorCallback(ctx, pontoMsg),
+    // Livro de ponto: transport=whatsapp_meta (a marcação chegou pelo
+    // número oficial). Interativo só fora da janela de 24 h — lá fora
+    // a Meta rejeita business-initiated e o handler cai em texto.
+    ponto: {
+      interactive:
+        stale || silent || ctx.channel.mode === "evolution"
+          ? undefined
+          : (interactive) => sendInteractive(ctx, msg.fromPhone, interactive),
+      transport: "whatsapp_meta",
+    },
+    requireInboxPersist: true,
+    // Fora da janela ou bot bloqueado: nunca envia — corre o pipeline
+    // (PARAR/SIM/NÃO/escalada) com envio suprimido.
+    send:
+      stale || silent
+        ? () => Promise.resolve(true)
+        : (text) => send(ctx, msg.fromPhone, text),
+    // O relay devolve o wamid — `sendWithId` expõe-o às perguntas de
+    // seguimento do lembrete de saída (citação do trabalhador).
+    sendWithId:
+      stale || silent
+        ? undefined
+        : (text) => sendResult(ctx, msg.fromPhone, text),
+    silentSend: stale || silent,
+  };
+}
+
 /**
  * Processa uma mensagem inbound. Devolve true se pode ser confirmada.
  * `silent` = bot Evolution bloqueado: nunca envia nem decide orçamento —
@@ -541,37 +678,11 @@ async function processInbound(
       ...msg,
       ...pontoFieldsFromCloudRow(msg as InboundMessage & { payload?: unknown }),
     };
-    const out = await handleInboundMessage(ctx, pontoMsg, {
-      // Fora da janela: SIM/NÃO não decide — o orçamento pendente pode
-      // ter sido enviado depois desta mensagem e a decisão ficaria
-      // registada no errado sem confirmação ao cliente.
-      allowQuoteDecision: !(stale || silent),
-      channelLabel: "WhatsApp",
-      // Livro de ponto: transport=whatsapp_meta (a marcação chegou pelo
-      // número oficial). Interativo só fora da janela de 24 h — lá fora
-      // a Meta rejeita business-initiated e o handler cai em texto.
-      ponto: {
-        interactive:
-          stale || silent || ctx.channel.mode === "evolution"
-            ? undefined
-            : (interactive) => sendInteractive(ctx, msg.fromPhone, interactive),
-        transport: "whatsapp_meta",
-      },
-      requireInboxPersist: true,
-      // Fora da janela ou bot bloqueado: nunca envia — corre o pipeline
-      // (PARAR/SIM/NÃO/escalada) com envio suprimido.
-      send:
-        stale || silent
-          ? () => Promise.resolve(true)
-          : (text) => send(ctx, msg.fromPhone, text),
-      // O relay devolve o wamid — `sendWithId` expõe-o às perguntas de
-      // seguimento do lembrete de saída (citação do trabalhador).
-      sendWithId:
-        stale || silent
-          ? undefined
-          : (text) => sendResult(ctx, msg.fromPhone, text),
-      silentSend: stale || silent,
-    });
+    const out = await handleInboundMessage(
+      ctx,
+      pontoMsg,
+      inboundTransport(ctx, msg, pontoMsg, stale, silent)
+    );
     inboxPersistRetries.delete(msg.id);
     if (!out) {
       return true; // flood — descarta sem responder

@@ -188,12 +188,14 @@ const botCreate = (input: UpdateShopSettingsInput) => ({
   botAvgRepairDaysAfterPart: input.botAvgRepairDaysAfterPart ?? 1,
   botClosedFallbackText: input.botClosedFallbackText?.trim() || null,
   botInfoText: input.botInfoText?.trim() || null,
+  botWhatsAppTypingEnabled: input.botWhatsAppTypingEnabled ?? false,
 });
 
 const botUpdate = (input: UpdateShopSettingsInput) => ({
   botAiEnabled: input.botAiEnabled,
   botAiMaxRepliesPerConv: input.botAiMaxRepliesPerConv,
   botAvgRepairDaysAfterPart: input.botAvgRepairDaysAfterPart,
+  botWhatsAppTypingEnabled: input.botWhatsAppTypingEnabled,
   botClosedFallbackText:
     input.botClosedFallbackText === undefined
       ? undefined
