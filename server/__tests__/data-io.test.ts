@@ -131,13 +131,19 @@ describe("data-io RBAC — settings:edit (OWNER only)", () => {
 
 describe("repairs import", () => {
   it("matches an existing service name with surrounding spaces as an update", async () => {
+    const repairCatalog = {
+      findMany: vi.fn(async () => [{ id: "r1", name: "Diagnóstico " }]),
+      update: vi.fn(async () => ({})),
+      create: vi.fn(async () => ({ id: "r-new" })),
+    };
+    const tx = {
+      repairCatalog,
+      $queryRaw: vi.fn(async () => [{ name: "Diagnóstico " }]),
+    };
     const prisma = {
-      repairCatalog: {
-        findMany: vi.fn(async () => [{ id: "r1", name: "Diagnóstico " }]),
-        update: vi.fn(async () => ({})),
-        create: vi.fn(async () => ({ id: "r-new" })),
-      },
+      repairCatalog,
       auditLog: { create: vi.fn(async () => ({})) },
+      $transaction: vi.fn(async (fn: (t: unknown) => unknown) => fn(tx)),
     };
     const app = buildApp(prisma);
     const res = await app.inject({
@@ -152,6 +158,33 @@ describe("repairs import", () => {
       data: { defaultPrice: 15 },
     });
     expect(prisma.repairCatalog.create).not.toHaveBeenCalled();
+  });
+
+  it("does not update a service renamed after the catalogue snapshot", async () => {
+    const repairCatalog = {
+      findMany: vi.fn(async () => [{ id: "r1", name: "Diagnóstico" }]),
+      update: vi.fn(async () => ({})),
+      create: vi.fn(async () => ({ id: "r-new" })),
+    };
+    const tx = {
+      repairCatalog,
+      $queryRaw: vi.fn(async () => [{ name: "Diagnóstico avançado" }]),
+    };
+    const prisma = {
+      repairCatalog,
+      auditLog: { create: vi.fn(async () => ({})) },
+      $transaction: vi.fn(async (fn: (t: unknown) => unknown) => fn(tx)),
+    };
+    const app = buildApp(prisma);
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/import/repairs",
+      payload: { rows: [{ name: "Diagnóstico", price: 15 }] },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().updated).toBe(0);
+    expect(res.json().errors).toHaveLength(1);
+    expect(repairCatalog.update).not.toHaveBeenCalled();
   });
 });
 
@@ -329,6 +362,7 @@ describe("parts import", () => {
   function prismaWithParts(
     existing: unknown[],
     opts: {
+      lockedName?: string;
       lockedStock?: number;
       updateMisses?: boolean;
       suppliers?: { id: string }[];
@@ -346,7 +380,15 @@ describe("parts import", () => {
       $queryRaw: vi.fn((query: TemplateStringsArray | string) => {
         const text = Array.isArray(query) ? query.join(" ") : String(query);
         if (text.includes("FOR UPDATE")) {
-          return Promise.resolve([{ stockQuantity: opts.lockedStock ?? 10 }]);
+          return Promise.resolve([
+            {
+              name:
+                opts.lockedName ??
+                (existing[0] as { name?: string } | undefined)?.name ??
+                "Screen",
+              stockQuantity: opts.lockedStock ?? 10,
+            },
+          ]);
         }
         return Promise.resolve(
           opts.updateMisses ? [] : [{ stockQuantity: 10 }]
@@ -470,6 +512,24 @@ describe("parts import", () => {
       url: "/api/import/parts",
       payload: { rows: [{ name: "Screen" }] },
     });
+    expect(tx.stockMovement.create).not.toHaveBeenCalled();
+  });
+
+  it("does not update a part renamed after the catalogue snapshot", async () => {
+    const { prisma, tx } = prismaWithParts(
+      [{ id: "p1", name: "Screen", stockQuantity: 3 }],
+      { lockedName: "Renamed screen", lockedStock: 3 }
+    );
+    const app = buildApp(prisma);
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/import/parts",
+      payload: { rows: [{ name: "Screen", price: 10, stock: 5 }] },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().updated).toBe(0);
+    expect(res.json().errors).toHaveLength(1);
+    expect(tx.partsCatalog.update).not.toHaveBeenCalled();
     expect(tx.stockMovement.create).not.toHaveBeenCalled();
   });
 

@@ -199,6 +199,7 @@ interface PreviewState {
   fileName: string;
   lines: number[];
   previewId: string;
+  previewToken: string;
   result: ImportPreviewResult;
   rowsData: Record<string, unknown>[];
 }
@@ -257,11 +258,16 @@ async function uploadPreviewChunks(
   entity: ImportEntity,
   rows: Record<string, unknown>[],
   options: ImportOptions
-): Promise<{ previewId: string; result: ImportPreviewResult }> {
+): Promise<{
+  previewId: string;
+  previewToken: string;
+  result: ImportPreviewResult;
+}> {
   const previewId = randomPreviewId();
   try {
     const totalChunks = Math.ceil(rows.length / IMPORT_CHUNK_SIZE);
     let finalResult: ImportPreviewResult | undefined;
+    let previewToken: string | undefined;
     for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
       const start = chunkIndex * IMPORT_CHUNK_SIZE;
       const chunk = rows.slice(start, start + IMPORT_CHUNK_SIZE);
@@ -274,16 +280,18 @@ async function uploadPreviewChunks(
       });
       const body = res.data as {
         complete: boolean;
+        previewToken?: string;
         result?: ImportPreviewResult;
       };
       if (body.complete && body.result) {
         finalResult = body.result;
+        previewToken = body.previewToken;
       }
     }
-    if (!finalResult) {
+    if (!(finalResult && previewToken)) {
       throw new Error("preview_incomplete");
     }
-    return { previewId, result: finalResult };
+    return { previewId, previewToken, result: finalResult };
   } catch (error) {
     deletePreviewSession(entity, previewId);
     throw error;
@@ -387,6 +395,7 @@ function ImportCard({ entity }: { entity: ImportEntity }) {
         fileName: file.name,
         lines: table.lines,
         previewId: uploaded.previewId,
+        previewToken: uploaded.previewToken,
         result: remapPreview(uploaded.result, table.lines),
         rowsData: rows,
       });
@@ -408,6 +417,7 @@ function ImportCard({ entity }: { entity: ImportEntity }) {
     try {
       const res = await api.post(`/import/${entity}`, {
         previewId: preview.previewId,
+        previewToken: preview.previewToken,
       });
       const summary = res.data as ImportSummary;
       const errors = remapChunkErrors(summary.errors, preview.lines);

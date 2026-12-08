@@ -208,7 +208,10 @@ export const importPreviewChunkSchema = z
   });
 
 export const importConfirmSchema = z.union([
-  z.object({ previewId: previewIdSchema }),
+  z.object({
+    previewId: previewIdSchema,
+    previewToken: z.string().trim().min(8).max(80),
+  }),
   rowsEnvelope,
 ]);
 
@@ -250,5 +253,6 @@ export interface ImportPreviewResult extends ImportSummary {
 export interface ImportPreviewAccepted {
   complete: boolean;
   previewId: string;
+  previewToken?: string;
   result?: ImportPreviewResult;
 }

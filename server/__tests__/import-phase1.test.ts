@@ -16,6 +16,7 @@ import {
   cancelPreview,
   claimPreview,
   clearPreviewSessions,
+  discardPreview,
   markPreviewReady,
   stagePreviewChunk,
 } from "../services/import-preview-store.js";
@@ -600,11 +601,24 @@ describe("preview session store", () => {
       rows: [VALID_CUSTOMER],
       totalChunks: 1,
     };
-    expect(stagePreviewChunk(input).complete).toBe(true);
-    expect(() => claimPreview(input.previewId, "customers")).toThrow();
-    markPreviewReady(input.previewId, "customers");
-    expect(claimPreview(input.previewId, "customers").status).toBe("ready");
-    expect(() => claimPreview(input.previewId, "customers")).toThrow();
+    const staged = stagePreviewChunk(input);
+    expect(staged.complete).toBe(true);
+    if (!staged.complete) {
+      throw new Error("preview setup failed");
+    }
+    expect(() =>
+      claimPreview(input.previewId, "customers", staged.generation)
+    ).toThrow();
+    markPreviewReady(input.previewId, "customers", staged.generation);
+    expect(() =>
+      claimPreview(input.previewId, "customers", "wrong-token")
+    ).toThrow();
+    expect(
+      claimPreview(input.previewId, "customers", staged.generation).status
+    ).toBe("ready");
+    expect(() =>
+      claimPreview(input.previewId, "customers", staged.generation)
+    ).toThrow();
   });
 
   it("cancellation releases an abandoned preview for a new upload", () => {
@@ -618,7 +632,71 @@ describe("preview session store", () => {
     };
     expect(stagePreviewChunk(input).complete).toBe(true);
     cancelPreview(input.previewId, "customers");
-    expect(() => claimPreview(input.previewId, "customers")).toThrow();
+    expect(() => claimPreview(input.previewId, "customers", "token")).toThrow();
+  });
+
+  it("a stale validation generation cannot mark or discard its replacement", () => {
+    const input = {
+      chunkIndex: 0,
+      entity: "customers" as const,
+      options: {},
+      previewId: "preview-generation-1",
+      rows: [VALID_CUSTOMER],
+      totalChunks: 1,
+    };
+    const first = stagePreviewChunk(input);
+    expect(first.complete).toBe(true);
+    cancelPreview(input.previewId, "customers");
+    const replacement = stagePreviewChunk(input);
+    expect(replacement.complete).toBe(true);
+    if (!(first.complete && replacement.complete)) {
+      throw new Error("preview setup failed");
+    }
+    expect(replacement.generation).not.toBe(first.generation);
+    expect(() =>
+      markPreviewReady(input.previewId, "customers", first.generation)
+    ).toThrow();
+    discardPreview(input.previewId, first.generation);
+    markPreviewReady(input.previewId, "customers", replacement.generation);
+    expect(
+      claimPreview(input.previewId, "customers", replacement.generation).status
+    ).toBe("ready");
+  });
+
+  it("expiry cleanup does not remove a running confirmation", () => {
+    vi.useFakeTimers();
+    try {
+      const input = {
+        chunkIndex: 0,
+        entity: "customers" as const,
+        options: {},
+        previewId: "preview-running-1",
+        rows: [VALID_CUSTOMER],
+        totalChunks: 1,
+      };
+      const staged = stagePreviewChunk(input);
+      if (!staged.complete) {
+        throw new Error("preview setup failed");
+      }
+      markPreviewReady(input.previewId, "customers", staged.generation);
+      expect(
+        claimPreview(input.previewId, "customers", staged.generation).status
+      ).toBe("ready");
+      vi.setSystemTime(Date.now() + 31 * 60 * 1000);
+      stagePreviewChunk({
+        ...input,
+        chunkIndex: 0,
+        previewId: "preview-other-1",
+      });
+      try {
+        claimPreview(input.previewId, "customers", staged.generation);
+        throw new Error("expected a conflict");
+      } catch (error) {
+        expect((error as { code?: string }).code).toBe("CONFLICT");
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -685,7 +763,7 @@ describe("two-phase preview API", () => {
     const confirm = await app.inject({
       method: "POST",
       url: "/api/import/customers",
-      payload: { previewId },
+      payload: { previewId, previewToken: preview.previewToken },
     });
     expect(confirm.statusCode).toBe(200);
     expect(confirm.json().created).toBe(1);
@@ -695,7 +773,7 @@ describe("two-phase preview API", () => {
     const repeated = await app.inject({
       method: "POST",
       url: "/api/import/customers",
-      payload: { previewId },
+      payload: { previewId, previewToken: preview.previewToken },
     });
     expect(repeated.statusCode).toBe(200);
     expect(repeated.json().created).toBe(1);
@@ -710,8 +788,54 @@ describe("two-phase preview API", () => {
     const afterCancel = await app.inject({
       method: "POST",
       url: "/api/import/customers",
-      payload: { previewId },
+      payload: { previewId, previewToken: preview.previewToken },
     });
     expect(afterCancel.statusCode).toBe(404);
+  });
+
+  it("a retry after an audit-write failure retries the audit without repeating rows", async () => {
+    const db = customerDb() as never as Record<string, unknown> & {
+      customer: { create: ReturnType<typeof vi.fn> };
+    };
+    let failAudit = true;
+    const auditCreate = vi.fn(() =>
+      failAudit ? Promise.reject(new Error("audit down")) : Promise.resolve({})
+    );
+    db.auditLog = { create: auditCreate };
+    const app = buildApiApp(db);
+    const previewId = "preview-audit-retry";
+    const preview = await app.inject({
+      method: "POST",
+      url: "/api/import/customers/preview",
+      payload: {
+        chunkIndex: 0,
+        options: {},
+        previewId,
+        rows: [VALID_CUSTOMER],
+        totalChunks: 1,
+      },
+    });
+    expect(preview.statusCode).toBe(200);
+    const previewToken = preview.json().previewToken as string;
+
+    const first = await app.inject({
+      method: "POST",
+      url: "/api/import/customers",
+      payload: { previewId, previewToken },
+    });
+    expect(first.statusCode).toBe(500);
+    expect(db.customer.create).toHaveBeenCalledTimes(1);
+    expect(auditCreate).toHaveBeenCalledTimes(1);
+
+    failAudit = false;
+    const retry = await app.inject({
+      method: "POST",
+      url: "/api/import/customers",
+      payload: { previewId, previewToken },
+    });
+    expect(retry.statusCode).toBe(200);
+    expect(retry.json().created).toBe(1);
+    expect(db.customer.create).toHaveBeenCalledTimes(1);
+    expect(auditCreate).toHaveBeenCalledTimes(2);
   });
 });

@@ -23,8 +23,10 @@ import {
 import {
   cancelPreview,
   claimPreview,
-  completePreview,
+  completePreviewAudit,
   discardPreview,
+  failPreviewAudit,
+  finishPreviewWrite,
   markPreviewReady,
   stagePreviewChunk,
 } from "../services/import-preview-store.js";
@@ -170,8 +172,8 @@ export const dataIoRoutes: FastifyPluginAsync = async (app) => {
       if (!staged.complete) {
         return reply.send({ complete: false, previewId: body.previewId });
       }
-      assertDemoRows(staged.rows);
       try {
+        assertDemoRows(staged.rows);
         const result = await previewImport(
           app.prisma,
           entity,
@@ -180,14 +182,15 @@ export const dataIoRoutes: FastifyPluginAsync = async (app) => {
           getUserId(req),
           req.locale
         );
-        markPreviewReady(body.previewId, entity);
+        markPreviewReady(body.previewId, entity, staged.generation);
         return reply.send({
           complete: true,
           previewId: body.previewId,
+          previewToken: staged.generation,
           result,
         });
       } catch (error) {
-        discardPreview(body.previewId);
+        discardPreview(body.previewId, staged.generation);
         throw error;
       }
     }
@@ -219,13 +222,23 @@ export const dataIoRoutes: FastifyPluginAsync = async (app) => {
       let options = {};
       let previewId: string | undefined;
       if ("previewId" in body) {
-        const claimed = claimPreview(body.previewId, entity);
+        const claimed = claimPreview(body.previewId, entity, body.previewToken);
+        previewId = body.previewId;
         if (claimed.status === "completed") {
           return reply.send(claimed.result);
         }
+        if (claimed.status === "audit") {
+          try {
+            await auditImport(app, req, entity, claimed.result);
+            completePreviewAudit(previewId);
+            return reply.send(claimed.result);
+          } catch (error) {
+            failPreviewAudit(previewId);
+            throw error;
+          }
+        }
         rows = claimed.rows;
         options = claimed.options;
-        previewId = body.previewId;
       } else {
         // A direct rows payload is the confirmed write used by scripts/tests;
         // the UI always goes through the preview first.
@@ -250,10 +263,18 @@ export const dataIoRoutes: FastifyPluginAsync = async (app) => {
         }
         throw error;
       }
-      if (previewId) {
-        completePreview(previewId, summary);
+      if (!previewId) {
+        await auditImport(app, req, entity, summary);
+        return reply.send(summary);
       }
-      await auditImport(app, req, entity, summary);
+      finishPreviewWrite(previewId, summary);
+      try {
+        await auditImport(app, req, entity, summary);
+        completePreviewAudit(previewId);
+      } catch (error) {
+        failPreviewAudit(previewId);
+        throw error;
+      }
       return reply.send(summary);
     }
   );

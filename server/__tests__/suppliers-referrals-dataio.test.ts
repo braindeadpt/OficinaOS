@@ -691,7 +691,7 @@ describe("data-io routes", () => {
         const text = Array.isArray(query) ? query.join(" ") : String(query);
         return Promise.resolve(
           text.includes("FOR UPDATE")
-            ? [{ stockQuantity: 3 }]
+            ? [{ name: "Screen", stockQuantity: 3 }]
             : [{ stockQuantity: 5 }]
         );
       }),

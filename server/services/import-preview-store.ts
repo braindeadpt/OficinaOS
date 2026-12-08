@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { AppError } from "@shared/errors/app-error.js";
 import type {
   ImportEntity,
@@ -14,6 +15,8 @@ type PreviewStatus =
   | "validating"
   | "ready"
   | "running"
+  | "audit"
+  | "auditing"
   | "completed";
 
 interface PreviewSession {
@@ -21,6 +24,7 @@ interface PreviewSession {
   createdAt: number;
   entity: ImportEntity;
   expiresAt: number;
+  generation: string;
   options: ImportOptions;
   result?: ImportSummary;
   rows?: unknown[];
@@ -39,6 +43,7 @@ export interface CompletePreviewInput {
 
 export type ClaimedPreview =
   | { options: ImportOptions; rows: unknown[]; status: "ready" }
+  | { result: ImportSummary; status: "audit" }
   | { result: ImportSummary; status: "completed" };
 
 const sessions = new Map<string, PreviewSession>();
@@ -46,7 +51,11 @@ const CLEANUP_INTERVAL_MS = 60 * 1000;
 
 function cleanupExpired(now = Date.now()) {
   for (const [id, session] of sessions) {
-    if (session.expiresAt <= now) {
+    if (
+      session.expiresAt <= now &&
+      session.status !== "running" &&
+      session.status !== "auditing"
+    ) {
       sessions.delete(id);
     }
   }
@@ -73,7 +82,9 @@ function sessionFor(previewId: string, entity: ImportEntity): PreviewSession {
  */
 export function stagePreviewChunk(
   input: CompletePreviewInput
-): { complete: false } | { complete: true; rows: unknown[] } {
+):
+  | { complete: false }
+  | { complete: true; generation: string; rows: unknown[] } {
   const now = Date.now();
   cleanupExpired(now);
   let session = sessions.get(input.previewId);
@@ -86,6 +97,7 @@ export function stagePreviewChunk(
       createdAt: now,
       entity: input.entity,
       expiresAt: now + PREVIEW_TTL_MS,
+      generation: randomUUID(),
       options: input.options,
       status: "staging",
       totalChunks: input.totalChunks,
@@ -124,12 +136,16 @@ export function stagePreviewChunk(
   session.rows = rows;
   session.chunks.clear();
   session.status = "validating";
-  return { complete: true, rows };
+  return { complete: true, generation: session.generation, rows };
 }
 
-export function markPreviewReady(previewId: string, entity: ImportEntity) {
+export function markPreviewReady(
+  previewId: string,
+  entity: ImportEntity,
+  generation: string
+) {
   const session = sessionFor(previewId, entity);
-  if (session.status !== "validating") {
+  if (session.generation !== generation || session.status !== "validating") {
     throw new AppError("CONFLICT");
   }
   session.status = "ready";
@@ -143,13 +159,21 @@ export function markPreviewReady(previewId: string, entity: ImportEntity) {
  */
 export function claimPreview(
   previewId: string,
-  entity: ImportEntity
+  entity: ImportEntity,
+  generation: string
 ): ClaimedPreview {
   const session = sessionFor(previewId, entity);
+  if (session.generation !== generation) {
+    throw new AppError("CONFLICT");
+  }
   if (session.status === "completed" && session.result) {
     return { result: session.result, status: "completed" };
   }
-  if (session.status === "running") {
+  if (session.status === "audit" && session.result) {
+    session.status = "auditing";
+    return { result: session.result, status: "audit" };
+  }
+  if (session.status === "running" || session.status === "auditing") {
     throw new AppError("CONFLICT");
   }
   if (session.status !== "ready" || !session.rows) {
@@ -159,7 +183,7 @@ export function claimPreview(
   return { options: session.options, rows: session.rows, status: "ready" };
 }
 
-export function completePreview(previewId: string, result: ImportSummary) {
+export function finishPreviewWrite(previewId: string, result: ImportSummary) {
   const session = sessions.get(previewId);
   if (!session || session.status !== "running") {
     return;
@@ -167,13 +191,34 @@ export function completePreview(previewId: string, result: ImportSummary) {
   session.result = result;
   session.rows = undefined;
   session.chunks.clear();
+  session.status = "auditing";
+  session.expiresAt = Date.now() + PREVIEW_TTL_MS;
+}
+
+export function completePreviewAudit(previewId: string) {
+  const session = sessions.get(previewId);
+  if (!session || session.status !== "auditing") {
+    return;
+  }
   session.status = "completed";
   session.expiresAt = Date.now() + PREVIEW_TTL_MS;
 }
 
+export function failPreviewAudit(previewId: string) {
+  const session = sessions.get(previewId);
+  if (!session || session.status !== "auditing") {
+    return;
+  }
+  session.status = "audit";
+}
+
 export function cancelPreview(previewId: string, entity: ImportEntity) {
   const session = sessionFor(previewId, entity);
-  if (session.status === "running") {
+  if (
+    session.status === "running" ||
+    session.status === "audit" ||
+    session.status === "auditing"
+  ) {
     throw new AppError("CONFLICT");
   }
   sessions.delete(previewId);
@@ -184,8 +229,11 @@ export function cancelPreview(previewId: string, entity: ImportEntity) {
 const cleanupTimer = setInterval(() => cleanupExpired(), CLEANUP_INTERVAL_MS);
 cleanupTimer.unref();
 
-export function discardPreview(previewId: string) {
-  sessions.delete(previewId);
+export function discardPreview(previewId: string, generation?: string) {
+  const session = sessions.get(previewId);
+  if (!generation || session?.generation === generation) {
+    sessions.delete(previewId);
+  }
 }
 
 /** Test hook — previews are process-local state and must not leak between tests. */

@@ -1,6 +1,7 @@
 import type { PrismaClient } from "@generated/client";
 import { AuditAction } from "@generated/client";
 import type { PartCategoryType, RepairCategoryType } from "@shared/constants";
+import { AppError } from "@shared/errors/app-error.js";
 import type {
   ImportEntity,
   ImportOptions,
@@ -25,6 +26,7 @@ import {
   addCatalogName,
   catalogNameIndex,
   catalogNameMatches,
+  normalizedCatalogName,
   previewParts,
   previewRepairs,
 } from "./import-catalog.service.js";
@@ -347,12 +349,27 @@ function makeSupplierResolver(prisma: PrismaClient) {
  */
 async function updatePartFromRow(
   prisma: PrismaClient,
-  existing: { id: string; stockQuantity: number },
+  existing: { id: string; name: string; stockQuantity: number },
   row: PartImportRow,
   userId: string,
   supplierId: string | null
 ) {
   await prisma.$transaction(async (tx) => {
+    const locked = await tx.$queryRaw<
+      Array<{ name: string; stockQuantity: number | string }>
+    >`
+      SELECT "name", "stockQuantity" FROM "parts_catalog"
+      WHERE "id" = ${existing.id}
+      FOR UPDATE
+    `;
+    const lockedRow = locked[0];
+    if (
+      !lockedRow ||
+      normalizedCatalogName(lockedRow.name) !==
+        normalizedCatalogName(existing.name)
+    ) {
+      throw new AppError("CONFLICT");
+    }
     const patch = partPatch(row, supplierId);
     if (Object.keys(patch).length > 0) {
       await tx.partsCatalog.update({ where: { id: existing.id }, data: patch });
@@ -360,16 +377,9 @@ async function updatePartFromRow(
     if (row.stock === undefined) {
       return;
     }
-    const locked = await tx.$queryRaw<
-      Array<{ stockQuantity: number | string }>
-    >`
-      SELECT "stockQuantity" FROM "parts_catalog"
-      WHERE "id" = ${existing.id}
-      FOR UPDATE
-    `;
-    const current = Number(locked[0]?.stockQuantity);
+    const current = Number(lockedRow.stockQuantity);
     if (!Number.isFinite(current)) {
-      throw new Error("part_vanished_between_lookup_and_write");
+      throw new AppError("CONFLICT");
     }
     const delta = row.stock - current;
     if (delta === 0) {
@@ -385,7 +395,7 @@ async function updatePartFromRow(
     `;
     const balanceAfter = Number(updated[0]?.stockQuantity);
     if (updated.length === 0 || !Number.isFinite(balanceAfter)) {
-      throw new Error("part_vanished_between_lookup_and_write");
+      throw new AppError("CONFLICT");
     }
     await tx.stockMovement.create({
       data: {
@@ -545,12 +555,26 @@ export async function importRepairs(
       const existing = matches[0];
       const patch = repairPatch(row);
       if (existing) {
-        if (Object.keys(patch).length > 0) {
-          await prisma.repairCatalog.update({
-            where: { id: existing.id },
-            data: patch,
-          });
-        }
+        await prisma.$transaction(async (tx) => {
+          const locked = await tx.$queryRaw<Array<{ name: string }>>`
+            SELECT "name" FROM "repair_catalog"
+            WHERE "id" = ${existing.id}
+            FOR UPDATE
+          `;
+          if (
+            !locked[0] ||
+            normalizedCatalogName(locked[0].name) !==
+              normalizedCatalogName(existing.name)
+          ) {
+            throw new AppError("CONFLICT");
+          }
+          if (Object.keys(patch).length > 0) {
+            await tx.repairCatalog.update({
+              where: { id: existing.id },
+              data: patch,
+            });
+          }
+        });
         summary.updated += 1;
       } else {
         const createdRepair = await retryGeneratedCodeCollision(async () =>
