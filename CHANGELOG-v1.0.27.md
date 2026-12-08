@@ -24,14 +24,14 @@
 - **WhatsApp oficial com estado de entrega.** As mensagens mostram se foram enviadas, entregues, lidas ou falharam; em falhas da Meta fica disponível um identificador de diagnóstico.
 - **Indicador «a escrever…».** Nova opção, desligada por omissão, para mostrar no WhatsApp oficial quando a IA está a preparar uma resposta.
 
-### Instalação, PDFs e transferências
+### Instalação, PDFs e transferências (grátis)
 
 - **PDFs e transferências em rede local.** Os PDFs passam a abrir corretamente quando a app é usada em HTTP num endereço da rede local.
 - **Aviso ao transferir XML e XLSX.** O browser pode pedir confirmação e mostrar a opção «Manter»; os ficheiros CSV continuam a transferir sem esse aviso.
 - **Imagem Docker mais pequena.** A instalação e as atualizações transferem menos dados.
 - **Arranque mais robusto.** A imagem valida o build de produção antes de aplicar migrações e inclui melhorias no restauro da demo.
 
-### Loja e correções
+### Loja e correções (grátis)
 
 - **Nova imagem visual.** As cores e o símbolo da OficinaOS ficam alinhados com a nova identidade da marca.
 - **Retomas e usados.** Correções na atualização da lista de retomas e no cálculo de IVA em documentos sem taxa.
@@ -62,14 +62,14 @@
 - **Official WhatsApp delivery status.** Messages show whether they were sent, delivered, read or failed; Meta failures include a diagnostic identifier.
 - **Typing indicator.** A new option, off by default, shows in official WhatsApp when the AI is preparing a reply.
 
-### Installation, PDFs and downloads
+### Installation, PDFs and downloads (free)
 
 - **PDFs and downloads on the local network.** PDFs now open correctly when the app is used over HTTP on a local-network address.
 - **Warning when downloading XML and XLSX.** The browser may ask for confirmation and show the "Keep" option; CSV files still download without that warning.
 - **Smaller Docker image.** Installation and updates download less data.
 - **More robust startup.** The image validates the production build before applying migrations and includes improvements to demo reset.
 
-### Shop and fixes
+### Shop and fixes (free)
 
 - **New visual identity.** OficinaOS colors and logo are aligned with the new brand identity.
 - **Trade-ins and used devices.** Fixes to trade-in list refreshes and VAT calculation in documents without a tax rate.
