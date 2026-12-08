@@ -29,11 +29,14 @@ network_state="$root_dir/network-created"
 case "$args" in
   "compose version"*) exit 0 ;;
   "image inspect"*) exit 0 ;;
-  "pull "*) exit 0 ;;
+  "pull "*)
+    if [ -f "$root_dir/upgrade-image-on-pull" ]; then touch "$root_dir/image-upgraded"; fi
+    exit 0
+    ;;
   "create "*) echo fake-probe; exit 0 ;;
   "cp fake-probe:/app/server/config/env.ts "*)
     dest="\${args##* }"
-    if [ -f "$legacy_image" ]; then
+    if [ -f "$legacy_image" ] && [ ! -f "$root_dir/image-upgraded" ]; then
       printf '%s\n' 'TRUST_PROXY: boolish' >"$dest"
     else
       printf '%s\n' 'TRUST_PROXY: trustProxySetting' >"$dest"
@@ -245,6 +248,26 @@ describe("install-ponto-hosted.sh", () => {
       expect(result.stderr).toContain(
         "é anterior ao suporte de listas em TRUST_PROXY"
       );
+    }
+  );
+
+  it.skipIf(isWindows)(
+    "atualiza uma tag local antiga antes de recusar a imagem",
+    () => {
+      const root = mkdtempSync(join(tmpdir(), "ponto-hosted-test-"));
+      const binDir = join(root, "bin");
+      dirs.push(root);
+      mkdirSync(binDir);
+      writeFakeDocker(binDir);
+      writeFileSync(join(root, "legacy-image"), "1");
+      writeFileSync(join(root, "upgrade-image-on-pull"), "1");
+
+      const result = runInstaller(root, binDir, {
+        PONTO_IP_CHECK_ATTEMPTS: "1",
+      });
+
+      expect(result.status, result.stderr).toBe(0);
+      expect(existsSync(join(root, "image-upgraded"))).toBe(true);
     }
   );
 

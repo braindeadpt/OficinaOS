@@ -161,20 +161,38 @@ install -m 0644 "$REPO_ROOT/scripts/bootstrap-ponto-hosted.ts" "$CLIENT_DIR/boot
 # feature-detection no ficheiro copiado para a imagem (sem a executar) e
 # recusamos imagens antigas: escrever uma lista nelas desligaria a confiança
 # no proxy sem erro óbvio, e a verificação final do IP não existiria nelas.
+probe_image_proxy_support() {
+  local probe_container probe_env_file supports
+  probe_container="$(docker create "$PONTO_IMAGE" 2>/dev/null || true)"
+  if [ -z "$probe_container" ]; then
+    printf 'error\n'
+    return
+  fi
+  probe_env_file="$(mktemp)"
+  supports=false
+  if docker cp "${probe_container}:/app/server/config/env.ts" "$probe_env_file" >/dev/null 2>&1; then
+    if grep -qF 'TRUST_PROXY: trustProxySetting' "$probe_env_file"; then
+      supports=true
+    fi
+  fi
+  rm -f "$probe_env_file"
+  docker rm -v "$probe_container" >/dev/null 2>&1 || true
+  printf '%s\n' "$supports"
+}
+
 if ! docker image inspect "$PONTO_IMAGE" >/dev/null 2>&1; then
   docker pull "$PONTO_IMAGE" >/dev/null || die "não foi possível obter a imagem ${PONTO_IMAGE}"
 fi
-probe_container="$(docker create "$PONTO_IMAGE" 2>/dev/null || true)"
-[ -n "$probe_container" ] || die "não foi possível criar contentor de inspeção para ${PONTO_IMAGE}"
-probe_env_file="$(mktemp)"
-image_supports_proxy_list=false
-if docker cp "${probe_container}:/app/server/config/env.ts" "$probe_env_file" >/dev/null 2>&1; then
-  if grep -qF 'TRUST_PROXY: trustProxySetting' "$probe_env_file"; then
-    image_supports_proxy_list=true
-  fi
+image_supports_proxy_list="$(probe_image_proxy_support)"
+if [ "$image_supports_proxy_list" != "true" ]; then
+  # A tag local pode estar desatualizada (ex.: latest em cache). Antes de
+  # recusar, tenta atualizá-la e repete a inspeção da imagem resolvida.
+  docker pull "$PONTO_IMAGE" >/dev/null 2>&1 || true
+  image_supports_proxy_list="$(probe_image_proxy_support)"
 fi
-rm -f "$probe_env_file"
-docker rm -v "$probe_container" >/dev/null 2>&1 || true
+if [ "$image_supports_proxy_list" = "error" ]; then
+  die "não foi possível criar contentor de inspeção para ${PONTO_IMAGE}"
+fi
 if [ "$image_supports_proxy_list" != "true" ]; then
   die "a imagem ${PONTO_IMAGE} é anterior ao suporte de listas em TRUST_PROXY; escolhe uma imagem compatível"
 fi
