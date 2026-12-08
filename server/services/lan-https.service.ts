@@ -41,6 +41,7 @@ const DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
 const CN_RE = /(?:^|,)CN=([^,\n]+)/;
 const FIRST_CERTIFICATE_RE =
   /-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/;
+const PEM_BLOCK_RE = /-----BEGIN ([A-Z0-9 ]+)-----[\s\S]+?-----END \1-----/g;
 
 type ShopSettingsRow = NonNullable<
   Awaited<ReturnType<PrismaClient["shopSettings"]["findUnique"]>>
@@ -123,16 +124,110 @@ async function pathExists(filePath: string): Promise<boolean> {
   }
 }
 
-async function writePrivateFile(
+async function writePrivateStage(
   filePath: string,
   content: string
-): Promise<void> {
+): Promise<string> {
   await fs.mkdir(path.dirname(filePath), { mode: 0o700, recursive: true });
   const tmp = `${filePath}.${randomUUID()}.tmp`;
   await fs.writeFile(tmp, content, { mode: 0o600 });
   await fs.chmod(tmp, 0o600).catch(() => undefined);
+  return tmp;
+}
+
+async function writePrivateFile(
+  filePath: string,
+  content: string
+): Promise<void> {
+  const tmp = await writePrivateStage(filePath, content);
   await fs.rename(tmp, filePath);
   await fs.chmod(filePath, 0o600).catch(() => undefined);
+}
+
+interface PrivateFileBackup {
+  backupPath: string | null;
+  targetPath: string;
+}
+
+async function backupPrivateFile(
+  targetPath: string
+): Promise<PrivateFileBackup> {
+  const backupPath = `${targetPath}.${randomUUID()}.backup`;
+  try {
+    await fs.copyFile(targetPath, backupPath);
+    await fs.chmod(backupPath, 0o600).catch(() => undefined);
+    return { backupPath, targetPath };
+  } catch {
+    return { backupPath: null, targetPath };
+  }
+}
+
+async function restorePrivateFile(backup: PrivateFileBackup): Promise<void> {
+  if (backup.backupPath) {
+    await fs.copyFile(backup.backupPath, backup.targetPath);
+    await fs.chmod(backup.targetPath, 0o600).catch(() => undefined);
+  } else {
+    await fs.unlink(backup.targetPath).catch(() => undefined);
+  }
+}
+
+async function renamePrivateStage(
+  stagePath: string,
+  targetPath: string
+): Promise<void> {
+  try {
+    await fs.rename(stagePath, targetPath);
+  } catch (err) {
+    // Windows pode recusar rename por cima de um ficheiro existente. O backup
+    // já existe neste ponto, por isso o destino pode ser retirado e reposto.
+    await fs.unlink(targetPath).catch(() => undefined);
+    try {
+      await fs.rename(stagePath, targetPath);
+    } catch {
+      throw err;
+    }
+  }
+  await fs.chmod(targetPath, 0o600).catch(() => undefined);
+}
+
+/** Escreve o par manual em staging e só depois o comuta. Se a comuta falhar,
+ * o par anterior é reposto — nunca fica uma chave nova com certificado velho. */
+async function replaceManualMaterialPair(input: {
+  certificatePem: string;
+  keyPem: string;
+}): Promise<void> {
+  const paths = materialPaths("manual");
+  const keyStage = await writePrivateStage(paths.keyPath, input.keyPem);
+  let certStage: string | null = null;
+  try {
+    certStage = await writePrivateStage(paths.certPath, input.certificatePem);
+  } catch (err) {
+    await fs.unlink(keyStage).catch(() => undefined);
+    throw err;
+  }
+  const backups = [
+    await backupPrivateFile(paths.keyPath),
+    await backupPrivateFile(paths.certPath),
+  ];
+  try {
+    await renamePrivateStage(keyStage, paths.keyPath);
+    await renamePrivateStage(certStage, paths.certPath);
+  } catch (err) {
+    await Promise.all(
+      backups.map((backup) => restorePrivateFile(backup).catch(() => undefined))
+    );
+    throw err;
+  } finally {
+    await Promise.all([
+      fs.unlink(keyStage).catch(() => undefined),
+      fs.unlink(certStage).catch(() => undefined),
+      ...backups.flatMap((backup) =>
+        backup.backupPath
+          ? [fs.unlink(backup.backupPath).catch(() => undefined)]
+          : []
+      ),
+    ]);
+  }
 }
 
 export function isPrivateLanIpv4(value: string): boolean {
@@ -235,6 +330,24 @@ export function firstCertificatePem(chainPem: string): string {
   return match[0];
 }
 
+/** PEM de certificado exatamente como deve ser persistido: um ou mais blocos
+ * CERTIFICATE (cadeia permitida), sem chaves/private keys/comentários nem
+ * outro material PEM colado pelo operador. */
+export function normalizeCertificateChainPem(input: string): string {
+  const blocks: string[] = [];
+  for (const match of input.matchAll(PEM_BLOCK_RE)) {
+    if (match[1] !== "CERTIFICATE") {
+      throw new AppError("LAN_HTTPS_INVALID_CERTIFICATE");
+    }
+    blocks.push(match[0]);
+  }
+  const remainder = input.replace(PEM_BLOCK_RE, "").trim();
+  if (blocks.length === 0 || remainder) {
+    throw new AppError("LAN_HTTPS_INVALID_CERTIFICATE");
+  }
+  return `${blocks.join("\n")}\n`;
+}
+
 function parseLeafCertificate(chainPem: string): X509Certificate {
   // ACME devolve a cadeia completa; o TLS precisa dela inteira, mas a
   // validação/expiração relevante é sempre o leaf (primeiro PEM).
@@ -290,11 +403,12 @@ function certificateCoversHostname(
 ): boolean {
   try {
     const cn = cnFromSubject(cert.subject) ?? "";
-    tls.checkServerIdentity(hostname, {
+    const mismatch = tls.checkServerIdentity(hostname, {
       subject: { CN: cn },
       subjectaltname: cert.subjectAltName,
     } as Parameters<typeof tls.checkServerIdentity>[1]);
-    return true;
+    // Node/Bun devolvem Error para mismatch — só undefined significa match.
+    return mismatch === undefined;
   } catch {
     return false;
   }
@@ -304,8 +418,8 @@ export function validateManualCertificateBundle(input: {
   certificatePem: string;
   hostname?: string;
   keyPem: string;
-}): { expiresAt: Date; hostname: string } {
-  const certificatePem = input.certificatePem.trim();
+}): { certificatePem: string; expiresAt: Date; hostname: string } {
+  const certificatePem = normalizeCertificateChainPem(input.certificatePem);
   const keyPem = input.keyPem.trim();
   if (
     !(
@@ -343,7 +457,11 @@ export function validateManualCertificateBundle(input: {
   if (!certificateCoversHostname(cert, hostname)) {
     throw new AppError("LAN_HTTPS_HOSTNAME_MISMATCH");
   }
-  return { expiresAt: cert.validToDate, hostname };
+  return {
+    certificatePem,
+    expiresAt: cert.validToDate,
+    hostname,
+  };
 }
 
 function effectiveMode(
@@ -382,6 +500,25 @@ async function readMaterial(mode: "cloud" | "manual") {
     fs.readFile(p.keyPath, "utf8"),
   ]);
   return { certificatePem, keyPem };
+}
+
+/** O backup da loja inclui a base de dados mas nunca a chave privada. Antes
+ * de confiar na validade escrita na BD, o par local tem de existir, casar e
+ * cobrir o hostname atual — caso contrário emite-se um certificado novo. */
+async function cloudMaterialUsable(hostname: string): Promise<boolean> {
+  try {
+    const material = await readMaterial("cloud");
+    if (!certificateMatchesKey(material.certificatePem, material.keyPem)) {
+      return false;
+    }
+    const cert = parseLeafCertificate(material.certificatePem);
+    return (
+      cert.validToDate.getTime() > Date.now() &&
+      certificateCoversHostname(cert, hostname)
+    );
+  } catch {
+    return false;
+  }
 }
 
 /** Recarrega o certificado atual no listener depois do arranque. O HTTPS é
@@ -576,14 +713,14 @@ async function saveCloudCertificate(
     expiresAt: Date;
     hostname: string;
     ipAddress: string | null;
+    keyPem: string;
   }
 ): Promise<void> {
   await writePrivateFile(materialPaths("cloud").certPath, input.certificatePem);
-  const keyPem = await ensureCloudLanKey();
   updateLanHttpsCertificate({
     cert: input.certificatePem,
     expiresAt: input.expiresAt,
-    key: keyPem,
+    key: input.keyPem,
   });
   const renewAfter = new Date(input.expiresAt.getTime() - RENEW_BEFORE_MS);
   await prisma.shopSettings.update({
@@ -660,9 +797,13 @@ async function syncCloudLanDns(
 
 export function lanHttpsCertificateShouldIssue(
   row: ShopSettingsRow | null,
-  now = Date.now()
+  now = Date.now(),
+  hostname?: string
 ): boolean {
   if (row?.lanHttpsMode !== "cloud" || !row.lanHttpsCertificatePem) {
+    return true;
+  }
+  if (hostname && row.lanHttpsHostname !== hostname) {
     return true;
   }
   const expiresAt = row.lanHttpsExpiresAt?.getTime() ?? 0;
@@ -725,6 +866,7 @@ async function issueCloudLanCertificate(
       expiresAt: new Date(issued.expiresAt),
       hostname: issued.hostname ?? hostname,
       ipAddress: ip,
+      keyPem,
     });
     return null;
   } catch (err) {
@@ -760,7 +902,16 @@ async function maintainCloud(
     return;
   }
 
-  if (lanHttpsCertificateShouldIssue(row) && lanHttpsMayRetryIssuance(row)) {
+  let shouldIssue = lanHttpsCertificateShouldIssue(
+    row,
+    Date.now(),
+    cloudStatus.hostname
+  );
+  if (!(shouldIssue || (await cloudMaterialUsable(cloudStatus.hostname)))) {
+    shouldIssue = true;
+  }
+
+  if (shouldIssue && lanHttpsMayRetryIssuance(row)) {
     const issueError = await issueCloudLanCertificate(
       prisma,
       credentials,
@@ -825,13 +976,14 @@ export async function installManualLanHttpsCertificate(
     throw new AppError("LAN_HTTPS_PRO_ACTIVE");
   }
   const validated = validateManualCertificateBundle(input);
-  const paths = materialPaths("manual");
-  await writePrivateFile(paths.keyPath, input.keyPem.trim());
-  await writePrivateFile(paths.certPath, input.certificatePem.trim());
+  await replaceManualMaterialPair({
+    certificatePem: validated.certificatePem,
+    keyPem: input.keyPem.trim(),
+  });
   const renewAfter = new Date(validated.expiresAt.getTime() - RENEW_BEFORE_MS);
   await prisma.shopSettings.update({
     data: {
-      lanHttpsCertificatePem: input.certificatePem.trim(),
+      lanHttpsCertificatePem: validated.certificatePem,
       lanHttpsDnsDetail: null,
       lanHttpsDnsStatus: "unknown",
       lanHttpsExpiresAt: validated.expiresAt,
@@ -845,7 +997,7 @@ export async function installManualLanHttpsCertificate(
     where: { id: "default" },
   });
   updateLanHttpsCertificate({
-    cert: input.certificatePem.trim(),
+    cert: validated.certificatePem,
     expiresAt: validated.expiresAt,
     key: input.keyPem.trim(),
   });
@@ -856,11 +1008,24 @@ export async function installManualLanHttpsCertificate(
 export async function removeManualLanHttpsCertificate(
   prisma: PrismaClient
 ): Promise<LanHttpsPublicStatus> {
+  const row = await prisma.shopSettings.findUnique({
+    where: { id: "default" },
+  });
+  const proActive = isModuleEnabled(row, "lan-https");
   const paths = materialPaths("manual");
   await Promise.all([
     fs.unlink(paths.keyPath).catch(() => undefined),
     fs.unlink(paths.certPath).catch(() => undefined),
   ]);
+  if (proActive) {
+    // O endpoint é do fallback manual. Com Pro ativo as colunas públicas e o
+    // listener descrevem o certificado Cloud — apagar o fallback não os toca.
+    await prisma.shopSettings.update({
+      data: { lanHttpsManualUpdatedAt: null },
+      where: { id: "default" },
+    });
+    return getLanHttpsStatus(prisma);
+  }
   await prisma.shopSettings.update({
     data: {
       lanHttpsCertificatePem: null,

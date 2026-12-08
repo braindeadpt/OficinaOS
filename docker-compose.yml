@@ -32,7 +32,7 @@ services:
       - "4000:4000"
       # HTTPS LAN opcional ao lado do HTTP — o browser escolhe explicitamente
       # https://<id>.lan.oficinaos.app:4443; nunca há redirect forçado.
-      - "4443:4443"
+      - "${LAN_HTTPS_HOST_PORT:-4443}:${HTTPS_PORT:-4443}"
     env_file: .env
     environment:
       # A imagem é de produção; sem isto um .env de desenvolvimento copiado

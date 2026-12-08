@@ -27,6 +27,7 @@ import {
   lanHttpsDir,
   maintainLanHttps,
   reapplyLanHttpsCertificate,
+  removeManualLanHttpsCertificate,
   validateManualCertificateBundle,
   verifyLanHttpsDns,
 } from "../services/lan-https.service.js";
@@ -163,6 +164,7 @@ beforeEach(async () => {
   setEnv("UPLOAD_DIR", path.join(tmpDir, "uploads"));
   setEnv("LAN_HTTPS_ADVERTISE_IP", LAN_IP);
   setEnv("HTTPS_PORT", "4443");
+  setEnv("LAN_HTTPS_DIR", path.join(tmpDir, "lan-https"));
   resetEnvForTests();
 });
 
@@ -234,7 +236,7 @@ describe("certificado manual da loja", () => {
     });
     expect(validated.hostname).toBe(HOSTNAME);
 
-    const { prisma } = fakePrisma();
+    const { prisma, row } = fakePrisma();
     const status = await installManualLanHttpsCertificate(prisma as never, {
       certificatePem: chainPem,
       hostname: HOSTNAME,
@@ -249,6 +251,61 @@ describe("certificado manual da loja", () => {
       path.join(lanHttpsDir(), "manual-key.pem")
     );
     expect(storedMode.mode % 0o1000).toBe(0o600);
+    expect(row.lanHttpsCertificatePem).toBe(validated.certificatePem);
+  });
+
+  it("rejeita um campo de certificado com material PEM não-certificado", async () => {
+    const keyPem = newEcKeyPem();
+    const certificatePem = await makeCertificate({ keyPem });
+    expect(() =>
+      validateManualCertificateBundle({
+        certificatePem: `${certificatePem}${keyPem}`,
+        hostname: HOSTNAME,
+        keyPem,
+      })
+    ).toThrowError(
+      expect.objectContaining({ code: "LAN_HTTPS_INVALID_CERTIFICATE" })
+    );
+  });
+
+  it("rejeita hostname que o certificado não cobre", async () => {
+    const keyPem = newEcKeyPem();
+    const certificatePem = await makeCertificate({ keyPem });
+    expect(() =>
+      validateManualCertificateBundle({
+        certificatePem,
+        hostname: "other.local",
+        keyPem,
+      })
+    ).toThrowError(
+      expect.objectContaining({ code: "LAN_HTTPS_HOSTNAME_MISMATCH" })
+    );
+  });
+
+  it("apagar o fallback manual preserva os metadados Cloud quando Pro está ativo", async () => {
+    const keyPem = newEcKeyPem();
+    const certificatePem = await makeCertificate({ keyPem });
+    const { prisma, row } = fakePrisma();
+    await installManualLanHttpsCertificate(prisma as never, {
+      certificatePem,
+      hostname: HOSTNAME,
+      keyPem,
+    });
+
+    row.cloudEntitlements = ["lan-https"];
+    row.cloudSyncedAt = new Date();
+    row.lanHttpsCertificatePem = "cloud-public-certificate";
+    row.lanHttpsHostname = "abc123.lan.oficinaos.app";
+    row.lanHttpsMode = "cloud";
+    await removeManualLanHttpsCertificate(prisma as never);
+
+    expect(row.lanHttpsCertificatePem).toBe("cloud-public-certificate");
+    expect(row.lanHttpsHostname).toBe("abc123.lan.oficinaos.app");
+    expect(row.lanHttpsMode).toBe("cloud");
+    expect(row.lanHttpsManualUpdatedAt).toBeNull();
+    await expect(
+      fs.stat(path.join(lanHttpsDir(), "manual-key.pem"))
+    ).rejects.toThrow();
   });
 
   it("reconstrói os metadados do certificado manual ao voltar de um ciclo Pro", async () => {
@@ -267,7 +324,7 @@ describe("certificado manual da loja", () => {
     await maintainLanHttps(prisma as never);
 
     expect(row.lanHttpsMode).toBe("manual");
-    expect(row.lanHttpsCertificatePem).toBe(certificatePem);
+    expect(row.lanHttpsCertificatePem).toBe(`${certificatePem.trimEnd()}\n`);
     expect(row.lanHttpsHostname).toBe(HOSTNAME);
   });
 
@@ -376,12 +433,52 @@ describe("renovação Pro pela Cloud", () => {
     const calls = stubCloud(certificatePem);
     const expiresLater = new Date(Date.now() + 40 * 24 * 60 * 60 * 1000);
     const { prisma, row } = fakePrisma(cloudRow(expiresLater));
+    row.lanHttpsCertificatePem = certificatePem;
+    row.lanHttpsHostname = HOSTNAME;
+    await fs.writeFile(
+      path.join(lanHttpsDir(), "cloud-cert.pem"),
+      certificatePem,
+      "utf8"
+    );
 
     expect(lanHttpsCertificateShouldIssue(row as never)).toBe(false);
     await maintainLanHttps(prisma as never);
     expect(
       calls.some((call) => call.url.endsWith("/shops/lan-https/certificate"))
     ).toBe(false);
+  });
+
+  it("reemite quando a BD diz 40 dias mas o volume local perdeu a chave/certificado", async () => {
+    await ensureCloudLanKey();
+    const replacementKey = newEcKeyPem();
+    const certificatePem = await makeCertificate({ keyPem: replacementKey });
+    const calls = stubCloud(certificatePem);
+    const expiresLater = new Date(Date.now() + 40 * 24 * 60 * 60 * 1000);
+    const { prisma, row } = fakePrisma(cloudRow(expiresLater));
+    row.lanHttpsCertificatePem = certificatePem;
+    row.lanHttpsHostname = HOSTNAME;
+    await fs.unlink(path.join(lanHttpsDir(), "cloud-key.pem"));
+
+    expect(lanHttpsCertificateShouldIssue(row as never)).toBe(false);
+    await maintainLanHttps(prisma as never);
+    expect(
+      calls.some((call) => call.url.endsWith("/shops/lan-https/certificate"))
+    ).toBe(true);
+  });
+
+  it("não adia emissão quando o hostname Cloud mudou após novo pairing", () => {
+    const expiresLater = new Date(Date.now() + 40 * 24 * 60 * 60 * 1000);
+    const { row } = fakePrisma(cloudRow(expiresLater));
+    row.lanHttpsCertificatePem = "existing-public-certificate";
+    row.lanHttpsHostname = "old123.lan.oficinaos.app";
+
+    expect(
+      lanHttpsCertificateShouldIssue(
+        row as never,
+        Date.now(),
+        "new456.lan.oficinaos.app"
+      )
+    ).toBe(true);
   });
 
   it("certificado expirado não é carregado e o listener HTTP existente continua", async () => {

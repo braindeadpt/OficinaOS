@@ -1,20 +1,28 @@
-import type { IncomingMessage } from "node:http";
-import https from "node:https";
+import http from "node:http";
 import net from "node:net";
+import tls from "node:tls";
 import type { FastifyInstance } from "fastify";
 import { loadEnv } from "../config/env.js";
-import { getAppInstance } from "../jobs/app-registry.js";
 
 /**
  * HTTPS LAN listener running beside the permanent HTTP listener. Fastify
  * stays single-instance: normal TLS requests are handed to app.routing;
  * WebSocket upgrades are forwarded as plaintext into the loopback HTTP
  * listener after TLS termination, preserving /ws without duplicating the app.
+ *
+ * Bun 1.4.4 does not implement node:https.Server#setSecureContext. The
+ * public listener is therefore a plain TCP server whose accepted sockets are
+ * wrapped in tls.TLSSocket with the *current* SecureContext. Replacing that
+ * context affects only new handshakes — certificate rotation stays hot —
+ * while clearLanHttpsCertificate destroys the active TLS sockets explicitly.
  */
-let server: https.Server | null = null;
+let tcpServer: net.Server | null = null;
+let parserServer: http.Server | null = null;
 let listening = false;
 let certificateLoaded = false;
 let activeCertificateExpiresAt: Date | null = null;
+let activeSecureContext: tls.SecureContext | null = null;
+const activeTlsSockets = new Set<tls.TLSSocket>();
 
 function loopbackHost(host: string): string {
   return host === "0.0.0.0" || host === "::" || host === ""
@@ -23,7 +31,7 @@ function loopbackHost(host: string): string {
 }
 
 function proxyWebSocketUpgrade(
-  req: IncomingMessage,
+  req: http.IncomingMessage,
   socket: import("node:stream").Duplex,
   head: Buffer,
   app: FastifyInstance
@@ -60,41 +68,87 @@ function proxyWebSocketUpgrade(
   app.log.debug("lan-https websocket proxied to the HTTP listener");
 }
 
+function acceptTlsConnection(
+  raw: net.Socket,
+  parser: http.Server,
+  app: FastifyInstance
+): void {
+  const secureContext = activeSecureContext;
+  if (!secureContext) {
+    raw.destroy();
+    return;
+  }
+  let tlsSocket: tls.TLSSocket;
+  try {
+    tlsSocket = new tls.TLSSocket(raw, {
+      isServer: true,
+      secureContext,
+    } as tls.TLSSocketOptions);
+  } catch (err) {
+    app.log.debug({ err }, "lan-https TLS socket setup failed");
+    raw.destroy();
+    return;
+  }
+  activeTlsSockets.add(tlsSocket);
+  tlsSocket.once("close", () => activeTlsSockets.delete(tlsSocket));
+  tlsSocket.once("error", (err) => {
+    app.log.debug({ err }, "lan-https client error");
+  });
+  // The HTTP parser only sees plaintext after TLSSocket performs the TLS
+  // handshake; req.socket remains the TLS socket, so socket.encrypted is true.
+  parser.emit("connection", tlsSocket);
+}
+
 export async function startLanHttpsListener(
   app: FastifyInstance
 ): Promise<void> {
-  if (server) {
+  if (tcpServer) {
     return;
   }
   const env = loadEnv();
-  const tlsServer = https.createServer({}, (req, res) => {
+  const parser = http.createServer((req, res) => {
     app.routing(req, res);
   });
-  tlsServer.on("upgrade", (req, socket, head) => {
+  parser.requestTimeout = 30_000;
+  parser.on("upgrade", (req, socket, head) => {
     if ((req.url ?? "").split("?", 1)[0] !== "/ws") {
       socket.destroy();
       return;
     }
     proxyWebSocketUpgrade(req, socket, head, app);
   });
-  tlsServer.on("clientError", (err, socket) => {
+  parser.on("clientError", (err, socket) => {
     app.log.debug({ err }, "lan-https client error");
     socket.destroy();
   });
-  server = tlsServer;
+
+  const listener = net.createServer((raw) => {
+    acceptTlsConnection(raw, parser, app);
+  });
+  tcpServer = listener;
+  parserServer = parser;
   listening = await new Promise<boolean>((resolve) => {
-    tlsServer.once("error", (err) => {
+    const onListenError = (err: Error) => {
       app.log.warn(
         { err, port: env.HTTPS_PORT },
         "lan-https listener unavailable — HTTP fallback continues"
       );
       resolve(false);
+    };
+    listener.once("error", onListenError);
+    listener.listen(env.HTTPS_PORT, env.HOST, () => {
+      listener.removeListener("error", onListenError);
+      listener.on("error", (err) => {
+        app.log.warn({ err, port: env.HTTPS_PORT }, "lan-https listener error");
+      });
+      resolve(true);
     });
-    tlsServer.listen(env.HTTPS_PORT, env.HOST, () => resolve(true));
   });
-  if (!listening && server === tlsServer) {
-    server = null;
-    tlsServer.close();
+  if (!listening && tcpServer === listener) {
+    tcpServer = null;
+    parserServer = null;
+    // Um bind falhado já deixou o socket fechado; close() num server que
+    // nunca chegou a listening atira ERR_SERVER_NOT_RUNNING no Node/Bun.
   }
 }
 
@@ -103,36 +157,29 @@ export function updateLanHttpsCertificate(input: {
   expiresAt?: Date | null;
   key: string;
 }): boolean {
-  if (!server) {
+  if (!tcpServer) {
     return false;
   }
-  server.setSecureContext({ cert: input.cert, key: input.key });
+  activeSecureContext = tls.createSecureContext({
+    cert: input.cert,
+    key: input.key,
+  });
   activeCertificateExpiresAt = input.expiresAt ?? null;
   certificateLoaded = true;
   return true;
 }
 
-/** Node TLS não tem unsetSecureContext: para retirar mesmo um certificado
- * inválido/apagado reiniciamos só o listener 4443. O HTTP nunca é tocado. */
+/** Retirar um certificado não exige reiniciar a porta: as sessões TLS ativas
+ * são fechadas e as novas handshakes passam a não ter SecureContext. O HTTP
+ * permanente nunca é tocado. */
 export function clearLanHttpsCertificate(): void {
-  const hadCertificate = certificateLoaded;
   certificateLoaded = false;
   activeCertificateExpiresAt = null;
-  if (!(server && hadCertificate)) {
-    return;
+  activeSecureContext = null;
+  for (const socket of activeTlsSockets) {
+    socket.destroy();
   }
-  const current = server;
-  server = null;
-  listening = false;
-  const app = getAppInstance();
-  current.close(() => {
-    if (app) {
-      startLanHttpsListener(app).catch((err) =>
-        app.log.warn({ err }, "lan-https listener restart failed")
-      );
-    }
-  });
-  current.closeAllConnections?.();
+  activeTlsSockets.clear();
 }
 
 export function lanHttpsListenerState(): {
@@ -150,15 +197,20 @@ export function lanHttpsListenerState(): {
 }
 
 export async function stopLanHttpsListener(): Promise<void> {
-  if (!server) {
+  const currentTcp = tcpServer;
+  const currentParser = parserServer;
+  tcpServer = null;
+  parserServer = null;
+  listening = false;
+  clearLanHttpsCertificate();
+  if (!currentTcp) {
     return;
   }
-  const current = server;
-  server = null;
-  listening = false;
-  certificateLoaded = false;
   await new Promise<void>((resolve) => {
-    current.close(() => resolve());
-    current.closeAllConnections?.();
+    currentTcp.close(() => resolve());
+    for (const socket of activeTlsSockets) {
+      socket.destroy();
+    }
   });
+  currentParser?.removeAllListeners();
 }

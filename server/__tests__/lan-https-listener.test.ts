@@ -98,7 +98,7 @@ afterEach(async () => {
 });
 
 describe("listener HTTPS LAN", () => {
-  it("troca o certificado por setSecureContext sem reiniciar o servidor", async () => {
+  it("troca o certificado em hot reload sem reiniciar o servidor", async () => {
     const port = await freePort();
     process.env.HTTPS_PORT = String(port);
     process.env.HOST = "127.0.0.1";

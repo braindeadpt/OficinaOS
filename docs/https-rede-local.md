@@ -104,15 +104,25 @@ Em Docker com bridge networking, o adaptador do contentor pode ser uma rede inte
 LAN_HTTPS_ADVERTISE_IP=192.168.1.20
 ```
 
-e reiniciar o contentor.
+e recria o contentor para aplicar a variável (`docker compose restart` não relê `.env`):
 
-Para mudar a porta HTTPS:
-
-```env
-HTTPS_PORT=4443
+```bash
+docker compose up -d --force-recreate app
 ```
 
-Se a porta estiver ocupada, o HTTP continua normalmente e o erro fica no estado/logs.
+Para mudar a porta HTTPS dentro do contentor:
+
+```env
+HTTPS_PORT=5443
+```
+
+Os ficheiros Compose usam a mesma variável no lado contentor da publicação, por isso basta recriar o contentor com o comando acima. Se quiseres uma porta externa diferente da interna, usa também:
+
+```env
+LAN_HTTPS_HOST_PORT=5443
+```
+
+Se a porta 4443 já estiver ocupada por outro serviço, escolhe uma porta livre em `LAN_HTTPS_HOST_PORT` ou define `LAN_HTTPS_HOST_PORT=0` para não existir uma porta HTTPS fixa publicada (o Docker atribui uma efémera não usada pelos clientes). Assim o contentor arranca e o HTTP permanente continua disponível mesmo numa máquina com conflito na 4443.
 
 ## Segurança em HTTPS
 

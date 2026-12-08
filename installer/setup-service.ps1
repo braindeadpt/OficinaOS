@@ -156,11 +156,15 @@ if ($envText -match '(?m)^SEED_ADMIN_PASSWORD=braindead\s*$') {
     Write-Output "Removida do .env a palavra-passe inicial antiga."
 }
 
-# ACL: data\ (cluster) e backups\ (dumps) tem dados de clientes — fechar a
-# Administrators/SYSTEM/NETWORK SERVICE (o ProgramData da leitura a Users
-# por omissao). uploads\logs\ ficam com Users:M para o tray sem admin.
+# ACL: data\ (cluster), backups\ (dumps) e lan-https\ (chave TLS) tem
+# dados sensiveis — fechar a Administrators/SYSTEM/NETWORK SERVICE (o
+# ProgramData da leitura a Users por omissao). uploads\logs\ ficam com
+# Users:M para o tray sem admin. Criar lan-https antes da ACL: o modo POSIX
+# 0600 escrito pela app nao altera DACLs herdadas no Windows.
+$lanHttpsDir = "$dataRoot\lan-https"
+New-Item -ItemType Directory -Force -Path $lanHttpsDir | Out-Null
 & icacls.exe $dataRoot /grant "SYSTEM:(OI)(CI)F" "NETWORK SERVICE:(OI)(CI)F" /t /c | Out-Null
-foreach ($d in @($pgData, "$dataRoot\backups")) {
+foreach ($d in @($pgData, "$dataRoot\backups", $lanHttpsDir)) {
     & icacls.exe $d /inheritance:r /grant "Administrators:(OI)(CI)F" `
         "SYSTEM:(OI)(CI)F" "NETWORK SERVICE:(OI)(CI)F" /t /c | Out-Null
 }
@@ -236,7 +240,7 @@ try {
 # Firewall — sem esta regra os tablets/telemoveis da loja nao ligam
 Remove-NetFirewallRule -DisplayName "OficinaOS" -ErrorAction SilentlyContinue
 New-NetFirewallRule -DisplayName "OficinaOS" -Direction Inbound -Protocol TCP `
-    -LocalPort 4000 -Action Allow -Profile Any | Out-Null
+    -LocalPort 4000,4443 -Action Allow -Profile Any | Out-Null
 
 # Backup diario as 03:30 como SYSTEM (o equivalente ao sidecar do Docker).
 # schtasks /tr partia as aspas no PS 5.1 e a tarefa nunca era criada —

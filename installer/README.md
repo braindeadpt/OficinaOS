@@ -14,7 +14,7 @@ em cima do bundle portátil (Bun + PostgreSQL + app já compilados).
 | Serviço `OficinaOS-DB` | Postgres via `pg_ctl register`, arranque automático |
 | Serviço `OficinaOS` | app via WinSW (`tools\OficinaOS.exe` + `.xml`), depende do DB |
 | `OficinaOSTray` | ícone na bandeja (HKLM Run): Abrir / Estado / Backup / Recuperar acesso / Parar / Reiniciar |
-| Firewall | regra inbound TCP 4000 — sem ela os tablets da loja não ligam |
+| Firewall | regra inbound TCP 4000/4443 — HTTP permanente + HTTPS LAN opcional |
 | Tarefa `OficinaOS Backup` | `backup.ps1` diário às 03:30 como SYSTEM |
 
 `.env` é gerado uma vez em `app\.env` com `APP_URL=http://oficinaos.local:4000`
@@ -25,7 +25,7 @@ telemóveis ligam sempre ao mesmo endereço mesmo que o router mude o IP do PC.
 
 O Postgres exige password (`scram-sha-256`) — gerada na instalação e guardada
 no `.env`; clusters antigos em `trust` migram sozinhos no re-setup. `data\`,
-`backups\` e `app\.env` têm ACL restrita (só Administrators, SYSTEM e NETWORK
+`backups\`, `lan-https\` e `app\.env` têm ACL restrita (só Administrators, SYSTEM e NETWORK
 SERVICE) — dados de clientes não são legíveis por outros utilizadores do PC.
 
 ## Recuperação de acesso (desde v1.0.22)

@@ -38,7 +38,7 @@ services:
     ports:
       - "4000:4000"
       # HTTPS LAN opcional ao lado do HTTP permanente (fallback).
-      - "4443:4443"
+      - "${LAN_HTTPS_HOST_PORT:-4443}:${HTTPS_PORT:-4443}"
     env_file: .env
     environment:
       # A imagem é de produção; sem isto um .env de desenvolvimento copiado
