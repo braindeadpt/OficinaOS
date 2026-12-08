@@ -62,8 +62,8 @@ const baseSession = {
   sessionId: "sess-1",
 };
 
-function buildApp() {
-  const app = Fastify({ logger: false });
+function buildApp(trustProxy: boolean | string = false) {
+  const app = Fastify({ logger: false, trustProxy });
   app.setErrorHandler((error, _request, reply) => {
     if (isAppError(error)) {
       reply
@@ -201,6 +201,62 @@ describe("sign-in lockout", () => {
     expect(res.statusCode).toBe(423);
     expect(res.json().code).toBe("ACCOUNT_LOCKED");
     expect(mocks.authHandler).not.toHaveBeenCalled();
+  });
+});
+
+describe("Better Auth client IP forwarding", () => {
+  function okAuthResponse() {
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  }
+
+  function forwardedFor() {
+    const req = mocks.authHandler.mock.calls[0][0] as Request;
+    return req.headers.get("x-forwarded-for");
+  }
+
+  it("ignores a spoofed X-Forwarded-For without TRUST_PROXY", async () => {
+    mocks.authHandler.mockResolvedValue(okAuthResponse());
+    const app = await buildApp(false);
+
+    await app.inject({
+      headers: { "x-forwarded-for": "198.51.100.7" },
+      method: "GET",
+      remoteAddress: "203.0.113.9",
+      url: "/api/auth/get-session",
+    });
+
+    expect(forwardedFor()).toBe("203.0.113.9");
+  });
+
+  it("uses the client address only when the immediate peer is a configured proxy", async () => {
+    mocks.authHandler.mockResolvedValue(okAuthResponse());
+    const app = await buildApp("10.0.0.1");
+
+    await app.inject({
+      headers: { "x-forwarded-for": "198.51.100.7, 10.0.0.1" },
+      method: "GET",
+      remoteAddress: "10.0.0.1",
+      url: "/api/auth/get-session",
+    });
+
+    expect(forwardedFor()).toBe("198.51.100.7");
+  });
+
+  it("does not trust X-Forwarded-For from an unconfigured upstream", async () => {
+    mocks.authHandler.mockResolvedValue(okAuthResponse());
+    const app = await buildApp("10.0.0.1");
+
+    await app.inject({
+      headers: { "x-forwarded-for": "198.51.100.7" },
+      method: "GET",
+      remoteAddress: "203.0.113.9",
+      url: "/api/auth/get-session",
+    });
+
+    expect(forwardedFor()).toBe("203.0.113.9");
   });
 });
 

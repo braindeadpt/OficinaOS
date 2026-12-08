@@ -304,6 +304,11 @@ const authPlugin: FastifyPluginAsync = async (app) => {
         throw new AppError("EMAIL_NOT_CONFIGURED");
       }
       const headers = fromNodeHeaders(request.headers);
+      // O Request web não transporta o peer TCP. Como o Better Auth só lê
+      // headers para rate limiting/sessões, substituímos qualquer XFF do
+      // cliente pelo request.ip já resolvido pelo Fastify — socket em LAN
+      // direta, ou a cadeia validada por TRUST_PROXY atrás de proxy.
+      headers.set("x-forwarded-for", request.ip);
       const body = extractBody(request.method, request.body);
 
       const req = new Request(url.toString(), {

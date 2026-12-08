@@ -9,10 +9,14 @@ export const healthRoutes: FastifyPluginAsync = async (app) => {
         tags: ["health"],
       },
     },
-    async (_req, reply) => {
+    async (req, reply) => {
       try {
         await app.prisma.$queryRaw`SELECT 1`;
-        return { status: "ok", timestamp: new Date().toISOString() };
+        return {
+          clientIp: req.ip,
+          status: "ok",
+          timestamp: new Date().toISOString(),
+        };
       } catch {
         return reply
           .status(503)

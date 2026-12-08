@@ -8,7 +8,7 @@ import api from "@/lib/api";
  */
 interface AiInboxState {
   enabled: boolean | null;
-  fetchStatus: () => Promise<void>;
+  fetchStatus: () => Promise<boolean>;
 }
 
 export const useAiInboxStore = create<AiInboxState>((set) => ({
@@ -16,9 +16,12 @@ export const useAiInboxStore = create<AiInboxState>((set) => ({
   fetchStatus: async () => {
     try {
       const res = await api.get("/inbox/status");
-      set({ enabled: res.data?.enabled === true });
+      const enabled = res.data?.enabled === true;
+      set({ enabled });
+      return enabled;
     } catch {
       set({ enabled: false });
+      return false;
     }
   },
 }));
