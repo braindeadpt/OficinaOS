@@ -13,6 +13,7 @@ import { resolveShopTimezone } from "../../shared/timezones";
 import { resolveDocumentLocale } from "../lib/document-locale.js";
 import { findShopSettingsUnique } from "../repositories/settings.repository.js";
 import type { DbClient } from "../repositories/types.js";
+import { deliveryDateFromTerminalTransitions } from "../utils/job-delivery-date.js";
 import { addCalendarDays } from "../utils/time-range.js";
 import { bundledIntakeTermsText } from "./intake-terms.service.js";
 
@@ -641,16 +642,16 @@ export async function renderReceiptHtml(
   baseUrl: string,
   options?: { hideCosts?: boolean; locale?: string }
 ): Promise<string> {
-  const [settings, deliveredLog] = await Promise.all([
+  const [settings, terminalTransitions] = await Promise.all([
     findShopSettingsUnique(prisma),
-    prisma.auditLog.findFirst({
+    prisma.auditLog.findMany({
       where: {
         action: "STATUS_CHANGED",
         jobId: job.id,
-        toValue: "DELIVERED",
+        toValue: { in: ["DELIVERED", "RETURNED", "CANCELLED"] },
       },
       orderBy: { createdAt: "asc" },
-      select: { createdAt: true },
+      select: { createdAt: true, metadata: true, toValue: true },
     }),
   ]);
   const currency = settings?.currency ?? "EUR";
@@ -687,7 +688,7 @@ export async function renderReceiptHtml(
     balanceDue,
     currency,
     date,
-    deliveredAt: deliveredLog?.createdAt ?? null,
+    deliveredAt: deliveryDateFromTerminalTransitions(terminalTransitions),
     deposit,
     displayCost,
     hasPayments,

@@ -412,6 +412,50 @@ describe("lookupByCode — warranty & receipt", () => {
     );
   });
 
+  it("computes validUntil from an imported RETURNED terminal date", async () => {
+    (prisma.auditLog.findMany as ReturnType<typeof vi.fn>).mockResolvedValue([
+      {
+        createdAt: new Date("2024-01-08"),
+        metadata: { importedTerminalDate: true },
+        toValue: "RETURNED",
+      },
+    ]);
+
+    const result = await lookupByCode(prisma, "ABC123", "4567");
+    const warranty = result.job?.warranty as {
+      deliveredAt: string;
+      items: { name: string; validUntil: string }[];
+    };
+
+    expect(new Date(warranty.deliveredAt).toISOString()).toBe(
+      new Date("2024-01-08").toISOString()
+    );
+    const screen = warranty.items.find((i) => i.name === "Screen replacement");
+    expect(
+      screen?.validUntil && new Date(screen.validUntil).toISOString()
+    ).toBe(
+      new Date(new Date("2024-01-08").getTime() + 90 * 86_400_000).toISOString()
+    );
+  });
+
+  it("does not treat an ordinary RETURNED transition as delivery", async () => {
+    (prisma.auditLog.findMany as ReturnType<typeof vi.fn>).mockResolvedValue([
+      {
+        createdAt: new Date("2024-01-08"),
+        toValue: "RETURNED",
+      },
+    ]);
+
+    const result = await lookupByCode(prisma, "ABC123", "4567");
+    const warranty = result.job?.warranty as {
+      deliveredAt: string | null;
+      items: { validUntil: string | null }[];
+    };
+
+    expect(warranty.deliveredAt).toBeNull();
+    expect(warranty.items.every((i) => i.validUntil === null)).toBe(true);
+  });
+
   it("returns null validUntil when the job was never delivered", async () => {
     (prisma.job.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue({
       ...baseJob,

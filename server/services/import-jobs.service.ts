@@ -14,6 +14,7 @@ import type { DbClient } from "../repositories/types.js";
 import { CustomerImportMatcher } from "./import-customers.service.js";
 import {
   emptyPreviewResult,
+  previewTargetKey,
   pushIssues,
   pushRowError,
   recordRow,
@@ -262,6 +263,7 @@ async function writeJobWithCustomer(
     );
   });
   matcher.applyDecision(decision, writtenRecord);
+  return writtenRecord;
 }
 
 function customerRowForJob(row: JobImportRow): CustomerImportRow {
@@ -308,13 +310,29 @@ export async function processJobRows(
     }
     const row = item.row;
     if (isDuplicateRef(row, refs)) {
-      recordRow(result, item.rowNo, "skip", [], "import_skip_existing_job");
+      recordRow(
+        result,
+        item.rowNo,
+        "skip",
+        [],
+        "import_skip_existing_job",
+        previewTargetKey("job", row.jobCode ?? row.externalRef ?? "")
+      );
       continue;
     }
 
     const decision = matcher.decide(customerRowForJob(row), options);
     if (decision.action === "review") {
-      recordRow(result, item.rowNo, "review", [], decision.reason);
+      recordRow(
+        result,
+        item.rowNo,
+        "review",
+        [],
+        decision.reason,
+        decision.existing
+          ? previewTargetKey("customer", decision.existing.id)
+          : undefined
+      );
       continue;
     }
     const status = statusForRow(row, entity);
@@ -324,13 +342,20 @@ export async function processJobRows(
     }
 
     try {
-      if (write) {
-        await writeJobWithCustomer(db, matcher, decision, row, status, userId);
-      } else {
-        await matcher.materialize(decision, db, false);
-      }
+      const customerRecord = write
+        ? await writeJobWithCustomer(db, matcher, decision, row, status, userId)
+        : await matcher.materialize(decision, db, false);
       markRefs(row, refs);
-      recordRow(result, item.rowNo, "create");
+      recordRow(
+        result,
+        item.rowNo,
+        "create",
+        [],
+        undefined,
+        customerRecord?.id
+          ? previewTargetKey("customer", customerRecord.id)
+          : undefined
+      );
     } catch {
       recordRow(
         result,

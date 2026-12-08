@@ -420,6 +420,60 @@ function ImportCard({ entity }: { entity: ImportEntity }) {
     }
   };
 
+  const handleConfirmedSummary = (
+    summary: ImportSummary,
+    confirmedPreview: PreviewState
+  ) => {
+    const errors = remapChunkErrors(summary.errors, confirmedPreview.lines);
+    const resultRows = (
+      summary as ImportSummary & {
+        rows?: ImportPreviewResult["rows"];
+      }
+    ).rows;
+    setLastErrors(errors);
+    setLastReviewRows(
+      (resultRows ?? [])
+        .filter((row) => row.action === "review")
+        .map((row) => remapPreviewRow(row, confirmedPreview.lines))
+    );
+    forgetPreview();
+    toast.success(
+      t("data_io.import_done", {
+        created: summary.created,
+        updated: summary.updated,
+      })
+    );
+    const errorRows = errorRowCount(errors);
+    if (errorRows > 0) {
+      toast.warning(
+        t("data_io.import_errors", {
+          count: errorRows,
+          first: `${errors[0]?.row ?? ""}: ${errors[0]?.message ?? ""}`,
+        })
+      );
+    }
+    if (summary.review > 0) {
+      toast.warning(t("data_io.import_reviews", { count: summary.review }));
+    }
+  };
+
+  const handleConfirmError = (err: unknown) => {
+    const apiError =
+      typeof err === "object" && err !== null
+        ? (err as { code?: unknown; message?: unknown })
+        : {};
+    if (apiError.code === "IMPORT_PREVIEW_STALE") {
+      forgetPreview();
+      toast.error(
+        typeof apiError.message === "string"
+          ? apiError.message
+          : t("errors.import_preview_stale")
+      );
+      return;
+    }
+    toast.error(t("data_io.import_failed"));
+  };
+
   const confirmImport = async () => {
     if (!preview || busy) {
       return;
@@ -430,40 +484,9 @@ function ImportCard({ entity }: { entity: ImportEntity }) {
         previewId: preview.previewId,
         previewToken: preview.previewToken,
       });
-      const summary = res.data as ImportSummary;
-      const errors = remapChunkErrors(summary.errors, preview.lines);
-      const resultRows = (
-        summary as ImportSummary & {
-          rows?: ImportPreviewResult["rows"];
-        }
-      ).rows;
-      setLastErrors(errors);
-      setLastReviewRows(
-        (resultRows ?? [])
-          .filter((row) => row.action === "review")
-          .map((row) => remapPreviewRow(row, preview.lines))
-      );
-      forgetPreview();
-      toast.success(
-        t("data_io.import_done", {
-          created: summary.created,
-          updated: summary.updated,
-        })
-      );
-      const errorRows = errorRowCount(errors);
-      if (errorRows > 0) {
-        toast.warning(
-          t("data_io.import_errors", {
-            count: errorRows,
-            first: `${errors[0]?.row ?? ""}: ${errors[0]?.message ?? ""}`,
-          })
-        );
-      }
-      if (summary.review > 0) {
-        toast.warning(t("data_io.import_reviews", { count: summary.review }));
-      }
-    } catch {
-      toast.error(t("data_io.import_failed"));
+      handleConfirmedSummary(res.data as ImportSummary, preview);
+    } catch (err) {
+      handleConfirmError(err);
     } finally {
       setBusy(false);
     }

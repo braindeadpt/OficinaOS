@@ -22,6 +22,7 @@ type PreviewStatus =
 interface PreviewSession {
   chunks: Map<number, unknown[]>;
   createdAt: number;
+  decisionFingerprint?: string;
   entity: ImportEntity;
   expiresAt: number;
   generation: string;
@@ -43,7 +44,12 @@ export interface CompletePreviewInput {
 }
 
 export type ClaimedPreview =
-  | { options: ImportOptions; rows: unknown[]; status: "ready" }
+  | {
+      decisionFingerprint?: string;
+      options: ImportOptions;
+      rows: unknown[];
+      status: "ready";
+    }
   | { result: ImportSummary; status: "audit"; userId: string }
   | { result: ImportSummary; status: "completed" };
 
@@ -155,12 +161,14 @@ export function stagePreviewChunk(
 export function markPreviewReady(
   previewId: string,
   entity: ImportEntity,
-  generation: string
+  generation: string,
+  decisionFingerprint: string
 ) {
   const session = sessionFor(previewId, entity);
   if (session.generation !== generation || session.status !== "validating") {
     throw new AppError("CONFLICT");
   }
+  session.decisionFingerprint = decisionFingerprint;
   session.status = "ready";
 }
 
@@ -197,7 +205,12 @@ export function claimPreview(
     throw new AppError("NOT_FOUND");
   }
   session.status = "running";
-  return { options: session.options, rows: session.rows, status: "ready" };
+  return {
+    decisionFingerprint: session.decisionFingerprint,
+    options: session.options,
+    rows: session.rows,
+    status: "ready",
+  };
 }
 
 export function finishPreviewWrite(

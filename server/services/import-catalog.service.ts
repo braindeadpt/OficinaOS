@@ -11,6 +11,7 @@ import {
 import type { DbClient } from "../repositories/types.js";
 import {
   emptyPreviewResult,
+  previewTargetKey,
   pushIssues,
   pushRowError,
   recordRow,
@@ -187,7 +188,7 @@ function partSnapshotForCreate(
   supplierId: string | null
 ): Record<string, unknown> & CatalogNameRecord {
   return {
-    id: "",
+    id: `preview-part:${normalizedCatalogName(row.name)}`,
     name: row.name.trim(),
     category: row.category ?? "OTHER",
     defaultPrice: row.price ?? 0,
@@ -203,7 +204,7 @@ function repairSnapshotForCreate(
   row: RepairImportRow
 ): Record<string, unknown> & CatalogNameRecord {
   return {
-    id: "",
+    id: `preview-repair:${normalizedCatalogName(row.name)}`,
     name: row.name.trim(),
     category: row.category ?? "OTHER",
     defaultPrice: row.price ?? 0,
@@ -262,17 +263,32 @@ export async function previewParts(
     } else if (matches.length === 1) {
       const existingRow = matches[0] as unknown as Record<string, unknown>;
       const supplierId = await resolveSupplierId(parsed.data.supplier);
+      const targetId = previewTargetKey("part", String(existingRow.id ?? ""));
       if (partHasChanges(existingRow, parsed.data, supplierId)) {
-        recordRow(result, rowNo, "update");
+        recordRow(result, rowNo, "update", [], undefined, targetId);
         applyPartPreviewUpdate(existingRow, parsed.data, supplierId);
       } else {
-        recordRow(result, rowNo, "skip", [], "import_skip_no_changes");
+        recordRow(
+          result,
+          rowNo,
+          "skip",
+          [],
+          "import_skip_no_changes",
+          targetId
+        );
       }
     } else {
       const supplierId = await resolveSupplierId(parsed.data.supplier);
       const created = partSnapshotForCreate(parsed.data, supplierId);
       addCatalogName(names, created);
-      recordRow(result, rowNo, "create");
+      recordRow(
+        result,
+        rowNo,
+        "create",
+        [],
+        undefined,
+        previewTargetKey("part", created.id)
+      );
     }
   }
   return result;
@@ -323,16 +339,31 @@ export async function previewRepairs(
       recordRow(result, rowNo, "error", errors);
     } else if (matches.length === 1) {
       const existingRow = matches[0] as unknown as Record<string, unknown>;
+      const targetId = previewTargetKey("repair", String(existingRow.id ?? ""));
       if (repairHasChanges(existingRow, parsed.data)) {
-        recordRow(result, rowNo, "update");
+        recordRow(result, rowNo, "update", [], undefined, targetId);
         applyRepairPreviewUpdate(existingRow, parsed.data);
       } else {
-        recordRow(result, rowNo, "skip", [], "import_skip_no_changes");
+        recordRow(
+          result,
+          rowNo,
+          "skip",
+          [],
+          "import_skip_no_changes",
+          targetId
+        );
       }
     } else {
       const created = repairSnapshotForCreate(parsed.data);
       addCatalogName(names, created);
-      recordRow(result, rowNo, "create");
+      recordRow(
+        result,
+        rowNo,
+        "create",
+        [],
+        undefined,
+        previewTargetKey("repair", created.id)
+      );
     }
   }
   return result;

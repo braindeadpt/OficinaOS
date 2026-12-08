@@ -57,6 +57,7 @@ import { createPayment as createPaymentRepo } from "../repositories/payment.repo
 import { findShopSettingsUnique } from "../repositories/settings.repository.js";
 import type { DbClient } from "../repositories/types.js";
 import { generateJobCode } from "../utils/job-code.js";
+import { deliveryDateFromTerminalTransitions } from "../utils/job-delivery-date.js";
 import {
   assertJobMutable,
   isJobInvoiceLocked,
@@ -302,9 +303,9 @@ export async function getById(prisma: PrismaClient, id: string) {
       {
         jobId: id,
         action: AuditAction.STATUS_CHANGED,
-        toValue: "DELIVERED",
+        toValue: { in: ["DELIVERED", "RETURNED", "CANCELLED"] },
       },
-      { createdAt: true },
+      { createdAt: true, metadata: true, toValue: true },
       { createdAt: "asc" }
     ),
   ]);
@@ -316,7 +317,7 @@ export async function getById(prisma: PrismaClient, id: string) {
   const { balanceDue, paidTotal } = computeJobBalance(job);
   // Delivery time comes from the audit trail — updatedAt shifts on any
   // later edit, which would reset the warranty clock shown to the user.
-  const deliveredAt = deliveredTransitions[0]?.createdAt ?? null;
+  const deliveredAt = deliveryDateFromTerminalTransitions(deliveredTransitions);
   return { ...job, balanceDue, deliveredAt, finalCost, paidTotal };
 }
 
@@ -1696,7 +1697,7 @@ async function buildJobLookupPayload(
     auditFindMany(
       prisma,
       { jobId, action: AuditAction.STATUS_CHANGED },
-      { fromValue: true, toValue: true, createdAt: true },
+      { fromValue: true, toValue: true, createdAt: true, metadata: true },
       { createdAt: "asc" }
     ),
     findShopSettingsUnique(prisma),
@@ -1709,8 +1710,11 @@ async function buildJobLookupPayload(
   const num = (v: number | { toNumber: () => number }) =>
     typeof v === "number" ? v : v.toNumber();
 
-  const deliveredAt =
-    statusTransitions.find((t) => t.toValue === "DELIVERED")?.createdAt ?? null;
+  const deliveredAt = deliveryDateFromTerminalTransitions(
+    statusTransitions.filter((t) =>
+      ["DELIVERED", "RETURNED", "CANCELLED"].includes(t.toValue ?? "")
+    )
+  );
   const defaultWarrantyDays = shopSettings?.defaultWarrantyDays ?? 30;
   const warranty = {
     deliveredAt,

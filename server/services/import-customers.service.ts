@@ -14,6 +14,7 @@ import { normalizeTaxId } from "@shared/utils/tax-id";
 import type { DbClient } from "../repositories/types.js";
 import {
   emptyPreviewResult,
+  previewTargetKey,
   pushIssues,
   pushRowError,
   recordRow,
@@ -210,6 +211,28 @@ export class CustomerImportMatcher {
       return { action: "create", input };
     }
 
+    const sameTaxId = Boolean(
+      input.taxId &&
+        existing.taxId &&
+        normalizeTaxId(existing.taxId) === input.taxId
+    );
+    // An email-only match with a different phone may transfer the public
+    // tracking access to another person. Even "ignore" cannot reuse it
+    // automatically; the owner has to inspect the conflict first.
+    if (
+      !phoneHit &&
+      input.email &&
+      existing.email?.trim().toLowerCase() === input.email.toLowerCase() &&
+      !sameTaxId
+    ) {
+      return {
+        action: "review",
+        existing,
+        input,
+        reason: "import_review_email_phone",
+      };
+    }
+
     // Phone equality with a different real tax identifier is precisely the
     // case a human has to inspect — never auto-update/ignore it.
     if (
@@ -289,7 +312,10 @@ export class CustomerImportMatcher {
       };
       const created = write
         ? await db.customer.create({ data })
-        : { ...data, id: `preview:${decision.input.phone}` };
+        : {
+            ...data,
+            id: previewTargetKey("preview-customer", decision.input.phone),
+          };
       return {
         address: created.address,
         email: created.email,
@@ -386,18 +412,28 @@ export async function processCustomerRows(
     }
 
     const decision = matcher.decide(parsed.data, options);
+    const targetId = decision.existing
+      ? previewTargetKey("customer", decision.existing.id)
+      : undefined;
     if (decision.action === "review") {
-      recordRow(result, rowNo, "review", [], decision.reason);
+      recordRow(result, rowNo, "review", [], decision.reason, targetId);
       continue;
     }
     if (decision.action === "skip") {
-      recordRow(result, rowNo, "skip", [], decision.reason);
+      recordRow(result, rowNo, "skip", [], decision.reason, targetId);
       continue;
     }
 
     try {
-      await matcher.materialize(decision, db, write);
-      recordRow(result, rowNo, decision.action);
+      const record = await matcher.materialize(decision, db, write);
+      recordRow(
+        result,
+        rowNo,
+        decision.action,
+        [],
+        undefined,
+        record?.id ? previewTargetKey("customer", record.id) : targetId
+      );
     } catch {
       const errors: ImportRowError[] = [];
       pushRowError(rowNo, "", "validations.import_error", errors, locale);

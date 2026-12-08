@@ -283,6 +283,8 @@ export interface ImportPreviewRow {
   errors: ImportRowError[];
   reason?: string;
   row: number;
+  /** Opaque server-side destination key used to detect preview drift. */
+  targetId?: string;
 }
 
 export interface ImportPreviewResult extends ImportSummary {

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type {
   ImportPreviewResult,
   ImportPreviewRow,
@@ -59,11 +60,15 @@ export function recordRow(
   row: number,
   action: ImportRowAction,
   errors: ImportRowError[] = [],
-  reason?: string
+  reason?: string,
+  targetId?: string
 ) {
   const entry: ImportPreviewRow = { action, errors, row };
   if (reason) {
     entry.reason = reason;
+  }
+  if (targetId) {
+    entry.targetId = targetId;
   }
   result.rows.push(entry);
   result.errors.push(...errors);
@@ -76,4 +81,20 @@ export function recordRow(
   } else if (action === "skip") {
     result.skipped += 1;
   }
+}
+
+/** Stable fingerprint of what the owner reviewed: row decision, reason and
+ * destination, never row content. Confirmation recomputes it before writing. */
+export function importDecisionFingerprint(result: ImportPreviewResult): string {
+  const canonical = result.rows.map((row) => [
+    row.row,
+    row.action,
+    row.reason ?? "",
+    row.targetId ?? "",
+  ]);
+  return createHash("sha256").update(JSON.stringify(canonical)).digest("hex");
+}
+
+export function previewTargetKey(kind: string, id: string): string {
+  return `${kind}:${createHash("sha256").update(id).digest("hex").slice(0, 24)}`;
 }

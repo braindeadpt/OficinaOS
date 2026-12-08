@@ -280,6 +280,29 @@ describe("customer import", () => {
     expect(result.rows[0]?.reason).toBe("import_review_phone_taxid");
   });
 
+  it("email-only matches with a different phone always go to review", async () => {
+    const db = customerDb([
+      customer({
+        email: "cliente@example.com",
+        phone: "933333333",
+      }),
+    ]);
+    const result = await processCustomerRows(
+      db,
+      [VALID_CUSTOMER],
+      "en",
+      { duplicatePolicy: "ignore" },
+      true
+    );
+    expect(result.review).toBe(1);
+    expect(result.skipped).toBe(0);
+    expect(result.rows[0]?.reason).toBe("import_review_email_phone");
+    expect(
+      (db as never as { customer: { create: ReturnType<typeof vi.fn> } })
+        .customer.create
+    ).not.toHaveBeenCalled();
+  });
+
   it("normalizes Spanish phones with the shop dial code", async () => {
     const db = customerDb(
       [customer({ phone: "612345678", taxId: "12345678Z" })],
@@ -791,6 +814,36 @@ describe("job import open/history split", () => {
     expect(tx.job.create.mock.calls[0]?.[0].data.customerId).toBe("c-tax");
   });
 
+  it("an email-only customer match with a different phone sends the repair to review", async () => {
+    const { db, tx } = jobDb([
+      customer({
+        email: "cliente@example.com",
+        id: "c-email",
+        phone: "+351911111111",
+      }),
+    ]);
+    const result = await processJobRows(
+      db,
+      [
+        {
+          ...VALID_JOB,
+          customerEmail: "cliente@example.com",
+          customerPhone: "922222222",
+          status: "INTAKE",
+        },
+      ],
+      "jobs-open",
+      "en",
+      { duplicatePolicy: "ignore" },
+      true,
+      "u1"
+    );
+    expect(result.review).toBe(1);
+    expect(result.created).toBe(0);
+    expect(result.rows[0]?.reason).toBe("import_review_email_phone");
+    expect(tx.job.create).not.toHaveBeenCalled();
+  });
+
   it("an invalid customerTaxId in a repair row is a row error", async () => {
     const { db, tx } = jobDb();
     const result = await processJobRows(
@@ -851,7 +904,7 @@ describe("preview session store", () => {
     expect(() =>
       claimPreview(input.previewId, "customers", staged.generation)
     ).toThrow();
-    markPreviewReady(input.previewId, "customers", staged.generation);
+    markPreviewReady(input.previewId, "customers", staged.generation, "fp");
     expect(() =>
       claimPreview(input.previewId, "customers", "wrong-token")
     ).toThrow();
@@ -896,10 +949,15 @@ describe("preview session store", () => {
     }
     expect(replacement.generation).not.toBe(first.generation);
     expect(() =>
-      markPreviewReady(input.previewId, "customers", first.generation)
+      markPreviewReady(input.previewId, "customers", first.generation, "fp")
     ).toThrow();
     discardPreview(input.previewId, first.generation);
-    markPreviewReady(input.previewId, "customers", replacement.generation);
+    markPreviewReady(
+      input.previewId,
+      "customers",
+      replacement.generation,
+      "fp"
+    );
     expect(
       claimPreview(input.previewId, "customers", replacement.generation).status
     ).toBe("ready");
@@ -930,7 +988,7 @@ describe("preview session store", () => {
           throw new Error("preview setup failed");
         }
         generations.set(input.previewId, staged.generation);
-        markPreviewReady(input.previewId, "customers", staged.generation);
+        markPreviewReady(input.previewId, "customers", staged.generation, "fp");
         claimPreview(input.previewId, "customers", staged.generation);
         finishPreviewWrite(input.previewId, summary, "u1");
         failPreviewAudit(input.previewId);
@@ -986,7 +1044,7 @@ describe("preview session store", () => {
       if (!staged.complete) {
         throw new Error("preview setup failed");
       }
-      markPreviewReady(input.previewId, "customers", staged.generation);
+      markPreviewReady(input.previewId, "customers", staged.generation, "fp");
       expect(
         claimPreview(input.previewId, "customers", staged.generation).status
       ).toBe("ready");
@@ -1099,6 +1157,98 @@ describe("two-phase preview API", () => {
       payload: { previewId, previewToken: preview.previewToken },
     });
     expect(afterCancel.statusCode).toBe(404);
+  });
+
+  it("refuses confirmation when the recalculated decisions no longer match the preview", async () => {
+    const db = customerDb() as never as Record<string, unknown> & {
+      customer: {
+        create: ReturnType<typeof vi.fn>;
+        findMany: ReturnType<typeof vi.fn>;
+      };
+    };
+    db.auditLog = { create: vi.fn(async () => ({})) };
+    const app = buildApiApp(db);
+    const previewId = "preview-drift-1";
+    const options = { duplicatePolicy: "ignore" };
+    const preview = await app.inject({
+      method: "POST",
+      url: "/api/import/customers/preview",
+      payload: {
+        chunkIndex: 0,
+        options,
+        previewId,
+        rows: [VALID_CUSTOMER],
+        totalChunks: 1,
+      },
+    });
+    expect(preview.statusCode).toBe(200);
+    expect(preview.json().result.created).toBe(1);
+
+    db.customer.findMany.mockResolvedValue([
+      customer({ email: "cliente@example.com" }),
+    ]);
+    const confirm = await app.inject({
+      method: "POST",
+      url: "/api/import/customers",
+      payload: {
+        previewId,
+        previewToken: preview.json().previewToken,
+      },
+    });
+    expect(confirm.statusCode).toBe(409);
+    expect(db.customer.create).not.toHaveBeenCalled();
+
+    const retry = await app.inject({
+      method: "POST",
+      url: "/api/import/customers",
+      payload: {
+        previewId,
+        previewToken: preview.json().previewToken,
+      },
+    });
+    expect(retry.statusCode).toBe(404);
+  });
+
+  it("refuses confirmation when the destination changes but the row decision does not", async () => {
+    const db = customerDb([
+      customer({ id: "customer-a", phone: "912345678" }),
+    ]) as never as Record<string, unknown> & {
+      customer: {
+        create: ReturnType<typeof vi.fn>;
+        findMany: ReturnType<typeof vi.fn>;
+      };
+    };
+    db.auditLog = { create: vi.fn(async () => ({})) };
+    const app = buildApiApp(db);
+    const previewId = "preview-target-drift";
+    const options = { duplicatePolicy: "ignore" };
+    const preview = await app.inject({
+      method: "POST",
+      url: "/api/import/customers/preview",
+      payload: {
+        chunkIndex: 0,
+        options,
+        previewId,
+        rows: [VALID_CUSTOMER],
+        totalChunks: 1,
+      },
+    });
+    expect(preview.statusCode).toBe(200);
+    expect(preview.json().result.skipped).toBe(1);
+
+    db.customer.findMany.mockResolvedValue([
+      customer({ id: "customer-b", phone: "912345678" }),
+    ]);
+    const confirm = await app.inject({
+      method: "POST",
+      url: "/api/import/customers",
+      payload: {
+        previewId,
+        previewToken: preview.json().previewToken,
+      },
+    });
+    expect(confirm.statusCode).toBe(409);
+    expect(db.customer.create).not.toHaveBeenCalled();
   });
 
   it("rejects a mixed preview/direct-write payload instead of stripping previewId", async () => {

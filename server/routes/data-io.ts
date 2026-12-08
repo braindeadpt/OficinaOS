@@ -3,6 +3,7 @@ import { AppError } from "@shared/errors/app-error.js";
 import {
   IMPORT_ENTITIES,
   type ImportEntity,
+  type ImportOptions,
   type ImportSummary,
   importConfirmSchema,
   importPreviewChunkSchema,
@@ -30,6 +31,7 @@ import {
   markPreviewReady,
   stagePreviewChunk,
 } from "../services/import-preview-store.js";
+import { importDecisionFingerprint } from "../services/import-utils.js";
 import { getUserId } from "../utils/request.js";
 import { resolveZodErrors } from "../utils/resolve-validation-messages.js";
 
@@ -74,6 +76,31 @@ function parseWithSchema<T extends z.ZodType>(
 function assertDemoRows(rows: unknown[]) {
   if (isDemoMode() && rows.length > DEMO_IMPORT_MAX_ROWS) {
     throw new AppError("DEMO_DISABLED");
+  }
+}
+
+async function assertPreviewCurrent(
+  app: Parameters<FastifyPluginAsync>[0],
+  entity: ImportEntity,
+  rows: unknown[],
+  options: ImportOptions,
+  userId: string,
+  locale: string,
+  expectedFingerprint: string | undefined
+) {
+  if (!expectedFingerprint) {
+    return;
+  }
+  const currentPreview = await previewImport(
+    app.prisma,
+    entity,
+    rows,
+    options,
+    userId,
+    locale
+  );
+  if (importDecisionFingerprint(currentPreview) !== expectedFingerprint) {
+    throw new AppError("IMPORT_PREVIEW_STALE");
   }
 }
 
@@ -182,7 +209,12 @@ export const dataIoRoutes: FastifyPluginAsync = async (app) => {
           getUserId(req),
           req.locale
         );
-        markPreviewReady(body.previewId, entity, staged.generation);
+        markPreviewReady(
+          body.previewId,
+          entity,
+          staged.generation,
+          importDecisionFingerprint(result)
+        );
         return reply.send({
           complete: true,
           previewId: body.previewId,
@@ -221,6 +253,7 @@ export const dataIoRoutes: FastifyPluginAsync = async (app) => {
       let rows: unknown[];
       let options = {};
       let previewId: string | undefined;
+      let expectedFingerprint: string | undefined;
       if ("previewId" in body) {
         const claimed = claimPreview(body.previewId, entity, body.previewToken);
         previewId = body.previewId;
@@ -239,6 +272,7 @@ export const dataIoRoutes: FastifyPluginAsync = async (app) => {
         }
         rows = claimed.rows;
         options = claimed.options;
+        expectedFingerprint = claimed.decisionFingerprint;
       } else {
         // A direct rows payload is the confirmed write used by scripts/tests;
         // the UI always goes through the preview first.
@@ -249,6 +283,15 @@ export const dataIoRoutes: FastifyPluginAsync = async (app) => {
       assertDemoRows(rows);
       let summary: ImportSummary;
       try {
+        await assertPreviewCurrent(
+          app,
+          entity,
+          rows,
+          options,
+          getUserId(req),
+          req.locale,
+          expectedFingerprint
+        );
         summary = await runImport(
           app.prisma,
           entity,

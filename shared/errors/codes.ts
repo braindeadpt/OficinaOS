@@ -88,6 +88,10 @@ export const ERRORS = {
 
   // ── Conflict ───────────────────────────────────────────────────────────
   CONFLICT: { status: 409, message: "errors.conflict" },
+  IMPORT_PREVIEW_STALE: {
+    status: 409,
+    message: "errors.import_preview_stale",
+  },
   DUPLICATE_BRAND: { status: 409, message: "errors.duplicate_brand" },
   DUPLICATE_CUSTOMER_PHONE: {
     status: 409,

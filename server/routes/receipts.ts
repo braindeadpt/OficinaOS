@@ -105,17 +105,8 @@ export const receiptRoutes: FastifyPluginAsync = async (app) => {
       }
 
       const { appUrl: baseUrl } = resolveUrls();
-      const [settings, deliveredLog, costPerm] = await Promise.all([
+      const [settings, costPerm] = await Promise.all([
         findShopSettingsUnique(app.prisma),
-        app.prisma.auditLog.findFirst({
-          where: {
-            action: "STATUS_CHANGED",
-            jobId: job.id,
-            toValue: "DELIVERED",
-          },
-          orderBy: { createdAt: "asc" },
-          select: { createdAt: true },
-        }),
         req.server.auth.api.userHasPermission({
           body: {
             role: getRole(req),
@@ -130,7 +121,7 @@ export const receiptRoutes: FastifyPluginAsync = async (app) => {
         job as unknown as Parameters<typeof buildJobReceiptEscPos>[1],
         baseUrl,
         {
-          deliveredAt: deliveredLog?.createdAt ?? null,
+          deliveredAt: job.deliveredAt ?? null,
           hideCosts: !costPerm.success,
           locale,
         }
