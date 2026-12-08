@@ -17,6 +17,8 @@ import {
   claimPreview,
   clearPreviewSessions,
   discardPreview,
+  failPreviewAudit,
+  finishPreviewWrite,
   markPreviewReady,
   stagePreviewChunk,
 } from "../services/import-preview-store.js";
@@ -663,6 +665,72 @@ describe("preview session store", () => {
     ).toBe("ready");
   });
 
+  it("failed audits keep a bounded retry window and do not consume upload slots", () => {
+    vi.useFakeTimers();
+    try {
+      const summary = {
+        created: 1,
+        errors: [],
+        review: 0,
+        skipped: 0,
+        updated: 0,
+      };
+      const generations = new Map<string, string>();
+      for (let index = 0; index < 5; index += 1) {
+        const input = {
+          chunkIndex: 0,
+          entity: "customers" as const,
+          options: {},
+          previewId: `preview-audit-${index}`,
+          rows: [VALID_CUSTOMER],
+          totalChunks: 1,
+        };
+        const staged = stagePreviewChunk(input);
+        if (!staged.complete) {
+          throw new Error("preview setup failed");
+        }
+        generations.set(input.previewId, staged.generation);
+        markPreviewReady(input.previewId, "customers", staged.generation);
+        claimPreview(input.previewId, "customers", staged.generation);
+        finishPreviewWrite(input.previewId, summary);
+        failPreviewAudit(input.previewId);
+      }
+      const sixth = stagePreviewChunk({
+        chunkIndex: 0,
+        entity: "customers",
+        options: {},
+        previewId: "preview-after-audit-slots",
+        rows: [VALID_CUSTOMER],
+        totalChunks: 1,
+      });
+      expect(sixth.complete).toBe(true);
+
+      vi.setSystemTime(Date.now() + 29 * 60 * 1000);
+      const generation = generations.get("preview-audit-0") ?? "";
+      expect(
+        claimPreview("preview-audit-0", "customers", generation).status
+      ).toBe("audit");
+      failPreviewAudit("preview-audit-0");
+      vi.setSystemTime(Date.now() + 31 * 60 * 1000);
+      stagePreviewChunk({
+        chunkIndex: 0,
+        entity: "customers",
+        options: {},
+        previewId: "preview-cleanup-trigger",
+        rows: [VALID_CUSTOMER],
+        totalChunks: 1,
+      });
+      try {
+        claimPreview("preview-audit-0", "customers", generation);
+        throw new Error("expected the pending audit to expire");
+      } catch (error) {
+        expect((error as { code?: string }).code).toBe("NOT_FOUND");
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("expiry cleanup does not remove a running confirmation", () => {
     vi.useFakeTimers();
     try {
@@ -791,6 +859,19 @@ describe("two-phase preview API", () => {
       payload: { previewId, previewToken: preview.previewToken },
     });
     expect(afterCancel.statusCode).toBe(404);
+  });
+
+  it("rejects a mixed preview/direct-write payload instead of stripping previewId", async () => {
+    const app = buildApiApp(customerDb());
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/import/customers",
+      payload: {
+        previewId: "preview-mixed-1",
+        rows: [VALID_CUSTOMER],
+      },
+    });
+    expect(res.statusCode).toBe(400);
   });
 
   it("a retry after an audit-write failure retries the audit without repeating rows", async () => {

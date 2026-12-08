@@ -216,6 +216,17 @@ function errorRowCount(errors: ImportRowError[]): number {
   return new Set(errors.map((error) => error.row)).size;
 }
 
+function remapPreviewRow(
+  row: ImportPreviewResult["rows"][number],
+  lines: number[]
+): ImportPreviewResult["rows"][number] {
+  return {
+    ...row,
+    errors: remapChunkErrors(row.errors, lines),
+    row: lines[row.row - 2] ?? row.row,
+  };
+}
+
 function remapPreview(
   result: ImportPreviewResult,
   lines: number[]
@@ -223,11 +234,7 @@ function remapPreview(
   return {
     ...result,
     errors: remapChunkErrors(result.errors, lines),
-    rows: result.rows.map((row) => ({
-      ...row,
-      errors: remapChunkErrors(row.errors, lines),
-      row: lines[row.row - 2] ?? row.row,
-    })),
+    rows: result.rows.map((row) => remapPreviewRow(row, lines)),
   };
 }
 
@@ -306,6 +313,9 @@ function ImportCard({ entity }: { entity: ImportEntity }) {
     useState<ImportDuplicatePolicy>("review");
   const [historyDelivered, setHistoryDelivered] = useState(false);
   const [lastErrors, setLastErrors] = useState<ImportRowError[]>([]);
+  const [lastReviewRows, setLastReviewRows] = useState<
+    ImportPreviewResult["rows"]
+  >([]);
   const [overwriteFields, setOverwriteFields] = useState<
     CustomerOverwriteField[]
   >([]);
@@ -382,6 +392,7 @@ function ImportCard({ entity }: { entity: ImportEntity }) {
     }
     setBusy(true);
     setLastErrors([]);
+    setLastReviewRows([]);
     forgetPreview();
     try {
       const table = await readTableFile(file);
@@ -421,7 +432,17 @@ function ImportCard({ entity }: { entity: ImportEntity }) {
       });
       const summary = res.data as ImportSummary;
       const errors = remapChunkErrors(summary.errors, preview.lines);
+      const resultRows = (
+        summary as ImportSummary & {
+          rows?: ImportPreviewResult["rows"];
+        }
+      ).rows;
       setLastErrors(errors);
+      setLastReviewRows(
+        (resultRows ?? [])
+          .filter((row) => row.action === "review")
+          .map((row) => remapPreviewRow(row, preview.lines))
+      );
       forgetPreview();
       toast.success(
         t("data_io.import_done", {
@@ -454,6 +475,23 @@ function ImportCard({ entity }: { entity: ImportEntity }) {
       new Blob([errorsToCsv(lastErrors)], {
         type: "text/csv; charset=utf-8",
       })
+    );
+  };
+
+  const downloadConfirmedReviewRows = () => {
+    downloadBlob(
+      `${entity}-review-rows.csv`,
+      new Blob(
+        [
+          reviewRowsToCsv(
+            lastReviewRows.map((row) => ({
+              ...row,
+              reason: row.reason ? t(`data_io.${row.reason}`) : undefined,
+            }))
+          ),
+        ],
+        { type: "text/csv; charset=utf-8" }
+      )
     );
   };
 
@@ -587,6 +625,17 @@ function ImportCard({ entity }: { entity: ImportEntity }) {
             variant="secondary"
           >
             {t("data_io.download_errors", { count: lastErrors.length })}
+          </Button>
+        )}
+        {lastReviewRows.length > 0 && (
+          <Button
+            icon="download"
+            onClick={downloadConfirmedReviewRows}
+            size="sm"
+            type="button"
+            variant="secondary"
+          >
+            {t("data_io.download_review", { count: lastReviewRows.length })}
           </Button>
         )}
       </div>

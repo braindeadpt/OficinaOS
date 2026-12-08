@@ -49,6 +49,15 @@ export type ClaimedPreview =
 const sessions = new Map<string, PreviewSession>();
 const CLEANUP_INTERVAL_MS = 60 * 1000;
 
+function countsTowardPreviewQuota(status: PreviewStatus): boolean {
+  return (
+    status === "staging" ||
+    status === "validating" ||
+    status === "ready" ||
+    status === "running"
+  );
+}
+
 function cleanupExpired(now = Date.now()) {
   for (const [id, session] of sessions) {
     if (
@@ -89,7 +98,10 @@ export function stagePreviewChunk(
   cleanupExpired(now);
   let session = sessions.get(input.previewId);
   if (!session) {
-    if (sessions.size >= MAX_PREVIEW_SESSIONS) {
+    const activePreviews = [...sessions.values()].filter((existing) =>
+      countsTowardPreviewQuota(existing.status)
+    ).length;
+    if (activePreviews >= MAX_PREVIEW_SESSIONS) {
       throw new AppError("CONFLICT");
     }
     session = {
@@ -210,6 +222,7 @@ export function failPreviewAudit(previewId: string) {
     return;
   }
   session.status = "audit";
+  session.expiresAt = Date.now() + PREVIEW_TTL_MS;
 }
 
 export function cancelPreview(previewId: string, entity: ImportEntity) {

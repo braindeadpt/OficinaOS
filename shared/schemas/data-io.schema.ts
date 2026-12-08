@@ -174,10 +174,12 @@ export const jobImportRowSchema = z.object({
   deliveredAt: importedDate.optional(),
 });
 
-const rowsEnvelope = z.object({
-  rows: z.array(z.unknown()).min(1).max(IMPORT_MAX_ROWS),
-  options: importOptionsSchema.optional(),
-});
+const rowsEnvelope = z
+  .object({
+    rows: z.array(z.unknown()).min(1).max(IMPORT_MAX_ROWS),
+    options: importOptionsSchema.optional(),
+  })
+  .strict();
 
 // Payloads validate only the envelope — each row is safe-parsed
 // individually in the service so one bad row never aborts the batch.
