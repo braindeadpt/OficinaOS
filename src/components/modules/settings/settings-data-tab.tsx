@@ -1,5 +1,11 @@
 import {
+  CUSTOMER_OVERWRITE_FIELDS,
+  type CustomerOverwriteField,
   IMPORT_CHUNK_SIZE,
+  type ImportDuplicatePolicy,
+  type ImportEntity,
+  type ImportOptions,
+  type ImportPreviewResult,
   type ImportRowError,
   type ImportSummary,
 } from "@shared/schemas/data-io.schema";
@@ -7,6 +13,7 @@ import { type ChangeEvent, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Field } from "@/components/ui/field";
 import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
@@ -24,10 +31,10 @@ import {
 import { useSettingsStore } from "@/stores/settings";
 import SettingsDuplicatesSection from "./settings-duplicates-section";
 
-type Entity = "parts" | "repairs" | "jobs";
+type ExportEntity = "parts" | "repairs" | "jobs";
 
 /** CSV columns that carry numbers — written as real Numbers into XLSX. */
-const XLSX_NUMERIC_COLUMNS: Record<Entity, Set<string>> = {
+const XLSX_NUMERIC_COLUMNS: Record<ExportEntity, Set<string>> = {
   parts: new Set(["price", "stock", "reorderlevel", "reorder_level"]),
   repairs: new Set(["price", "warrantydays", "warranty_days"]),
   jobs: new Set(["estimatedcost"]),
@@ -71,16 +78,24 @@ async function csvToXlsxBlob(
 
 const TRAILING_SLASHES = /\/+$/;
 
-const ENTITY_LABELS: Record<Entity, string> = {
+const EXPORT_LABELS: Record<ExportEntity, string> = {
   parts: "data_io.parts",
   repairs: "data_io.repairs",
   jobs: "data_io.jobs",
 };
 
-function ExportCard({ entity }: { entity: Entity }) {
+const IMPORT_LABELS: Record<ImportEntity, string> = {
+  customers: "data_io.customers",
+  parts: "data_io.parts",
+  repairs: "data_io.repairs",
+  "jobs-open": "data_io.jobs_open",
+  "jobs-history": "data_io.jobs_history",
+};
+
+function ExportCard({ entity }: { entity: ExportEntity }) {
   const { t } = useTranslation();
   const [busy, setBusy] = useState(false);
-  const label = t(ENTITY_LABELS[entity]);
+  const label = t(EXPORT_LABELS[entity]);
 
   const doExport = async (format: "csv" | "xlsx") => {
     setBusy(true);
@@ -154,12 +169,104 @@ function errorsToCsv(errors: ImportRowError[]): string {
   return `﻿${lines.join("\r\n")}`;
 }
 
-function ImportCard({ entity }: { entity: Entity }) {
+/** Row number and reason for rows the duplicate policy held for review. */
+function reviewRowsToCsv(rows: ImportPreviewResult["rows"]): string {
+  const esc = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+  const lines = ["row;reason"];
+  for (const row of rows) {
+    if (row.action === "review") {
+      lines.push([row.row, row.reason ?? ""].map(esc).join(";"));
+    }
+  }
+  return `﻿${lines.join("\r\n")}`;
+}
+
+interface PreviewState {
+  fileName: string;
+  lines: number[];
+  previewId: string;
+  result: ImportPreviewResult;
+  rowsData: Record<string, unknown>[];
+}
+
+const IMPORT_ACTION_LABELS: Record<string, string> = {
+  create: "data_io.action_create",
+  update: "data_io.action_update",
+  skip: "data_io.action_skip",
+  review: "data_io.action_review",
+  error: "data_io.action_error",
+};
+
+function errorRowCount(errors: ImportRowError[]): number {
+  return new Set(errors.map((error) => error.row)).size;
+}
+
+function remapPreview(
+  result: ImportPreviewResult,
+  lines: number[]
+): ImportPreviewResult {
+  return {
+    ...result,
+    errors: remapChunkErrors(result.errors, lines),
+    rows: result.rows.map((row) => ({
+      ...row,
+      errors: remapChunkErrors(row.errors, lines),
+      row: lines[row.row - 2] ?? row.row,
+    })),
+  };
+}
+
+function rowStatusText(
+  row: ImportPreviewResult["rows"][number],
+  t: (key: string) => string
+): string {
+  if (row.errors.length > 0) {
+    return row.errors
+      .map((error) =>
+        error.field ? `${error.field}: ${error.message}` : error.message
+      )
+      .join("; ");
+  }
+  if (row.reason) {
+    return t(`data_io.${row.reason}`);
+  }
+  return "—";
+}
+
+function ImportCard({ entity }: { entity: ImportEntity }) {
   const { t } = useTranslation();
   const fileRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
+  const [duplicatePolicy, setDuplicatePolicy] =
+    useState<ImportDuplicatePolicy>("review");
+  const [historyDelivered, setHistoryDelivered] = useState(false);
   const [lastErrors, setLastErrors] = useState<ImportRowError[]>([]);
-  const label = t(ENTITY_LABELS[entity]);
+  const [overwriteFields, setOverwriteFields] = useState<
+    CustomerOverwriteField[]
+  >([]);
+  const [preview, setPreview] = useState<PreviewState | null>(null);
+  const label = t(IMPORT_LABELS[entity]);
+  const usesCustomerDuplicates =
+    entity === "customers" || entity.startsWith("jobs-");
+
+  const toggleOverwrite = (field: CustomerOverwriteField) => {
+    setOverwriteFields((current) =>
+      current.includes(field)
+        ? current.filter((item) => item !== field)
+        : [...current, field]
+    );
+  };
+
+  const importOptions = (): ImportOptions => {
+    const options: ImportOptions = { duplicatePolicy };
+    if (duplicatePolicy === "update" && overwriteFields.length > 0) {
+      options.overwriteFields = overwriteFields;
+    }
+    if (entity === "jobs-history") {
+      options.historyDelivered = historyDelivered;
+    }
+    return options;
+  };
 
   const onFile = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -169,6 +276,7 @@ function ImportCard({ entity }: { entity: Entity }) {
     }
     setBusy(true);
     setLastErrors([]);
+    setPreview(null);
     try {
       const table = await readTableFile(file);
       const rows = mapRows(entity, table.rows);
@@ -176,47 +284,81 @@ function ImportCard({ entity }: { entity: Entity }) {
         toast.error(t("data_io.empty_file"));
         return;
       }
-      // Send in chunks so a big file never hits the 5 MB body limit.
-      const totals: ImportSummary = {
-        created: 0,
-        updated: 0,
-        skipped: 0,
-        errors: [],
-      };
-      for (let i = 0; i < rows.length; i += IMPORT_CHUNK_SIZE) {
-        const chunk = rows.slice(i, i + IMPORT_CHUNK_SIZE);
-        const res = await api.post(`/import/${entity}`, { rows: chunk });
-        const r = res.data as Partial<ImportSummary>;
-        totals.created += r.created ?? 0;
-        totals.updated += r.updated ?? 0;
-        totals.skipped += r.skipped ?? 0;
-        // Server rows are 1-based inside this chunk — remap to file lines.
-        totals.errors.push(
-          ...remapChunkErrors(
-            r.errors,
-            table.lines.slice(i, i + IMPORT_CHUNK_SIZE)
-          )
-        );
+      const previewId = crypto.randomUUID();
+      const totalChunks = Math.ceil(rows.length / IMPORT_CHUNK_SIZE);
+      const options = importOptions();
+      let finalResult: ImportPreviewResult | undefined;
+      for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
+        const start = chunkIndex * IMPORT_CHUNK_SIZE;
+        const chunk = rows.slice(start, start + IMPORT_CHUNK_SIZE);
+        const res = await api.post(`/import/${entity}/preview`, {
+          chunkIndex,
+          options,
+          previewId,
+          rows: chunk,
+          totalChunks,
+        });
+        const body = res.data as {
+          complete: boolean;
+          result?: ImportPreviewResult;
+        };
+        if (body.complete && body.result) {
+          finalResult = body.result;
+        }
       }
-      setLastErrors(totals.errors);
+      if (!finalResult) {
+        throw new Error("preview_incomplete");
+      }
+      setPreview({
+        fileName: file.name,
+        lines: table.lines,
+        previewId,
+        result: remapPreview(finalResult, table.lines),
+        rowsData: rows,
+      });
+      toast.success(t("data_io.preview_ready"));
+    } catch (err) {
+      toast.error(
+        t(err instanceof ImportFileError ? err.key : "data_io.preview_failed")
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const confirmImport = async () => {
+    if (!preview || busy) {
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await api.post(`/import/${entity}`, {
+        previewId: preview.previewId,
+      });
+      const summary = res.data as ImportSummary;
+      const errors = remapChunkErrors(summary.errors, preview.lines);
+      setLastErrors(errors);
+      setPreview(null);
       toast.success(
         t("data_io.import_done", {
-          created: totals.created,
-          updated: totals.updated,
+          created: summary.created,
+          updated: summary.updated,
         })
       );
-      if (totals.errors.length > 0) {
+      const errorRows = errorRowCount(errors);
+      if (errorRows > 0) {
         toast.warning(
           t("data_io.import_errors", {
-            count: totals.errors.length,
-            first: `${totals.errors[0].row}: ${totals.errors[0].message}`,
+            count: errorRows,
+            first: `${errors[0]?.row ?? ""}: ${errors[0]?.message ?? ""}`,
           })
         );
       }
-    } catch (err) {
-      toast.error(
-        t(err instanceof ImportFileError ? err.key : "data_io.import_failed")
-      );
+      if (summary.review > 0) {
+        toast.warning(t("data_io.import_reviews", { count: summary.review }));
+      }
+    } catch {
+      toast.error(t("data_io.import_failed"));
     } finally {
       setBusy(false);
     }
@@ -231,12 +373,109 @@ function ImportCard({ entity }: { entity: Entity }) {
     );
   };
 
+  const downloadPreviewErrors = () => {
+    if (!preview) {
+      return;
+    }
+    downloadBlob(
+      `${entity}-preview-errors.csv`,
+      new Blob([errorsToCsv(preview.result.errors)], {
+        type: "text/csv; charset=utf-8",
+      })
+    );
+  };
+
+  const downloadReviewRows = () => {
+    if (!preview) {
+      return;
+    }
+    downloadBlob(
+      `${entity}-review-rows.csv`,
+      new Blob(
+        [
+          reviewRowsToCsv(
+            preview.result.rows.map((row) => ({
+              ...row,
+              reason: row.reason ? t(`data_io.${row.reason}`) : undefined,
+            }))
+          ),
+        ],
+        {
+          type: "text/csv; charset=utf-8",
+        }
+      )
+    );
+  };
+
+  const previewErrorRows = preview ? errorRowCount(preview.result.errors) : 0;
+
   return (
     <div className="rounded-xl bg-surface-container-lowest p-5">
       <p className="font-bold text-on-surface text-sm">{label}</p>
       <p className="mt-1 text-on-surface-variant text-xs">
         {t("data_io.import_desc")}
       </p>
+
+      {usesCustomerDuplicates && (
+        <div className="mt-4 grid gap-3 sm:grid-cols-2">
+          <Field label={t("data_io.duplicate_policy")}>
+            <Select
+              onChange={(e) =>
+                setDuplicatePolicy(e.target.value as ImportDuplicatePolicy)
+              }
+              value={duplicatePolicy}
+            >
+              <option value="review">{t("data_io.policy_review")}</option>
+              <option value="update">{t("data_io.policy_update")}</option>
+              <option value="ignore">{t("data_io.policy_ignore")}</option>
+            </Select>
+          </Field>
+          <p className="self-end text-on-surface-variant text-xs">
+            {t(`data_io.policy_${duplicatePolicy}_desc`)}
+          </p>
+        </div>
+      )}
+
+      {entity === "customers" &&
+        duplicatePolicy === "update" &&
+        usesCustomerDuplicates && (
+          <div className="mt-3">
+            <p className="mb-1 font-medium text-on-surface text-xs">
+              {t("data_io.overwrite_fields")}
+            </p>
+            <div className="flex flex-wrap gap-x-4 gap-y-1">
+              {CUSTOMER_OVERWRITE_FIELDS.map((field) => (
+                <label
+                  className="flex items-center gap-1 text-on-surface text-xs"
+                  htmlFor={`overwrite-${field}`}
+                  key={field}
+                >
+                  <Checkbox
+                    checked={overwriteFields.includes(field)}
+                    id={`overwrite-${field}`}
+                    onChange={() => toggleOverwrite(field)}
+                  />
+                  <span>{t(`data_io.field_${field}`)}</span>
+                </label>
+              ))}
+            </div>
+          </div>
+        )}
+
+      {entity === "jobs-history" && (
+        <label
+          className="mt-4 flex items-start gap-1 text-on-surface text-xs"
+          htmlFor="history-delivered"
+        >
+          <Checkbox
+            checked={historyDelivered}
+            id="history-delivered"
+            onChange={(e) => setHistoryDelivered(e.target.checked)}
+          />
+          <span className="pt-3">{t("data_io.history_delivered_confirm")}</span>
+        </label>
+      )}
+
       <Input
         accept=".csv,.xlsx"
         className="hidden"
@@ -244,7 +483,7 @@ function ImportCard({ entity }: { entity: Entity }) {
         ref={fileRef}
         type="file"
       />
-      <div className="mt-4 flex items-center gap-2">
+      <div className="mt-4 flex flex-wrap items-center gap-2">
         <Button
           icon="upload"
           loading={busy}
@@ -267,6 +506,130 @@ function ImportCard({ entity }: { entity: Entity }) {
           </Button>
         )}
       </div>
+
+      {preview && (
+        <div className="mt-5 rounded-lg border border-outline-variant p-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <p className="font-bold text-on-surface text-sm">
+                {t("data_io.preview_title")}
+              </p>
+              <p className="mt-1 text-on-surface-variant text-xs">
+                {preview.fileName}
+              </p>
+            </div>
+            <div className="flex gap-2">
+              {preview.result.review > 0 && (
+                <Button
+                  icon="download"
+                  onClick={downloadReviewRows}
+                  size="sm"
+                  type="button"
+                  variant="secondary"
+                >
+                  {t("data_io.download_review", {
+                    count: preview.result.review,
+                  })}
+                </Button>
+              )}
+              {preview.result.errors.length > 0 && (
+                <Button
+                  icon="download"
+                  onClick={downloadPreviewErrors}
+                  size="sm"
+                  type="button"
+                  variant="secondary"
+                >
+                  {t("data_io.download_errors", {
+                    count: preview.result.errors.length,
+                  })}
+                </Button>
+              )}
+              <Button
+                disabled={busy}
+                onClick={() => setPreview(null)}
+                size="sm"
+                type="button"
+                variant="secondary"
+              >
+                {t("cancel")}
+              </Button>
+              <Button
+                disabled={
+                  busy || preview.result.created + preview.result.updated === 0
+                }
+                icon="check"
+                loading={busy}
+                onClick={confirmImport}
+                size="sm"
+                type="button"
+              >
+                {t("data_io.confirm_import")}
+              </Button>
+            </div>
+          </div>
+
+          <div className="mt-4 grid gap-2 text-xs sm:grid-cols-5">
+            <span>
+              {t("data_io.summary_create", { count: preview.result.created })}
+            </span>
+            <span>
+              {t("data_io.summary_update", { count: preview.result.updated })}
+            </span>
+            <span>
+              {t("data_io.summary_skip", { count: preview.result.skipped })}
+            </span>
+            <span>
+              {t("data_io.summary_review", { count: preview.result.review })}
+            </span>
+            <span>
+              {t("data_io.summary_error", { count: previewErrorRows })}
+            </span>
+          </div>
+
+          <div className="mt-4 overflow-x-auto">
+            <table className="w-full min-w-[620px] text-left text-xs">
+              <thead className="text-on-surface-variant">
+                <tr>
+                  <th className="py-2 pe-3">{t("data_io.row")}</th>
+                  <th className="py-2 pe-3">{t("data_io.action")}</th>
+                  <th className="py-2 pe-3">{t("data_io.preview_data")}</th>
+                  <th className="py-2">{t("data_io.row_status")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {preview.result.rows.slice(0, 20).map((row, index) => {
+                  const data = preview.rowsData[index] ?? {};
+                  const sample = Object.entries(data)
+                    .slice(0, 4)
+                    .map(([key, value]) => `${key}: ${String(value)}`)
+                    .join(" · ");
+                  return (
+                    <tr
+                      className="border-outline-variant border-t"
+                      key={row.row}
+                    >
+                      <td className="py-2 pe-3 align-top">{row.row}</td>
+                      <td className="py-2 pe-3 align-top">
+                        {t(IMPORT_ACTION_LABELS[row.action])}
+                      </td>
+                      <td className="max-w-72 truncate py-2 pe-3 align-top">
+                        {sample}
+                      </td>
+                      <td className="py-2 align-top">
+                        {rowStatusText(row, t)}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          <p className="mt-3 text-on-surface-variant text-xs">
+            {t("data_io.preview_note")}
+          </p>
+        </div>
+      )}
     </div>
   );
 }
@@ -386,13 +749,20 @@ function EmbedCard() {
   );
 }
 
-const ENTITIES: Entity[] = ["parts", "repairs", "jobs"];
+const EXPORT_ENTITIES: ExportEntity[] = ["parts", "repairs", "jobs"];
+const IMPORT_ENTITIES_ORDER: ImportEntity[] = [
+  "customers",
+  "jobs-open",
+  "parts",
+  "repairs",
+  "jobs-history",
+];
 
 export default function SettingsDataTab() {
   const { t } = useTranslation();
-  const [importEntity, setImportEntity] = useState<Entity>("parts");
+  const [importEntity, setImportEntity] = useState<ImportEntity>("customers");
 
-  const entityLabel = (e: Entity) => t(ENTITY_LABELS[e]);
+  const entityLabel = (e: ImportEntity) => t(IMPORT_LABELS[e]);
 
   return (
     <div className="space-y-8">
@@ -404,7 +774,7 @@ export default function SettingsDataTab() {
           {t("data_io.export_hint")}
         </p>
         <div className="grid gap-4 sm:grid-cols-3">
-          {ENTITIES.map((e) => (
+          {EXPORT_ENTITIES.map((e) => (
             <ExportCard entity={e} key={e} />
           ))}
         </div>
@@ -420,17 +790,17 @@ export default function SettingsDataTab() {
         <div className="mb-4 max-w-xs">
           <Select
             aria-label={t("data_io.import_what")}
-            onChange={(e) => setImportEntity(e.target.value as Entity)}
+            onChange={(e) => setImportEntity(e.target.value as ImportEntity)}
             value={importEntity}
           >
-            {ENTITIES.map((e) => (
+            {IMPORT_ENTITIES_ORDER.map((e) => (
               <option key={e} value={e}>
                 {entityLabel(e)}
               </option>
             ))}
           </Select>
         </div>
-        <ImportCard entity={importEntity} />
+        <ImportCard entity={importEntity} key={importEntity} />
       </section>
 
       <section>

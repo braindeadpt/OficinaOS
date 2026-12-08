@@ -1,0 +1,582 @@
+import { roles } from "@shared/permissions";
+import {
+  isValidPortugueseNif,
+  isValidSpanishTaxId,
+} from "@shared/utils/tax-id";
+import Fastify from "fastify";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { dataIoRoutes } from "../routes/data-io.js";
+import {
+  previewParts,
+  previewRepairs,
+} from "../services/import-catalog.service.js";
+import { processCustomerRows } from "../services/import-customers.service.js";
+import { processJobRows } from "../services/import-jobs.service.js";
+import { clearPreviewSessions } from "../services/import-preview-store.js";
+
+interface CustomerFixture {
+  address: string | null;
+  email: string | null;
+  id: string;
+  name: string;
+  notes: string | null;
+  phone: string;
+  taxId: string | null;
+}
+
+function customer(overrides: Partial<CustomerFixture>): CustomerFixture {
+  return {
+    address: null,
+    email: null,
+    id: "c1",
+    name: "Cliente Existente",
+    notes: null,
+    phone: "912345678",
+    taxId: null,
+    ...overrides,
+  };
+}
+
+function customerDb(existing: CustomerFixture[] = [], countryCode = "PT") {
+  let nextId = 1;
+  return {
+    customer: {
+      create: vi.fn(async (args: { data: Record<string, unknown> }) => ({
+        id: `c-new-${nextId++}`,
+        ...args.data,
+      })),
+      findMany: vi.fn(async () => existing.map((row) => ({ ...row }))),
+      update: vi.fn(async () => ({})),
+    },
+    shopSettings: {
+      findUnique: vi.fn(async () => ({ countryCode })),
+    },
+  } as never;
+}
+
+function buildApiApp(prisma: unknown) {
+  const app = Fastify();
+  app.decorate("auth", {
+    api: {
+      userHasPermission: ({
+        body,
+      }: {
+        body: { role: keyof typeof roles; permissions: unknown };
+      }) => {
+        const role = roles[body.role];
+        return Promise.resolve(
+          role
+            ? role.authorize(body.permissions as Record<string, string[]>)
+            : { success: false }
+        );
+      },
+    },
+  } as never);
+  app.decorate("prisma", prisma as never);
+  app.addHook("onRequest", (req, _reply, done) => {
+    (req as { user: unknown }).user = { id: "u1", role: "OWNER" };
+    (req as { locale: string }).locale = "en";
+    done();
+  });
+  app.register(dataIoRoutes, { prefix: "/api" });
+  return app;
+}
+
+beforeEach(() => {
+  clearPreviewSessions();
+});
+
+const VALID_CUSTOMER = {
+  address: "Rua Fictícia 1",
+  email: "cliente@example.com",
+  name: "Cliente Fictício",
+  notes: "Nota fictícia",
+  phone: "912 345 678",
+  taxId: "123456789",
+};
+
+describe("tax id validation PT/ES", () => {
+  it("accepts valid Portuguese NIFs", () => {
+    expect(isValidPortugueseNif("123456789")).toBe(true);
+    expect(isValidPortugueseNif("501442600")).toBe(true);
+  });
+
+  it("accepts valid Spanish NIF, NIE and CIF", () => {
+    expect(isValidSpanishTaxId("12345678Z")).toBe(true);
+    expect(isValidSpanishTaxId("X1234567L")).toBe(true);
+    expect(isValidSpanishTaxId("A58818501")).toBe(true);
+  });
+
+  it("rejects invalid identifiers", () => {
+    expect(isValidPortugueseNif("123456780")).toBe(false);
+    expect(isValidSpanishTaxId("12345678A")).toBe(false);
+  });
+});
+
+describe("customer import", () => {
+  it("creates a customer with E.164 phone, normalized NIF, address and notes", async () => {
+    const db = customerDb();
+    const result = await processCustomerRows(
+      db,
+      [VALID_CUSTOMER],
+      "en",
+      {},
+      true
+    );
+    expect(result.created).toBe(1);
+    const created = (
+      db as never as {
+        customer: { create: ReturnType<typeof vi.fn> };
+      }
+    ).customer.create.mock.calls[0]?.[0].data;
+    expect(created).toMatchObject({
+      address: "Rua Fictícia 1",
+      notes: "Nota fictícia",
+      phone: "+351912345678",
+      taxId: "123456789",
+    });
+    expect(created).not.toHaveProperty("whatsappConsent");
+  });
+
+  it("preview validates without writing anything", async () => {
+    const db = customerDb();
+    const result = await processCustomerRows(
+      db,
+      [VALID_CUSTOMER],
+      "en",
+      {},
+      false
+    );
+    expect(result.created).toBe(1);
+    expect(
+      (db as never as { customer: { create: ReturnType<typeof vi.fn> } })
+        .customer.create
+    ).not.toHaveBeenCalled();
+    expect(
+      (db as never as { customer: { update: ReturnType<typeof vi.fn> } })
+        .customer.update
+    ).not.toHaveBeenCalled();
+  });
+
+  it("ignore reuses an existing phone match without changing it", async () => {
+    const db = customerDb([customer({})]);
+    const result = await processCustomerRows(
+      db,
+      [{ ...VALID_CUSTOMER, phone: "+351 912 345 678" }],
+      "en",
+      { duplicatePolicy: "ignore" },
+      true
+    );
+    expect(result.skipped).toBe(1);
+    expect(result.created).toBe(0);
+    expect(
+      (db as never as { customer: { update: ReturnType<typeof vi.fn> } })
+        .customer.update
+    ).not.toHaveBeenCalled();
+  });
+
+  it("update fills empty fields but does not overwrite the name by default", async () => {
+    const existing = customer({});
+    const db = customerDb([existing]);
+    const result = await processCustomerRows(
+      db,
+      [VALID_CUSTOMER],
+      "en",
+      { duplicatePolicy: "update" },
+      true
+    );
+    expect(result.updated).toBe(1);
+    const patch = (
+      db as never as {
+        customer: { update: ReturnType<typeof vi.fn> };
+      }
+    ).customer.update.mock.calls[0]?.[0].data;
+    expect(patch).toMatchObject({
+      address: "Rua Fictícia 1",
+      email: "cliente@example.com",
+      notes: "Nota fictícia",
+      taxId: "123456789",
+    });
+    expect(patch).not.toHaveProperty("name");
+  });
+
+  it("update overwrites only the fields explicitly marked", async () => {
+    const db = customerDb([customer({ email: "old@example.com" })]);
+    await processCustomerRows(
+      db,
+      [{ ...VALID_CUSTOMER, email: "new@example.com", name: "Nome Novo" }],
+      "en",
+      { duplicatePolicy: "update", overwriteFields: ["name"] },
+      true
+    );
+    const patch = (
+      db as never as {
+        customer: { update: ReturnType<typeof vi.fn> };
+      }
+    ).customer.update.mock.calls[0]?.[0].data;
+    expect(patch).toMatchObject({ name: "Nome Novo" });
+    expect(patch).not.toHaveProperty("email");
+  });
+
+  it("same phone with a different NIF always goes to review", async () => {
+    const db = customerDb([customer({ taxId: "501442600" })]);
+    const result = await processCustomerRows(
+      db,
+      [VALID_CUSTOMER],
+      "en",
+      { duplicatePolicy: "update" },
+      true
+    );
+    expect(result.review).toBe(1);
+    expect(result.updated).toBe(0);
+    expect(result.rows[0]?.reason).toBe("import_review_phone_taxid");
+  });
+
+  it("normalizes Spanish phones with the shop dial code", async () => {
+    const db = customerDb(
+      [customer({ phone: "612345678", taxId: "12345678Z" })],
+      "ES"
+    );
+    const result = await processCustomerRows(
+      db,
+      [
+        {
+          ...VALID_CUSTOMER,
+          phone: "+34 612 345 678",
+          taxId: "12345678Z",
+        },
+      ],
+      "en",
+      { duplicatePolicy: "update" },
+      true
+    );
+    expect(result.updated).toBe(1);
+    expect(result.created).toBe(0);
+  });
+
+  it("an invalid NIF/NIE/CIF is a row error", async () => {
+    const db = customerDb();
+    const result = await processCustomerRows(
+      db,
+      [{ ...VALID_CUSTOMER, taxId: "12345678A" }],
+      "en",
+      {},
+      true
+    );
+    expect(result.created).toBe(0);
+    expect(result.errors[0]?.field).toBe("taxId");
+  });
+
+  it("detects duplicates across chunks because rows are validated together", async () => {
+    const db = customerDb();
+    const same = { ...VALID_CUSTOMER };
+    const result = await processCustomerRows(
+      db,
+      [same, { ...same, name: "Segundo Nome" }],
+      "en",
+      { duplicatePolicy: "ignore" },
+      false
+    );
+    expect(result.created).toBe(1);
+    expect(result.skipped).toBe(1);
+  });
+});
+
+describe("catalogue previews", () => {
+  it("parts preview counts valid, duplicate and invalid rows without writes", async () => {
+    const db = {
+      partsCatalog: {
+        create: vi.fn(async () => ({})),
+        findMany: vi.fn(async () => []),
+        update: vi.fn(async () => ({})),
+      },
+    } as never;
+    const result = await previewParts(
+      db,
+      [
+        { name: "Ecrã compatível", price: 12.5 },
+        { name: " ecrã compatível ", stock: 2 },
+        { name: "Bateria", price: "abc" },
+      ],
+      "en"
+    );
+    expect(result.created).toBe(1);
+    expect(result.updated).toBe(1);
+    expect(result.errors).toHaveLength(1);
+    expect(
+      (db as unknown as { partsCatalog: { create: ReturnType<typeof vi.fn> } })
+        .partsCatalog.create
+    ).not.toHaveBeenCalled();
+    expect(
+      (db as unknown as { partsCatalog: { update: ReturnType<typeof vi.fn> } })
+        .partsCatalog.update
+    ).not.toHaveBeenCalled();
+  });
+
+  it("repairs preview counts valid, duplicate and invalid rows without writes", async () => {
+    const db = {
+      repairCatalog: {
+        create: vi.fn(async () => ({})),
+        findMany: vi.fn(async () => []),
+        update: vi.fn(async () => ({})),
+      },
+    } as never;
+    const result = await previewRepairs(
+      db,
+      [
+        { name: "Troca de ecrã", price: 39.9 },
+        { name: "troca de ecrã", warrantyDays: 365 },
+        { name: "", price: 10 },
+      ],
+      "en"
+    );
+    expect(result.created).toBe(1);
+    expect(result.updated).toBe(1);
+    expect(result.errors).toHaveLength(1);
+    expect(
+      (db as unknown as { repairCatalog: { create: ReturnType<typeof vi.fn> } })
+        .repairCatalog.create
+    ).not.toHaveBeenCalled();
+    expect(
+      (db as unknown as { repairCatalog: { update: ReturnType<typeof vi.fn> } })
+        .repairCatalog.update
+    ).not.toHaveBeenCalled();
+  });
+});
+
+function jobDb(existing: CustomerFixture[] = []) {
+  const tx = {
+    $queryRaw: vi.fn((query: TemplateStringsArray | string) => {
+      const text = Array.isArray(query) ? query.join(" ") : String(query);
+      return Promise.resolve(
+        text.includes("job_counters") ? [{ lastSeq: 1 }] : []
+      );
+    }),
+    auditLog: { create: vi.fn(async () => ({})) },
+    brand: {
+      create: vi.fn(async () => ({ id: "b-new" })),
+      findFirst: vi.fn(async () => ({ id: "b1", name: "apple" })),
+    },
+    customer: {
+      create: vi.fn(async (args: { data: Record<string, unknown> }) => ({
+        id: "c-new",
+        ...args.data,
+      })),
+      findUniqueOrThrow: vi.fn(async () => ({ id: "c-new" })),
+      update: vi.fn(async () => ({})),
+    },
+    device: { upsert: vi.fn(async () => ({ id: "d1", category: null })) },
+    job: {
+      create: vi.fn(async (args: { data: Record<string, unknown> }) => ({
+        id: "j-new",
+        ...args.data,
+      })),
+    },
+    shopSettings: {
+      findUnique: vi.fn(async () => ({ countryCode: "PT" })),
+    },
+  };
+  const db = {
+    $transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn(tx)),
+    customer: {
+      ...tx.customer,
+      findMany: vi.fn(async () => existing.map((row) => ({ ...row }))),
+    },
+    job: { findMany: vi.fn(async () => []) },
+    shopSettings: tx.shopSettings,
+  };
+  return { db: db as never, tx };
+}
+
+const VALID_JOB = {
+  customerName: "Cliente Fictício",
+  customerPhone: "912345678",
+  deviceModel: "Modelo Fictício",
+  problem: "Ecrã partido",
+};
+
+describe("job import open/history split", () => {
+  it("an open repair without a status is a row error", async () => {
+    const { db, tx } = jobDb();
+    const result = await processJobRows(
+      db,
+      [VALID_JOB],
+      "jobs-open",
+      "en",
+      {},
+      true,
+      "u1"
+    );
+    expect(result.created).toBe(0);
+    expect(result.errors[0]?.field).toBe("status");
+    expect(tx.job.create).not.toHaveBeenCalled();
+  });
+
+  it("a terminal status is not accepted as an open repair", async () => {
+    const { db } = jobDb();
+    const result = await processJobRows(
+      db,
+      [{ ...VALID_JOB, status: "DELIVERED" }],
+      "jobs-open",
+      "en",
+      {},
+      false,
+      "u1"
+    );
+    expect(result.errors[0]?.field).toBe("status");
+  });
+
+  it("history without a status needs the explicit delivered confirmation", async () => {
+    const { db } = jobDb();
+    const result = await processJobRows(
+      db,
+      [VALID_JOB],
+      "jobs-history",
+      "en",
+      {},
+      false,
+      "u1"
+    );
+    expect(result.errors[0]?.field).toBe("status");
+  });
+
+  it("delivery before intake is a row error", async () => {
+    const { db } = jobDb();
+    const result = await processJobRows(
+      db,
+      [
+        {
+          ...VALID_JOB,
+          createdAt: "2025-12-10",
+          deliveredAt: "2025-12-01",
+          status: "DELIVERED",
+        },
+      ],
+      "jobs-history",
+      "en",
+      { historyDelivered: true },
+      false,
+      "u1"
+    );
+    expect(result.errors[0]?.field).toBe("deliveredAt");
+  });
+
+  it("previewing a valid open repair writes neither customer nor job", async () => {
+    const { db, tx } = jobDb();
+    const result = await processJobRows(
+      db,
+      [{ ...VALID_JOB, status: "INTAKE" }],
+      "jobs-open",
+      "en",
+      {},
+      false,
+      "u1"
+    );
+    expect(result.created).toBe(1);
+    expect(
+      (db as unknown as { $transaction: ReturnType<typeof vi.fn> }).$transaction
+    ).not.toHaveBeenCalled();
+    expect(tx.job.create).not.toHaveBeenCalled();
+    expect(tx.customer.create).not.toHaveBeenCalled();
+  });
+
+  it("a valid open repair imports with its explicit status", async () => {
+    const { db, tx } = jobDb();
+    const result = await processJobRows(
+      db,
+      [{ ...VALID_JOB, status: "INTAKE" }],
+      "jobs-open",
+      "en",
+      {},
+      true,
+      "u1"
+    );
+    expect(result.created).toBe(1);
+    expect(tx.job.create.mock.calls[0]?.[0].data.status).toBe("INTAKE");
+  });
+
+  it("an open repair with an existing jobCode is skipped as a duplicate", async () => {
+    const { db, tx } = jobDb();
+    (
+      db as unknown as { job: { findMany: ReturnType<typeof vi.fn> } }
+    ).job.findMany.mockResolvedValue([{ externalRef: null, jobCode: "J-1" }]);
+    const result = await processJobRows(
+      db,
+      [{ ...VALID_JOB, jobCode: "J-1", status: "INTAKE" }],
+      "jobs-open",
+      "en",
+      {},
+      true,
+      "u1"
+    );
+    expect(result.skipped).toBe(1);
+    expect(result.created).toBe(0);
+    expect(tx.job.create).not.toHaveBeenCalled();
+  });
+});
+
+describe("two-phase preview API", () => {
+  it("stages chunks, previews cross-chunk duplicates without writes, then confirms once", async () => {
+    const db = customerDb() as never as Record<string, unknown> & {
+      customer: {
+        create: ReturnType<typeof vi.fn>;
+        update: ReturnType<typeof vi.fn>;
+      };
+    };
+    (db as { auditLog?: unknown }).auditLog = {
+      create: vi.fn(async () => ({})),
+    };
+    const app = buildApiApp(db);
+    const previewId = "preview-test-0001";
+    const options = { duplicatePolicy: "ignore" };
+    const first = await app.inject({
+      method: "POST",
+      url: "/api/import/customers/preview",
+      payload: {
+        chunkIndex: 0,
+        options,
+        previewId,
+        rows: [VALID_CUSTOMER],
+        totalChunks: 2,
+      },
+    });
+    expect(first.statusCode).toBe(200);
+    expect(first.json().complete).toBe(false);
+
+    const second = await app.inject({
+      method: "POST",
+      url: "/api/import/customers/preview",
+      payload: {
+        chunkIndex: 1,
+        options,
+        previewId,
+        rows: [{ ...VALID_CUSTOMER, name: "Duplicado" }],
+        totalChunks: 2,
+      },
+    });
+    expect(second.statusCode).toBe(200);
+    const preview = second.json();
+    expect(preview.complete).toBe(true);
+    expect(preview.result.created).toBe(1);
+    expect(preview.result.skipped).toBe(1);
+    expect(db.customer.create).not.toHaveBeenCalled();
+    expect(db.customer.update).not.toHaveBeenCalled();
+
+    const confirm = await app.inject({
+      method: "POST",
+      url: "/api/import/customers",
+      payload: { previewId },
+    });
+    expect(confirm.statusCode).toBe(200);
+    expect(confirm.json().created).toBe(1);
+    expect(confirm.json().skipped).toBe(1);
+    expect(db.customer.create).toHaveBeenCalledTimes(1);
+
+    const repeated = await app.inject({
+      method: "POST",
+      url: "/api/import/customers",
+      payload: { previewId },
+    });
+    expect(repeated.statusCode).toBe(404);
+  });
+});

@@ -97,6 +97,67 @@ describe("mapRows", () => {
     const out = mapRows("parts", [{ nome: "X", preço: "" }]);
     expect("price" in (out[0] ?? {})).toBe(false);
   });
+
+  it("maps customer headers in PT, ES and EN", () => {
+    expect(
+      mapRows("customers", [
+        { nome: "A", telefone: "1", nif: "2", morada: "x", notas: "n" },
+      ])[0]
+    ).toMatchObject({
+      address: "x",
+      name: "A",
+      notes: "n",
+      phone: "1",
+      taxId: "2",
+    });
+    expect(
+      mapRows("customers", [
+        {
+          nombre: "B",
+          teléfono: "3",
+          correo: "b@example.com",
+          dirección: "y",
+        },
+      ])[0]
+    ).toMatchObject({
+      address: "y",
+      email: "b@example.com",
+      name: "B",
+      phone: "3",
+    });
+    expect(
+      mapRows("customers", [
+        { name: "C", phone: "4", email: "c@example.com", tax_id: "5" },
+      ])[0]
+    ).toMatchObject({
+      email: "c@example.com",
+      name: "C",
+      phone: "4",
+      taxId: "5",
+    });
+  });
+
+  it("maps open and historical repair headers with Spanish aliases", () => {
+    const row = {
+      estado: "IN_REPAIR",
+      fecha_entrada: "01/12/2025",
+      modelo: "X",
+      nombre_cliente: "A",
+      problema: "Pantalla rota",
+      teléfono: "612345678",
+    };
+    expect(mapRows("jobs-open", [row])[0]).toMatchObject({
+      createdAt: "01/12/2025",
+      customerName: "A",
+      customerPhone: "612345678",
+      deviceModel: "X",
+      problem: "Pantalla rota",
+      status: "IN_REPAIR",
+    });
+    expect(mapRows("jobs-history", [row])[0]).toMatchObject({
+      status: "IN_REPAIR",
+    });
+  });
 });
 
 describe("readTableFile", () => {
@@ -160,6 +221,24 @@ describe("readTableFile", () => {
       new File([new Uint8Array(buf)], "t.xlsx")
     );
     expect(rows).toEqual([{ nome: "Bateria", preço: "12.5" }]);
+  });
+
+  it("serializes Excel date cells as ISO values", async () => {
+    const { default: writeXlsxFile } = await import("write-excel-file/node");
+    const buf = await writeXlsxFile([
+      [{ value: "data_entrada", type: String }],
+      [
+        {
+          format: "yyyy-mm-dd hh:mm",
+          value: new Date("2025-12-01T10:30:00Z"),
+          type: Date,
+        },
+      ],
+    ]).toBuffer();
+    const { rows } = await readTableFile(
+      new File([new Uint8Array(buf)], "t.xlsx")
+    );
+    expect(rows[0]?.data_entrada).toBe("2025-12-01T10:30:00.000Z");
   });
 
   it("tracks the physical file line of each row across blank lines", async () => {

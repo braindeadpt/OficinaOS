@@ -64,7 +64,10 @@ const ALL_ROUTES: ["GET" | "POST", string, Record<string, unknown>?][] = [
   ["GET", "/api/export/repairs.csv"],
   ["POST", "/api/import/parts", { rows: [] }],
   ["POST", "/api/import/repairs", { rows: [] }],
-  ["POST", "/api/import/jobs", { rows: [] }],
+  ["POST", "/api/import/customers", { rows: [] }],
+  ["POST", "/api/import/jobs-open", { rows: [] }],
+  ["POST", "/api/import/jobs-history", { rows: [] }],
+  ["POST", "/api/import/customers/preview", { rows: [] }],
 ];
 
 describe("data-io RBAC — settings:edit (OWNER only)", () => {
@@ -472,6 +475,7 @@ describe("jobs import", () => {
           id: "c-new",
           ...a.data,
         })),
+        findUniqueOrThrow: vi.fn(async () => ({ id: "c-new" })),
       },
       brand: {
         findFirst: vi.fn(async () => ({ id: "b1", name: "apple" })),
@@ -502,13 +506,17 @@ describe("jobs import", () => {
     };
     const prisma = {
       job: {
-        findUnique: vi.fn(async (a: { where: Record<string, string> }) =>
-          a.where.jobCode === opts.dupe?.id ? opts.dupe : null
+        findMany: vi.fn(async () =>
+          opts.dupe ? [{ externalRef: null, jobCode: opts.dupe.id }] : []
         ),
+      },
+      shopSettings: tx.shopSettings,
+      customer: {
+        ...tx.customer,
+        findMany: vi.fn(async () => []),
       },
       auditLog: { create: vi.fn(async () => ({})) },
       $transaction: vi.fn(async (fn: (t: unknown) => unknown) => fn(tx)),
-      customer: tx.customer,
       brand: tx.brand,
       device: tx.device,
     };
@@ -520,7 +528,7 @@ describe("jobs import", () => {
     const app = buildApp(prisma);
     const res = await app.inject({
       method: "POST",
-      url: "/api/import/jobs",
+      url: "/api/import/jobs-history",
       payload: {
         rows: [
           {
@@ -531,14 +539,15 @@ describe("jobs import", () => {
             problem: "broken",
           },
         ],
+        options: { historyDelivered: true },
       },
     });
     const body = res.json();
     expect(body.skipped).toBe(1);
     expect(body.created).toBe(0);
-    expect(prisma.job.findUnique).toHaveBeenCalledWith({
-      where: { jobCode: "2026-000001" },
-      select: { id: true },
+    expect(prisma.job.findMany).toHaveBeenCalledWith({
+      where: { OR: [{ jobCode: { in: ["2026-000001"] } }] },
+      select: { externalRef: true, jobCode: true },
     });
   });
 
@@ -547,7 +556,7 @@ describe("jobs import", () => {
     const app = buildApp(prisma);
     const res = await app.inject({
       method: "POST",
-      url: "/api/import/jobs",
+      url: "/api/import/jobs-history",
       payload: {
         rows: [
           {
@@ -559,6 +568,7 @@ describe("jobs import", () => {
             deliveredAt: "2025-12-05",
           },
         ],
+        options: { historyDelivered: true },
       },
     });
     expect(res.statusCode).toBe(200);
@@ -572,6 +582,33 @@ describe("jobs import", () => {
       action: "STATUS_CHANGED",
       toValue: "DELIVERED",
       createdAt: new Date("2025-12-05"),
+    });
+  });
+
+  it("a returned historical repair keeps RETURNED in its status audit", async () => {
+    const { prisma, tx } = prismaForJobs();
+    const app = buildApp(prisma);
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/import/jobs-history",
+      payload: {
+        rows: [
+          {
+            customerName: "A",
+            customerPhone: "912345678",
+            deviceModel: "11",
+            problem: "broken",
+            status: "RETURNED",
+            deliveredAt: "2025-12-05",
+          },
+        ],
+      },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(tx.job.create.mock.calls[0]?.[0].data.status).toBe("RETURNED");
+    expect(tx.auditLog.create.mock.calls[1]?.[0].data).toMatchObject({
+      action: "STATUS_CHANGED",
+      toValue: "RETURNED",
     });
   });
 });

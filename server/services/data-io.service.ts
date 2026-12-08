@@ -1,16 +1,16 @@
 import type { PrismaClient } from "@generated/client";
 import { AuditAction } from "@generated/client";
 import type { PartCategoryType, RepairCategoryType } from "@shared/constants";
-import type { JobStatusType } from "@shared/constants/job-statuses";
 import type {
+  ImportEntity,
+  ImportOptions,
+  ImportPreviewResult,
   ImportRowError,
   ImportSummary,
-  JobImportRow,
   PartImportRow,
   RepairImportRow,
 } from "@shared/schemas/data-io.schema";
 import {
-  jobImportRowSchema,
   partImportRowSchema,
   repairImportRowSchema,
 } from "@shared/schemas/data-io.schema";
@@ -21,7 +21,9 @@ import {
   retryGeneratedCodeCollision,
 } from "../utils/item-code.js";
 import { resolveValidationMessage } from "../utils/resolve-validation-messages.js";
-import { createImportedJob } from "./job.service.js";
+import { previewParts, previewRepairs } from "./import-catalog.service.js";
+import { processCustomerRows } from "./import-customers.service.js";
+import { processJobRows } from "./import-jobs.service.js";
 
 const CSV_NEEDS_QUOTES = /[",\n\r;]/;
 const CSV_QUOTE = /"/g;
@@ -252,7 +254,7 @@ function pushRowError(
 }
 
 function emptySummary(): ImportSummary {
-  return { created: 0, updated: 0, skipped: 0, errors: [] };
+  return { created: 0, updated: 0, skipped: 0, review: 0, errors: [] };
 }
 
 // ---------------------------------------------------------------------------
@@ -548,65 +550,45 @@ export async function importRepairs(
 }
 
 // ---------------------------------------------------------------------------
-// Jobs — historical import with dedupe on jobCode / externalRef
+// Two-phase preview/confirm orchestration
 // ---------------------------------------------------------------------------
 
-export async function importJobs(
+export function previewImport(
   prisma: PrismaClient,
+  entity: ImportEntity,
   rows: unknown[],
+  options: ImportOptions,
+  userId: string,
+  locale: string
+): Promise<ImportPreviewResult> {
+  if (entity === "customers") {
+    return processCustomerRows(prisma, rows, locale, options, false);
+  }
+  if (entity === "parts") {
+    return previewParts(prisma, rows, locale);
+  }
+  if (entity === "repairs") {
+    return previewRepairs(prisma, rows, locale);
+  }
+  return processJobRows(prisma, rows, entity, locale, options, false, userId);
+}
+
+export function runImport(
+  prisma: PrismaClient,
+  entity: ImportEntity,
+  rows: unknown[],
+  options: ImportOptions,
   userId: string,
   locale: string
 ): Promise<ImportSummary> {
-  const summary = emptySummary();
-  for (const [index, raw] of rows.entries()) {
-    const rowNo = index + 2;
-    const parsed = jobImportRowSchema.safeParse(raw);
-    if (!parsed.success) {
-      pushIssues(parsed.error, rowNo, summary.errors, locale);
-      continue;
-    }
-    const row: JobImportRow = parsed.data;
-    try {
-      // Reimport safety: a jobCode or externalRef already on file means this
-      // row was loaded before — skip it instead of creating a duplicate.
-      if (row.jobCode) {
-        const dupe = await prisma.job.findUnique({
-          where: { jobCode: row.jobCode },
-          select: { id: true },
-        });
-        if (dupe) {
-          summary.skipped += 1;
-          continue;
-        }
-      }
-      if (row.externalRef) {
-        const dupe = await prisma.job.findUnique({
-          where: { externalRef: row.externalRef },
-          select: { id: true },
-        });
-        if (dupe) {
-          summary.skipped += 1;
-          continue;
-        }
-      }
-      await createImportedJob(
-        prisma,
-        {
-          ...row,
-          status: row.status as JobStatusType | undefined,
-        },
-        userId
-      );
-      summary.created += 1;
-    } catch {
-      pushRowError(
-        rowNo,
-        "",
-        "validations.import_error",
-        summary.errors,
-        locale
-      );
-    }
+  if (entity === "customers") {
+    return processCustomerRows(prisma, rows, locale, options, true);
   }
-  return summary;
+  if (entity === "parts") {
+    return importParts(prisma, rows, userId, locale);
+  }
+  if (entity === "repairs") {
+    return importRepairs(prisma, rows, locale);
+  }
+  return processJobRows(prisma, rows, entity, locale, options, true, userId);
 }

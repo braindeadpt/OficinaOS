@@ -1,0 +1,386 @@
+import { effectiveDialCode } from "@shared/constants/countries";
+import type {
+  CustomerImportRow,
+  CustomerOverwriteField,
+  ImportDuplicatePolicy,
+  ImportOptions,
+  ImportPreviewResult,
+  ImportRowError,
+} from "@shared/schemas/data-io.schema";
+import { customerImportRowSchema } from "@shared/schemas/data-io.schema";
+import { normalizePhoneE164 } from "@shared/utils/phone";
+import { normalizeTaxId } from "@shared/utils/tax-id";
+import type { DbClient } from "../repositories/types.js";
+import {
+  emptyPreviewResult,
+  pushIssues,
+  pushRowError,
+  recordRow,
+} from "./import-utils.js";
+
+interface CustomerRecord {
+  address: string | null;
+  email: string | null;
+  id: string;
+  name: string;
+  notes: string | null;
+  phone: string;
+  taxId: string | null;
+}
+
+export interface CustomerDecision {
+  action: "create" | "update" | "skip" | "review";
+  existing?: CustomerRecord;
+  patch?: Partial<
+    Pick<CustomerRecord, "address" | "email" | "name" | "notes" | "taxId">
+  >;
+  reason?: string;
+}
+
+const CUSTOMER_FIELDS: CustomerOverwriteField[] = [
+  "name",
+  "email",
+  "taxId",
+  "address",
+  "notes",
+];
+
+function emptyToNull(value: string | undefined): string | null {
+  return value?.trim() ? value.trim() : null;
+}
+
+function addToIndex<T>(index: Map<string, T[]>, key: string, value: T) {
+  const rows = index.get(key) ?? [];
+  if (!rows.includes(value)) {
+    rows.push(value);
+    index.set(key, rows);
+  }
+}
+
+function removeFromIndex<T>(index: Map<string, T[]>, key: string, value: T) {
+  const rows = (index.get(key) ?? []).filter((row) => row !== value);
+  if (rows.length > 0) {
+    index.set(key, rows);
+  } else {
+    index.delete(key);
+  }
+}
+
+/**
+ * In-memory matcher for one import batch. It indexes existing customers once
+ * and then every customer created earlier in the same file, so a 20k-row
+ * import does not cost three database lookups per row.
+ */
+export class CustomerImportMatcher {
+  private readonly dialCode: string;
+  private readonly emailIndex = new Map<string, CustomerRecord[]>();
+  private readonly indexedKeys = new Map<string, Set<string>>();
+  private readonly phoneIndex = new Map<string, CustomerRecord[]>();
+  private readonly taxIndex = new Map<string, CustomerRecord[]>();
+
+  private constructor(customers: CustomerRecord[], dialCode: string) {
+    this.dialCode = dialCode;
+    for (const customer of customers) {
+      this.indexRecord(customer);
+    }
+  }
+
+  static async load(db: DbClient): Promise<CustomerImportMatcher> {
+    const settings = await db.shopSettings.findUnique({
+      select: { countryCode: true },
+      where: { id: "default" },
+    });
+    const customers = await db.customer.findMany({
+      select: {
+        address: true,
+        email: true,
+        id: true,
+        name: true,
+        notes: true,
+        phone: true,
+        taxId: true,
+      },
+    });
+    return new CustomerImportMatcher(
+      customers,
+      effectiveDialCode(settings?.countryCode)
+    );
+  }
+
+  private keysFor(customer: CustomerRecord): Set<string> {
+    const keys = new Set<string>();
+    const phone = normalizePhoneE164(customer.phone, this.dialCode);
+    if (phone.length > 1) {
+      keys.add(`phone:${phone}`);
+    }
+    if (customer.taxId?.trim()) {
+      keys.add(`tax:${normalizeTaxId(customer.taxId)}`);
+    }
+    if (customer.email?.trim()) {
+      keys.add(`email:${customer.email.trim().toLowerCase()}`);
+    }
+    return keys;
+  }
+
+  private indexForKind(kind: string) {
+    if (kind === "phone") {
+      return this.phoneIndex;
+    }
+    if (kind === "tax") {
+      return this.taxIndex;
+    }
+    return this.emailIndex;
+  }
+
+  private indexRecord(customer: CustomerRecord) {
+    const keys = this.keysFor(customer);
+    this.indexedKeys.set(customer.id, keys);
+    for (const key of keys) {
+      const [kind] = key.split(":", 1);
+      const index = this.indexForKind(kind);
+      addToIndex(index, key.slice(kind.length + 1), customer);
+    }
+  }
+
+  private reindexRecord(customer: CustomerRecord) {
+    const previous = this.indexedKeys.get(customer.id) ?? new Set<string>();
+    for (const key of previous) {
+      const [kind] = key.split(":", 1);
+      const index = this.indexForKind(kind);
+      removeFromIndex(index, key.slice(kind.length + 1), customer);
+    }
+    this.indexRecord(customer);
+  }
+
+  private normalizedRow(row: CustomerImportRow): CustomerRecord {
+    return {
+      address: emptyToNull(row.address),
+      email: emptyToNull(row.email),
+      id: "",
+      name: row.name.trim(),
+      notes: emptyToNull(row.notes),
+      phone: normalizePhoneE164(row.phone, this.dialCode),
+      taxId: row.taxId?.trim() ? normalizeTaxId(row.taxId) : null,
+    };
+  }
+
+  private matchesFor(input: CustomerRecord): {
+    matches: CustomerRecord[];
+    phoneHit: boolean;
+  } {
+    const found = new Map<string, CustomerRecord>();
+    let phoneHit = false;
+    const phoneMatches = this.phoneIndex.get(input.phone) ?? [];
+    if (phoneMatches.length > 0) {
+      phoneHit = true;
+    }
+    for (const customer of phoneMatches) {
+      found.set(customer.id, customer);
+    }
+    if (input.taxId) {
+      for (const customer of this.taxIndex.get(input.taxId) ?? []) {
+        found.set(customer.id, customer);
+      }
+    }
+    if (input.email) {
+      for (const customer of this.emailIndex.get(input.email.toLowerCase()) ??
+        []) {
+        found.set(customer.id, customer);
+      }
+    }
+    return { matches: [...found.values()], phoneHit };
+  }
+
+  decide(
+    row: CustomerImportRow,
+    options: ImportOptions = {}
+  ): CustomerDecision & { input: CustomerRecord } {
+    const input = this.normalizedRow(row);
+    const { matches, phoneHit } = this.matchesFor(input);
+    if (matches.length > 1) {
+      return {
+        action: "review",
+        input,
+        reason: "import_review_ambiguous_customer",
+      };
+    }
+    const existing = matches[0];
+    if (!existing) {
+      return { action: "create", input };
+    }
+
+    // Phone equality with a different real tax identifier is precisely the
+    // case a human has to inspect — never auto-update/ignore it.
+    if (
+      phoneHit &&
+      input.taxId &&
+      existing.taxId &&
+      normalizeTaxId(existing.taxId) !== input.taxId
+    ) {
+      return {
+        action: "review",
+        existing,
+        input,
+        reason: "import_review_phone_taxid",
+      };
+    }
+
+    const policy: ImportDuplicatePolicy = options.duplicatePolicy ?? "review";
+    if (policy === "ignore") {
+      return {
+        action: "skip",
+        existing,
+        input,
+        reason: "import_skip_existing_customer",
+      };
+    }
+    if (policy === "review") {
+      return {
+        action: "review",
+        existing,
+        input,
+        reason: "import_review_existing_customer",
+      };
+    }
+
+    const overwrite = new Set(options.overwriteFields ?? []);
+    const patch: NonNullable<CustomerDecision["patch"]> = {};
+    for (const field of CUSTOMER_FIELDS) {
+      const incoming = input[field];
+      if (!incoming) {
+        continue;
+      }
+      const current = existing[field];
+      const mayWrite =
+        overwrite.has(field) || current === null || current.trim() === "";
+      if (mayWrite && current !== incoming) {
+        patch[field] = incoming;
+      }
+    }
+    if (Object.keys(patch).length === 0) {
+      return {
+        action: "skip",
+        existing,
+        input,
+        reason: "import_skip_no_changes",
+      };
+    }
+    return { action: "update", existing, input, patch };
+  }
+
+  /**
+   * Writes the decided customer mutation without changing the matcher. The
+   * caller applies it only after the surrounding row transaction commits.
+   */
+  async writeDecision(
+    decision: CustomerDecision & { input: CustomerRecord },
+    db: DbClient,
+    write: boolean
+  ): Promise<CustomerRecord | undefined> {
+    if (decision.action === "create") {
+      const data = {
+        address: decision.input.address,
+        email: decision.input.email,
+        name: decision.input.name,
+        notes: decision.input.notes,
+        phone: decision.input.phone,
+        taxId: decision.input.taxId,
+      };
+      const created = write
+        ? await db.customer.create({ data })
+        : { ...data, id: `preview:${decision.input.phone}` };
+      return {
+        address: created.address,
+        email: created.email,
+        id: created.id,
+        name: created.name,
+        notes: created.notes,
+        phone: created.phone,
+        taxId: created.taxId,
+      };
+    }
+    if (
+      (decision.action === "update" || decision.action === "skip") &&
+      decision.existing
+    ) {
+      if (write && decision.action === "update" && decision.patch) {
+        await db.customer.update({
+          data: decision.patch,
+          where: { id: decision.existing.id },
+        });
+      }
+      return decision.existing;
+    }
+    return;
+  }
+
+  applyDecision(
+    decision: CustomerDecision & { input: CustomerRecord },
+    record: CustomerRecord | undefined
+  ) {
+    if (!record) {
+      return;
+    }
+    if (decision.action === "create") {
+      this.indexRecord(record);
+      return;
+    }
+    if (decision.action === "update" && decision.existing && decision.patch) {
+      Object.assign(decision.existing, decision.patch);
+      this.reindexRecord(decision.existing);
+    }
+  }
+
+  async materialize(
+    decision: CustomerDecision & { input: CustomerRecord },
+    db: DbClient,
+    write: boolean
+  ): Promise<CustomerRecord | undefined> {
+    const record = await this.writeDecision(decision, db, write);
+    this.applyDecision(decision, record);
+    return record;
+  }
+}
+
+export async function processCustomerRows(
+  db: DbClient,
+  rows: unknown[],
+  locale: string,
+  options: ImportOptions,
+  write: boolean
+): Promise<ImportPreviewResult> {
+  const result = emptyPreviewResult();
+  result.totalRows = rows.length;
+  const matcher = await CustomerImportMatcher.load(db);
+
+  for (const [index, raw] of rows.entries()) {
+    const rowNo = index + 2;
+    const parsed = customerImportRowSchema.safeParse(raw);
+    if (!parsed.success) {
+      const errors: ImportRowError[] = [];
+      pushIssues(parsed.error, rowNo, errors, locale);
+      recordRow(result, rowNo, "error", errors);
+      continue;
+    }
+
+    const decision = matcher.decide(parsed.data, options);
+    if (decision.action === "review") {
+      recordRow(result, rowNo, "review", [], decision.reason);
+      continue;
+    }
+    if (decision.action === "skip") {
+      recordRow(result, rowNo, "skip", [], decision.reason);
+      continue;
+    }
+
+    try {
+      await matcher.materialize(decision, db, write);
+      recordRow(result, rowNo, decision.action);
+    } catch {
+      const errors: ImportRowError[] = [];
+      pushRowError(rowNo, "", "validations.import_error", errors, locale);
+      recordRow(result, rowNo, "error", errors);
+    }
+  }
+  return result;
+}

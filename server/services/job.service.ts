@@ -709,6 +709,7 @@ const GENERIC_IMPORT_BRAND = "Outra";
 export interface ImportedJobInput {
   createdAt?: string;
   customerEmail?: string;
+  customerId?: string;
   customerName: string;
   customerPhone: string;
   deliveredAt?: string;
@@ -725,11 +726,11 @@ export interface ImportedJobInput {
  * normal creation path pieces — normalized-phone customer match,
  * case-insensitive brand, device upsert — but skips signatures and
  * notifications, and carries the legacy dates over: the job's createdAt and,
- * for DELIVERED history, a STATUS_CHANGED audit row stamped at deliveredAt
+ * for delivered history, a STATUS_CHANGED audit row stamped at deliveredAt
  * so the export's deliveredAt round-trips.
  */
-export function createImportedJob(
-  prisma: PrismaClient,
+export async function createImportedJobInTransaction(
+  tx: Prisma.TransactionClient,
   input: ImportedJobInput,
   userId: string
 ) {
@@ -737,17 +738,19 @@ export function createImportedJob(
   const createdAt = input.createdAt ? new Date(input.createdAt) : undefined;
   const deliveredAt = input.deliveredAt ? new Date(input.deliveredAt) : null;
 
-  return prisma.$transaction(async (tx) => {
-    // E.164 com o indicativo da loja (issue #77) — o lookup deduz o mesmo
-    // indicativo nas linhas legadas escritas sem ele.
-    const importSettings = await tx.shopSettings.findUnique({
-      select: { countryCode: true },
-      where: { id: "default" },
-    });
-    const importDial = effectiveDialCode(importSettings?.countryCode);
-    const importPhone = normalizePhoneE164(input.customerPhone, importDial);
-    const customer =
-      (await findByNormalizedPhone(
+  // E.164 com o indicativo da loja (issue #77) — o lookup deduz o mesmo
+  // indicativo nas linhas legadas escritas sem ele.
+  const importSettings = await tx.shopSettings.findUnique({
+    select: { countryCode: true },
+    where: { id: "default" },
+  });
+  const importDial = effectiveDialCode(importSettings?.countryCode);
+  const importPhone = normalizePhoneE164(input.customerPhone, importDial);
+  const customer = input.customerId
+    ? await tx.customer.findUniqueOrThrow({
+        where: { id: input.customerId },
+      })
+    : ((await findByNormalizedPhone(
         tx,
         importPhone,
         importDial,
@@ -759,63 +762,72 @@ export function createImportedJob(
           phone: importPhone,
           email: input.customerEmail?.trim() || null,
         },
-      }));
+      })));
 
-    const brandName = input.deviceBrand?.trim() || GENERIC_IMPORT_BRAND;
-    const brand =
-      (await findBrandFirst(tx, {
-        name: { equals: brandName, mode: "insensitive" },
-      })) ?? (await createBrand(tx, { name: brandName }));
+  const brandName = input.deviceBrand?.trim() || GENERIC_IMPORT_BRAND;
+  const brand =
+    (await findBrandFirst(tx, {
+      name: { equals: brandName, mode: "insensitive" },
+    })) ?? (await createBrand(tx, { name: brandName }));
 
-    const device = await upsertDevice(
-      tx,
-      { brandId_model: { brandId: brand.id, model: input.deviceModel } },
-      {},
-      {
-        brand: { connect: { id: brand.id } },
-        model: input.deviceModel,
-        category: null,
-      }
-    );
-
-    const jobCode =
-      input.jobCode ?? (await generateJobCode(tx as PrismaClient)).jobCode;
-    const accessCode = crypto.randomBytes(16).toString("hex");
-
-    const job = await tx.job.create({
-      data: {
-        jobCode,
-        accessCode,
-        externalRef: input.externalRef ?? null,
-        customerId: customer.id,
-        deviceId: device.id,
-        reportedProblem: input.problem.trim(),
-        status,
-        createdById: userId,
-        ...(createdAt ? { createdAt } : {}),
-      },
-    });
-
-    await createAuditLog(tx, {
-      action: AuditAction.JOB_CREATED,
-      jobId: job.id,
-      toValue: jobCode,
-      userId,
-      ...(createdAt ? { createdAt } : {}),
-    });
-
-    if ((status === "DELIVERED" || deliveredAt) && deliveredAt) {
-      await createAuditLog(tx, {
-        action: AuditAction.STATUS_CHANGED,
-        jobId: job.id,
-        toValue: "DELIVERED",
-        userId,
-        createdAt: deliveredAt,
-      });
+  const device = await upsertDevice(
+    tx,
+    { brandId_model: { brandId: brand.id, model: input.deviceModel } },
+    {},
+    {
+      brand: { connect: { id: brand.id } },
+      model: input.deviceModel,
+      category: null,
     }
+  );
 
-    return job;
+  const jobCode =
+    input.jobCode ?? (await generateJobCode(tx as PrismaClient)).jobCode;
+  const accessCode = crypto.randomBytes(16).toString("hex");
+
+  const job = await tx.job.create({
+    data: {
+      jobCode,
+      accessCode,
+      externalRef: input.externalRef ?? null,
+      customerId: customer.id,
+      deviceId: device.id,
+      reportedProblem: input.problem.trim(),
+      status,
+      createdById: userId,
+      ...(createdAt ? { createdAt } : {}),
+    },
   });
+
+  await createAuditLog(tx, {
+    action: AuditAction.JOB_CREATED,
+    jobId: job.id,
+    toValue: jobCode,
+    userId,
+    ...(createdAt ? { createdAt } : {}),
+  });
+
+  if (deliveredAt) {
+    await createAuditLog(tx, {
+      action: AuditAction.STATUS_CHANGED,
+      jobId: job.id,
+      toValue: status,
+      userId,
+      createdAt: deliveredAt,
+    });
+  }
+
+  return job;
+}
+
+export function createImportedJob(
+  prisma: PrismaClient,
+  input: ImportedJobInput,
+  userId: string
+) {
+  return prisma.$transaction((tx) =>
+    createImportedJobInTransaction(tx, input, userId)
+  );
 }
 
 const UPDATE_SPECIAL_FIELDS = new Set([

@@ -1,12 +1,56 @@
 import { PartCategory } from "@shared/constants/part-categories";
 import { RepairCategory } from "@shared/constants/repair-categories";
+import { phoneSchema } from "@shared/schemas/phone.schema";
+import { isValidPortugueseOrSpanishTaxId } from "@shared/utils/tax-id";
 import { z } from "zod";
 
-/** Upper bound for one import batch — keeps a single POST under the body limit. */
+/** Upper bound for one direct import POST — chunked previews use smaller bodies. */
 export const IMPORT_MAX_ROWS = 1000;
 
 /** Client sends chunks of at most this many rows per request. */
 export const IMPORT_CHUNK_SIZE = 500;
+
+/** Hard application limit mirrored by the client parser and docs. */
+export const IMPORT_FILE_MAX_ROWS = 20_000;
+
+export const IMPORT_ENTITIES = [
+  "customers",
+  "parts",
+  "repairs",
+  "jobs-open",
+  "jobs-history",
+] as const;
+
+export type ImportEntity = (typeof IMPORT_ENTITIES)[number];
+
+export const IMPORT_DUPLICATE_POLICIES = [
+  "update",
+  "ignore",
+  "review",
+] as const;
+
+export type ImportDuplicatePolicy = (typeof IMPORT_DUPLICATE_POLICIES)[number];
+
+export const CUSTOMER_OVERWRITE_FIELDS = [
+  "name",
+  "email",
+  "taxId",
+  "address",
+  "notes",
+] as const;
+
+export type CustomerOverwriteField = (typeof CUSTOMER_OVERWRITE_FIELDS)[number];
+
+export const importOptionsSchema = z.object({
+  duplicatePolicy: z.enum(IMPORT_DUPLICATE_POLICIES).optional(),
+  historyDelivered: z.boolean().optional(),
+  overwriteFields: z
+    .array(z.enum(CUSTOMER_OVERWRITE_FIELDS))
+    .max(CUSTOMER_OVERWRITE_FIELDS.length)
+    .optional(),
+});
+
+export type ImportOptions = z.infer<typeof importOptionsSchema>;
 
 const PART_CATEGORY_KEYS = Object.keys(PartCategory) as [string, ...string[]];
 const REPAIR_CATEGORY_KEYS = Object.keys(RepairCategory) as [
@@ -14,7 +58,7 @@ const REPAIR_CATEGORY_KEYS = Object.keys(RepairCategory) as [
   ...string[],
 ];
 
-const JOB_STATUSES = [
+export const JOB_STATUSES = [
   "INTAKE",
   "WAITING_FOR_PARTS",
   "IN_REPAIR",
@@ -24,6 +68,22 @@ const JOB_STATUSES = [
   "RETURNED",
   "CANCELLED",
 ] as const;
+
+export const OPEN_JOB_STATUSES = [
+  "INTAKE",
+  "WAITING_FOR_PARTS",
+  "IN_REPAIR",
+  "ON_HOLD",
+  "DONE",
+] as const;
+
+const TERMINAL_JOB_STATUSES = ["DELIVERED", "RETURNED", "CANCELLED"] as const;
+
+export function isTerminalJobStatus(
+  status: string
+): status is (typeof TERMINAL_JOB_STATUSES)[number] {
+  return (TERMINAL_JOB_STATUSES as readonly string[]).includes(status);
+}
 
 const PT_DATE_RE = /^(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{4})$/;
 
@@ -46,6 +106,34 @@ const importedDate = z.preprocess(
   },
   z.union([z.iso.datetime(), z.iso.date()])
 );
+
+const optionalTrimmed = (max: number) =>
+  z.preprocess(
+    (v) => (typeof v === "string" && v.trim() === "" ? undefined : v),
+    z.string().trim().max(max).optional()
+  );
+
+export const customerImportRowSchema = z.object({
+  name: z.string().trim().min(1).max(120),
+  phone: phoneSchema,
+  email: z.preprocess(
+    (v) => (typeof v === "string" && v.trim() === "" ? undefined : v),
+    z.string().trim().email().max(254).optional()
+  ),
+  taxId: z.preprocess(
+    (v) => (typeof v === "string" && v.trim() === "" ? undefined : v),
+    z
+      .string()
+      .trim()
+      .max(20)
+      .refine(isValidPortugueseOrSpanishTaxId, {
+        error: "validations.invalid_tax_id",
+      })
+      .optional()
+  ),
+  address: optionalTrimmed(300),
+  notes: optionalTrimmed(2000),
+});
 
 export const partImportRowSchema = z.object({
   name: z.string().min(1).max(120),
@@ -71,28 +159,62 @@ export const jobImportRowSchema = z.object({
   jobCode: z.string().min(1).max(40).optional(),
   externalRef: z.string().min(1).max(80).optional(),
   customerName: z.string().min(1).max(160),
-  customerPhone: z.string().min(1).max(40),
-  customerEmail: z.string().email().max(160).optional(),
+  customerPhone: phoneSchema,
+  customerEmail: z.preprocess(
+    (v) => (typeof v === "string" && v.trim() === "" ? undefined : v),
+    z.string().trim().email().max(254).optional()
+  ),
   deviceBrand: z.string().max(80).optional(),
   deviceModel: z.string().min(1).max(120),
   problem: z.string().min(1).max(2000),
-  // Historical import fields — all optional; status defaults to DELIVERED.
+  // Open jobs must state their status. History may omit it only when the
+  // shop explicitly confirms the file is delivered history.
   status: upperEnum(JOB_STATUSES).optional(),
   createdAt: importedDate.optional(),
   deliveredAt: importedDate.optional(),
 });
 
-// Payloads validate only the envelope — each row is safe-parsed
-// individually in the service so one bad row never aborts the batch.
-export const importPartsSchema = z.object({
+const rowsEnvelope = z.object({
   rows: z.array(z.unknown()).min(1).max(IMPORT_MAX_ROWS),
+  options: importOptionsSchema.optional(),
 });
 
-export const importRepairsSchema = importPartsSchema;
-export const importJobsSchema = importPartsSchema;
+// Payloads validate only the envelope — each row is safe-parsed
+// individually in the service so one bad row never aborts the batch.
+export const importRowsSchema = rowsEnvelope;
+
+const previewIdSchema = z.string().trim().min(8).max(80);
+
+export const importPreviewChunkSchema = z
+  .object({
+    rows: z.array(z.unknown()).min(1).max(IMPORT_CHUNK_SIZE),
+    previewId: previewIdSchema,
+    chunkIndex: z.number().int().min(0),
+    totalChunks: z
+      .number()
+      .int()
+      .min(1)
+      .max(Math.ceil(IMPORT_FILE_MAX_ROWS / IMPORT_CHUNK_SIZE)),
+    options: importOptionsSchema.optional(),
+  })
+  .superRefine((value, ctx) => {
+    if (value.chunkIndex >= value.totalChunks) {
+      ctx.addIssue({
+        code: "custom",
+        message: "validations.invalid_value",
+        path: ["chunkIndex"],
+      });
+    }
+  });
+
+export const importConfirmSchema = z.union([
+  z.object({ previewId: previewIdSchema }),
+  rowsEnvelope,
+]);
 
 export type PartImportRow = z.infer<typeof partImportRowSchema>;
 export type RepairImportRow = z.infer<typeof repairImportRowSchema>;
+export type CustomerImportRow = z.infer<typeof customerImportRowSchema>;
 export type JobImportRow = z.infer<typeof jobImportRowSchema>;
 
 export interface ImportRowError {
@@ -105,6 +227,28 @@ export interface ImportRowError {
 export interface ImportSummary {
   created: number;
   errors: ImportRowError[];
+  /** Rows held for manual review because a duplicate match is ambiguous. */
+  review: number;
   skipped: number;
   updated: number;
+}
+
+export type ImportRowAction = "create" | "update" | "skip" | "review" | "error";
+
+export interface ImportPreviewRow {
+  action: ImportRowAction;
+  errors: ImportRowError[];
+  reason?: string;
+  row: number;
+}
+
+export interface ImportPreviewResult extends ImportSummary {
+  rows: ImportPreviewRow[];
+  totalRows: number;
+}
+
+export interface ImportPreviewAccepted {
+  complete: boolean;
+  previewId: string;
+  result?: ImportPreviewResult;
 }

@@ -319,7 +319,16 @@ async function readXlsx(file: File): Promise<ParsedTable> {
   return {
     // Sheet row numbers are contiguous — nothing is skipped.
     lines: rows.map((_, i) => i + 1),
-    rows: rows.map((r) => r.map((c) => (c === null ? "" : String(c)))),
+    rows: rows.map((r) =>
+      r.map((c) => {
+        if (c === null) {
+          return "";
+        }
+        // Excel date cells arrive as Date objects; String(date) is a locale
+        // string the server cannot validate, while ISO round-trips cleanly.
+        return c instanceof Date ? c.toISOString() : String(c);
+      })
+    ),
   };
 }
 
@@ -336,7 +345,11 @@ export async function readTableFile(file: File): Promise<ImportedTable> {
     throw new ImportFileError("data_io.file_too_large");
   }
   if (XLSX_RE.test(file.name)) {
-    return toObjects(await readXlsx(file));
+    const objects = toObjects(await readXlsx(file));
+    if (objects.rows.length > MAX_IMPORT_ROWS) {
+      throw new ImportFileError("data_io.too_many_rows");
+    }
+    return objects;
   }
   const text = decodeTableBuffer(await file.arrayBuffer());
   const table = parseCsvDetailed(text);
@@ -347,17 +360,107 @@ export async function readTableFile(file: File): Promise<ImportedTable> {
 }
 
 /** Header aliases → canonical field names per import target. */
+const JOB_ALIASES: Record<string, string> = {
+  jobcode: "jobCode",
+  job_code: "jobCode",
+  codigo: "jobCode",
+  código: "jobCode",
+  ref: "externalRef",
+  externalref: "externalRef",
+  external_ref: "externalRef",
+  referencia: "externalRef",
+  referência: "externalRef",
+  customer_name: "customerName",
+  customername: "customerName",
+  nome_cliente: "customerName",
+  nombre_cliente: "customerName",
+  cliente: "customerName",
+  customer_phone: "customerPhone",
+  customerphone: "customerPhone",
+  telefone: "customerPhone",
+  telefono: "customerPhone",
+  teléfono: "customerPhone",
+  phone: "customerPhone",
+  customer_email: "customerEmail",
+  customeremail: "customerEmail",
+  email: "customerEmail",
+  correo: "customerEmail",
+  correo_electronico: "customerEmail",
+  correo_electrónico: "customerEmail",
+  device_brand: "deviceBrand",
+  devicebrand: "deviceBrand",
+  marca: "deviceBrand",
+  brand: "deviceBrand",
+  device_model: "deviceModel",
+  devicemodel: "deviceModel",
+  modelo: "deviceModel",
+  model: "deviceModel",
+  problema: "problem",
+  avaria: "problem",
+  avaria_reportada: "problem",
+  problem: "problem",
+  status: "status",
+  estado: "status",
+  createdat: "createdAt",
+  created_at: "createdAt",
+  data: "createdAt",
+  data_entrada: "createdAt",
+  fecha: "createdAt",
+  fecha_entrada: "createdAt",
+  deliveredat: "deliveredAt",
+  delivered_at: "deliveredAt",
+  data_entrega: "deliveredAt",
+  fecha_entrega: "deliveredAt",
+};
+
 const ALIASES: Record<string, Record<string, string>> = {
+  customers: {
+    name: "name",
+    nome: "name",
+    nombre: "name",
+    customer_name: "name",
+    phone: "phone",
+    telefone: "phone",
+    telefono: "phone",
+    teléfono: "phone",
+    email: "email",
+    correo: "email",
+    correo_electronico: "email",
+    correo_electrónico: "email",
+    nif: "taxId",
+    nie: "taxId",
+    cif: "taxId",
+    taxid: "taxId",
+    tax_id: "taxId",
+    vat: "taxId",
+    vat_number: "taxId",
+    morada: "address",
+    endereco: "address",
+    endereço: "address",
+    direccion: "address",
+    dirección: "address",
+    address: "address",
+    notes: "notes",
+    notas: "notes",
+  },
   parts: {
     name: "name",
     nome: "name",
+    nombre: "name",
+    artigo: "name",
+    articulo: "name",
+    artículo: "name",
     categoria: "category",
+    categoría: "category",
     preco: "price",
     preço: "price",
+    precio: "price",
     stock: "stock",
     stockquantity: "stock",
     quantidade: "stock",
+    cantidad: "stock",
     fornecedor: "supplier",
+    proveedor: "supplier",
     supplier: "supplier",
     category: "category",
     price: "price",
@@ -371,62 +474,26 @@ const ALIASES: Record<string, Record<string, string>> = {
   repairs: {
     name: "name",
     nome: "name",
+    nombre: "name",
     servico: "name",
     serviço: "name",
+    servicio: "name",
     categoria: "category",
+    categoría: "category",
     category: "category",
     preco: "price",
     preço: "price",
+    precio: "price",
     price: "price",
     garantia_dias: "warrantyDays",
+    garantía_dias: "warrantyDays",
     warrantydays: "warrantyDays",
     warranty_days: "warrantyDays",
     active: "active",
     ativo: "active",
   },
-  jobs: {
-    jobcode: "jobCode",
-    job_code: "jobCode",
-    codigo: "jobCode",
-    código: "jobCode",
-    ref: "externalRef",
-    externalref: "externalRef",
-    external_ref: "externalRef",
-    referencia: "externalRef",
-    referência: "externalRef",
-    customer_name: "customerName",
-    customername: "customerName",
-    nome_cliente: "customerName",
-    cliente: "customerName",
-    customer_phone: "customerPhone",
-    customerphone: "customerPhone",
-    telefone: "customerPhone",
-    phone: "customerPhone",
-    customer_email: "customerEmail",
-    customeremail: "customerEmail",
-    email: "customerEmail",
-    device_brand: "deviceBrand",
-    devicebrand: "deviceBrand",
-    marca: "deviceBrand",
-    brand: "deviceBrand",
-    device_model: "deviceModel",
-    devicemodel: "deviceModel",
-    modelo: "deviceModel",
-    model: "deviceModel",
-    problema: "problem",
-    avaria: "problem",
-    avaria_reportada: "problem",
-    problem: "problem",
-    status: "status",
-    estado: "status",
-    createdat: "createdAt",
-    created_at: "createdAt",
-    data: "createdAt",
-    data_entrada: "createdAt",
-    deliveredat: "deliveredAt",
-    delivered_at: "deliveredAt",
-    data_entrega: "deliveredAt",
-  },
+  "jobs-open": JOB_ALIASES,
+  "jobs-history": JOB_ALIASES,
 };
 
 export type ImportTarget = keyof typeof ALIASES;
