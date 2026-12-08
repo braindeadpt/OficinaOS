@@ -191,7 +191,7 @@ async function handleRetry(
   entryId: string,
   currentRetries: number,
   errorMessage: string
-): Promise<void> {
+): Promise<boolean> {
   if (currentRetries < MAX_RETRIES) {
     const nextRetry = new Date(
       Date.now() + BACKOFF_MS[Math.min(currentRetries, BACKOFF_MS.length - 1)]
@@ -203,13 +203,19 @@ async function handleRetry(
       retryCount: currentRetries + 1,
       status: OutboxStatus.QUEUED,
     });
-  } else {
-    await transitionOutboxEntry(prisma, entryId, OutboxStatus.QUEUED, {
+    return false;
+  }
+  const transitioned = await transitionOutboxEntry(
+    prisma,
+    entryId,
+    OutboxStatus.QUEUED,
+    {
       error: errorMessage,
       nextRetryAt: null,
       status: OutboxStatus.FAILED,
-    });
-  }
+    }
+  );
+  return transitioned === 1;
 }
 
 async function markSent(prisma: DbClient, entryId: string): Promise<void> {
@@ -464,16 +470,22 @@ async function sendWhatsAppAndSettle(
           ? INBOX_CHANNEL_EVOLUTION
           : INBOX_CHANNEL_WHATSAPP,
       entry,
+      ...(channel.mode !== "evolution" && result.messageId
+        ? { waMessageId: result.messageId }
+        : {}),
     });
     return;
   }
   try {
-    await handleRetry(
+    const terminal = await handleRetry(
       prisma,
       entry.id,
       entry.retryCount ?? 0,
       result.error ?? "Unknown error"
     );
+    if (terminal) {
+      await recordSystemSendFailure(prisma, settings, channel, entry, result);
+    }
   } catch (retryDbErr) {
     logger.error(
       { err: retryDbErr, entryId: entry.id },
@@ -487,7 +499,7 @@ async function sendWhatsAppAndSettle(
 async function recordSystemSend(
   prisma: DbClient,
   settings: ShopSettingsRow | null,
-  input: { channel: string; entry: OutboxEntry }
+  input: { channel: string; entry: OutboxEntry; waMessageId?: string }
 ): Promise<void> {
   if (!isModuleEnabled(settings, "ai-inbox")) {
     return;
@@ -499,7 +511,53 @@ async function recordSystemSend(
     handledBy: INBOX_HANDLED_SYSTEM,
     phone: input.entry.recipientPhone,
     text: input.entry.renderedBody,
+    ...(input.waMessageId ? { waMessageId: input.waMessageId } : {}),
   }).catch((err) => logger.warn({ err }, "inbox: system send record falhou"));
+}
+
+/** O outbox só chega à conversa no fim das retries: falhas transitórias
+ * continuam no painel operacional sem encher a conversa com duplicados. */
+async function recordSystemSendFailure(
+  prisma: DbClient,
+  settings: ShopSettingsRow | null,
+  channel: WhatsAppChannel,
+  entry: OutboxEntry,
+  result: {
+    metaError?: {
+      category?: string;
+      code?: number;
+      fbtraceId?: string;
+      retryable?: boolean;
+      subcode?: number;
+    };
+  }
+): Promise<void> {
+  if (!isModuleEnabled(settings, "ai-inbox")) {
+    return;
+  }
+  const inboxChannel =
+    channel.mode === "evolution"
+      ? INBOX_CHANNEL_EVOLUTION
+      : INBOX_CHANNEL_WHATSAPP;
+  await recordOutboundMessage(prisma, logger, {
+    channel: inboxChannel,
+    deliveryStatus: "FAILED",
+    externalId: `outbox:${entry.id}`,
+    handledBy: INBOX_HANDLED_SYSTEM,
+    phone: entry.recipientPhone,
+    text: entry.renderedBody,
+    ...(inboxChannel === INBOX_CHANNEL_WHATSAPP && result.metaError
+      ? {
+          waErrorCategory: result.metaError.category ?? "unknown",
+          waErrorCode: result.metaError.code ?? null,
+          waErrorFbtraceId: result.metaError.fbtraceId ?? null,
+          waErrorRetryable: result.metaError.retryable ?? null,
+          waErrorSubcode: result.metaError.subcode ?? null,
+        }
+      : {}),
+  }).catch((err) =>
+    logger.warn({ err }, "inbox: system failure record falhou")
+  );
 }
 
 async function processSmsEntry(

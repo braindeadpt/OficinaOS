@@ -194,6 +194,7 @@ interface SettingsState {
     botInfoText?: string | null;
     botAvgRepairDaysAfterPart?: number;
     botClosedFallbackText?: string | null;
+    botWhatsAppTypingEnabled?: boolean;
     pontoGeoLat?: number | null;
     pontoGeoLng?: number | null;
     pontoRadiusM?: number;

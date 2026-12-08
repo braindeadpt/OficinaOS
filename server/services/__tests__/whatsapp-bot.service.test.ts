@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
       _msg: { id?: string },
       _t: {
         allowQuoteDecision?: boolean;
+        onAiStart?: () => void;
         send: (text: string) => Promise<boolean>;
         silentSend?: boolean;
       }
@@ -357,6 +358,40 @@ describe("pollWhatsAppInbound — contrato da fila oficial", () => {
     );
   });
 
+  it("divide acks grandes em lotes de 100 compatíveis com rollback", async () => {
+    mocks.getOrCreateShopSettings.mockResolvedValue({
+      whatsappEnabled: true,
+      whatsappTransport: "meta",
+    });
+    mocks.resolveWhatsAppChannel.mockReturnValue({
+      apiUrl: "https://cloud",
+      mode: "cloud",
+      shopToken: "tok",
+    });
+    const messages = Array.from({ length: 101 }, (_, i) => ({
+      fromPhone: "351900000001",
+      id: `m-${i}`,
+      text: "olá",
+    }));
+    mocks.cloudFetch
+      .mockResolvedValueOnce({ body: { messages }, ok: true })
+      .mockResolvedValue({ body: {}, ok: true });
+
+    await pollWhatsAppInbound(prisma, "https://cloud", "tok", log, undefined);
+
+    const ackCalls = (
+      mocks.cloudFetch.mock.calls as unknown as [
+        string,
+        string,
+        { body: { ids: string[] } },
+      ][]
+    ).filter((call) => call[1] === "/whatsapp/inbound/ack");
+    expect(ackCalls).toHaveLength(2);
+    expect(ackCalls.map((call) => call[2]?.body?.ids?.length)).toEqual([
+      100, 1,
+    ]);
+  });
+
   it("sentAt ISO da row chega intacto ao handler (messageAt do ponto)", async () => {
     // GET /whatsapp/inbound devolve sentAt por row — o poller passa a
     // row inteira e o ponto usa-a como messageAt no /ponto/evaluate
@@ -452,6 +487,67 @@ describe("pollWhatsAppInbound — sunset sem canal nem ai-inbox", () => {
       "https://cloud",
       "/whatsapp/inbound/ack",
       expect.objectContaining({ body: { ids: ["m-stop"] } })
+    );
+  });
+});
+
+describe("pollWhatsAppInbound — indicador «a escrever…»", () => {
+  async function pollOneTypingSetup(typingEnabled: boolean) {
+    mocks.getOrCreateShopSettings.mockResolvedValue({
+      botAiEnabled: true,
+      botWhatsAppTypingEnabled: typingEnabled,
+      whatsappEnabled: true,
+      whatsappTransport: "meta",
+    });
+    mocks.resolveWhatsAppChannel.mockReturnValue({
+      apiUrl: "https://cloud",
+      mode: "cloud",
+      shopToken: "tok",
+    });
+    mocks.cloudFetch
+      .mockResolvedValueOnce({
+        body: {
+          messages: [
+            {
+              createdAt: new Date().toISOString(),
+              fromPhone: "351900000001",
+              id: "m-typing",
+              messageType: "text",
+              text: "olá",
+              waMessageId: "wamid.inbound.fake",
+            },
+          ],
+        },
+        ok: true,
+      })
+      .mockResolvedValue({ body: {}, ok: true });
+
+    await pollWhatsAppInbound(prisma, "https://cloud", "tok", log, undefined);
+    return mocks.handleInboundMessage.mock.calls[0]?.[2];
+  }
+
+  it("com a opção ligada pede o indicador à Cloud", async () => {
+    const transport = await pollOneTypingSetup(true);
+    expect(transport?.onAiStart).toBeTypeOf("function");
+    transport?.onAiStart?.();
+    expect(mocks.cloudFetch).toHaveBeenCalledWith(
+      "https://cloud",
+      "/whatsapp/typing",
+      expect.objectContaining({
+        body: { messageId: "wamid.inbound.fake" },
+        method: "POST",
+        token: "tok",
+      })
+    );
+  });
+
+  it("com a opção desligada não prepara nem pede o indicador", async () => {
+    const transport = await pollOneTypingSetup(false);
+    expect(transport?.onAiStart).toBeUndefined();
+    expect(mocks.cloudFetch).not.toHaveBeenCalledWith(
+      "https://cloud",
+      "/whatsapp/typing",
+      expect.anything()
     );
   });
 });

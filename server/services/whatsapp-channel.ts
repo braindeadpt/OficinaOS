@@ -56,12 +56,22 @@ interface SettingsLike {
   whatsappTransport?: string | null;
 }
 
+export interface WhatsAppMetaError {
+  category?: string;
+  code?: number;
+  fbtraceId?: string;
+  retryable?: boolean;
+  subcode?: number;
+}
+
 export interface SendResult {
   error?: string;
   /** Id da mensagem aceite quando o provider o devolve (key.id da
    *  Evolution, wamid da Meta direta ou via relay cloud) — o livro de
    *  ponto correlaciona a resposta citada com a pergunta enviada. */
   messageId?: string;
+  /** Diagnóstico estruturado devolvido pela Cloud numa rejeição Meta. */
+  metaError?: WhatsAppMetaError;
   success: boolean;
 }
 
@@ -240,6 +250,21 @@ function canFallbackAfterNetworkError(error: unknown): boolean {
   return code !== null && FALLBACK_SAFE_NETWORK_CODES.has(code);
 }
 
+function cloudMetaError(body: unknown): WhatsAppMetaError | undefined {
+  const raw = (body as { error?: { meta?: WhatsAppMetaError } } | null)?.error
+    ?.meta;
+  if (!raw) {
+    return;
+  }
+  return {
+    ...(raw.category ? { category: raw.category } : {}),
+    ...(raw.code === undefined ? {} : { code: raw.code }),
+    ...(raw.fbtraceId ? { fbtraceId: raw.fbtraceId } : {}),
+    ...(raw.retryable === undefined ? {} : { retryable: raw.retryable }),
+    ...(raw.subcode === undefined ? {} : { subcode: raw.subcode }),
+  };
+}
+
 async function sendViaCloud(
   channel: Extract<WhatsAppChannel, { mode: "cloud" }>,
   body: Record<string, unknown>
@@ -264,8 +289,10 @@ async function sendViaCloud(
     };
   }
   if (!res.ok) {
+    const metaError = cloudMetaError(res.body);
     const result: CloudSendResult = {
       error: cloudError(res.status, res.body),
+      ...(metaError ? { metaError } : {}),
       success: false,
     };
     // Só indisponibilidade da infraestrutura/relay permite fallback. Erros

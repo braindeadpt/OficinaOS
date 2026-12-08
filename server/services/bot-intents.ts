@@ -90,6 +90,9 @@ export interface InboundMessage {
    *  registo a partir daqui; ausente → createdAt (hora de receção). */
   sentAt?: string;
   text: string | null;
+  /** wamid da mensagem inbound na Meta — necessário para marcar como lida
+   *  com indicador «a escrever…»; o `id` local da fila Cloud não serve. */
+  waMessageId?: string;
 }
 
 export interface BotAiChannelConfig {
@@ -726,6 +729,8 @@ export async function composeReply(
     /** Mensagem inbound já gravada na inbox — a IA lê o histórico da
      *  conversa excluindo-a (o userText vai à parte, §G.4). */
     inboxRecord?: { conversationId: string; messageId: string };
+    /** Chamado imediatamente antes de pedir a resposta à IA. */
+    onAiStart?: () => void;
   } = {}
 ): Promise<BotReply> {
   const { customers, jobs } = await findCustomerJobs(ctx, msg.fromPhone);
@@ -782,6 +787,9 @@ export async function composeReply(
       ).catch(() => undefined)
     : undefined;
 
+  if (ai.enabled) {
+    opts.onAiStart?.();
+  }
   const res = await askBotAi(toolCtx, ai, {
     channel: ai.channel,
     context: rulesContextInput(
@@ -907,10 +915,21 @@ export class InboxPersistError extends Error {
   }
 }
 
+interface TransportMetaError {
+  category?: string;
+  code?: number;
+  fbtraceId?: string;
+  retryable?: boolean;
+  subcode?: number;
+}
+
 export interface InboundTransport {
   /** Meta oficial fora da janela de 24h: SIM/NÃO não decide orçamentos. */
   allowQuoteDecision?: boolean;
   channelLabel: string;
+  /** Chamado uma vez quando a IA vai começar a preparar a resposta —
+   *  usado pelo WhatsApp oficial para o indicador «a escrever…». */
+  onAiStart?: () => void;
   plainText?: boolean;
   /** Livro de ponto (Pro "ponto"): presente só nos canais que falam
    *  ponto — transport diz à Cloud por onde a marcação chegou e
@@ -931,9 +950,11 @@ export interface InboundTransport {
    *  perguntas de seguimento para a citação da resposta apontar para a
    *  mensagem real a que o trabalhador respondeu. Ausente quando o
    *  canal não devolve ids (SMS, envio suprimido). */
-  sendWithId?: (
-    text: string
-  ) => Promise<{ messageId?: string; success: boolean }>;
+  sendWithId?: (text: string) => Promise<{
+    messageId?: string;
+    metaError?: TransportMetaError;
+    success: boolean;
+  }>;
   /** Envio suprimido (mensagem >23 h Meta, bot suspenso): o pipeline
    *  corre mas nada sai — a inbox grava o inbound, não o "envio". */
   silentSend?: boolean;
@@ -1072,6 +1093,19 @@ function botReplyExternalId(msg: InboundMessage, text: string): string {
   return `bot-reply:${msg.id}:${digest}`;
 }
 
+function waErrorFields(channel: string, metaError?: TransportMetaError) {
+  if (channel !== "whatsapp" || !metaError) {
+    return {};
+  }
+  return {
+    waErrorCategory: metaError.category ?? "unknown",
+    waErrorCode: metaError.code ?? null,
+    waErrorFbtraceId: metaError.fbtraceId ?? null,
+    waErrorRetryable: metaError.retryable ?? null,
+    waErrorSubcode: metaError.subcode ?? null,
+  };
+}
+
 async function sendAndRecordReply(
   ctx: BotReplyCtx,
   msg: InboundMessage,
@@ -1100,8 +1134,17 @@ async function sendAndRecordReply(
     }
   }
   let sent = true;
+  let messageId: string | undefined;
+  let metaError: TransportMetaError | undefined;
   try {
-    sent = await t.send(text);
+    if (t.sendWithId) {
+      const result = await t.sendWithId(text);
+      sent = result.success;
+      messageId = result.messageId;
+      metaError = result.metaError;
+    } else {
+      sent = await t.send(text);
+    }
   } catch (err) {
     // Falha de transporte: sent=false deixa o poller re-tentar — e a
     // escalada ao staff em baixo tem de correr na mesma (um pedido de
@@ -1119,6 +1162,10 @@ async function sendAndRecordReply(
       handledBy,
       phone: msg.fromPhone,
       text,
+      ...(ctx.inbox.channel === "whatsapp" && messageId
+        ? { waMessageId: messageId }
+        : {}),
+      ...waErrorFields(ctx.inbox.channel, metaError),
     }).catch((err) =>
       ctx.log.warn({ err }, `${t.channelLabel}: inbox outbound falhou`)
     );
@@ -1738,6 +1785,7 @@ export async function handleInboundMessage(
   const out = await composeReply(ctx, msg, t.plainText, {
     allowQuoteDecision: t.allowQuoteDecision,
     inboxRecord: inboxRecord ?? undefined,
+    onAiStart: t.onAiStart,
   });
   if (isStop && !withinLimit) {
     out.text = "";

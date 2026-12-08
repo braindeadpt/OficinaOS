@@ -5,6 +5,7 @@ import { Icon } from "@/components/ui/icon";
 import { Select } from "@/components/ui/select";
 import { useCan } from "@/hooks/use-can";
 import api, { getErrorMessage } from "@/lib/api";
+import { copyTextToClipboard } from "@/lib/clipboard";
 import { useAiInboxStore } from "@/stores/ai-inbox";
 import { useAuthStore } from "@/stores/auth";
 
@@ -39,6 +40,7 @@ interface Conversation {
 
 interface Message {
   body: string;
+  channel: string;
   createdBy: { id: string; name: string } | null;
   deliveryStatus: string;
   direction: "INBOUND" | "OUTBOUND" | string;
@@ -46,6 +48,9 @@ interface Message {
   id: string;
   readAt: string | null;
   receivedAt: string;
+  waDeliveryStatus: string | null;
+  waErrorCategory: string | null;
+  waErrorFbtraceId: string | null;
 }
 
 interface Draft {
@@ -158,6 +163,20 @@ function MessageBubble({ m, t }: { m: Message; t: (k: string) => string }) {
   } else if (m.handledBy === "SYSTEM") {
     por = t("inbox.by_system");
   }
+  const waStatus = m.waDeliveryStatus?.toLowerCase() ?? null;
+  const waFailed =
+    waStatus === "failed" || (!waStatus && m.deliveryStatus === "FAILED");
+  const waCategory = m.waErrorCategory ?? "unknown";
+  const copyFbtrace = async () => {
+    if (!m.waErrorFbtraceId) {
+      return;
+    }
+    if (await copyTextToClipboard(m.waErrorFbtraceId)) {
+      toast.success(t("inbox.copied"));
+    } else {
+      toast.error(t("inbox.copy_failed"));
+    }
+  };
   return (
     <div className={`flex ${inbound ? "justify-start" : "justify-end"}`}>
       <div
@@ -168,12 +187,37 @@ function MessageBubble({ m, t }: { m: Message; t: (k: string) => string }) {
         }`}
       >
         <p className="whitespace-pre-wrap text-sm">{m.body}</p>
-        <div className="mt-1 flex items-center gap-1.5 text-[11px] text-on-surface-variant">
+        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-on-surface-variant">
           {!inbound && por && <span>{por} ·</span>}
           <span>{timeLabel(m.receivedAt)}</span>
-          {!inbound && m.deliveryStatus === "FAILED" && (
-            <span className="text-error">{t("inbox.send_failed")}</span>
+          {!inbound && m.channel === "whatsapp" && waStatus && (
+            <span className={waStatus === "failed" ? "text-error" : undefined}>
+              · {t(`inbox.wa_status_${waStatus}`)}
+            </span>
           )}
+          {!inbound && m.channel === "whatsapp" && waFailed && (
+            <span className="text-error">
+              · {t(`inbox.wa_error_${waCategory}`)}
+            </span>
+          )}
+          {!inbound &&
+            m.channel === "whatsapp" &&
+            waFailed &&
+            m.waErrorFbtraceId && (
+              <button
+                className="font-mono underline decoration-dotted underline-offset-2"
+                onClick={copyFbtrace}
+                title={t("inbox.wa_fbtrace_copy")}
+                type="button"
+              >
+                fbtrace: {m.waErrorFbtraceId}
+              </button>
+            )}
+          {!inbound &&
+            m.deliveryStatus === "FAILED" &&
+            waStatus !== "failed" && (
+              <span className="text-error">{t("inbox.send_failed")}</span>
+            )}
         </div>
       </div>
     </div>
