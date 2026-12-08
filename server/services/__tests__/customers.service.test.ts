@@ -104,12 +104,16 @@ describe("create", () => {
       phone: "912345678",
     });
 
-    const result = await create(prisma, {
-      name: "Maria S.",
-      phone: "912 345 678",
-      useExisting: true,
-      whatsappConsent: true,
-    });
+    const result = await create(
+      prisma,
+      {
+        name: "Maria S.",
+        phone: "912 345 678",
+        useExisting: true,
+        whatsappConsent: true,
+      },
+      { canEditExisting: true }
+    );
 
     expect(result).toHaveProperty("id", "cust-9");
     const call = (prisma.customer.upsert as ReturnType<typeof vi.fn>).mock
@@ -117,6 +121,32 @@ describe("create", () => {
     expect(call.where).toEqual({ phone: "912345678" });
     expect(call.update).not.toHaveProperty("name");
     expect(call.update).toHaveProperty("whatsappConsent", true);
+  });
+
+  it("reuses an existing customer without edits when the caller cannot edit customers", async () => {
+    (prisma.$queryRaw as ReturnType<typeof vi.fn>).mockResolvedValue([
+      { id: "cust-9", name: "Maria Silva", phone: "912345678" },
+    ]);
+    (prisma.customer.upsert as ReturnType<typeof vi.fn>).mockResolvedValue({
+      id: "cust-9",
+      name: "Maria Silva",
+      phone: "912345678",
+    });
+
+    await create(prisma, {
+      address: "Rua Nova 1",
+      email: "nova@example.com",
+      name: "Maria S.",
+      notes: "Nota nova",
+      phone: "912 345 678",
+      taxId: "123456789",
+      useExisting: true,
+      whatsappConsent: true,
+    });
+
+    const call = (prisma.customer.upsert as ReturnType<typeof vi.fn>).mock
+      .calls[0][0];
+    expect(call.update).toEqual({});
   });
 });
 

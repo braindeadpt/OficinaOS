@@ -69,7 +69,11 @@ async function phoneMatchClause(
   return ids.length > 0 ? { id: { in: ids } } : null;
 }
 
-export async function create(prisma: PrismaClient, input: CreateCustomerInput) {
+export async function create(
+  prisma: PrismaClient,
+  input: CreateCustomerInput,
+  options: { canEditExisting?: boolean } = {}
+) {
   const email = input.email?.trim() || null;
 
   // Same phone in another format ("912 345 678" vs "912345678") would slip
@@ -93,28 +97,31 @@ export async function create(prisma: PrismaClient, input: CreateCustomerInput) {
   }
 
   // Only reached for an existing customer the caller chose to reuse — keep
-  // their name, fill in what the form added.
+  // their name, fill in what the form added. Reusing a match is part of
+  // create, but changing it is an edit; create-only roles must not overwrite
+  // customer-file data through quick-add.
   const updateData: Record<string, unknown> = {};
-  if (email) {
+  const canEditExisting = existing && options.canEditExisting === true;
+  if (canEditExisting && email) {
     updateData.email = email;
   }
   // Granting consent via the quick-add upsert is fine; revoking is not — a
   // quick-add form with the box unchecked must not silently opt out an
   // existing opted-in customer. Revocation goes through update().
-  if (input.whatsappConsent) {
+  if (canEditExisting && input.whatsappConsent) {
     updateData.whatsappConsent = true;
     updateData.whatsappConsentAt = new Date();
   }
   const taxId = input.taxId?.trim() || null;
-  if (taxId) {
+  if (canEditExisting && taxId) {
     updateData.taxId = taxId;
   }
   const address = input.address?.trim() || null;
-  if (address) {
+  if (canEditExisting && address) {
     updateData.address = address;
   }
   const notes = input.notes?.trim() || null;
-  if (notes) {
+  if (canEditExisting && notes) {
     updateData.notes = notes;
   }
 

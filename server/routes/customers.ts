@@ -20,6 +20,7 @@ import {
   search as searchCustomers,
   update as updateCustomer,
 } from "../services/customers.service.js";
+import { getRole } from "../utils/request.js";
 import { resolveZodErrors } from "../utils/resolve-validation-messages.js";
 
 // biome-ignore lint/suspicious/useAwait: FastifyPluginAsync requires async
@@ -123,7 +124,15 @@ export const customersRoutes: FastifyPluginAsync = async (app) => {
           ),
         });
       }
-      const customer = await createCustomer(app.prisma, parsed.data);
+      const editPermission = await req.server.auth.api.userHasPermission({
+        body: {
+          role: getRole(req),
+          permissions: { customers: ["edit"] },
+        },
+      });
+      const customer = await createCustomer(app.prisma, parsed.data, {
+        canEditExisting: editPermission.success === true,
+      });
       return reply.status(201).send(customer);
     }
   );

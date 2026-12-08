@@ -292,7 +292,58 @@ describe("customer field limits and duplicate phones", () => {
     expect(res.statusCode).toBe(201);
     expect(mocks.createCustomer).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ useExisting: true })
+      expect.objectContaining({ useExisting: true }),
+      { canEditExisting: true }
+    );
+  });
+});
+
+describe("POST /api/customers", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("passes edit authority to quick-add reuse for users who can edit customers", async () => {
+    mocks.createCustomer.mockResolvedValue({ id: "cust-1" });
+
+    const app = buildApp("user-1", "OWNER");
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/customers",
+      payload: { name: "Cliente", phone: "912345678", useExisting: true },
+    });
+
+    expect(res.statusCode).toBe(201);
+    expect(mocks.createCustomer).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ useExisting: true }),
+      { canEditExisting: true }
+    );
+  });
+
+  it("does not grant edit authority to quick-add reuse for create-only users", async () => {
+    mocks.createCustomer.mockResolvedValue({ id: "cust-1" });
+
+    const app = buildApp("user-1", "TECHNICIAN");
+    mocks.userHasPermission.mockImplementation(
+      ({ body: { permissions } }: any) => {
+        if (permissions.customers?.includes("edit")) {
+          return { success: false };
+        }
+        return { success: true };
+      }
+    );
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/customers",
+      payload: { name: "Cliente", phone: "912345678", useExisting: true },
+    });
+
+    expect(res.statusCode).toBe(201);
+    expect(mocks.createCustomer).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ useExisting: true }),
+      { canEditExisting: false }
     );
   });
 });
