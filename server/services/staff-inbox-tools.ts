@@ -69,7 +69,7 @@ export async function reconcileStaleSending(
 ): Promise<boolean> {
   const sent = await prisma.businessMessage.findFirst({
     select: { id: true, receivedAt: true },
-    where: { externalId: `draft:${draft.id}` },
+    where: { deliveryStatus: "SENT", externalId: `draft:${draft.id}` },
   });
   if (!sent) {
     return false;

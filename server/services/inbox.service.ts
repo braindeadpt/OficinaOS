@@ -256,11 +256,46 @@ export async function recordInboundMessage(
   }
 }
 
+async function touchConversationForOutbound(
+  prisma: DbClient,
+  conversationId: string,
+  at: Date,
+  successful: boolean
+): Promise<void> {
+  await Promise.all([
+    prisma.inboxConversation.updateMany({
+      data: { lastMessageAt: at },
+      where: { id: conversationId, lastMessageAt: { lt: at } },
+    }),
+    successful
+      ? prisma.inboxConversation.updateMany({
+          data: { lastOutboundAt: at },
+          where: {
+            id: conversationId,
+            OR: [
+              { lastOutboundAt: { equals: null } },
+              { lastOutboundAt: { lt: at } },
+            ],
+          },
+        })
+      : Promise.resolve({ count: 0 }),
+  ]);
+}
+
 async function markFailedOutboundSent(
   prisma: DbClient,
   log: InboxLogger,
-  existing: { deliveryStatus: string; id: string },
-  opts: { deliveryStatus?: string; text: string; waMessageId?: string | null }
+  existing: {
+    conversationId: string | null;
+    deliveryStatus: string;
+    id: string;
+  },
+  opts: {
+    at?: Date;
+    deliveryStatus?: string;
+    text: string;
+    waMessageId?: string | null;
+  }
 ): Promise<void> {
   if (
     existing.deliveryStatus !== "FAILED" ||
@@ -268,8 +303,8 @@ async function markFailedOutboundSent(
   ) {
     return;
   }
-  await prisma.businessMessage
-    .update({
+  try {
+    await prisma.businessMessage.update({
       data: {
         body: opts.text,
         deliveryStatus: "SENT",
@@ -281,8 +316,94 @@ async function markFailedOutboundSent(
         ...(opts.waMessageId ? { waMessageId: opts.waMessageId } : {}),
       },
       where: { id: existing.id },
-    })
-    .catch((err) => log.warn({ err }, "inbox: atualização do outbound falhou"));
+    });
+    if (existing.conversationId) {
+      await touchConversationForOutbound(
+        prisma,
+        existing.conversationId,
+        opts.at ?? new Date(),
+        true
+      );
+    }
+  } catch (err) {
+    log.warn({ err }, "inbox: atualização do outbound falhou");
+  }
+}
+
+async function refreshFailedOutbound(
+  prisma: DbClient,
+  log: InboxLogger,
+  existing: {
+    conversationId: string | null;
+    deliveryStatus: string;
+    id: string;
+  },
+  opts: RecordBase & { at?: Date; deliveryStatus?: string }
+): Promise<boolean> {
+  if (
+    existing.deliveryStatus !== "FAILED" ||
+    opts.deliveryStatus !== "FAILED"
+  ) {
+    return false;
+  }
+  try {
+    await prisma.businessMessage.update({
+      data: {
+        body: opts.text,
+        waErrorCategory: opts.waErrorCategory ?? null,
+        waErrorCode: opts.waErrorCode ?? null,
+        waErrorFbtraceId: opts.waErrorFbtraceId ?? null,
+        waErrorRetryable: opts.waErrorRetryable ?? null,
+        waErrorSubcode: opts.waErrorSubcode ?? null,
+        ...(opts.waMessageId ? { waMessageId: opts.waMessageId } : {}),
+      },
+      where: { id: existing.id },
+    });
+    if (existing.conversationId) {
+      await touchConversationForOutbound(
+        prisma,
+        existing.conversationId,
+        opts.at ?? new Date(),
+        false
+      );
+    }
+    return true;
+  } catch (err) {
+    log.warn({ err }, "inbox: atualização da falha outbound falhou");
+    return true;
+  }
+}
+
+type OutboundRecordOptions = RecordBase & {
+  conversationId?: string | null;
+  createdById?: string | null;
+  deliveryStatus?: string;
+  handledBy: string;
+};
+
+async function reconcileExistingOutbound(
+  prisma: DbClient,
+  log: InboxLogger,
+  opts: OutboundRecordOptions
+): Promise<RecordedMessage | null> {
+  if (!opts.externalId) {
+    return null;
+  }
+  const existing = await prisma.businessMessage.findFirst({
+    where: { channel: opts.channel, externalId: opts.externalId },
+    select: { deliveryStatus: true, id: true, conversationId: true },
+  });
+  if (!existing?.conversationId) {
+    return null;
+  }
+  if (!(await refreshFailedOutbound(prisma, log, existing, opts))) {
+    await markFailedOutboundSent(prisma, log, existing, opts);
+  }
+  return {
+    conversationId: existing.conversationId,
+    created: false,
+    messageId: existing.id,
+  };
 }
 
 /**
@@ -292,12 +413,7 @@ async function markFailedOutboundSent(
 export async function recordOutboundMessage(
   prisma: DbClient,
   log: InboxLogger,
-  opts: RecordBase & {
-    conversationId?: string | null;
-    createdById?: string | null;
-    deliveryStatus?: string;
-    handledBy: string;
-  }
+  opts: OutboundRecordOptions
 ): Promise<RecordedMessage | null> {
   const at = opts.at ?? new Date();
   // Com conversationId conhecido (rascunho aprovado, reply staff) usa-se
@@ -321,23 +437,15 @@ export async function recordOutboundMessage(
     intlPhone = internationalPhoneDigits(opts.phone, countryCode);
     key = inboxConversationKey(opts.channel, opts.phone, countryCode);
   }
-  if (opts.externalId) {
-    const existing = await prisma.businessMessage.findFirst({
-      where: { channel: opts.channel, externalId: opts.externalId },
-      select: { deliveryStatus: true, id: true, conversationId: true },
-    });
-    if (existing?.conversationId) {
-      await markFailedOutboundSent(prisma, log, existing, opts);
-      return {
-        conversationId: existing.conversationId,
-        created: false,
-        messageId: existing.id,
-      };
-    }
+  const existing = await reconcileExistingOutbound(prisma, log, opts);
+  if (existing) {
+    return existing;
   }
   const customerId =
     opts.customerId ?? (await matchCustomer(prisma, opts.phone));
-  const customerFacing = (opts.direction ?? "OUTBOUND") !== "NOTE";
+  const customerFacing =
+    (opts.direction ?? "OUTBOUND") !== "NOTE" &&
+    opts.deliveryStatus !== "FAILED";
   try {
     const [conversation, message] = await prisma.$transaction(async (tx) => {
       const conv = await tx.inboxConversation.upsert({
@@ -387,19 +495,9 @@ export async function recordOutboundMessage(
       messageId: message.id,
     };
   } catch (err) {
-    if (opts.externalId) {
-      const existing = await prisma.businessMessage.findFirst({
-        where: { channel: opts.channel, externalId: opts.externalId },
-        select: { deliveryStatus: true, id: true, conversationId: true },
-      });
-      if (existing?.conversationId) {
-        await markFailedOutboundSent(prisma, log, existing, opts);
-        return {
-          conversationId: existing.conversationId,
-          created: false,
-          messageId: existing.id,
-        };
-      }
+    const existing = await reconcileExistingOutbound(prisma, log, opts);
+    if (existing) {
+      return existing;
     }
     log.warn({ err }, "inbox: recordOutbound falhou");
     return null;
@@ -407,6 +505,7 @@ export async function recordOutboundMessage(
 }
 
 export interface WhatsAppDeliveryStatusUpdate {
+  createdAt?: string | null;
   errorCategory?: string | null;
   errorCode?: number | null;
   errorRetryable?: boolean | null;
@@ -423,16 +522,58 @@ const WA_DELIVERY_RANK: Record<string, number> = {
   READ: 3,
   FAILED: 4,
 };
+const UNMATCHED_STATUS_RETRY_WINDOW_MS = 5 * 60 * 1000;
+
+function isRecentUnmatchedStatus(
+  update: WhatsAppDeliveryStatusUpdate
+): boolean {
+  const occurredAt = Date.parse(update.createdAt ?? update.statusAt ?? "");
+  return (
+    !Number.isFinite(occurredAt) ||
+    Date.now() - occurredAt < UNMATCHED_STATUS_RETRY_WINDOW_MS
+  );
+}
+
+function waStatusErrorData(
+  failed: boolean,
+  update: WhatsAppDeliveryStatusUpdate
+) {
+  if (!failed) {
+    return {
+      waErrorCategory: null,
+      waErrorCode: null,
+      waErrorFbtraceId: null,
+      waErrorRetryable: null,
+      waErrorSubcode: null,
+    };
+  }
+  return {
+    waErrorCategory: update.errorCategory ?? "unknown",
+    waErrorCode: update.errorCode ?? null,
+    waErrorFbtraceId: update.fbtraceId ?? null,
+    waErrorRetryable: update.errorRetryable ?? null,
+    waErrorSubcode: update.errorSubcode ?? null,
+  };
+}
 
 /** Aplica um callback de estado do WhatsApp oficial à mensagem ligada pelo
  *  wamid. Estados fora de ordem nunca fazem o valor andar para trás
- *  (`delivered` depois de `read` é ignorado). Devolve false só em falha de
- *  infraestrutura — a fila Cloud pode então reentregar o estado. */
+ *  (`delivered` depois de `read` é ignorado). Devolve false em falha de
+ *  infraestrutura ou numa corrida recente de wamid ainda não gravado — a
+ *  fila Cloud pode então reentregar o estado. */
 export async function applyWhatsAppDeliveryStatus(
   prisma: DbClient,
   log: InboxLogger,
   update: WhatsAppDeliveryStatusUpdate
 ): Promise<boolean> {
+  if (
+    typeof update.status !== "string" ||
+    typeof update.waMessageId !== "string"
+  ) {
+    // Payload incompatível não é recuperável por retry — consome sem
+    // bloquear a fila nem atrasar PARAR/STOP.
+    return true;
+  }
   const status = update.status.toUpperCase();
   const nextRank = WA_DELIVERY_RANK[status];
   if (!nextRank) {
@@ -444,8 +585,12 @@ export async function applyWhatsAppDeliveryStatus(
       where: { waMessageId: update.waMessageId },
     });
     if (!message) {
-      // Mensagens enviadas antes desta correlação existir não têm wamid
-      // local; reter o estado para sempre bloqueava a fila da Cloud.
+      if (isRecentUnmatchedStatus(update)) {
+        // O envio pode já ter sido aceite pela Cloud mas ainda não ter
+        // gravado o wamid local. Sem retenção curta este estado final
+        // perdia-se; ao fim da janela assume-se envio legado e consome.
+        return false;
+      }
       log.warn(
         { waMessageIdSuffix: update.waMessageId.slice(-6) },
         "inbox: estado WhatsApp sem mensagem local"
@@ -464,11 +609,7 @@ export async function applyWhatsAppDeliveryStatus(
           ? new Date(parsedAt)
           : new Date(),
         waDeliveryStatus: status,
-        waErrorCategory: failed ? (update.errorCategory ?? "unknown") : null,
-        waErrorCode: failed ? (update.errorCode ?? null) : null,
-        waErrorFbtraceId: failed ? (update.fbtraceId ?? null) : null,
-        waErrorRetryable: failed ? (update.errorRetryable ?? null) : null,
-        waErrorSubcode: failed ? (update.errorSubcode ?? null) : null,
+        ...waStatusErrorData(failed, update),
       },
       where: { id: message.id },
     });

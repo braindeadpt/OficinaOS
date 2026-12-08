@@ -82,6 +82,28 @@ describe("applyWhatsAppDeliveryStatus", () => {
     });
   });
 
+  it("estado recente sem mensagem local fica para retry; antigo é consumido", async () => {
+    const { prisma } = prismaFor({
+      id: "bm-1",
+      waDeliveryStatus: "SENT",
+      waMessageId: "wamid.fake.known",
+    });
+
+    const recent = await applyWhatsAppDeliveryStatus(prisma, log, {
+      createdAt: new Date().toISOString(),
+      status: "read",
+      waMessageId: "wamid.fake.missing",
+    });
+    const old = await applyWhatsAppDeliveryStatus(prisma, log, {
+      createdAt: "2020-01-01T10:00:00.000Z",
+      status: "read",
+      waMessageId: "wamid.fake.legacy",
+    });
+
+    expect(recent).toBe(false);
+    expect(old).toBe(true);
+  });
+
   it("delivered depois de read não faz o estado andar para trás", async () => {
     const { prisma, update } = prismaFor({
       id: "bm-1",

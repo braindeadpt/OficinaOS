@@ -162,7 +162,15 @@ async function consumeDeliveryStatuses(
 ): Promise<void> {
   const ackIds: string[] = [];
   for (const status of statuses) {
-    if (!(status.id && status.waMessageId && status.status)) {
+    if (!status || typeof status !== "object" || !status.id) {
+      continue;
+    }
+    if (
+      typeof status.waMessageId !== "string" ||
+      typeof status.status !== "string"
+    ) {
+      // Incompatível não é recuperável por retry; com id Cloud é consumido.
+      ackIds.push(status.id);
       continue;
     }
     if (await applyWhatsAppDeliveryStatus(prisma, log, status)) {
@@ -182,7 +190,8 @@ async function consumeDeliveryStatuses(
 }
 
 function statusesFromBody(body: unknown): CloudDeliveryStatus[] {
-  return (body as { statuses?: CloudDeliveryStatus[] } | null)?.statuses ?? [];
+  const statuses = (body as { statuses?: unknown } | null)?.statuses;
+  return Array.isArray(statuses) ? (statuses as CloudDeliveryStatus[]) : [];
 }
 
 /** Pedido best-effort do indicador oficial «a escrever…». Falhas não podem
@@ -350,14 +359,9 @@ async function pollWhatsAppInboundCycle(
     return;
   }
   const messages = (res.body as { messages?: InboundMessage[] }).messages ?? [];
-  await consumeDeliveryStatuses(
-    prisma,
-    apiUrl,
-    token,
-    log,
-    statusesFromBody(res.body)
-  );
+  const deliveryStatuses = statusesFromBody(res.body);
   if (messages.length === 0) {
+    await consumeDeliveryStatuses(prisma, apiUrl, token, log, deliveryStatuses);
     return;
   }
 
@@ -396,6 +400,9 @@ async function pollWhatsAppInboundCycle(
   };
 
   await drainInbound(ctx, messages, blockedEvolution);
+  // Revogações PARAR/STOP correm primeiro; estados de entrega são
+  // visibilidade operacional e nunca podem atrasar consentimento.
+  await consumeDeliveryStatuses(prisma, apiUrl, token, log, deliveryStatuses);
 }
 
 /** Processa uma mensagem no consumo record-only. Devolve true se pode
@@ -459,14 +466,9 @@ async function drainInboxOnly(
     return;
   }
   const messages = (res.body as { messages?: InboundMessage[] }).messages ?? [];
-  await consumeDeliveryStatuses(
-    prisma,
-    apiUrl,
-    token,
-    log,
-    statusesFromBody(res.body)
-  );
+  const deliveryStatuses = statusesFromBody(res.body);
   if (messages.length === 0) {
+    await consumeDeliveryStatuses(prisma, apiUrl, token, log, deliveryStatuses);
     return;
   }
   const ctx: BotReplyCtx = {
@@ -507,6 +509,7 @@ async function drainInboxOnly(
       inFlightIds.delete(id);
     }
   }
+  await consumeDeliveryStatuses(prisma, apiUrl, token, log, deliveryStatuses);
 }
 
 /**
@@ -525,13 +528,7 @@ async function drainStopOnly(
     return;
   }
   const messages = (res.body as { messages?: InboundMessage[] }).messages ?? [];
-  await consumeDeliveryStatuses(
-    prisma,
-    apiUrl,
-    token,
-    log,
-    statusesFromBody(res.body)
-  );
+  const deliveryStatuses = statusesFromBody(res.body);
   const ackIds: string[] = [];
   const processed: string[] = [];
   for (const msg of messages) {
@@ -561,6 +558,7 @@ async function drainStopOnly(
       inFlightIds.delete(id);
     }
   }
+  await consumeDeliveryStatuses(prisma, apiUrl, token, log, deliveryStatuses);
 }
 
 /**
