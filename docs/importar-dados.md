@@ -63,20 +63,40 @@ Prisma text. On the import screen you can **download a CSV with the errors**
   (`new − old`), inside a per-row transaction — the stock ledger keeps the
   who/when/why trail.
 
-### Jobs — historical import
+### Customers
 
+- Customer imports accept name, phone, email, tax ID, address and notes.
+- `address` and `notes` are personal customer fields. They are written only
+  when the actor has the personal-data permission used for trade-ins; without
+  it, direct customer creation is refused with
+  `CUSTOMER_PERSONAL_FIELDS_FORBIDDEN` and customer-import rows carrying those
+  fields are row errors. Import/export routes are already OWNER-only, so a
+  technician cannot use the importer to bypass that rule.
+
+### Jobs — open and historical import
+
+- Open repairs and historical repairs are separate entities:
+  `/api/import/jobs-open` and `/api/import/jobs-history` (the same entity names
+  are used under `/api/import/:entity/preview`). There is no combined
+  `/api/import/jobs` import endpoint.
 - The customer is found by **normalized phone** (`normalizePhone` +
   `findByNormalizedPhone`, same as `customers.service.create`); if missing,
   created.
 - The brand is looked up case-insensitive; if missing, created.
 - `jobCode` and `ref`/`externalRef` serve to **deduplicate reimports**: a row
   whose reference already exists counts as `skipped`, never duplicated.
-- `status`, `createdAt` and `deliveredAt` are optional. Historical import
-  assumes `DELIVERED` by default. Dates accept ISO (`2025-12-01`,
-  `2025-12-01T10:30:00Z`) and PT format (`01/12/2025`).
-- Each imported job records `JOB_CREATED` in the audit log (and
-  `STATUS_CHANGED → DELIVERED` stamped at `deliveredAt` when applicable, so
-  the export shows the delivery date again).
+- An open repair without `status` is a row error — the status is never guessed.
+- In a historical import, a row without `status` is also a row error unless the
+  owner explicitly confirms that the file is delivered history
+  (`historyDelivered` in the import options / the confirmation checkbox in the
+  UI). Only with that confirmation does a missing status default to
+  `DELIVERED`.
+- Dates accept ISO (`2025-12-01`, `2025-12-01T10:30:00Z`) and PT format
+  (`01/12/2025`); the final date cannot be before the intake date.
+- Each imported job records `JOB_CREATED` in the audit log. When the file has
+  a final date, the imported terminal status (`DELIVERED`, `RETURNED` or
+  `CANCELLED`) is stamped at that date with import metadata; the importer does
+  not invent a transition to `DELIVERED` for another terminal status.
 
 ## Export
 

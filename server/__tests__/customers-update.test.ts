@@ -178,7 +178,10 @@ describe("PATCH /api/customers/:id", () => {
     const app = buildApp("user-1", "TECHNICIAN");
     mocks.userHasPermission.mockImplementation(
       ({ body: { permissions } }: any) => {
-        if (permissions.customers?.includes("edit")) {
+        if (
+          permissions.customers?.includes("edit") ||
+          permissions.tradeins?.includes("viewPersonal")
+        ) {
           return { success: false };
         }
         return { success: true };
@@ -293,7 +296,7 @@ describe("customer field limits and duplicate phones", () => {
     expect(mocks.createCustomer).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ useExisting: true }),
-      { canEditExisting: true }
+      { canEditExisting: true, canWritePersonalData: true }
     );
   });
 });
@@ -303,31 +306,40 @@ describe("POST /api/customers", () => {
     vi.clearAllMocks();
   });
 
-  it("passes edit authority to quick-add reuse for users who can edit customers", async () => {
+  it("passes edit and personal-data authority to quick-add reuse for users who can edit customers", async () => {
     mocks.createCustomer.mockResolvedValue({ id: "cust-1" });
 
     const app = buildApp("user-1", "OWNER");
     const res = await app.inject({
       method: "POST",
       url: "/api/customers",
-      payload: { name: "Cliente", phone: "912345678", useExisting: true },
+      payload: {
+        address: "Rua Nova 1",
+        name: "Cliente",
+        notes: "Nota nova",
+        phone: "912345678",
+        useExisting: true,
+      },
     });
 
     expect(res.statusCode).toBe(201);
     expect(mocks.createCustomer).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ useExisting: true }),
-      { canEditExisting: true }
+      { canEditExisting: true, canWritePersonalData: true }
     );
   });
 
-  it("does not grant edit authority to quick-add reuse for create-only users", async () => {
+  it("does not grant edit or personal-data authority to quick-add reuse for create-only users", async () => {
     mocks.createCustomer.mockResolvedValue({ id: "cust-1" });
 
     const app = buildApp("user-1", "TECHNICIAN");
     mocks.userHasPermission.mockImplementation(
       ({ body: { permissions } }: any) => {
-        if (permissions.customers?.includes("edit")) {
+        if (
+          permissions.customers?.includes("edit") ||
+          permissions.tradeins?.includes("viewPersonal")
+        ) {
           return { success: false };
         }
         return { success: true };
@@ -336,14 +348,20 @@ describe("POST /api/customers", () => {
     const res = await app.inject({
       method: "POST",
       url: "/api/customers",
-      payload: { name: "Cliente", phone: "912345678", useExisting: true },
+      payload: {
+        address: "Rua Nova 1",
+        name: "Cliente",
+        notes: "Nota nova",
+        phone: "912345678",
+        useExisting: true,
+      },
     });
 
     expect(res.statusCode).toBe(201);
     expect(mocks.createCustomer).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ useExisting: true }),
-      { canEditExisting: false }
+      { canEditExisting: false, canWritePersonalData: false }
     );
   });
 });

@@ -161,6 +161,27 @@ describe("customer import", () => {
     expect(created).not.toHaveProperty("whatsappConsent");
   });
 
+  it("refuses imported address and notes when the actor lacks personal-data permission", async () => {
+    const db = customerDb();
+    const result = await processCustomerRows(
+      db,
+      [VALID_CUSTOMER],
+      "en",
+      { canWriteCustomerPersonalData: false },
+      true
+    );
+    expect(result.created).toBe(0);
+    expect(result.rows[0]?.action).toBe("error");
+    expect(result.rows[0]?.errors.map((error) => error.field)).toEqual([
+      "address",
+      "notes",
+    ]);
+    expect(
+      (db as never as { customer: { create: ReturnType<typeof vi.fn> } })
+        .customer.create
+    ).not.toHaveBeenCalled();
+  });
+
   it("preview validates without writing anything", async () => {
     const db = customerDb();
     const result = await processCustomerRows(

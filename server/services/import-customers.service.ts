@@ -35,6 +35,10 @@ interface CustomerRecord {
   taxId: string | null;
 }
 
+export type CustomerImportOptions = ImportOptions & {
+  canWriteCustomerPersonalData?: boolean;
+};
+
 export interface CustomerDecision {
   action: "create" | "update" | "skip" | "review";
   existing?: CustomerRecord;
@@ -435,11 +439,35 @@ export class CustomerImportMatcher {
   }
 }
 
+function forbiddenPersonalFieldErrors(
+  row: CustomerImportRow,
+  options: CustomerImportOptions,
+  rowNo: number,
+  locale: string
+): ImportRowError[] {
+  const errors: ImportRowError[] = [];
+  if (options.canWriteCustomerPersonalData !== false) {
+    return errors;
+  }
+  for (const field of ["address", "notes"] as const) {
+    if (row[field]?.trim()) {
+      pushRowError(
+        rowNo,
+        field,
+        "validations.customer_personal_fields_forbidden",
+        errors,
+        locale
+      );
+    }
+  }
+  return errors;
+}
+
 export async function processCustomerRows(
   db: DbClient,
   rows: unknown[],
   locale: string,
-  options: ImportOptions,
+  options: CustomerImportOptions,
   write: boolean,
   inOuterTransaction = false
 ): Promise<ImportPreviewResult> {
@@ -454,6 +482,17 @@ export async function processCustomerRows(
       const errors: ImportRowError[] = [];
       pushIssues(parsed.error, rowNo, errors, locale);
       recordRow(result, rowNo, "error", errors);
+      continue;
+    }
+
+    const permissionErrors = forbiddenPersonalFieldErrors(
+      parsed.data,
+      options,
+      rowNo,
+      locale
+    );
+    if (permissionErrors.length > 0) {
+      recordRow(result, rowNo, "error", permissionErrors);
       continue;
     }
 

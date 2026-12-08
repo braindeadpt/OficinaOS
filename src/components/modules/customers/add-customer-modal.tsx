@@ -6,6 +6,7 @@ import ConfirmDiscardDialog from "@/components/ui/confirm-discard-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { useCan } from "@/hooks/use-can";
 import { useCreateCustomer } from "@/hooks/use-create-customer";
 import { useModalEffects } from "@/hooks/use-modal-effects";
 
@@ -45,6 +46,7 @@ export default function AddCustomerModal({
   open,
 }: AddCustomerModalProps) {
   const { t } = useTranslation();
+  const canWritePersonalData = useCan({ tradeins: ["viewPersonal"] });
   const dialogRef = useRef<HTMLDivElement>(null);
   const {
     clearError,
@@ -247,31 +249,35 @@ export default function AddCustomerModal({
               />
             </div>
 
-            <div>
-              <Label htmlFor="add-customer-address">
-                {t("add_customer_modal.address")}
-              </Label>
-              <Textarea
-                id="add-customer-address"
-                maxLength={300}
-                onChange={(e) => updateForm("address", e.target.value)}
-                rows={2}
-                value={form.address}
-              />
-            </div>
+            {canWritePersonalData && (
+              <>
+                <div>
+                  <Label htmlFor="add-customer-address">
+                    {t("add_customer_modal.address")}
+                  </Label>
+                  <Textarea
+                    id="add-customer-address"
+                    maxLength={300}
+                    onChange={(e) => updateForm("address", e.target.value)}
+                    rows={2}
+                    value={form.address}
+                  />
+                </div>
 
-            <div>
-              <Label htmlFor="add-customer-notes">
-                {t("add_customer_modal.notes")}
-              </Label>
-              <Textarea
-                id="add-customer-notes"
-                maxLength={2000}
-                onChange={(e) => updateForm("notes", e.target.value)}
-                rows={3}
-                value={form.notes}
-              />
-            </div>
+                <div>
+                  <Label htmlFor="add-customer-notes">
+                    {t("add_customer_modal.notes")}
+                  </Label>
+                  <Textarea
+                    id="add-customer-notes"
+                    maxLength={2000}
+                    onChange={(e) => updateForm("notes", e.target.value)}
+                    rows={3}
+                    value={form.notes}
+                  />
+                </div>
+              </>
+            )}
           </div>
 
           <label

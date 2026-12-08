@@ -63,6 +63,44 @@ describe("create", () => {
     expect(upsertCall[0].create.email).toBeNull();
   });
 
+  it("refuses to create a customer with address or notes without personal-data permission", async () => {
+    await expect(
+      create(
+        prisma,
+        {
+          address: "Rua Nova 1",
+          name: "Jane Doe",
+          notes: "Nota nova",
+          phone: "+0987654321",
+        },
+        { canWritePersonalData: false }
+      )
+    ).rejects.toMatchObject({ code: "CUSTOMER_PERSONAL_FIELDS_FORBIDDEN" });
+    expect(prisma.customer.upsert).not.toHaveBeenCalled();
+  });
+
+  it("creates address and notes when the actor has personal-data permission", async () => {
+    (prisma.customer.upsert as ReturnType<typeof vi.fn>).mockResolvedValue({
+      id: "cust-1",
+    });
+
+    await create(
+      prisma,
+      {
+        address: "Rua Nova 1",
+        name: "Jane Doe",
+        notes: "Nota nova",
+        phone: "+0987654321",
+      },
+      { canWritePersonalData: true }
+    );
+
+    const upsertCall = (prisma.customer.upsert as ReturnType<typeof vi.fn>).mock
+      .calls[0][0];
+    expect(upsertCall.create.address).toBe("Rua Nova 1");
+    expect(upsertCall.create.notes).toBe("Nota nova");
+  });
+
   it("rejects a phone that matches an existing customer in another format", async () => {
     (prisma.$queryRaw as ReturnType<typeof vi.fn>).mockResolvedValue([
       { id: "cust-9", name: "Maria Silva", phone: "912345678" },

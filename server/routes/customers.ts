@@ -128,23 +128,22 @@ export const customersRoutes: FastifyPluginAsync = async (app) => {
           ),
         });
       }
-      const editPermission = await req.server.auth.api.userHasPermission({
-        body: {
-          role: getRole(req),
-          permissions: { customers: ["edit"] },
-        },
-      });
+      const [editPermission, canWritePersonalData] = await Promise.all([
+        req.server.auth.api.userHasPermission({
+          body: {
+            role: getRole(req),
+            permissions: { customers: ["edit"] },
+          },
+        }),
+        canViewCustomerPersonalData(req),
+      ]);
       const customer = await createCustomer(app.prisma, parsed.data, {
         canEditExisting: editPermission.success === true,
+        canWritePersonalData,
       });
       return reply
         .status(201)
-        .send(
-          projectCustomerPersonalData(
-            customer,
-            await canViewCustomerPersonalData(req)
-          )
-        );
+        .send(projectCustomerPersonalData(customer, canWritePersonalData));
     }
   );
 

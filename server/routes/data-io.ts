@@ -34,6 +34,7 @@ import {
 } from "../services/import-preview-store.js";
 import { isImportTransactionConflict } from "../services/import-transaction.js";
 import { importDecisionFingerprint } from "../services/import-utils.js";
+import { canViewCustomerPersonalData } from "../utils/customer-personal-data.js";
 import { getUserId } from "../utils/request.js";
 import { resolveZodErrors } from "../utils/resolve-validation-messages.js";
 
@@ -255,7 +256,10 @@ export const dataIoRoutes: FastifyPluginAsync = async (app) => {
       const entity = parseEntity(req);
       const body = parseWithSchema(importPreviewChunkSchema, req);
       assertDemoRows(body.rows);
-      const options = body.options ?? {};
+      const options = {
+        ...(body.options ?? {}),
+        canWriteCustomerPersonalData: await canViewCustomerPersonalData(req),
+      };
       const staged = stagePreviewChunk({
         chunkIndex: body.chunkIndex,
         entity,
@@ -346,7 +350,10 @@ export const dataIoRoutes: FastifyPluginAsync = async (app) => {
         // the UI always goes through the preview first.
         const direct = parseWithSchema(importRowsSchema, req);
         rows = direct.rows;
-        options = direct.options ?? {};
+        options = {
+          ...(direct.options ?? {}),
+          canWriteCustomerPersonalData: await canViewCustomerPersonalData(req),
+        };
       }
       assertDemoRows(rows);
       let summary: ImportSummary;
