@@ -171,6 +171,10 @@ export default function EditCustomerDialog({
       : null;
   const canSubmit =
     form.name.trim().length > 0 && form.phone.trim().length > 0 && !phoneError;
+  // Job projections intentionally omit customer-file free text. Do not show
+  // blank editors there — typing into them would overwrite notes the dialog
+  // never loaded. The customer detail endpoint is the canonical editor.
+  const hasCustomerFileFields = "address" in customer && "notes" in customer;
 
   return (
     <div
@@ -261,27 +265,31 @@ export default function EditCustomerDialog({
               />
             </Field>
 
-            <Field label={t("customer_edit_address")}>
-              <Textarea
-                maxLength={300}
-                onChange={(e) =>
-                  setForm((p) => ({ ...p, address: e.target.value }))
-                }
-                rows={2}
-                value={form.address}
-              />
-            </Field>
+            {hasCustomerFileFields && (
+              <>
+                <Field label={t("customer_edit_address")}>
+                  <Textarea
+                    maxLength={300}
+                    onChange={(e) =>
+                      setForm((p) => ({ ...p, address: e.target.value }))
+                    }
+                    rows={2}
+                    value={form.address}
+                  />
+                </Field>
 
-            <Field label={t("customer_edit_notes")}>
-              <Textarea
-                maxLength={2000}
-                onChange={(e) =>
-                  setForm((p) => ({ ...p, notes: e.target.value }))
-                }
-                rows={3}
-                value={form.notes}
-              />
-            </Field>
+                <Field label={t("customer_edit_notes")}>
+                  <Textarea
+                    maxLength={2000}
+                    onChange={(e) =>
+                      setForm((p) => ({ ...p, notes: e.target.value }))
+                    }
+                    rows={3}
+                    value={form.notes}
+                  />
+                </Field>
+              </>
+            )}
 
             <Field horizontal label={t("add_customer_modal.whatsapp_consent")}>
               <input

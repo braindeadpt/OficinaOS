@@ -25,6 +25,11 @@ import {
   findUniqueWithJobs,
 } from "../repositories/customer.repository.js";
 
+function omitCustomerFileFields<T extends Record<string, unknown>>(row: T) {
+  const { address: _address, notes: _notes, ...rest } = row;
+  return rest;
+}
+
 /** Upper bound on phone matches folded into a search; plenty for a shop. */
 const PHONE_MATCH_LIMIT = 200;
 
@@ -228,7 +233,14 @@ export async function list(
     }
   }
 
-  return { consentSummary, customers, nextCursor, totalCount };
+  return {
+    consentSummary,
+    customers: customers.map((row) =>
+      omitCustomerFileFields(row as unknown as Record<string, unknown>)
+    ),
+    nextCursor,
+    totalCount,
+  };
 }
 
 export async function search(

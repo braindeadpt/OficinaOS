@@ -214,6 +214,30 @@ describe("list", () => {
     expect(result.nextCursor).toBeNull();
   });
 
+  it("does not serialize imported address and notes in list rows", async () => {
+    (prisma.customer.findMany as ReturnType<typeof vi.fn>).mockResolvedValue([
+      {
+        _count: { jobs: 0 },
+        address: "Rua Fictícia 1",
+        email: null,
+        id: "1",
+        name: "Alice",
+        notes: "Nota interna",
+        phone: "+111",
+      },
+    ]);
+    (prisma.customer.count as ReturnType<typeof vi.fn>).mockResolvedValue(1);
+
+    const result = await list(prisma, {
+      cursor: undefined,
+      limit: 10,
+      search: undefined,
+    });
+
+    expect(result.customers[0]).not.toHaveProperty("address");
+    expect(result.customers[0]).not.toHaveProperty("notes");
+  });
+
   it("searches by name or phone", async () => {
     (prisma.customer.findMany as ReturnType<typeof vi.fn>).mockResolvedValue(
       []
