@@ -7,6 +7,16 @@ import type {
 import type { z } from "zod";
 import { resolveValidationMessage } from "../utils/resolve-validation-messages.js";
 
+export const IMPORTED_TERMINAL_AUDIT_KEY = "importedTerminalDate";
+
+export function isImportedTerminalAudit(metadata: unknown): boolean {
+  return (
+    typeof metadata === "object" &&
+    metadata !== null &&
+    (metadata as Record<string, unknown>)[IMPORTED_TERMINAL_AUDIT_KEY] === true
+  );
+}
+
 export function pushIssues(
   error: z.ZodError,
   row: number,

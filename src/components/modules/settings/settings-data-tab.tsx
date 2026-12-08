@@ -182,6 +182,19 @@ function reviewRowsToCsv(rows: ImportPreviewResult["rows"]): string {
   return `﻿${lines.join("\r\n")}`;
 }
 
+function randomPreviewId(): string {
+  if (typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] % 16) + 64;
+  bytes[8] = (bytes[8] % 64) + 128;
+  const hex = Array.from(bytes, (byte) =>
+    byte.toString(16).padStart(2, "0")
+  ).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 interface PreviewState {
   fileName: string;
   lines: number[];
@@ -234,6 +247,49 @@ function rowStatusText(
   return "—";
 }
 
+function deletePreviewSession(entity: ImportEntity, previewId: string) {
+  api.delete(`/import/${entity}/preview/${previewId}`).catch(() => {
+    // A cancellation is best-effort cleanup; the server-side TTL is the backstop.
+  });
+}
+
+async function uploadPreviewChunks(
+  entity: ImportEntity,
+  rows: Record<string, unknown>[],
+  options: ImportOptions
+): Promise<{ previewId: string; result: ImportPreviewResult }> {
+  const previewId = randomPreviewId();
+  try {
+    const totalChunks = Math.ceil(rows.length / IMPORT_CHUNK_SIZE);
+    let finalResult: ImportPreviewResult | undefined;
+    for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
+      const start = chunkIndex * IMPORT_CHUNK_SIZE;
+      const chunk = rows.slice(start, start + IMPORT_CHUNK_SIZE);
+      const res = await api.post(`/import/${entity}/preview`, {
+        chunkIndex,
+        options,
+        previewId,
+        rows: chunk,
+        totalChunks,
+      });
+      const body = res.data as {
+        complete: boolean;
+        result?: ImportPreviewResult;
+      };
+      if (body.complete && body.result) {
+        finalResult = body.result;
+      }
+    }
+    if (!finalResult) {
+      throw new Error("preview_incomplete");
+    }
+    return { previewId, result: finalResult };
+  } catch (error) {
+    deletePreviewSession(entity, previewId);
+    throw error;
+  }
+}
+
 function ImportCard({ entity }: { entity: ImportEntity }) {
   const { t } = useTranslation();
   const fileRef = useRef<HTMLInputElement>(null);
@@ -249,8 +305,49 @@ function ImportCard({ entity }: { entity: ImportEntity }) {
   const label = t(IMPORT_LABELS[entity]);
   const usesCustomerDuplicates =
     entity === "customers" || entity.startsWith("jobs-");
+  const previewRef = useRef<PreviewState | null>(null);
+
+  useEffect(() => {
+    previewRef.current = preview;
+  }, [preview]);
+
+  useEffect(
+    () => () => {
+      const current = previewRef.current;
+      if (current) {
+        deletePreviewSession(entity, current.previewId);
+      }
+    },
+    [entity]
+  );
+
+  const forgetPreview = () => {
+    const current = previewRef.current;
+    if (current) {
+      deletePreviewSession(entity, current.previewId);
+    }
+    previewRef.current = null;
+    setPreview(null);
+  };
+
+  const invalidatePreview = () => {
+    if (previewRef.current) {
+      forgetPreview();
+    }
+  };
+
+  const changeDuplicatePolicy = (policy: ImportDuplicatePolicy) => {
+    invalidatePreview();
+    setDuplicatePolicy(policy);
+  };
+
+  const changeHistoryDelivered = (checked: boolean) => {
+    invalidatePreview();
+    setHistoryDelivered(checked);
+  };
 
   const toggleOverwrite = (field: CustomerOverwriteField) => {
+    invalidatePreview();
     setOverwriteFields((current) =>
       current.includes(field)
         ? current.filter((item) => item !== field)
@@ -277,7 +374,7 @@ function ImportCard({ entity }: { entity: ImportEntity }) {
     }
     setBusy(true);
     setLastErrors([]);
-    setPreview(null);
+    forgetPreview();
     try {
       const table = await readTableFile(file);
       const rows = mapRows(entity, table.rows);
@@ -285,36 +382,12 @@ function ImportCard({ entity }: { entity: ImportEntity }) {
         toast.error(t("data_io.empty_file"));
         return;
       }
-      const previewId = crypto.randomUUID();
-      const totalChunks = Math.ceil(rows.length / IMPORT_CHUNK_SIZE);
-      const options = importOptions();
-      let finalResult: ImportPreviewResult | undefined;
-      for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
-        const start = chunkIndex * IMPORT_CHUNK_SIZE;
-        const chunk = rows.slice(start, start + IMPORT_CHUNK_SIZE);
-        const res = await api.post(`/import/${entity}/preview`, {
-          chunkIndex,
-          options,
-          previewId,
-          rows: chunk,
-          totalChunks,
-        });
-        const body = res.data as {
-          complete: boolean;
-          result?: ImportPreviewResult;
-        };
-        if (body.complete && body.result) {
-          finalResult = body.result;
-        }
-      }
-      if (!finalResult) {
-        throw new Error("preview_incomplete");
-      }
+      const uploaded = await uploadPreviewChunks(entity, rows, importOptions());
       setPreview({
         fileName: file.name,
         lines: table.lines,
-        previewId,
-        result: remapPreview(finalResult, table.lines),
+        previewId: uploaded.previewId,
+        result: remapPreview(uploaded.result, table.lines),
         rowsData: rows,
       });
       toast.success(t("data_io.preview_ready"));
@@ -339,7 +412,7 @@ function ImportCard({ entity }: { entity: ImportEntity }) {
       const summary = res.data as ImportSummary;
       const errors = remapChunkErrors(summary.errors, preview.lines);
       setLastErrors(errors);
-      setPreview(null);
+      forgetPreview();
       toast.success(
         t("data_io.import_done", {
           created: summary.created,
@@ -422,7 +495,7 @@ function ImportCard({ entity }: { entity: ImportEntity }) {
           <Field label={t("data_io.duplicate_policy")}>
             <Select
               onChange={(e) =>
-                setDuplicatePolicy(e.target.value as ImportDuplicatePolicy)
+                changeDuplicatePolicy(e.target.value as ImportDuplicatePolicy)
               }
               value={duplicatePolicy}
             >
@@ -471,7 +544,7 @@ function ImportCard({ entity }: { entity: ImportEntity }) {
           <Checkbox
             checked={historyDelivered}
             id="history-delivered"
-            onChange={(e) => setHistoryDelivered(e.target.checked)}
+            onChange={(e) => changeHistoryDelivered(e.target.checked)}
           />
           <span className="pt-3">{t("data_io.history_delivered_confirm")}</span>
         </Label>
@@ -548,7 +621,7 @@ function ImportCard({ entity }: { entity: ImportEntity }) {
               )}
               <Button
                 disabled={busy}
-                onClick={() => setPreview(null)}
+                onClick={forgetPreview}
                 size="sm"
                 type="button"
                 variant="secondary"

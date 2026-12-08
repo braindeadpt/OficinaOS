@@ -12,7 +12,13 @@ import {
 } from "../services/import-catalog.service.js";
 import { processCustomerRows } from "../services/import-customers.service.js";
 import { processJobRows } from "../services/import-jobs.service.js";
-import { clearPreviewSessions } from "../services/import-preview-store.js";
+import {
+  cancelPreview,
+  claimPreview,
+  clearPreviewSessions,
+  markPreviewReady,
+  stagePreviewChunk,
+} from "../services/import-preview-store.js";
 
 interface CustomerFixture {
   address: string | null;
@@ -47,6 +53,7 @@ function customerDb(existing: CustomerFixture[] = [], countryCode = "PT") {
       })),
       findMany: vi.fn(async () => existing.map((row) => ({ ...row }))),
       update: vi.fn(async () => ({})),
+      updateMany: vi.fn(async () => ({ count: 1 })),
     },
     shopSettings: {
       findUnique: vi.fn(async () => ({ countryCode })),
@@ -105,11 +112,17 @@ describe("tax id validation PT/ES", () => {
     expect(isValidSpanishTaxId("12345678Z")).toBe(true);
     expect(isValidSpanishTaxId("X1234567L")).toBe(true);
     expect(isValidSpanishTaxId("A58818501")).toBe(true);
+    expect(isValidSpanishTaxId("K1234567L")).toBe(true);
+    expect(isValidSpanishTaxId("L1234567L")).toBe(true);
+    expect(isValidSpanishTaxId("M1234567L")).toBe(true);
   });
 
   it("rejects invalid identifiers", () => {
     expect(isValidPortugueseNif("123456780")).toBe(false);
+    expect(isValidPortugueseNif("000000000")).toBe(false);
     expect(isValidSpanishTaxId("12345678A")).toBe(false);
+    expect(isValidSpanishTaxId("A5881850A")).toBe(false);
+    expect(isValidSpanishTaxId("K1234567A")).toBe(false);
   });
 });
 
@@ -153,8 +166,8 @@ describe("customer import", () => {
         .customer.create
     ).not.toHaveBeenCalled();
     expect(
-      (db as never as { customer: { update: ReturnType<typeof vi.fn> } })
-        .customer.update
+      (db as never as { customer: { updateMany: ReturnType<typeof vi.fn> } })
+        .customer.updateMany
     ).not.toHaveBeenCalled();
   });
 
@@ -170,8 +183,8 @@ describe("customer import", () => {
     expect(result.skipped).toBe(1);
     expect(result.created).toBe(0);
     expect(
-      (db as never as { customer: { update: ReturnType<typeof vi.fn> } })
-        .customer.update
+      (db as never as { customer: { updateMany: ReturnType<typeof vi.fn> } })
+        .customer.updateMany
     ).not.toHaveBeenCalled();
   });
 
@@ -188,9 +201,9 @@ describe("customer import", () => {
     expect(result.updated).toBe(1);
     const patch = (
       db as never as {
-        customer: { update: ReturnType<typeof vi.fn> };
+        customer: { updateMany: ReturnType<typeof vi.fn> };
       }
-    ).customer.update.mock.calls[0]?.[0].data;
+    ).customer.updateMany.mock.calls[0]?.[0].data;
     expect(patch).toMatchObject({
       address: "Rua Fictícia 1",
       email: "cliente@example.com",
@@ -198,6 +211,37 @@ describe("customer import", () => {
       taxId: "123456789",
     });
     expect(patch).not.toHaveProperty("name");
+  });
+
+  it("a concurrent fill of a blank customer field makes the row an error", async () => {
+    const db = customerDb([customer({})]);
+    (
+      db as never as {
+        customer: { updateMany: ReturnType<typeof vi.fn> };
+      }
+    ).customer.updateMany.mockResolvedValue({ count: 0 });
+    const result = await processCustomerRows(
+      db,
+      [VALID_CUSTOMER],
+      "en",
+      { duplicatePolicy: "update" },
+      true
+    );
+    expect(result.updated).toBe(0);
+    expect(result.errors).toHaveLength(1);
+    const where = (
+      db as never as {
+        customer: { updateMany: ReturnType<typeof vi.fn> };
+      }
+    ).customer.updateMany.mock.calls[0]?.[0].where;
+    expect(where.AND).toEqual(
+      expect.arrayContaining([
+        { email: null },
+        { taxId: null },
+        { address: null },
+        { notes: null },
+      ])
+    );
   });
 
   it("update overwrites only the fields explicitly marked", async () => {
@@ -211,9 +255,9 @@ describe("customer import", () => {
     );
     const patch = (
       db as never as {
-        customer: { update: ReturnType<typeof vi.fn> };
+        customer: { updateMany: ReturnType<typeof vi.fn> };
       }
-    ).customer.update.mock.calls[0]?.[0].data;
+    ).customer.updateMany.mock.calls[0]?.[0].data;
     expect(patch).toMatchObject({ name: "Nome Novo" });
     expect(patch).not.toHaveProperty("email");
   });
@@ -289,6 +333,7 @@ describe("catalogue previews", () => {
         create: vi.fn(async () => ({})),
         findMany: vi.fn(async () => []),
         update: vi.fn(async () => ({})),
+        updateMany: vi.fn(async () => ({ count: 1 })),
       },
     } as never;
     const result = await previewParts(
@@ -319,6 +364,7 @@ describe("catalogue previews", () => {
         create: vi.fn(async () => ({})),
         findMany: vi.fn(async () => []),
         update: vi.fn(async () => ({})),
+        updateMany: vi.fn(async () => ({ count: 1 })),
       },
     } as never;
     const result = await previewRepairs(
@@ -364,6 +410,7 @@ function jobDb(existing: CustomerFixture[] = []) {
       })),
       findUniqueOrThrow: vi.fn(async () => ({ id: "c-new" })),
       update: vi.fn(async () => ({})),
+      updateMany: vi.fn(async () => ({ count: 1 })),
     },
     device: { upsert: vi.fn(async () => ({ id: "d1", category: null })) },
     job: {
@@ -495,6 +542,34 @@ describe("job import open/history split", () => {
     expect(tx.job.create.mock.calls[0]?.[0].data.status).toBe("INTAKE");
   });
 
+  it("a reviewed row does not reserve its jobCode for later rows", async () => {
+    const { db, tx } = jobDb([
+      customer({ id: "c1", phone: "912345678" }),
+      customer({ id: "c2", phone: "912345678" }),
+    ]);
+    const result = await processJobRows(
+      db,
+      [
+        { ...VALID_JOB, jobCode: "J-1", status: "INTAKE" },
+        {
+          ...VALID_JOB,
+          customerPhone: "913456789",
+          jobCode: "J-1",
+          status: "INTAKE",
+        },
+      ],
+      "jobs-open",
+      "en",
+      {},
+      true,
+      "u1"
+    );
+    expect(result.review).toBe(1);
+    expect(result.skipped).toBe(0);
+    expect(result.created).toBe(1);
+    expect(tx.job.create).toHaveBeenCalledTimes(1);
+  });
+
   it("an open repair with an existing jobCode is skipped as a duplicate", async () => {
     const { db, tx } = jobDb();
     (
@@ -512,6 +587,38 @@ describe("job import open/history split", () => {
     expect(result.skipped).toBe(1);
     expect(result.created).toBe(0);
     expect(tx.job.create).not.toHaveBeenCalled();
+  });
+});
+
+describe("preview session store", () => {
+  it("claims a ready preview atomically and rejects concurrent confirmations", () => {
+    const input = {
+      chunkIndex: 0,
+      entity: "customers" as const,
+      options: {},
+      previewId: "preview-atomic-1",
+      rows: [VALID_CUSTOMER],
+      totalChunks: 1,
+    };
+    expect(stagePreviewChunk(input).complete).toBe(true);
+    expect(() => claimPreview(input.previewId, "customers")).toThrow();
+    markPreviewReady(input.previewId, "customers");
+    expect(claimPreview(input.previewId, "customers").status).toBe("ready");
+    expect(() => claimPreview(input.previewId, "customers")).toThrow();
+  });
+
+  it("cancellation releases an abandoned preview for a new upload", () => {
+    const input = {
+      chunkIndex: 0,
+      entity: "customers" as const,
+      options: {},
+      previewId: "preview-cancel-1",
+      rows: [VALID_CUSTOMER],
+      totalChunks: 1,
+    };
+    expect(stagePreviewChunk(input).complete).toBe(true);
+    cancelPreview(input.previewId, "customers");
+    expect(() => claimPreview(input.previewId, "customers")).toThrow();
   });
 });
 
@@ -562,6 +669,19 @@ describe("two-phase preview API", () => {
     expect(db.customer.create).not.toHaveBeenCalled();
     expect(db.customer.update).not.toHaveBeenCalled();
 
+    const replaceAfterReview = await app.inject({
+      method: "POST",
+      url: "/api/import/customers/preview",
+      payload: {
+        chunkIndex: 0,
+        options,
+        previewId,
+        rows: [{ ...VALID_CUSTOMER, name: "Substituído" }],
+        totalChunks: 2,
+      },
+    });
+    expect(replaceAfterReview.statusCode).toBe(409);
+
     const confirm = await app.inject({
       method: "POST",
       url: "/api/import/customers",
@@ -577,6 +697,21 @@ describe("two-phase preview API", () => {
       url: "/api/import/customers",
       payload: { previewId },
     });
-    expect(repeated.statusCode).toBe(404);
+    expect(repeated.statusCode).toBe(200);
+    expect(repeated.json().created).toBe(1);
+    expect(repeated.json().skipped).toBe(1);
+    expect(db.customer.create).toHaveBeenCalledTimes(1);
+
+    const cancelled = await app.inject({
+      method: "DELETE",
+      url: `/api/import/customers/preview/${previewId}`,
+    });
+    expect(cancelled.statusCode).toBe(200);
+    const afterCancel = await app.inject({
+      method: "POST",
+      url: "/api/import/customers",
+      payload: { previewId },
+    });
+    expect(afterCancel.statusCode).toBe(404);
   });
 });

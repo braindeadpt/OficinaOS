@@ -611,6 +611,7 @@ describe("route classification — every /api route is decided", () => {
     "POST /api/business/tickets",
     "POST /api/customers",
     "POST /api/demo/login",
+    "DELETE /api/import/:entity/preview/:previewId",
     "POST /api/import/:entity",
     "POST /api/import/:entity/preview",
     "POST /api/external-repairs/:repairId/cancel",

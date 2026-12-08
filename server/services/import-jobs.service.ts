@@ -307,11 +307,9 @@ export async function processJobRows(
     }
     const row = item.row;
     if (isDuplicateRef(row, refs)) {
-      markRefs(row, refs);
       recordRow(result, item.rowNo, "skip", [], "import_skip_existing_job");
       continue;
     }
-    markRefs(row, refs);
 
     const decision = matcher.decide(customerRowForJob(row), options);
     if (decision.action === "review") {
@@ -330,6 +328,7 @@ export async function processJobRows(
       } else {
         await matcher.materialize(decision, db, false);
       }
+      markRefs(row, refs);
       recordRow(result, item.rowNo, "create");
     } catch {
       recordRow(

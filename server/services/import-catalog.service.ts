@@ -14,14 +14,46 @@ import {
   recordRow,
 } from "./import-utils.js";
 
-function normalizedName(name: string): string {
+export function normalizedCatalogName(name: string): string {
   return name.trim().toLowerCase();
+}
+
+export interface CatalogNameRecord {
+  id: string;
+  name: string;
+}
+
+export function catalogNameIndex<T extends CatalogNameRecord>(
+  rows: T[]
+): Map<string, T[]> {
+  const index = new Map<string, T[]>();
+  for (const row of rows) {
+    addCatalogName(index, row);
+  }
+  return index;
+}
+
+export function catalogNameMatches<T extends CatalogNameRecord>(
+  index: Map<string, T[]>,
+  name: string
+): T[] {
+  return index.get(normalizedCatalogName(name)) ?? [];
+}
+
+export function addCatalogName<T extends CatalogNameRecord>(
+  index: Map<string, T[]>,
+  row: T
+) {
+  const key = normalizedCatalogName(row.name);
+  const rows = index.get(key) ?? [];
+  rows.push(row);
+  index.set(key, rows);
 }
 
 function countNames(rows: { name: string }[]): Map<string, number> {
   const counts = new Map<string, number>();
   for (const row of rows) {
-    const key = normalizedName(row.name);
+    const key = normalizedCatalogName(row.name);
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   return counts;
@@ -46,7 +78,7 @@ export async function previewParts(
       recordRow(result, rowNo, "error", errors);
       continue;
     }
-    const key = normalizedName(parsed.data.name);
+    const key = normalizedCatalogName(parsed.data.name);
     const count = names.get(key) ?? 0;
     if (count > 1) {
       const errors: ImportRowError[] = [];
@@ -87,7 +119,7 @@ export async function previewRepairs(
       recordRow(result, rowNo, "error", errors);
       continue;
     }
-    const key = normalizedName(parsed.data.name);
+    const key = normalizedCatalogName(parsed.data.name);
     const count = names.get(key) ?? 0;
     if (count > 1) {
       const errors: ImportRowError[] = [];

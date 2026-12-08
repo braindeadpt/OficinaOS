@@ -700,7 +700,9 @@ describe("data-io routes", () => {
       partsCatalog: {
         findMany: vi
           .fn()
-          .mockResolvedValueOnce([{ id: "p1", stockQuantity: 3 }])
+          .mockResolvedValueOnce([
+            { id: "p1", name: "Screen", stockQuantity: 3 },
+          ])
           .mockResolvedValueOnce([]),
         update,
         create,

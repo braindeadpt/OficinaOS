@@ -21,9 +21,16 @@ import {
   retryGeneratedCodeCollision,
 } from "../utils/item-code.js";
 import { resolveValidationMessage } from "../utils/resolve-validation-messages.js";
-import { previewParts, previewRepairs } from "./import-catalog.service.js";
+import {
+  addCatalogName,
+  catalogNameIndex,
+  catalogNameMatches,
+  previewParts,
+  previewRepairs,
+} from "./import-catalog.service.js";
 import { processCustomerRows } from "./import-customers.service.js";
 import { processJobRows } from "./import-jobs.service.js";
+import { isImportedTerminalAudit } from "./import-utils.js";
 
 const CSV_NEEDS_QUOTES = /[",\n\r;]/;
 const CSV_QUOTE = /"/g;
@@ -50,7 +57,7 @@ export interface ExportResult {
   rows: number;
 }
 
-/** First DELIVERED transition per job, from the audit trail. */
+/** DELIVERED transition per job, with imported terminal dates as fallback. */
 async function deliveredAtByJob(
   prisma: PrismaClient,
   jobIds: string[]
@@ -59,18 +66,32 @@ async function deliveredAtByJob(
     where: {
       jobId: { in: jobIds },
       action: AuditAction.STATUS_CHANGED,
-      toValue: "DELIVERED",
+      toValue: { in: ["DELIVERED", "RETURNED", "CANCELLED"] },
     },
     orderBy: { createdAt: "asc" },
-    select: { jobId: true, createdAt: true },
+    select: { jobId: true, createdAt: true, metadata: true, toValue: true },
   });
-  const map = new Map<string, Date>();
+  const delivered = new Map<string, Date>();
+  const importedTerminal = new Map<string, Date>();
   for (const r of rows) {
-    if (r.jobId && !map.has(r.jobId)) {
-      map.set(r.jobId, r.createdAt);
+    if (!r.jobId) {
+      continue;
+    }
+    if (r.toValue === "DELIVERED") {
+      delivered.set(r.jobId, r.createdAt);
+    } else if (
+      isImportedTerminalAudit(r.metadata) &&
+      !importedTerminal.has(r.jobId)
+    ) {
+      importedTerminal.set(r.jobId, r.createdAt);
     }
   }
-  return map;
+  for (const [jobId, date] of importedTerminal) {
+    if (!delivered.has(jobId)) {
+      delivered.set(jobId, date);
+    }
+  }
+  return delivered;
 }
 
 export async function exportJobsCsv(
@@ -387,6 +408,10 @@ export async function importParts(
 ): Promise<ImportSummary> {
   const summary = emptySummary();
   const resolveSupplierId = makeSupplierResolver(prisma);
+  const existingCatalog = await prisma.partsCatalog.findMany({
+    select: { id: true, name: true, stockQuantity: true },
+  });
+  const names = catalogNameIndex(existingCatalog);
   for (const [index, raw] of rows.entries()) {
     const rowNo = index + 2;
     const parsed = partImportRowSchema.safeParse(raw);
@@ -396,12 +421,9 @@ export async function importParts(
     }
     const row = parsed.data;
     try {
-      // Name matches are case-insensitive; more than one hit means the
-      // catalogue is ambiguous — a blind update would write to a random one.
-      const matches = await prisma.partsCatalog.findMany({
-        where: { name: { equals: row.name.trim(), mode: "insensitive" } },
-        select: { id: true, stockQuantity: true },
-      });
+      // Preview and write share the same trim+case rule, including legacy
+      // stored names with surrounding whitespace.
+      const matches = catalogNameMatches(names, row.name);
       if (matches.length > 1) {
         pushRowError(
           rowNo,
@@ -420,7 +442,7 @@ export async function importParts(
       } else {
         // A brand-new part that arrives with stock still needs the ledger
         // entry — the opening balance is an ADJUSTMENT like any other.
-        await retryGeneratedCodeCollision(() =>
+        const createdPart = await retryGeneratedCodeCollision(() =>
           prisma.$transaction(async (tx) => {
             const part = await tx.partsCatalog.create({
               data: {
@@ -448,8 +470,16 @@ export async function importParts(
                 },
               });
             }
+            return part;
           })
         );
+        if (createdPart?.id) {
+          addCatalogName(names, {
+            id: createdPart.id,
+            name: row.name.trim(),
+            stockQuantity: row.stock ?? 0,
+          });
+        }
         summary.created += 1;
       }
     } catch {
@@ -488,6 +518,10 @@ export async function importRepairs(
   locale: string
 ): Promise<ImportSummary> {
   const summary = emptySummary();
+  const existingCatalog = await prisma.repairCatalog.findMany({
+    select: { id: true, name: true },
+  });
+  const names = catalogNameIndex(existingCatalog);
   for (const [index, raw] of rows.entries()) {
     const rowNo = index + 2;
     const parsed = repairImportRowSchema.safeParse(raw);
@@ -497,10 +531,7 @@ export async function importRepairs(
     }
     const row = parsed.data;
     try {
-      const matches = await prisma.repairCatalog.findMany({
-        where: { name: { equals: row.name.trim(), mode: "insensitive" } },
-        select: { id: true },
-      });
+      const matches = catalogNameMatches(names, row.name);
       if (matches.length > 1) {
         pushRowError(
           rowNo,
@@ -522,7 +553,7 @@ export async function importRepairs(
         }
         summary.updated += 1;
       } else {
-        await retryGeneratedCodeCollision(async () =>
+        const createdRepair = await retryGeneratedCodeCollision(async () =>
           prisma.repairCatalog.create({
             data: {
               code: await generateUniqueServiceCode(prisma),
@@ -534,6 +565,12 @@ export async function importRepairs(
             },
           })
         );
+        if (createdRepair?.id) {
+          addCatalogName(names, {
+            id: createdRepair.id,
+            name: row.name.trim(),
+          });
+        }
         summary.created += 1;
       }
     } catch {

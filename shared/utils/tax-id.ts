@@ -5,6 +5,7 @@ const SPANISH_CIF_LETTERS = "JABCDEFGHI";
 const PT_NIF_RE = /^\d{9}$/;
 const ES_NIF_RE = /^(\d{8})([A-Z])$/;
 const ES_NIE_RE = /^([XYZ])(\d{7})([A-Z])$/;
+const ES_KLM_NIF_RE = /^([KLM])(\d{7})([A-Z])$/;
 const ES_CIF_RE = /^([ABCDEFGHJNPQRSUVW])(\d{7})([0-9A-J])$/;
 
 /** Uppercase alphanumeric form used for duplicate matching. */
@@ -17,7 +18,7 @@ export function normalizeTaxId(raw: string): string {
 
 export function isValidPortugueseNif(raw: string): boolean {
   const value = normalizeTaxId(raw);
-  if (!PT_NIF_RE.test(value)) {
+  if (!PT_NIF_RE.test(value) || value.startsWith("0")) {
     return false;
   }
   let sum = 0;
@@ -35,6 +36,14 @@ function isValidSpanishNif(value: string): boolean {
     return false;
   }
   return SPANISH_NIF_LETTERS[Number(match[1]) % 23] === match[2];
+}
+
+function isValidSpanishKlmNif(value: string): boolean {
+  const match = ES_KLM_NIF_RE.exec(value);
+  if (!match) {
+    return false;
+  }
+  return SPANISH_NIF_LETTERS[Number(match[2]) % 23] === match[3];
 }
 
 function isValidSpanishNie(value: string): boolean {
@@ -62,15 +71,17 @@ function isValidSpanishCif(value: string): boolean {
     }
   }
   const control = (10 - (sum % 10)) % 10;
-  return (
-    match[3] === String(control) || match[3] === SPANISH_CIF_LETTERS[control]
-  );
+  if ("ABCDEFGHJUV".includes(match[1])) {
+    return match[3] === String(control);
+  }
+  return match[3] === SPANISH_CIF_LETTERS[control];
 }
 
 export function isValidSpanishTaxId(raw: string): boolean {
   const value = normalizeTaxId(raw);
   return (
     isValidSpanishNif(value) ||
+    isValidSpanishKlmNif(value) ||
     isValidSpanishNie(value) ||
     isValidSpanishCif(value)
   );

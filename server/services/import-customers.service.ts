@@ -1,4 +1,5 @@
 import { effectiveDialCode } from "@shared/constants/countries";
+import { AppError } from "@shared/errors/app-error";
 import type {
   CustomerImportRow,
   CustomerOverwriteField,
@@ -304,10 +305,31 @@ export class CustomerImportMatcher {
       decision.existing
     ) {
       if (write && decision.action === "update" && decision.patch) {
-        await db.customer.update({
-          data: decision.patch,
-          where: { id: decision.existing.id },
+        // Filled-only fields must still have the blank value the decision was
+        // based on. Fields that were non-blank in the snapshot only enter the
+        // patch when the owner explicitly chose to overwrite them.
+        const guards = Object.keys(decision.patch).flatMap((key) => {
+          const field = key as CustomerOverwriteField;
+          const current = decision.existing?.[field];
+          if (
+            current !== null &&
+            current !== undefined &&
+            current.trim() !== ""
+          ) {
+            return [];
+          }
+          return [{ [field]: current ?? null }];
         });
+        const result = await db.customer.updateMany({
+          data: decision.patch,
+          where: {
+            id: decision.existing.id,
+            ...(guards.length > 0 ? { AND: guards } : {}),
+          },
+        });
+        if (result.count === 0) {
+          throw new AppError("CONFLICT");
+        }
       }
       return decision.existing;
     }

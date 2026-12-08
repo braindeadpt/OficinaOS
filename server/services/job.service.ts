@@ -63,6 +63,7 @@ import {
 import { logger } from "../utils/logger.js";
 import { toPublicShop } from "../utils/public-shop.js";
 import { createAuditLog } from "./audit.service.js";
+import { IMPORTED_TERMINAL_AUDIT_KEY } from "./import-utils.js";
 import { resolveIntakeTerms } from "./intake-terms.service.js";
 import { resettleJobIssuanceLock } from "./invoicing.service.js";
 import {
@@ -811,6 +812,7 @@ export async function createImportedJobInTransaction(
     await createAuditLog(tx, {
       action: AuditAction.STATUS_CHANGED,
       jobId: job.id,
+      metadata: { [IMPORTED_TERMINAL_AUDIT_KEY]: true },
       toValue: status,
       userId,
       createdAt: deliveredAt,

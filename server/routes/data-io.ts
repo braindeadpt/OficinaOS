@@ -3,6 +3,7 @@ import { AppError } from "@shared/errors/app-error.js";
 import {
   IMPORT_ENTITIES,
   type ImportEntity,
+  type ImportSummary,
   importConfirmSchema,
   importPreviewChunkSchema,
   importRowsSchema,
@@ -20,8 +21,11 @@ import {
   runImport,
 } from "../services/data-io.service.js";
 import {
+  cancelPreview,
+  claimPreview,
+  completePreview,
   discardPreview,
-  getPreviewRows,
+  markPreviewReady,
   stagePreviewChunk,
 } from "../services/import-preview-store.js";
 import { getUserId } from "../utils/request.js";
@@ -167,15 +171,41 @@ export const dataIoRoutes: FastifyPluginAsync = async (app) => {
         return reply.send({ complete: false, previewId: body.previewId });
       }
       assertDemoRows(staged.rows);
-      const result = await previewImport(
-        app.prisma,
-        entity,
-        staged.rows,
-        options,
-        getUserId(req),
-        req.locale
-      );
-      return reply.send({ complete: true, previewId: body.previewId, result });
+      try {
+        const result = await previewImport(
+          app.prisma,
+          entity,
+          staged.rows,
+          options,
+          getUserId(req),
+          req.locale
+        );
+        markPreviewReady(body.previewId, entity);
+        return reply.send({
+          complete: true,
+          previewId: body.previewId,
+          result,
+        });
+      } catch (error) {
+        discardPreview(body.previewId);
+        throw error;
+      }
+    }
+  );
+
+  app.delete(
+    "/import/:entity/preview/:previewId",
+    { preHandler: dataIoPermission },
+    (req, reply) => {
+      const entity = parseEntity(req);
+      const params = z
+        .object({ previewId: z.string().trim().min(8).max(80) })
+        .safeParse(req.params);
+      if (!params.success) {
+        throw new AppError("VALIDATION_ERROR");
+      }
+      cancelPreview(params.data.previewId, entity);
+      return reply.send({ ok: true });
     }
   );
 
@@ -189,9 +219,12 @@ export const dataIoRoutes: FastifyPluginAsync = async (app) => {
       let options = {};
       let previewId: string | undefined;
       if ("previewId" in body) {
-        const staged = getPreviewRows(body.previewId, entity);
-        rows = staged.rows;
-        options = staged.options;
+        const claimed = claimPreview(body.previewId, entity);
+        if (claimed.status === "completed") {
+          return reply.send(claimed.result);
+        }
+        rows = claimed.rows;
+        options = claimed.options;
         previewId = body.previewId;
       } else {
         // A direct rows payload is the confirmed write used by scripts/tests;
@@ -201,16 +234,24 @@ export const dataIoRoutes: FastifyPluginAsync = async (app) => {
         options = direct.options ?? {};
       }
       assertDemoRows(rows);
-      const summary = await runImport(
-        app.prisma,
-        entity,
-        rows,
-        options,
-        getUserId(req),
-        req.locale
-      );
+      let summary: ImportSummary;
+      try {
+        summary = await runImport(
+          app.prisma,
+          entity,
+          rows,
+          options,
+          getUserId(req),
+          req.locale
+        );
+      } catch (error) {
+        if (previewId) {
+          discardPreview(previewId);
+        }
+        throw error;
+      }
       if (previewId) {
-        discardPreview(previewId);
+        completePreview(previewId, summary);
       }
       await auditImport(app, req, entity, summary);
       return reply.send(summary);

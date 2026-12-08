@@ -2,11 +2,19 @@ import { AppError } from "@shared/errors/app-error.js";
 import type {
   ImportEntity,
   ImportOptions,
+  ImportSummary,
 } from "@shared/schemas/data-io.schema";
 import { IMPORT_FILE_MAX_ROWS } from "@shared/schemas/data-io.schema";
 
 const PREVIEW_TTL_MS = 30 * 60 * 1000;
 const MAX_PREVIEW_SESSIONS = 5;
+
+type PreviewStatus =
+  | "staging"
+  | "validating"
+  | "ready"
+  | "running"
+  | "completed";
 
 interface PreviewSession {
   chunks: Map<number, unknown[]>;
@@ -14,6 +22,9 @@ interface PreviewSession {
   entity: ImportEntity;
   expiresAt: number;
   options: ImportOptions;
+  result?: ImportSummary;
+  rows?: unknown[];
+  status: PreviewStatus;
   totalChunks: number;
 }
 
@@ -26,10 +37,9 @@ export interface CompletePreviewInput {
   totalChunks: number;
 }
 
-export interface PreviewSessionRows {
-  options: ImportOptions;
-  rows: unknown[];
-}
+export type ClaimedPreview =
+  | { options: ImportOptions; rows: unknown[]; status: "ready" }
+  | { result: ImportSummary; status: "completed" };
 
 const sessions = new Map<string, PreviewSession>();
 const CLEANUP_INTERVAL_MS = 60 * 1000;
@@ -46,11 +56,20 @@ function sameOptions(a: ImportOptions, b: ImportOptions): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
+function sessionFor(previewId: string, entity: ImportEntity): PreviewSession {
+  cleanupExpired();
+  const session = sessions.get(previewId);
+  if (!session || session.entity !== entity) {
+    throw new AppError("NOT_FOUND");
+  }
+  return session;
+}
+
 /**
  * Small in-memory staging area for chunked previews. Rows live only in the
  * shop server process, never in logs/telemetry, and expire shortly after the
- * preview. This is what lets the server validate cross-chunk duplicates
- * without writing anything before the owner confirms.
+ * preview. Once the last chunk arrives the buffer is frozen: a preview ID is
+ * the exact content the owner reviewed, not a mutable upload slot.
  */
 export function stagePreviewChunk(
   input: CompletePreviewInput
@@ -68,9 +87,13 @@ export function stagePreviewChunk(
       entity: input.entity,
       expiresAt: now + PREVIEW_TTL_MS,
       options: input.options,
+      status: "staging",
       totalChunks: input.totalChunks,
     };
     sessions.set(input.previewId, session);
+  }
+  if (session.status !== "staging") {
+    throw new AppError("CONFLICT");
   }
   if (
     session.entity !== input.entity ||
@@ -98,27 +121,62 @@ export function stagePreviewChunk(
     sessions.delete(input.previewId);
     throw new AppError("VALIDATION_ERROR");
   }
+  session.rows = rows;
+  session.chunks.clear();
+  session.status = "validating";
   return { complete: true, rows };
 }
 
-export function getPreviewRows(
+export function markPreviewReady(previewId: string, entity: ImportEntity) {
+  const session = sessionFor(previewId, entity);
+  if (session.status !== "validating") {
+    throw new AppError("CONFLICT");
+  }
+  session.status = "ready";
+}
+
+/**
+ * Atomically moves a frozen preview into `running`. Because this transition is
+ * synchronous, two confirmations cannot both start the same batch; a retry
+ * after a completed response still receives the recorded outcome instead of
+ * writing twice.
+ */
+export function claimPreview(
   previewId: string,
   entity: ImportEntity
-): PreviewSessionRows {
-  cleanupExpired();
-  const session = sessions.get(previewId);
-  if (!session || session.entity !== entity) {
+): ClaimedPreview {
+  const session = sessionFor(previewId, entity);
+  if (session.status === "completed" && session.result) {
+    return { result: session.result, status: "completed" };
+  }
+  if (session.status === "running") {
+    throw new AppError("CONFLICT");
+  }
+  if (session.status !== "ready" || !session.rows) {
     throw new AppError("NOT_FOUND");
   }
-  const rows: unknown[] = [];
-  for (let i = 0; i < session.totalChunks; i++) {
-    const chunk = session.chunks.get(i);
-    if (!chunk) {
-      throw new AppError("NOT_FOUND");
-    }
-    rows.push(...chunk);
+  session.status = "running";
+  return { options: session.options, rows: session.rows, status: "ready" };
+}
+
+export function completePreview(previewId: string, result: ImportSummary) {
+  const session = sessions.get(previewId);
+  if (!session || session.status !== "running") {
+    return;
   }
-  return { options: session.options, rows };
+  session.result = result;
+  session.rows = undefined;
+  session.chunks.clear();
+  session.status = "completed";
+  session.expiresAt = Date.now() + PREVIEW_TTL_MS;
+}
+
+export function cancelPreview(previewId: string, entity: ImportEntity) {
+  const session = sessionFor(previewId, entity);
+  if (session.status === "running") {
+    throw new AppError("CONFLICT");
+  }
+  sessions.delete(previewId);
 }
 
 // Expired rows hold personal data only in server memory; sweep them even
