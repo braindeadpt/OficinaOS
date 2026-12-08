@@ -105,6 +105,15 @@ function makeFakeDb() {
       }
       return Promise.all(arg as Promise<unknown>[]);
     }),
+    auditLog: {
+      findFirst: vi.fn(() => Promise.resolve(null)),
+    },
+    botInboundReceipt: {
+      findUnique: vi.fn(() => Promise.resolve(null)),
+      upsert: vi.fn((args: { create: Record<string, unknown> }) =>
+        Promise.resolve({ id: "receipt-1", ...args.create })
+      ),
+    },
     businessMessage: {
       create: vi.fn((args: { data: Record<string, unknown> }) =>
         Promise.resolve({
@@ -118,6 +127,9 @@ function makeFakeDb() {
     },
     customer: {
       update: vi.fn(() => Promise.resolve({})),
+    },
+    jobQuote: {
+      findUnique: vi.fn(() => Promise.resolve(null)),
     },
     inAppNotification: {
       createManyAndReturn: vi.fn(() => Promise.resolve([])),
@@ -230,7 +242,19 @@ function makeFakeDb() {
           payments: [],
           portalPublishedAt: null,
           portalToken: null,
-          quotes: [],
+          // Um orçamento por responder — sem ele o modo só-regras (AT2b)
+          // nem chama a Cloud em conversas pausadas e estes testes
+          // perdiam a cobertura de integração desse caminho.
+          quotes: [
+            {
+              amount: { toNumber: () => 120 },
+              id: "q1",
+              note: null,
+              sentAt: new Date("2026-12-06T09:00:00.000Z"),
+              status: "SENT",
+              version: 1,
+            },
+          ],
           repairs: [],
           status: "IN_REPAIR",
         },
@@ -340,6 +364,32 @@ describe("AT2 — limite de respostas da IA por conversa e Assumir/Devolver", ()
     expect(conv.handoffSummary).toContain("Limite de respostas da IA atingido");
   });
 
+  it("falha ao pré-escrever o recibo no limite reverte a pausa dessa tentativa", async () => {
+    const { conv, prisma } = makeFakeDb();
+    conv.aiReplyCount = 3;
+    conv.aiReplyWindowStart = new Date();
+    const ctx = makeCtx(prisma, 3);
+    mockCloudFetch.mockResolvedValue({
+      body: { escalate: false, reply: "Resposta IA", type: "reply", via: "ia" },
+      ok: true,
+      status: 200,
+    });
+    const upsertReceipt = prisma.botInboundReceipt
+      .upsert as unknown as ReturnType<typeof vi.fn>;
+    upsertReceipt.mockRejectedValueOnce(new Error("db down"));
+    const send = vi.fn(() => Promise.resolve(true));
+    const out = await handleInboundMessage(
+      ctx,
+      makeMsg("m-limit-receipt-failure", "Hello, please check my phone"),
+      { channelLabel: "WhatsApp", send }
+    );
+    expect(out?.sent).toBe(false);
+    expect(out?.receiptIncomplete).toBe(true);
+    expect(send).not.toHaveBeenCalled();
+    expect(conv.aiPausedAt).toBeNull();
+    expect(conv.escalatedAt).toBeNull();
+  });
+
   it("ao chegar ao limite: envia um aviso ao cliente, escala e nas mensagens seguintes não há mais IA nem avisos", async () => {
     const { conv, prisma } = makeFakeDb();
     conv.aiReplyCount = 3;
@@ -371,14 +421,22 @@ describe("AT2 — limite de respostas da IA por conversa e Assumir/Devolver", ()
     expect(conv.escalatedAt).not.toBeNull();
     expect(conv.aiPausedAt).not.toBeNull();
 
-    // Mensagem seguinte → sem chamada à IA e sem repetir o aviso
+    // Mensagem seguinte → a IA continua calada: o único contacto com a
+    // Cloud é o pedido só-regras do AT2b (para o SIM/NÃO de orçamentos
+    // continuar a registar-se). Esta mensagem não traz decisão — sem
+    // resposta ao cliente e sem repetir o aviso.
     const cloudCallsAfterLimit = mockCloudFetch.mock.calls.length;
     await handleInboundMessage(
       ctx,
       makeMsg("m-after", "Still waiting for an answer"),
       transport
     );
-    expect(mockCloudFetch.mock.calls.length).toBe(cloudCallsAfterLimit);
+    const afterCalls = mockCloudFetch.mock.calls.slice(cloudCallsAfterLimit);
+    expect(afterCalls).toHaveLength(1);
+    expect(
+      (afterCalls[0]?.[2] as { body?: { rulesOnly?: boolean } })?.body
+        ?.rulesOnly
+    ).toBe(true);
     expect(sent).toHaveLength(1);
   });
 
@@ -442,7 +500,17 @@ describe("AT2 — limite de respostas da IA por conversa e Assumir/Devolver", ()
       makeMsg("m-paused", "estão abertos?"),
       transport
     );
-    expect(mockCloudFetch).not.toHaveBeenCalled();
+    // AT2b — a IA fica calada, mas o SIM/NÃO de orçamentos continua a
+    // registar-se: o único contacto com a Cloud é em modo só-regras e,
+    // sem decisão de orçamento aplicável, nada sai ao cliente.
+    expect(mockCloudFetch).toHaveBeenCalledTimes(1);
+    expect(
+      (
+        mockCloudFetch.mock.calls[0]?.[2] as {
+          body?: { rulesOnly?: boolean };
+        }
+      )?.body?.rulesOnly
+    ).toBe(true);
     expect(sent).toHaveLength(0);
 
     // Devolver à IA → repõe contador, limpa escalada/pausa e responde na próxima mensagem
@@ -460,7 +528,16 @@ describe("AT2 — limite de respostas da IA por conversa e Assumir/Devolver", ()
       makeMsg("m-resumed", "qual o horário?"),
       transport
     );
-    expect(mockCloudFetch).toHaveBeenCalledTimes(1);
+    // Devolvida à IA, a mensagem seguinte volta ao pipeline normal —
+    // sem rulesOnly — e responde.
+    expect(mockCloudFetch).toHaveBeenCalledTimes(2);
+    expect(
+      (
+        mockCloudFetch.mock.calls[1]?.[2] as {
+          body?: { rulesOnly?: boolean };
+        }
+      )?.body?.rulesOnly
+    ).toBeUndefined();
     expect(sent).toEqual(["Olá da IA"]);
     expect(conv.aiReplyCount).toBe(1);
   });

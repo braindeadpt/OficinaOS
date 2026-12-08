@@ -1,5 +1,6 @@
+import { createHash } from "node:crypto";
 import type { PrismaClient } from "@generated/client";
-import { Role } from "@generated/client";
+import { AuditAction, Role } from "@generated/client";
 import { effectiveDialCode } from "@shared/constants/countries.js";
 import { ACTIVE_STATUSES } from "@shared/constants/job-statuses.js";
 import type { FastifyBaseLogger } from "fastify";
@@ -8,17 +9,19 @@ import {
   findManyUsers,
 } from "../repositories/notification.repository.js";
 import type { DbClient } from "../repositories/types.js";
-import { askBotAi } from "./bot-ai.js";
+import { askBotAi, type BotAiRulesContext } from "./bot-ai.js";
 import type { BotToolCtx } from "./bot-tools.js";
 import {
   CUSTOMER_JOB_VIEW_SELECT,
   type CustomerJobViewRow,
+  formatCustomerViewAmount,
   vistaCliente,
 } from "./customer-job-view.js";
 import {
   escalateConversation,
   getConversationHistory,
   INBOX_HANDLED_BOT,
+  INBOX_HANDLED_SYSTEM,
   recordInboundMessage,
   recordOutboundMessage,
 } from "./inbox.service.js";
@@ -28,6 +31,7 @@ import {
   DEFAULT_AI_MAX_REPLIES_PER_CONV,
   detectReplyLang,
   limitReachedMessage,
+  quoteDecisionNote,
   rollbackFailedLimitHandoff,
   tryTriggerLimitHandoff,
 } from "./inbox-ai-control.js";
@@ -60,7 +64,6 @@ const INTL_PREFIX_RE = /^00/;
 const DIGITS_RE = /\D/g;
 const WA_BOLD_RE = /\*/g;
 const WHITESPACE_RE = /\s+/;
-
 export interface InboundMessage {
   createdAt: string;
   fromPhone: string;
@@ -131,6 +134,87 @@ export interface BotReplyCtx {
    *  chegadas de peças) renderizam-se aqui, não no fuso do servidor. */
   timezone?: string;
 }
+interface BotReceiptState {
+  handoffCompletedAt: Date | null;
+  handoffPendingAt: Date | null;
+  jobCode: string | null;
+  jobId: string | null;
+  replyDoneAt: Date | null;
+  replyFailedAt: Date | null;
+  replyStartedAt: Date | null;
+  silentReply: boolean;
+}
+
+interface HandoffRetryState {
+  completed: boolean;
+  pending: boolean;
+  replyFailed: boolean;
+  suppressReply: boolean;
+}
+
+function botReceiptChannel(ctx: BotReplyCtx, t: InboundTransport): string {
+  return ctx.inbox?.channel ?? ctx.ai?.channel ?? t.channelLabel.toLowerCase();
+}
+
+async function loadBotReceipt(
+  ctx: BotReplyCtx,
+  msg: InboundMessage,
+  t: InboundTransport
+): Promise<{ failed: boolean; receipt: BotReceiptState | null }> {
+  try {
+    const receipt = await ctx.prisma.botInboundReceipt.findUnique({
+      select: {
+        handoffCompletedAt: true,
+        handoffPendingAt: true,
+        jobCode: true,
+        jobId: true,
+        replyDoneAt: true,
+        replyFailedAt: true,
+        replyStartedAt: true,
+        silentReply: true,
+      },
+      where: {
+        channel_externalId: {
+          channel: botReceiptChannel(ctx, t),
+          externalId: msg.id,
+        },
+      },
+    });
+    return { failed: false, receipt };
+  } catch {
+    return { failed: true, receipt: null };
+  }
+}
+
+async function upsertBotReceipt(
+  ctx: BotReplyCtx,
+  msg: InboundMessage,
+  t: InboundTransport,
+  data: {
+    handoffCompletedAt?: Date | null;
+    handoffPendingAt?: Date | null;
+    jobCode?: string | null;
+    jobId?: string | null;
+    replyDoneAt?: Date | null;
+    replyFailedAt?: Date | null;
+    replyStartedAt?: Date | null;
+    silentReply?: boolean;
+  }
+): Promise<boolean> {
+  const channel = botReceiptChannel(ctx, t);
+  try {
+    await ctx.prisma.botInboundReceipt.upsert({
+      create: { channel, externalId: msg.id, ...data },
+      update: data,
+      where: { channel_externalId: { channel, externalId: msg.id } },
+    });
+    return true;
+  } catch (err) {
+    ctx.log.warn({ err }, `${t.channelLabel}: recibo inbound falhou`);
+    return false;
+  }
+}
+
 /** Notifica staff in-app e avisa o cliente que um humano responde. */
 export async function escalateToStaff(
   ctx: BotReplyCtx,
@@ -138,14 +222,14 @@ export async function escalateToStaff(
   msg: InboundMessage,
   customerName: string | null,
   jobId: string | null
-): Promise<void> {
+): Promise<boolean> {
   const staff = await findManyUsers(
     ctx.prisma,
     { isActive: true, role: { in: [Role.OWNER, Role.FRONT_DESK] } },
     { id: true }
   );
   if (staff.length === 0) {
-    return;
+    return false;
   }
   // O número acompanha sempre o nome — clientes homónimos e respostas
   // sem reparação associada (SIM/NÃO fora da janela) ficam seguiveis.
@@ -166,18 +250,25 @@ export async function escalateToStaff(
   );
   const ids = new Set(staff.map((u) => u.id));
   for (const n of created) {
-    ctx.notifyCtx?.wsBroadcast?.((c) => ids.has(c.userId), {
-      notification: {
-        createdAt: n.createdAt,
-        id: n.id,
-        job: jobId ? { id: jobId, jobCode: "" } : null,
-        message: n.message,
-        readAt: null,
-        type: n.type,
-      },
-      type: "NOTIFICATION",
-    });
+    try {
+      ctx.notifyCtx?.wsBroadcast?.((c) => ids.has(c.userId), {
+        notification: {
+          createdAt: n.createdAt,
+          id: n.id,
+          job: jobId ? { id: jobId, jobCode: "" } : null,
+          message: n.message,
+          readAt: null,
+          type: n.type,
+        },
+        type: "NOTIFICATION",
+      });
+    } catch (err) {
+      // A notificação já está persistida — uma falha do websocket não
+      // pode transformar uma escalada completa em duplicados no retry.
+      ctx.log.warn({ err }, `${channelLabel}: broadcast da escalada falhou`);
+    }
   }
+  return created.length > 0;
 }
 
 type ActiveJob = CustomerJobViewRow & { id: string };
@@ -276,6 +367,92 @@ async function findCustomerJobs(
   return { customers, jobs };
 }
 
+interface CommittedQuoteDecision {
+  customerName: string | null;
+  decision: "approve" | "reject";
+  jobCode: string;
+  jobId: string;
+  quoteAmount: number;
+}
+
+function quoteDecisionAuditMetadata(
+  raw: unknown
+): { decision: "approve" | "reject"; quoteId: string } | null {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return null;
+  }
+  const metadata = raw as { decision?: unknown; quoteId?: unknown };
+  if (
+    (metadata.decision === "approve" || metadata.decision === "reject") &&
+    typeof metadata.quoteId === "string"
+  ) {
+    return { decision: metadata.decision, quoteId: metadata.quoteId };
+  }
+  return null;
+}
+
+/** Recupera uma decisão SIM/NÃO já commitada por ESTA mensagem. O retry
+ *  não pode voltar a perguntar à Cloud — nessa altura o orçamento já não
+ *  está SENT e a resposta recomposta diria erradamente que tinha sido
+ *  substituído/respondido. A auditoria transacional é a fonte da verdade. */
+async function findCommittedQuoteDecision(
+  ctx: BotReplyCtx,
+  msg: InboundMessage
+): Promise<CommittedQuoteDecision | null> {
+  const customers = await findCustomersByPhone(ctx.prisma, msg.fromPhone);
+  if (customers.length === 0) {
+    return null;
+  }
+  const audit = await ctx.prisma.auditLog.findFirst({
+    select: {
+      job: { select: { id: true, jobCode: true } },
+      metadata: true,
+    },
+    where: {
+      action: AuditAction.QUOTE_RESPONDED,
+      job: { customerId: { in: customers.map((c) => c.id) } },
+      metadata: { path: ["inboundMessageId"], equals: msg.id },
+    },
+  });
+  const parsed = quoteDecisionAuditMetadata(audit?.metadata);
+  if (!(audit?.job && parsed)) {
+    return null;
+  }
+  const quote = await ctx.prisma.jobQuote.findUnique({
+    select: { amount: true },
+    where: { id: parsed.quoteId },
+  });
+  if (!quote) {
+    return null;
+  }
+  return {
+    customerName: customers[0]?.name ?? null,
+    decision: parsed.decision,
+    jobCode: audit.job.jobCode,
+    jobId: audit.job.id,
+    quoteAmount: quote.amount.toNumber(),
+  };
+}
+
+function committedQuoteConfirmation(
+  ctx: BotReplyCtx,
+  decision: CommittedQuoteDecision
+): string {
+  const amount = formatCustomerViewAmount(
+    {
+      currency: ctx.currency,
+      locale: ctx.locale,
+      portalApiUrl: ctx.portalApiUrl ?? null,
+      portalEnabled: ctx.portalEnabled ?? false,
+      timezone: ctx.timezone,
+    },
+    decision.quoteAmount
+  );
+  return decision.decision === "approve"
+    ? `Orçamento de ${amount} aceite ✅ Obrigado — a loja avança com a reparação ${decision.jobCode}.`
+    : `Orçamento de ${amount} recusado. A loja entra em contacto contigo sobre ${decision.jobCode}.`;
+}
+
 export interface BotReply {
   customerName: string | null;
   escalate: boolean;
@@ -283,6 +460,20 @@ export interface BotReply {
   jobId: string | null;
   text: string;
   via?: "ia" | "regra";
+}
+
+export interface InboundResult {
+  /** Handoff local obrigatório ainda por completar — não é falha de
+   *  transporte e não pode contar para o teto de tentativas de envio. */
+  handoffIncomplete?: boolean;
+  /** Leitura/escrita do recibo falhou — infraestrutura temporária, não
+   *  falha do transporte nem mensagem envenenada. */
+  receiptIncomplete?: boolean;
+  reply: BotReply;
+  sent: boolean;
+  /** O transporte do cliente falhou — só este caso consome uma
+   *  tentativa de envio nas filas com teto. */
+  transportFailed?: boolean;
 }
 
 function serializeJobs(
@@ -329,6 +520,55 @@ function firstNameOf(name: string | null): string | null {
   return first ? first : null;
 }
 
+/** Contexto de ferramentas do bot — partilhado pelo pipeline normal e
+ *  pelo modo só-regras (em rulesOnly as ferramentas nunca correm, mas
+ *  a ficha da loja vai no pedido da mesma forma). */
+function buildToolCtx(
+  ctx: BotReplyCtx,
+  ai: BotAiChannelConfig,
+  customers: { id: string }[]
+): BotToolCtx {
+  return {
+    currency: ctx.currency,
+    customerIds: customers.map((c) => c.id),
+    locale: ctx.locale,
+    log: ctx.log,
+    portalApiUrl: ctx.portalApiUrl ?? null,
+    portalEnabled: ctx.portalEnabled ?? false,
+    prisma: ctx.prisma,
+    timezone: ctx.timezone,
+    shopCard: {
+      botAvgRepairDaysAfterPart: ai.avgRepairDaysAfterPart,
+      botInfoText: ai.botInfoText,
+    },
+  };
+}
+
+/** Contexto vistaCliente das regras da Cloud — UMA só construção para
+ *  o pipeline normal e para o modo só-regras: a forma do payload é
+ *  contrato fechado (snapshot nos testes). */
+function rulesContextInput(
+  ctx: BotReplyCtx,
+  ai: BotAiChannelConfig,
+  msg: InboundMessage,
+  customerName: string | null,
+  jobs: ActiveJob[],
+  allowQuoteDecision: boolean | undefined
+): BotAiRulesContext {
+  return {
+    aiEnabled: ai.enabled && ai.modules.includes(ai.module),
+    allowQuoteDecision,
+    currency: ctx.currency,
+    customerFirstName: firstNameOf(customerName),
+    jobs: serializeJobs(ctx, jobs, allowQuoteDecision !== false),
+    locale: ctx.locale,
+    messageCreatedAt: msg.sentAt ?? msg.createdAt,
+    messageType: msg.messageType,
+    shopLabel: ctx.shopLabel,
+    timezone: ctx.timezone,
+  };
+}
+
 /** Resolve a referência devolvida pela Cloud para o id local da
  *  reparação. Clouds novas devolvem `jobCode` (a referência pública
  *  REP-… que consta da vistaCliente); Clouds antigas devolviam o id
@@ -361,7 +601,9 @@ function resolveCloudJobId(
 
 /** Executa a ação devolvida pelas regras da Cloud — a validação e os
  *  efeitos na BD da loja são locais; a composição dos textos fica na
- *  Cloud, a escolha aqui é plumbing. */
+ *  Cloud, a escolha aqui é plumbing. `quoteApplied` distingue a decisão
+ *  efetivamente registada — o modo só-regras (AT2b) precisa de saber
+ *  se há confirmação a enviar e nota a deixar à equipa. */
 async function executeCloudAction(
   ctx: BotReplyCtx,
   res: NonNullable<Awaited<ReturnType<typeof askBotAi>>>,
@@ -370,14 +612,14 @@ async function executeCloudAction(
   quoteDecisionsAllowed: boolean,
   customers: { id: string; name: string }[],
   replyText: string
-): Promise<string> {
+): Promise<{ quoteApplied: boolean; quoteError: boolean; text: string }> {
   if (res.action?.kind === "stop_consent") {
     // Belt-and-braces: o caminho normal já revogou acima; idempotente.
     await applyStopConsent(ctx, customers);
-    return replyText;
+    return { quoteApplied: false, quoteError: false, text: replyText };
   }
   if (res.action?.kind !== "quote_decision") {
-    return replyText;
+    return { quoteApplied: false, quoteError: false, text: replyText };
   }
   const action = res.action;
   const failureText =
@@ -391,20 +633,56 @@ async function executeCloudAction(
   // UPDATE condicional).
   const quotedInContext = jobs.find((j) => j.jobCode === action.jobCode)
     ?.quotes[0];
+  // Um SIM/NÃO só pode ser resposta a um orçamento que já existia
+  // QUANDO o cliente escreveu. Sem isto, um retry re-tentável (decisão
+  // revertida por exceção) reconstruía o contexto minutos depois e,
+  // se o orçamento original tivesse sido substituído/cancelado entretanto,
+  // aplicava a resposta a outro orçamento que o cliente nunca viu quando
+  // respondeu. Quando o sentAt falta (dados legados) não se prova deriva
+  // — mantém-se o comportamento anterior em vez de recusar em falso.
+  const sentAfterReply =
+    quotedInContext?.sentAt &&
+    new Date(quotedInContext.sentAt).getTime() >
+      new Date(msg.sentAt ?? msg.createdAt).getTime();
   if (
     !quoteDecisionsAllowed ||
     quotedInContext?.id !== action.quoteId ||
-    quotedInContext.status !== "SENT"
+    quotedInContext.status !== "SENT" ||
+    sentAfterReply
   ) {
-    return failureText;
+    return { quoteApplied: false, quoteError: false, text: failureText };
   }
   let applied = false;
   try {
+    // Uma mensagem inbound decide NO MÁXIMO um orçamento, sempre o mesmo.
+    // Se a confirmação falhar depois da decisão commitada, as filas
+    // SMS/Meta re-tentam a mesma mensagem — e sem esta vinculação o retry
+    // reconstruía os trabalhos atuais e podia aplicar o mesmo SIM/NÃO a
+    // OUTRO orçamento por responder (cobrança sem consentimento). A
+    // auditoria é transacional com a decisão, logo a sua existência com
+    // este inboundMessageId prova que ESTA mensagem já decidiu: qualquer
+    // nova proposta dela é duplicado e recusa-se como terminal.
+    const alreadyDecided = await ctx.prisma.auditLog.findFirst({
+      where: {
+        action: AuditAction.QUOTE_RESPONDED,
+        // TODOS os trabalhos do cliente, não só os ativos: se o trabalho
+        // original sair da lista ativa (cancelado/entregue) entre a
+        // decisão e o retry, a auditoria continua visível a esta verificação
+        // — caso contrário o duplicado passava e decidia outro orçamento.
+        job: { customerId: { in: customers.map((c) => c.id) } },
+        metadata: { path: ["inboundMessageId"], equals: msg.id },
+      },
+      select: { id: true },
+    });
+    if (alreadyDecided) {
+      return { quoteApplied: false, quoteError: false, text: failureText };
+    }
     const result = await respondToQuote(
       ctx.prisma,
       {
         code: action.jobCode,
         decision: action.decision,
+        inboundMessageId: msg.id,
         phone4: msg.fromPhone.slice(-4),
         quoteId: action.quoteId,
       },
@@ -415,15 +693,24 @@ async function executeCloudAction(
     // nesses casos mentia ao cliente sobre uma decisão que ficou
     // por aplicar.
     applied = !result.error && result.jobExists;
-  } catch {
-    applied = false;
+  } catch (err) {
+    // Exceção de infraestrutura (BD, rede interna) NÃO é uma recusa de
+    // negócio: com a decisão+auditoria transacionais nada ficou aplicado
+    // e um retry repara tudo — o modo pausado distingue-a para a reportar
+    // como resultado re-tentável em vez do silêncio terminal das recusas.
+    ctx.log.warn({ err }, "bot: respondToQuote falhou com exceção");
+    return { quoteApplied: false, quoteError: true, text: failureText };
   }
   if (applied) {
-    return res.actionSuccessText ?? replyText;
+    return {
+      quoteApplied: true,
+      quoteError: false,
+      text: res.actionSuccessText ?? replyText,
+    };
   }
   // Orçamento já respondido/substituído entretanto — a Cloud compôs
   // o texto para esse caso.
-  return failureText;
+  return { quoteApplied: false, quoteError: false, text: failureText };
 }
 
 /**
@@ -483,20 +770,7 @@ export async function composeReply(
     return escalateFallback();
   }
 
-  const toolCtx: BotToolCtx = {
-    currency: ctx.currency,
-    customerIds: customers.map((c) => c.id),
-    locale: ctx.locale,
-    log: ctx.log,
-    portalApiUrl: ctx.portalApiUrl ?? null,
-    portalEnabled: ctx.portalEnabled ?? false,
-    prisma: ctx.prisma,
-    timezone: ctx.timezone,
-    shopCard: {
-      botAvgRepairDaysAfterPart: ai.avgRepairDaysAfterPart,
-      botInfoText: ai.botInfoText,
-    },
-  };
+  const toolCtx = buildToolCtx(ctx, ai, customers);
   // §G.4 — com a inbox ativa, o contexto vem das últimas 6 mensagens
   // gravadas (a atual excluída: vai como userText à parte).
   const history = opts.inboxRecord
@@ -510,17 +784,14 @@ export async function composeReply(
 
   const res = await askBotAi(toolCtx, ai, {
     channel: ai.channel,
-    context: {
-      aiEnabled: ai.enabled && ai.modules.includes(ai.module),
-      allowQuoteDecision: opts.allowQuoteDecision,
-      currency: ctx.currency,
-      customerFirstName: firstNameOf(customerName),
-      jobs: serializeJobs(ctx, jobs, opts.allowQuoteDecision !== false),
-      messageCreatedAt: msg.sentAt ?? msg.createdAt,
-      messageType: msg.messageType,
-      shopLabel: ctx.shopLabel,
-      timezone: ctx.timezone,
-    },
+    context: rulesContextInput(
+      ctx,
+      ai,
+      msg,
+      customerName,
+      jobs,
+      opts.allowQuoteDecision
+    ),
     history,
     phone: msg.fromPhone,
     userText: text,
@@ -541,7 +812,9 @@ export async function composeReply(
     customers,
     res.reply
   );
-  const replyText = plainText ? executed.replace(WA_BOLD_RE, "") : executed;
+  const replyText = plainText
+    ? executed.text.replace(WA_BOLD_RE, "")
+    : executed.text;
   const resolvedJobId = resolveCloudJobId(res, jobs);
   const resolvedJobCode =
     res.jobCode ??
@@ -701,7 +974,7 @@ async function pontoClaimedReply(
   ctx: BotReplyCtx,
   msg: InboundMessage,
   t: InboundTransport
-): Promise<{ reply: BotReply; sent: boolean } | null> {
+): Promise<InboundResult | null> {
   if (!(await tryHandlePonto(ctx, msg, t))) {
     return null;
   }
@@ -794,14 +1067,37 @@ async function applyConversationAiLimit(
   return { aiReplies: authoritativeCount, limitHandled: false };
 }
 
+function botReplyExternalId(msg: InboundMessage, text: string): string {
+  const digest = createHash("sha256").update(text).digest("hex").slice(0, 16);
+  return `bot-reply:${msg.id}:${digest}`;
+}
+
 async function sendAndRecordReply(
   ctx: BotReplyCtx,
   msg: InboundMessage,
   t: InboundTransport,
-  text: string
+  text: string,
+  handledBy: string = INBOX_HANDLED_BOT
 ): Promise<boolean> {
   if (text.length === 0) {
     return true;
+  }
+  const externalId = botReplyExternalId(msg, text);
+  if (ctx.inbox?.enabled && !t.silentSend) {
+    const alreadySent = await ctx.prisma.businessMessage
+      .findFirst({
+        select: { id: true },
+        where: {
+          channel: ctx.inbox.channel,
+          deliveryStatus: "SENT",
+          direction: "OUTBOUND",
+          externalId,
+        },
+      })
+      .catch(() => null);
+    if (alreadySent) {
+      return true;
+    }
   }
   let sent = true;
   try {
@@ -819,7 +1115,8 @@ async function sendAndRecordReply(
     await recordOutboundMessage(ctx.prisma, ctx.log, {
       channel: ctx.inbox.channel,
       deliveryStatus: sent ? "SENT" : "FAILED",
-      handledBy: INBOX_HANDLED_BOT,
+      externalId,
+      handledBy,
       phone: msg.fromPhone,
       text,
     }).catch((err) =>
@@ -836,11 +1133,13 @@ async function handleEscalation(
   out: BotReply,
   inboxRecord: { conversationId: string } | null,
   limitHandled: boolean,
-  aiReplies: number
-): Promise<void> {
-  if (!out.escalate) {
-    return;
+  aiReplies: number,
+  handoffRequired = out.escalate
+): Promise<boolean> {
+  if (!handoffRequired) {
+    return true;
   }
+  let inboxEscalated = limitHandled;
   if (inboxRecord && !limitHandled) {
     const summary = buildHandoffSummary({
       aiReplies,
@@ -848,28 +1147,524 @@ async function handleEscalation(
       lastMessage: msg.text,
       reason: out.via === "regra" ? "customer_request" : "ai_escalation",
     });
-    await escalateConversation(
+    inboxEscalated = await escalateConversation(
       ctx.prisma,
       inboxRecord.conversationId,
       summary
-    ).catch(() => undefined);
+    ).then(
+      () => true,
+      (err) => {
+        ctx.log.warn({ err }, `${t.channelLabel}: inbox escalation failed`);
+        return false;
+      }
+    );
   }
-  await escalateToStaff(
+  const staffNotified = await escalateToStaff(
     ctx,
     t.channelLabel,
     msg,
     out.customerName,
     out.jobId
-  ).catch((err) =>
-    ctx.log.warn({ err }, `${t.channelLabel}-bot escalate failed`)
+  ).then(
+    (notified) => notified,
+    (err) => {
+      ctx.log.warn({ err }, `${t.channelLabel}-bot escalate failed`);
+      return false;
+    }
   );
+  return inboxEscalated || staffNotified;
+}
+
+async function markInboundAttempt(args: {
+  ctx: BotReplyCtx;
+  handoffRequired: boolean;
+  handoffRetry: HandoffRetryState;
+  msg: InboundMessage;
+  out: BotReply;
+  t: InboundTransport;
+}): Promise<boolean> {
+  const { ctx, handoffRequired, handoffRetry, msg, out, t } = args;
+  const replyStarted = out.text.length > 0;
+  const handoffPending = handoffRequired && !handoffRetry.completed;
+  if (!(replyStarted || handoffPending)) {
+    return true;
+  }
+  const now = new Date();
+  return await upsertBotReceipt(ctx, msg, t, {
+    jobCode: out.jobCode ?? null,
+    jobId: out.jobId,
+    silentReply: out.text.length === 0,
+    ...(handoffPending ? { handoffPendingAt: now } : {}),
+    ...(replyStarted ? { replyFailedAt: null, replyStartedAt: now } : {}),
+  });
+}
+
+async function finalizeInboundReply(args: {
+  aiRepliesForSummary: number;
+  ctx: BotReplyCtx;
+  handoffRetry: HandoffRetryState;
+  inboxRecord: { conversationId: string } | null;
+  limitHandled: boolean;
+  limitPausedAt: Date | undefined;
+  msg: InboundMessage;
+  out: BotReply;
+  t: InboundTransport;
+}): Promise<InboundResult> {
+  const {
+    aiRepliesForSummary,
+    ctx,
+    handoffRetry,
+    inboxRecord,
+    limitHandled,
+    limitPausedAt,
+    msg,
+    out,
+    t,
+  } = args;
+  const handoffRequired = out.escalate || handoffRetry.pending;
+  const attemptMarked = await markInboundAttempt({
+    ctx,
+    handoffRequired,
+    handoffRetry,
+    msg,
+    out,
+    t,
+  });
+  if (!attemptMarked) {
+    if (limitHandled && inboxRecord && limitPausedAt) {
+      await rollbackFailedLimitHandoff(
+        ctx.prisma,
+        inboxRecord.conversationId,
+        limitPausedAt
+      );
+    }
+    return { receiptIncomplete: true, reply: out, sent: false };
+  }
+  const sent = await sendAndRecordReply(ctx, msg, t, out.text);
+  if (limitHandled && !sent && inboxRecord && limitPausedAt) {
+    await rollbackFailedLimitHandoff(
+      ctx.prisma,
+      inboxRecord.conversationId,
+      limitPausedAt
+    );
+    const staffNotified = await escalateToStaff(
+      ctx,
+      t.channelLabel,
+      msg,
+      out.customerName,
+      out.jobId
+    ).then(
+      (notified) => notified,
+      (err) => {
+        ctx.log.warn({ err }, `${t.channelLabel}-bot escalate failed`);
+        return false;
+      }
+    );
+    const receiptPersisted = await upsertBotReceipt(ctx, msg, t, {
+      handoffCompletedAt: staffNotified ? new Date() : null,
+      handoffPendingAt: staffNotified ? null : new Date(),
+      jobCode: out.jobCode ?? null,
+      jobId: out.jobId,
+      replyFailedAt: new Date(),
+      replyStartedAt: null,
+      silentReply: false,
+    });
+    return {
+      handoffIncomplete: !staffNotified,
+      receiptIncomplete: !receiptPersisted,
+      reply: out,
+      sent: false,
+      transportFailed: out.text.length > 0,
+    };
+  }
+  const handoffComplete =
+    handoffRetry.completed ||
+    (await handleEscalation(
+      ctx,
+      msg,
+      t,
+      out,
+      inboxRecord,
+      limitHandled,
+      aiRepliesForSummary,
+      handoffRequired && !handoffRetry.completed
+    ));
+  const receiptPersisted = await persistInboundReceipt({
+    ctx,
+    handoffComplete,
+    handoffRequired,
+    msg,
+    out,
+    sent,
+    t,
+  });
+  return {
+    handoffIncomplete: handoffRequired && !handoffComplete,
+    receiptIncomplete: !receiptPersisted,
+    reply: out,
+    sent: sent && handoffComplete && receiptPersisted,
+    transportFailed: out.text.length > 0 && !sent,
+  };
+}
+
+async function persistInboundReceipt(args: {
+  ctx: BotReplyCtx;
+  handoffComplete: boolean;
+  handoffRequired: boolean;
+  msg: InboundMessage;
+  out: BotReply;
+  sent: boolean;
+  t: InboundTransport;
+}): Promise<boolean> {
+  const { ctx, handoffComplete, handoffRequired, msg, out, sent, t } = args;
+  const replyDone = sent || out.text.length === 0;
+  const now = new Date();
+  const metadata = {
+    jobCode: out.jobCode ?? null,
+    jobId: out.jobId,
+    silentReply: out.text.length === 0,
+  };
+  const replyState = replyDone
+    ? { replyDoneAt: now, replyFailedAt: null, replyStartedAt: null }
+    : { replyFailedAt: now, replyStartedAt: null };
+  if (handoffRequired && !handoffComplete) {
+    return await upsertBotReceipt(ctx, msg, t, {
+      ...metadata,
+      ...replyState,
+      handoffPendingAt: now,
+    });
+  }
+  if (replyDone) {
+    return await upsertBotReceipt(ctx, msg, t, {
+      ...metadata,
+      ...replyState,
+      handoffPendingAt: null,
+      ...(handoffRequired ? { handoffCompletedAt: now } : {}),
+    });
+  }
+  return await upsertBotReceipt(ctx, msg, t, {
+    ...metadata,
+    ...replyState,
+    handoffPendingAt: null,
+    ...(handoffRequired ? { handoffCompletedAt: now } : {}),
+  });
+}
+
+async function inboundReceiptGate(args: {
+  convState: { aiPausedAt: Date | null; aiReplyCount: number } | null;
+  ctx: BotReplyCtx;
+  inboxRecord: { conversationId: string } | null;
+  msg: InboundMessage;
+  t: InboundTransport;
+}): Promise<{
+  handoffRetry: HandoffRetryState;
+  result?: InboundResult;
+}> {
+  const { convState, ctx, inboxRecord, msg, t } = args;
+  const lookup = await loadBotReceipt(ctx, msg, t);
+  const receipt = lookup.receipt;
+  const handoffRetry: HandoffRetryState = {
+    completed: receipt?.handoffCompletedAt != null,
+    pending: receipt?.handoffPendingAt != null,
+    replyFailed: Boolean(
+      receipt?.replyFailedAt != null && receipt.replyDoneAt == null
+    ),
+    suppressReply: receipt?.silentReply ?? false,
+  };
+  if (lookup.failed) {
+    return {
+      handoffRetry,
+      result: {
+        receiptIncomplete: true,
+        reply: { customerName: null, escalate: false, jobId: null, text: "" },
+        sent: false,
+      },
+    };
+  }
+  const receiptDone =
+    receipt?.replyDoneAt != null && receipt.handoffPendingAt === null;
+  const pendingWithoutReply = Boolean(
+    handoffRetry.pending &&
+      (receipt?.replyDoneAt != null || handoffRetry.suppressReply)
+  );
+  if (receiptDone && !handoffRetry.pending) {
+    return {
+      handoffRetry,
+      result: {
+        reply: { customerName: null, escalate: false, jobId: null, text: "" },
+        sent: true,
+      },
+    };
+  }
+  const pausedHandoff = Boolean(
+    handoffRetry.pending && convState?.aiPausedAt != null
+  );
+  const replyUncertain = Boolean(
+    receipt?.replyStartedAt != null && receipt.replyDoneAt == null
+  );
+  if (
+    !(
+      pendingWithoutReply ||
+      (receiptDone && handoffRetry.pending) ||
+      pausedHandoff ||
+      replyUncertain
+    )
+  ) {
+    return { handoffRetry };
+  }
+  const retryCustomers = handoffRetry.pending
+    ? await findCustomersByPhone(ctx.prisma, msg.fromPhone).catch(
+        (): { id: string; name: string }[] => []
+      )
+    : [];
+  const silentOut: BotReply = {
+    customerName: retryCustomers[0]?.name ?? null,
+    escalate: handoffRetry.pending,
+    jobCode: receipt?.jobCode ?? null,
+    jobId: receipt?.jobId ?? null,
+    text: "",
+    via: "regra",
+  };
+  return {
+    handoffRetry,
+    result: await finalizeInboundReply({
+      aiRepliesForSummary: convState?.aiReplyCount ?? 0,
+      ctx,
+      handoffRetry,
+      inboxRecord,
+      limitHandled: false,
+      limitPausedAt: undefined,
+      msg,
+      out: silentOut,
+      t,
+    }),
+  };
+}
+
+/** AT2b — conversa pausada (assumida por um humano ou no limite de
+ *  respostas da IA): a IA fica calada, mas um SIM/NÃO a um orçamento
+ *  por responder continua a ser registado. A Cloud corre em modo
+ *  só-regras (`rulesOnly`) — só a ação `quote_decision` é aplicada,
+ *  com a mesma validação do pipeline normal; qualquer outra resposta
+ *  de regra (estado, código REP, FAQ) é ignorada porque quem responde
+ *  é a equipa. Cloud em baixo, validação falhada ou orçamento já
+ *  respondido → silêncio: a mensagem fica na caixa de entrada para
+ *  quem assumiu. Nada aqui mexe na pausa, na atribuição nem no
+ *  contador de respostas da IA. */
+async function handlePausedConversationMessage(
+  ctx: BotReplyCtx,
+  msg: InboundMessage,
+  t: InboundTransport,
+  conversationId: string
+): Promise<InboundResult> {
+  const silent: { reply: BotReply; sent: boolean } = {
+    reply: { customerName: null, escalate: false, jobId: null, text: "" },
+    sent: true,
+  };
+  const ai = ctx.ai;
+  if (!ai) {
+    return silent;
+  }
+  const { customers, jobs } = await findCustomerJobs(ctx, msg.fromPhone);
+  const customerName = customers[0]?.name ?? null;
+  // O único desfecho aceite deste modo é aplicar uma decisão de
+  // orçamento — e essa exige um orçamento por responder (o quotes[0]
+  // SENT que a validação em executeCloudAction exige) numa interação
+  // que o possa decidir. Sem isso o pedido à Cloud era só exposição
+  // do texto do cliente e da vistaCliente sem benefício possível:
+  // nem se manda nada (privacidade por omissão — no merge-base estas
+  // mensagens nem saíam da loja).
+  const decidable =
+    t.allowQuoteDecision !== false &&
+    jobs.some((j) => j.quotes[0]?.status === "SENT");
+  if (!decidable) {
+    return silent;
+  }
+  // O anti-flood continua a limitar a classificação na Cloud, mas num
+  // balde separado: mensagens silenciadas numa conversa assumida não
+  // podem gastar a quota de respostas normais deste remetente.
+  if (!rateOk(msg.fromPhone, t.rateLimitPerHour, "bot-paused-rules")) {
+    return silent;
+  }
+  const res = await askBotAi(buildToolCtx(ctx, ai, customers), ai, {
+    channel: ai.channel,
+    context: rulesContextInput(
+      ctx,
+      ai,
+      msg,
+      customerName,
+      jobs,
+      t.allowQuoteDecision
+    ),
+    phone: msg.fromPhone,
+    rulesOnly: true,
+    userText: (msg.text ?? "").trim(),
+  });
+  // Cloud em baixo/resposta inválida ou qualquer regra que não uma
+  // decisão de orçamento — com a conversa assumida nada sai ao cliente.
+  if (!res || res.action?.kind !== "quote_decision") {
+    return silent;
+  }
+  const executed = await executeCloudAction(
+    ctx,
+    res,
+    msg,
+    jobs,
+    t.allowQuoteDecision !== false,
+    customers,
+    res.reply
+  );
+  if (executed.quoteError) {
+    // Exceção de infraestrutura a aplicar a decisão — nada ficou
+    // gravado (decisão+auditoria são transacionais) e um retry repara
+    // tudo: é falha local, por isso as filas SMS/Meta re-tentam sem
+    // consumir o teto de tentativas de envio. Nada sai ao cliente —
+    // a decisão ainda não existe. Distinta da recusa de negócio (já
+    // respondido/substituído), que é terminal e fecha em silêncio.
+    return {
+      reply: { customerName: null, escalate: false, jobId: null, text: "" },
+      sent: false,
+    };
+  }
+  if (!executed.quoteApplied) {
+    return silent;
+  }
+  // A decisão ficou registada: nota visível para a equipa na língua da
+  // interface (mesmo que o envio da confirmação falhe — é aí que ela
+  // mais faz falta) e ao cliente a mesma confirmação curta de sempre.
+  if (ctx.inbox?.enabled) {
+    await recordOutboundMessage(ctx.prisma, ctx.log, {
+      channel: ctx.inbox.channel,
+      conversationId,
+      // NOTE e não OUTBOUND: é uma nota INTERNA da equipa — nunca saiu
+      // ao cliente e fica excluída do histórico enviado à Cloud quando
+      // o processamento normal retomar (fronteira de confiança: texto
+      // interno, na língua da interface, não é contexto do cliente).
+      direction: "NOTE",
+      handledBy: INBOX_HANDLED_SYSTEM,
+      phone: msg.fromPhone,
+      text: quoteDecisionNote(
+        res.action.decision,
+        res.action.jobCode,
+        ctx.locale
+      ),
+    }).catch((err) =>
+      ctx.log.warn({ err }, `${t.channelLabel}: nota de decisão falhou`)
+    );
+  }
+  const confirmText = t.plainText
+    ? executed.text.replace(WA_BOLD_RE, "")
+    : executed.text;
+  // SYSTEM e não BOT: a IA está calada nesta conversa — a confirmação
+  // é um ato automático determinístico, não uma resposta do bot. Uma
+  // falha de envio fica visível como FAILED na conversa.
+  const confirmSent = await sendAndRecordReply(
+    ctx,
+    msg,
+    t,
+    confirmText,
+    INBOX_HANDLED_SYSTEM
+  );
+  // A confirmação é uma mensagem real ao cliente e tem de constar do
+  // resultado como no pipeline normal: a Evolution reserva uma vaga do
+  // teto diário ANTES do pipeline e devolve-a quando reply.text vem
+  // vazio — sem o texto aqui, cada confirmação em conversa pausada era
+  // uma mensagem grátis fora do teto. O sent honesto deixa as filas
+  // (SMS/Meta) re-tentar dentro do teto de tentativas; a reentrada
+  // recupera a decisão já commitada pela auditoria e recompõe a mesma
+  // confirmação, sem propor outra decisão à Cloud.
+  return {
+    reply: {
+      customerName: null,
+      escalate: false,
+      jobId: null,
+      text: confirmText,
+    },
+    sent: confirmSent,
+    transportFailed: confirmText.length > 0 && !confirmSent,
+  };
+}
+
+/** Opt-out legal primeiro que tudo: nem inbox nem recibo podem impedir
+ *  PARAR/STOP. Falha da própria revogação é infraestrutura local —
+ *  volta à fila e nunca é tratada como mensagem envenenada. */
+async function prepareStopRevocation(
+  ctx: BotReplyCtx,
+  msg: InboundMessage,
+  t: InboundTransport
+): Promise<{ failure?: InboundResult; isStop: boolean }> {
+  const isStop = isStopText(msg.text ?? "");
+  if (!isStop) {
+    return { isStop };
+  }
+  try {
+    await revokeConsentForPhone(ctx.prisma, msg.fromPhone);
+  } catch (err) {
+    ctx.log.warn({ err }, `${t.channelLabel}: revogação STOP falhou`);
+    return {
+      failure: {
+        receiptIncomplete: true,
+        reply: { customerName: null, escalate: false, jobId: null, text: "" },
+        sent: false,
+      },
+      isStop,
+    };
+  }
+  return { isStop };
+}
+
+async function recoverCommittedQuoteDecision(args: {
+  convState: { aiPausedAt: Date | null; aiReplyCount: number } | null;
+  ctx: BotReplyCtx;
+  handoffRetry: HandoffRetryState;
+  inboxRecord: { conversationId: string } | null;
+  msg: InboundMessage;
+  t: InboundTransport;
+}): Promise<InboundResult | null> {
+  const { convState, ctx, handoffRetry, inboxRecord, msg, t } = args;
+  let committedQuote: CommittedQuoteDecision | null = null;
+  try {
+    committedQuote = await findCommittedQuoteDecision(ctx, msg);
+  } catch (err) {
+    ctx.log.warn(
+      { err },
+      `${t.channelLabel}: leitura da decisão commitada falhou`
+    );
+    return {
+      receiptIncomplete: true,
+      reply: { customerName: null, escalate: false, jobId: null, text: "" },
+      sent: false,
+    };
+  }
+  if (!committedQuote) {
+    return null;
+  }
+  const recovered: BotReply = {
+    customerName: committedQuote.customerName,
+    escalate: false,
+    jobCode: committedQuote.jobCode,
+    jobId: committedQuote.jobId,
+    text: committedQuoteConfirmation(ctx, committedQuote),
+    via: "regra",
+  };
+  return finalizeInboundReply({
+    aiRepliesForSummary: convState?.aiReplyCount ?? 0,
+    ctx,
+    handoffRetry,
+    inboxRecord,
+    limitHandled: false,
+    limitPausedAt: undefined,
+    msg,
+    out: recovered,
+    t,
+  });
 }
 
 export async function handleInboundMessage(
   ctx: BotReplyCtx,
   msg: InboundMessage,
   t: InboundTransport
-): Promise<{ reply: BotReply; sent: boolean } | null> {
+): Promise<InboundResult | null> {
   const pontoReply = await pontoClaimedReply(ctx, msg, t);
   if (pontoReply) {
     return pontoReply;
@@ -881,12 +1676,11 @@ export async function handleInboundMessage(
     await revokeConsentForStop(ctx.prisma, msg.fromPhone, msg.text);
     return null;
   }
-  // Opt-out legal: PARAR/STOP nunca morre no rate limiter — a revogação
-  // do consentimento tem de correr mesmo quando o número esgotou a
-  // janela horária (senão o cliente continua a receber avisos). A
-  // confirmação, porém, conta para o limite anti-ban: acima do teto
-  // horário a revogação fica gravada mas a resposta não sai.
-  const isStop = STOP_WORDS.has((msg.text ?? "").trim().toLowerCase());
+  const stop = await prepareStopRevocation(ctx, msg, t);
+  if (stop.failure) {
+    return stop.failure;
+  }
+  const isStop = stop.isStop;
   // §G — caixa de entrada: grava TODAS as mensagens inbound antes de
   // qualquer decisão. A mensagem floodada por rate-limit também fica
   // registada — o limite é sobre respostas, não sobre o que a loja vê.
@@ -900,13 +1694,44 @@ export async function handleInboundMessage(
           })
           .catch(() => null)
       : null;
-  if (convState?.aiPausedAt) {
-    return {
-      reply: { customerName: null, escalate: false, jobId: null, text: "" },
-      sent: true,
-    };
+  const gate = await inboundReceiptGate({
+    convState,
+    ctx,
+    inboxRecord,
+    msg,
+    t,
+  });
+  if (gate.result) {
+    return gate.result;
   }
-  const withinLimit = rateOk(msg.fromPhone, t.rateLimitPerHour);
+  const handoffRetry = gate.handoffRetry;
+  const recoveredQuote = isStop
+    ? null
+    : await recoverCommittedQuoteDecision({
+        convState,
+        ctx,
+        handoffRetry,
+        inboxRecord,
+        msg,
+        t,
+      });
+  if (recoveredQuote) {
+    return recoveredQuote;
+  }
+  if (convState?.aiPausedAt && inboxRecord) {
+    // Conversa assumida/pausada: a IA fica calada, mas um SIM/NÃO a um
+    // orçamento por responder continua a ser registado (AT2b).
+    return handlePausedConversationMessage(
+      ctx,
+      msg,
+      t,
+      inboxRecord.conversationId
+    );
+  }
+  const withinLimit =
+    handoffRetry.pending ||
+    handoffRetry.replyFailed ||
+    rateOk(msg.fromPhone, t.rateLimitPerHour);
   if (!(isStop || withinLimit)) {
     return null;
   }
@@ -934,32 +1759,15 @@ export async function handleInboundMessage(
     limitHandled = res.limitHandled;
     limitPausedAt = res.limitPausedAt;
   }
-  const sent = await sendAndRecordReply(ctx, msg, t, out.text);
-  if (limitHandled && !sent && inboxRecord && limitPausedAt) {
-    await rollbackFailedLimitHandoff(
-      ctx.prisma,
-      inboxRecord.conversationId,
-      limitPausedAt
-    );
-    await escalateToStaff(
-      ctx,
-      t.channelLabel,
-      msg,
-      out.customerName,
-      out.jobId
-    ).catch((err) =>
-      ctx.log.warn({ err }, `${t.channelLabel}-bot escalate failed`)
-    );
-    return { reply: out, sent: false };
-  }
-  await handleEscalation(
+  return finalizeInboundReply({
+    aiRepliesForSummary,
     ctx,
-    msg,
-    t,
-    out,
+    handoffRetry,
     inboxRecord,
     limitHandled,
-    aiRepliesForSummary
-  );
-  return { reply: out, sent };
+    limitPausedAt,
+    msg,
+    out,
+    t,
+  });
 }

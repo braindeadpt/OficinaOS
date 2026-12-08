@@ -29,6 +29,7 @@ import { websocketPlugin, wsBroadcast } from "./plugins/websocket.js";
 import { registerApiRoutes } from "./register-api-routes.js";
 import { cleanupOldAuditLogs } from "./services/audit.service.js";
 import { syncDeviceCatalogIfStale } from "./services/device-catalog.service.js";
+import { cleanupBotInboundReceipts } from "./services/inbox.service.js";
 import { startLowStockScheduler } from "./services/low-stock.service.js";
 import { cleanupReadNotifications } from "./services/notification-inapp.service.js";
 import { startOutboxWorker } from "./services/notification-outbox.service.js";
@@ -215,6 +216,9 @@ const runCleanup = () =>
     }),
     cleanupOldAuditLogs(app.prisma).catch((err) => {
       app.log.error(err, "Audit log cleanup error");
+    }),
+    cleanupBotInboundReceipts(app.prisma, app.log).catch((err) => {
+      app.log.error(err, "Bot receipt cleanup error");
     }),
     purgeExpiredTradeInDocuments(app.prisma).catch((err) => {
       app.log.error(err, "Trade-in document purge error");

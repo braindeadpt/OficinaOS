@@ -83,6 +83,37 @@ describe("askBotAi", () => {
     expect(res).toBeNull();
   });
 
+  it("omitted reply with escalate is a valid silent escalation", async () => {
+    mocks.cloudFetch.mockResolvedValueOnce(
+      ok({ escalate: true, type: "reply", via: "regra" })
+    );
+    const res = await askBotAi(ctx, cloud, input);
+    expect(res?.reply).toBe("");
+    expect(res?.escalate).toBe(true);
+    expect(res?.via).toBe("regra");
+  });
+
+  it("omitted reply with action is invalid", async () => {
+    mocks.cloudFetch.mockResolvedValueOnce(
+      ok({
+        action: { kind: "stop_consent" },
+        escalate: true,
+        type: "reply",
+        via: "regra",
+      })
+    );
+    const res = await askBotAi(ctx, cloud, input);
+    expect(res).toBeNull();
+  });
+
+  it("non-string reply is invalid even with escalate", async () => {
+    mocks.cloudFetch.mockResolvedValueOnce(
+      ok({ escalate: true, reply: 42, type: "reply" })
+    );
+    const res = await askBotAi(ctx, cloud, input);
+    expect(res).toBeNull();
+  });
+
   it("executes tool calls locally and resends the conversation", async () => {
     mocks.cloudFetch
       .mockResolvedValueOnce(
@@ -313,5 +344,74 @@ describe("conversationKey (WP1)", () => {
     const all = bodies();
     expect(all.length).toBeGreaterThanOrEqual(2);
     expect(all[1].continuationToken).toBeUndefined();
+  });
+});
+
+describe("askBotAi — rulesOnly (AT2b)", () => {
+  it("rulesOnly vai no corpo da ronda 0", async () => {
+    mocks.cloudFetch.mockResolvedValueOnce(
+      ok({
+        reply: "Orçamento aceite.",
+        type: "reply",
+        via: "regra",
+      })
+    );
+    await askBotAi(ctx, cloud, { ...input, rulesOnly: true });
+    const body = mocks.cloudFetch.mock.calls[0]?.[2]?.body as {
+      rulesOnly?: boolean;
+    };
+    expect(body.rulesOnly).toBe(true);
+  });
+
+  it("sem rulesOnly o campo não vai no corpo", async () => {
+    mocks.cloudFetch.mockResolvedValueOnce(
+      ok({ reply: "Fechamos às 18h.", type: "reply" })
+    );
+    await askBotAi(ctx, cloud, input);
+    const body = mocks.cloudFetch.mock.calls[0]?.[2]?.body as {
+      rulesOnly?: boolean;
+    };
+    expect(body.rulesOnly).toBeUndefined();
+  });
+
+  it("resposta vazia {} (nenhuma regra bateu) é null numa só ronda", async () => {
+    mocks.cloudFetch.mockResolvedValueOnce(ok({}));
+    const res = await askBotAi(ctx, cloud, { ...input, rulesOnly: true });
+    expect(res).toBeNull();
+    expect(mocks.cloudFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("resposta de regra com ação de orçamento passa pelo parsing normal", async () => {
+    mocks.cloudFetch.mockResolvedValueOnce(
+      ok({
+        action: {
+          decision: "approve",
+          jobCode: "REP-2024-000001-AAA",
+          kind: "quote_decision",
+          quoteId: "q1",
+        },
+        actionSuccessText: "Orçamento aceite ✅",
+        reply: "",
+        type: "reply",
+        via: "regra",
+      })
+    );
+    const res = await askBotAi(ctx, cloud, { ...input, rulesOnly: true });
+    expect(res?.action?.kind).toBe("quote_decision");
+    expect(res?.via).toBe("regra");
+    expect(res?.actionSuccessText).toBe("Orçamento aceite ✅");
+  });
+
+  it("tool_calls em rulesOnly são uma Cloud fora de contrato — null, sem executar nem nova ronda", async () => {
+    mocks.cloudFetch.mockResolvedValueOnce(
+      ok({
+        calls: [{ args: {}, id: "c1", name: "info_loja" }],
+        type: "tool_calls",
+      })
+    );
+    const res = await askBotAi(ctx, cloud, { ...input, rulesOnly: true });
+    expect(res).toBeNull();
+    expect(mocks.runBotTool).not.toHaveBeenCalled();
+    expect(mocks.cloudFetch).toHaveBeenCalledTimes(1);
   });
 });

@@ -331,7 +331,7 @@ async function processInboxOnlyMessage(
   // allowQuoteDecision=false: sem canal real de resposta, SIM/NÃO não
   // pode aprovar/rejeitar orçamentos em silêncio.
   try {
-    await handleInboundMessage(ctx, msg, {
+    const out = await handleInboundMessage(ctx, msg, {
       allowQuoteDecision: false,
       channelLabel: "WhatsApp",
       requireInboxPersist: true,
@@ -339,7 +339,15 @@ async function processInboxOnlyMessage(
       silentSend: true,
     });
     inboxPersistRetries.delete(msg.id);
-    return true;
+    if (!out || out.sent) {
+      return true;
+    }
+    // Em silentSend não há outbound cujo fracasso faça retry: sent=false
+    // aqui é handoff/recibo local incompleto. Confirmar a mensagem após N
+    // tentativas perdia essa obrigação; sem efeito externo duplicado, a
+    // fila pode continuar a reentregar até o registo local completar.
+    log.warn({ msgId: msg.id }, "whatsapp inbox-only handoff incomplete");
+    return false;
   } catch (err) {
     if (err instanceof InboxPersistError) {
       // Sem registo local: retry com backoff; no limite grava FAILED.
@@ -570,6 +578,19 @@ async function processInbound(
     }
     if (out.sent) {
       return true;
+    }
+    if (
+      out.handoffIncomplete ||
+      out.receiptIncomplete ||
+      !out.transportFailed
+    ) {
+      // Recibo/handoff local incompleto não é uma falha do transporte:
+      // reentra sem consumir o teto de tentativas de envio.
+      ctx.log.warn(
+        { msgId: msg.id },
+        "whatsapp-bot local processing incomplete"
+      );
+      return false;
     }
     const attempts = (sendAttempts.get(msg.id) ?? 0) + 1;
     sendAttempts.set(msg.id, attempts);

@@ -98,6 +98,10 @@ interface RecordBase {
   customerId?: string | null;
   /** RECEIVED por defeito; FAILED na reconciliação de falha de persistência. */
   deliveryStatus?: string;
+  /** OUTBOUND por defeito no recordOutbound; "NOTE" para notas internas da
+   *  equipa — visíveis na inbox mas nunca enviadas ao cliente nem incluídas
+   *  no histórico que vai para a Cloud. */
+  direction?: string;
   /** Id do gateway/Cloud para dedup — null grava sempre. */
   externalId?: string | null;
   phone: string;
@@ -244,6 +248,26 @@ export async function recordInboundMessage(
   }
 }
 
+async function markFailedOutboundSent(
+  prisma: DbClient,
+  log: InboxLogger,
+  existing: { deliveryStatus: string; id: string },
+  opts: { deliveryStatus?: string; text: string }
+): Promise<void> {
+  if (
+    existing.deliveryStatus !== "FAILED" ||
+    (opts.deliveryStatus ?? "SENT") !== "SENT"
+  ) {
+    return;
+  }
+  await prisma.businessMessage
+    .update({
+      data: { body: opts.text, deliveryStatus: "SENT" },
+      where: { id: existing.id },
+    })
+    .catch((err) => log.warn({ err }, "inbox: atualização do outbound falhou"));
+}
+
 /**
  * Grava uma mensagem outbound (bot, staff ou sistema/notificações) na
  * conversa. deliveryStatus: SENT | FAILED | PENDING.
@@ -283,9 +307,10 @@ export async function recordOutboundMessage(
   if (opts.externalId) {
     const existing = await prisma.businessMessage.findFirst({
       where: { channel: opts.channel, externalId: opts.externalId },
-      select: { id: true, conversationId: true },
+      select: { deliveryStatus: true, id: true, conversationId: true },
     });
     if (existing?.conversationId) {
+      await markFailedOutboundSent(prisma, log, existing, opts);
       return {
         conversationId: existing.conversationId,
         created: false,
@@ -295,6 +320,7 @@ export async function recordOutboundMessage(
   }
   const customerId =
     opts.customerId ?? (await matchCustomer(prisma, opts.phone));
+  const customerFacing = (opts.direction ?? "OUTBOUND") !== "NOTE";
   try {
     const [conversation, message] = await prisma.$transaction(async (tx) => {
       const conv = await tx.inboxConversation.upsert({
@@ -303,13 +329,13 @@ export async function recordOutboundMessage(
           conversationKey: key,
           customerId,
           lastMessageAt: at,
-          lastOutboundAt: at,
+          ...(customerFacing ? { lastOutboundAt: at } : {}),
           phone: intlPhone,
         },
         update: {
           ...(customerId ? { customerId } : {}),
           lastMessageAt: at,
-          lastOutboundAt: at,
+          ...(customerFacing ? { lastOutboundAt: at } : {}),
           phone: intlPhone,
         },
         where: { conversationKey: key },
@@ -324,7 +350,7 @@ export async function recordOutboundMessage(
           createdById: opts.createdById ?? null,
           customerId,
           deliveryStatus: opts.deliveryStatus ?? "SENT",
-          direction: "OUTBOUND",
+          direction: opts.direction ?? "OUTBOUND",
           externalId: opts.externalId ?? null,
           handledBy: opts.handledBy,
           subject: subjectFor(opts.channel),
@@ -341,9 +367,10 @@ export async function recordOutboundMessage(
     if (opts.externalId) {
       const existing = await prisma.businessMessage.findFirst({
         where: { channel: opts.channel, externalId: opts.externalId },
-        select: { id: true, conversationId: true },
+        select: { deliveryStatus: true, id: true, conversationId: true },
       });
       if (existing?.conversationId) {
+        await markFailedOutboundSent(prisma, log, existing, opts);
         return {
           conversationId: existing.conversationId,
           created: false,
@@ -411,6 +438,11 @@ export async function getConversationHistory(
     take: limit,
     where: {
       conversationId,
+      // Só mensagens que existiram mesmo na conversa com o cliente:
+      // notas internas da equipa (direction NOTE — ex.: o registo de
+      // decisão de orçamento do AT2b) ficam na inbox para a equipa mas
+      // NUNCA saem para o fornecedor de IA como contexto.
+      direction: { in: ["INBOUND", "OUTBOUND"] },
       ...(excludeMessageId ? { id: { not: excludeMessageId } } : {}),
     },
   });
@@ -422,6 +454,31 @@ export async function getConversationHistory(
       | "assistant"
       | "user",
   }));
+}
+
+/** Retenção dos recibos operacionais do bot: não guardam texto nem
+ *  telefone, mas envelhecem com a mesma cadência da inbox para a tabela
+ *  não crescer para sempre. */
+export async function cleanupBotInboundReceipts(
+  prisma: DbClient,
+  log: InboxLogger
+): Promise<number> {
+  const settings = await prisma.shopSettings.findUnique({
+    select: { inboxRetentionDays: true },
+    where: { id: "default" },
+  });
+  const days = settings?.inboxRetentionDays ?? 365;
+  const cutoff = new Date(Date.now() - days * 24 * 3600 * 1000);
+  const removed = await prisma.botInboundReceipt.deleteMany({
+    where: { createdAt: { lt: cutoff } },
+  });
+  if (removed.count > 0) {
+    log.info(
+      { days, removed: removed.count },
+      "bot: retenção de recibos aplicada"
+    );
+  }
+  return removed.count;
 }
 
 /**
