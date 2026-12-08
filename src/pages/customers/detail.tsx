@@ -5,7 +5,9 @@ import { useTranslation } from "react-i18next";
 import { Link, useParams } from "react-router";
 import { toast } from "sonner";
 import { RecordWorkflow } from "@/components/modules/tasks/record-workflow";
+import { Field } from "@/components/ui/field";
 import { StatusBadge } from "@/components/ui/status-badge";
+import { Textarea } from "@/components/ui/textarea";
 import { BusinessHistory } from "@/pages/business/history";
 import { useCustomersStore } from "@/stores/customers";
 
@@ -183,38 +185,24 @@ export default function CustomerDetailPage() {
                 value={editEmail}
               />
             </div>
-            <div>
-              <label
-                className="mb-1 block font-medium text-on-surface-variant text-xs"
-                htmlFor="edit-address"
-              >
-                {t("customer_edit_address")}
-              </label>
-              <textarea
-                className="w-full rounded-lg bg-surface-container-high px-3 py-2 text-on-surface"
+            <Field label={t("customer_edit_address")}>
+              <Textarea
                 id="edit-address"
                 maxLength={300}
                 onChange={(e) => setEditAddress(e.target.value)}
                 rows={2}
                 value={editAddress}
               />
-            </div>
-            <div>
-              <label
-                className="mb-1 block font-medium text-on-surface-variant text-xs"
-                htmlFor="edit-notes"
-              >
-                {t("customer_edit_notes")}
-              </label>
-              <textarea
-                className="w-full rounded-lg bg-surface-container-high px-3 py-2 text-on-surface"
+            </Field>
+            <Field label={t("customer_edit_notes")}>
+              <Textarea
                 id="edit-notes"
                 maxLength={2000}
                 onChange={(e) => setEditNotes(e.target.value)}
                 rows={3}
                 value={editNotes}
               />
-            </div>
+            </Field>
             {error && (
               <p className="font-medium text-error text-sm" role="alert">
                 {error}
