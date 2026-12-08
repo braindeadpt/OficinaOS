@@ -4,7 +4,7 @@
 
 ### Antes de atualizar
 
-- **Faturação:** a ligação ao serviço de faturação passa a ser feita através da Cloud OficinaOS. Depois da atualização, abra **Definições → Faturação** e confirme a ligação. No Moloni, autorize a ligação e escolha a empresa, a série, o meio de pagamento e o imposto da conta.
+- **Faturação:** a ligação ao serviço de faturação passa a ser feita através da Cloud OficinaOS. **A atualização remove as credenciais do InvoiceXpress guardadas na app.** Antes de atualizar, tenha à mão a conta e a chave de API do InvoiceXpress. Depois da atualização, ligue a loja à Cloud OficinaOS e volte a introduzir a conta e a chave de API do InvoiceXpress. Depois abra **Definições → Faturação** e confirme a ligação. No Moloni, autorize a ligação e escolha a empresa, a série, o meio de pagamento e o imposto da conta.
 - As migrações da base de dados aplicam-se automaticamente no arranque. Faça uma cópia de segurança antes de atualizar, como habitualmente.
 
 ### Faturação (Pro)
@@ -42,7 +42,7 @@
 
 ### Before updating
 
-- **Invoicing:** the connection to the invoicing service is now managed through OficinaOS Cloud. After updating, open **Settings → Invoicing** and confirm the connection. With Moloni, authorize the connection and choose the company, document series, payment method and account tax.
+- **Invoicing:** the connection to the invoicing service is now managed through OficinaOS Cloud. **The update removes the InvoiceXpress credentials stored in the app.** Before updating, have the InvoiceXpress account and API key at hand. After updating, connect the shop to OficinaOS Cloud and enter the InvoiceXpress account and API key again. Then open **Settings → Invoicing** and confirm the connection. With Moloni, authorize the connection and choose the company, document series, payment method and account tax.
 - Database migrations are applied automatically on startup. Make a backup before updating, as usual.
 
 ### Invoicing (Pro)
