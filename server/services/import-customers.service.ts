@@ -14,7 +14,7 @@ import { normalizePhoneE164 } from "@shared/utils/phone";
 import { normalizeTaxId } from "@shared/utils/tax-id";
 import type { DbClient } from "../repositories/types.js";
 import {
-  isImportTransactionConflict,
+  rethrowImportWriteFailure,
   withImportRowSavepoint,
 } from "./import-transaction.js";
 import {
@@ -477,9 +477,7 @@ export async function processCustomerRows(
       }
       recordRow(result, rowNo, decision.action, [], undefined, targetId);
     } catch (error) {
-      if (isImportTransactionConflict(error)) {
-        throw error;
-      }
+      rethrowImportWriteFailure(error, inOuterTransaction);
       const errors: ImportRowError[] = [];
       pushRowError(rowNo, "", "validations.import_error", errors, locale);
       recordRow(result, rowNo, "error", errors);

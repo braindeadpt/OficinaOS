@@ -1,3 +1,4 @@
+import { AppError } from "@shared/errors/app-error.js";
 import type { DbClient } from "../repositories/types.js";
 
 export function isImportTransactionConflict(error: unknown): boolean {
@@ -10,6 +11,22 @@ export function isImportTransactionConflict(error: unknown): boolean {
     err.meta?.code === "40001" ||
     err.meta?.code === "40P01"
   );
+}
+
+export function rethrowImportWriteFailure(
+  error: unknown,
+  inOuterTransaction: boolean
+): void {
+  if (inOuterTransaction) {
+    // A failed row can change how later rows resolve duplicates. Inside a
+    // reviewed batch there is no safe way to continue from the same snapshot,
+    // so abort the transaction and require a fresh preview instead of writing
+    // decisions the owner did not review.
+    throw new AppError("IMPORT_PREVIEW_STALE");
+  }
+  if (isImportTransactionConflict(error)) {
+    throw error;
+  }
 }
 
 /**

@@ -1113,7 +1113,7 @@ describe("preview session store", () => {
 });
 
 describe("import row savepoints", () => {
-  it("transaction conflicts escape instead of becoming row errors", async () => {
+  it("write failures abort a reviewed batch as stale instead of becoming row errors", async () => {
     const db = customerDb() as never as Record<string, unknown> & {
       customer: { create: ReturnType<typeof vi.fn> };
     };
@@ -1122,8 +1122,19 @@ describe("import row savepoints", () => {
     });
     db.customer.create.mockRejectedValueOnce(conflict);
     await expect(
-      processCustomerRows(db as never, [VALID_CUSTOMER], "en", {}, true, true)
-    ).rejects.toBe(conflict);
+      processCustomerRows(
+        db as never,
+        [
+          VALID_CUSTOMER,
+          { ...VALID_CUSTOMER, name: "Cliente Dependente", phone: "913456789" },
+        ],
+        "en",
+        { duplicatePolicy: "ignore" },
+        true,
+        true
+      )
+    ).rejects.toMatchObject({ code: "IMPORT_PREVIEW_STALE" });
+    expect(db.customer.create).toHaveBeenCalledTimes(1);
   });
 
   it("rolls back and releases the row boundary after a row-local failure", async () => {

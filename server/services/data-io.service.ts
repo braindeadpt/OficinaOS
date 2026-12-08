@@ -38,7 +38,7 @@ import {
 import { processCustomerRows } from "./import-customers.service.js";
 import { processJobRows } from "./import-jobs.service.js";
 import {
-  isImportTransactionConflict,
+  rethrowImportWriteFailure,
   withImportRowSavepoint,
 } from "./import-transaction.js";
 import { isImportedTerminalAudit } from "./import-utils.js";
@@ -546,9 +546,7 @@ export async function importParts(
         summary[outcome] += 1;
       }
     } catch (error) {
-      if (isImportTransactionConflict(error)) {
-        throw error;
-      }
+      rethrowImportWriteFailure(error, inOuterTransaction);
       pushRowError(
         rowNo,
         "",
@@ -709,9 +707,7 @@ export async function importRepairs(
         summary[outcome] += 1;
       }
     } catch (error) {
-      if (isImportTransactionConflict(error)) {
-        throw error;
-      }
+      rethrowImportWriteFailure(error, inOuterTransaction);
       pushRowError(
         rowNo,
         "",

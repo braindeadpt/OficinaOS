@@ -17,7 +17,7 @@ import {
   customerDecisionTargetKey,
 } from "./import-customers.service.js";
 import {
-  isImportTransactionConflict,
+  rethrowImportWriteFailure,
   withImportRowSavepoint,
 } from "./import-transaction.js";
 import {
@@ -382,9 +382,7 @@ export async function processJobRows(
       markRefs(row, refs);
       recordRow(result, item.rowNo, "create", [], undefined, targetId);
     } catch (error) {
-      if (isImportTransactionConflict(error)) {
-        throw error;
-      }
+      rethrowImportWriteFailure(error, inOuterTransaction);
       recordRow(
         result,
         item.rowNo,
