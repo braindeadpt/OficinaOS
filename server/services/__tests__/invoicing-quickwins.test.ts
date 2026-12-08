@@ -1006,6 +1006,7 @@ describe("revisão r2 — 422 de validação não dispara recuperação", () => 
   });
 
   it("recuperação de rascunho usa o número/link da resposta do finalize", async () => {
+    let finalizeCalls = 0;
     fetchSpy.mockImplementation((url: string, init?: RequestInit) => {
       const u = String(url);
       if (u.includes("/taxes.json")) {
@@ -1018,6 +1019,7 @@ describe("revisão r2 — 422 de validação não dispara recuperação", () => 
         return Promise.reject(new Error("timeout"));
       }
       if (u.includes("change-state")) {
+        finalizeCalls += 1;
         return jsonRes(200, {
           invoice: {
             id: 999,
@@ -1030,8 +1032,6 @@ describe("revisão r2 — 422 de validação não dispara recuperação", () => 
         return jsonRes(200, {
           invoice: {
             id: 999,
-            inverted_sequence_number: "FR 2026/12",
-            permalink: "https://example.app/FR-2026-12",
             state: "final",
           },
         });
@@ -1045,7 +1045,7 @@ describe("revisão r2 — 422 de validação não dispara recuperação", () => 
             {
               id: 999,
               proprietary_uid: "sale:s-draftmeta",
-              state: "final",
+              state: "draft",
               inverted_sequence_number: null,
             },
           ],
@@ -1070,6 +1070,7 @@ describe("revisão r2 — 422 de validação não dispara recuperação", () => 
       },
     });
     const issued = await issueInvoiceForSale(prisma, "s-draftmeta", log);
+    expect(finalizeCalls).toBe(1);
     expect(issued.number).toBe("FR 2026/12");
     expect(issued.permalink).toBe("https://example.app/FR-2026-12");
     // e o link é o que fica gravado na venda

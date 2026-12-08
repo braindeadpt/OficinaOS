@@ -203,7 +203,9 @@ describe("issueInvoiceForSale", () => {
     fetchSpy
       .mockResolvedValueOnce(okTaxes())
       .mockResolvedValueOnce(
-        okDoc({ simplified_invoice: { id: 42, items: createdItems } })
+        okDoc({
+          simplified_invoice: { id: 42, items: createdItems, state: "draft" },
+        })
       )
       .mockResolvedValueOnce(
         okDoc({
@@ -307,7 +309,9 @@ describe("issueInvoiceForSale", () => {
       });
       fetchSpy
         .mockResolvedValueOnce(okTaxes())
-        .mockResolvedValueOnce(okDoc({ simplified_invoice: { id: 42 } }))
+        .mockResolvedValueOnce(
+          okDoc({ simplified_invoice: { id: 42, state: "draft" } })
+        )
         .mockResolvedValueOnce(
           okDoc({
             simplified_invoice: {
@@ -556,7 +560,9 @@ describe("issueInvoiceForJob", () => {
         return Promise.resolve(okTaxes());
       }
       if (init?.method === "POST" && u.includes(".json")) {
-        return Promise.resolve(okDoc({ simplified_invoice: { id: 55 } }));
+        return Promise.resolve(
+          okDoc({ simplified_invoice: { id: 55, state: "draft" } })
+        );
       }
       if (u.includes("change-state")) {
         return Promise.resolve(

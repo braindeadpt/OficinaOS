@@ -1150,6 +1150,32 @@ async function settleDocumentAndConfirmWhenAuthorized(
   }
 }
 
+/** Um create 2xx sem estado não prova que o documento nasceu rascunho. Antes
+ * da finalização relê-se o documento: só uma leitura positiva de rascunho
+ * permite tratar a finalização desta tentativa como prova para liquidar. */
+async function readCreatedDocumentState(
+  provider: InvoicingProvider,
+  kind: DocumentKind,
+  docId: string,
+  created: ExternalDocument,
+  log: FastifyBaseLogger
+): Promise<ExternalDocument> {
+  if (kind !== "FS" || created.state != null) {
+    return created;
+  }
+  const reread = await callProvider(() =>
+    provider.getDocument(docId, kind)
+  ).catch(() => null);
+  if (!reread) {
+    log.warn(
+      { docId },
+      "create response omitted the document state and the reread was inconclusive"
+    );
+    return created;
+  }
+  return { ...created, ...reread };
+}
+
 async function settlementForCreatedDocument(input: {
   alreadyFinal: boolean;
   beforeWrite: () => Promise<() => void>;
@@ -1999,8 +2025,19 @@ async function issueDocument(
   // ambígua para efeitos de retry, mesmo uma rejeição definitiva.
   // Replay idempotente (documento original já finalizado): não se manda
   // finalize a um documento final — o provider recusa e a emissão caía em
-  // ambíguo sem gravar o documento existente.
-  const alreadyFinal = created.state === "final" || created.state === "settled";
+  // ambíguo sem gravar o documento existente. Se o create omitir o estado,
+  // uma leitura positiva antes da finalização decide qual dos casos é este.
+  const observedCreated = await readCreatedDocumentState(
+    provider,
+    kind,
+    String(docId),
+    created,
+    log
+  );
+  const alreadyFinal =
+    observedCreated.state === "final" ||
+    observedCreated.state === "finalized" ||
+    observedCreated.state === "settled";
   if (input.disallowDraftFinalization && !alreadyFinal) {
     // O pré-voo não conseguiu reconciliar rascunhos por falta de imposto.
     // Mesmo que o create/replay devolva um rascunho existente, este pedido
@@ -2011,7 +2048,7 @@ async function issueDocument(
     );
     throw new AppError("INVOICING_PROVIDER_FAILED", { ambiguous: true });
   }
-  let finalized = created;
+  let finalized = observedCreated;
   if (!alreadyFinal) {
     finalized = await withInvoicingWriteGuard(
       () => acquireWriteAuthorization(true),
@@ -2029,7 +2066,7 @@ async function issueDocument(
   const settlement = await settlementForCreatedDocument({
     alreadyFinal,
     beforeWrite: () => acquireWriteAuthorization(true),
-    created,
+    created: observedCreated,
     docId: String(docId),
     finalized,
     kind,

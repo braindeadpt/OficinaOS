@@ -504,6 +504,60 @@ describe("invoicing.service com fornecedor falso em memória", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it("create de FS sem estado relê o rascunho antes de liquidar", async () => {
+    const prisma = fakePrisma(
+      saleFor({ id: "s-create-stateless-read", saleCode: "VND-CREATE-READ" })
+    );
+    const createDocument = provider.createDocument.bind(provider);
+    vi.spyOn(provider, "createDocument").mockImplementationOnce(
+      async (input) => {
+        const created = await createDocument(input);
+        const { state: _omittedState, ...withoutState } = created;
+        return withoutState;
+      }
+    );
+    const settleSpy = vi.spyOn(provider, "settleDocument");
+
+    const issued = await issueInvoiceForSale(
+      prisma,
+      "s-create-stateless-read",
+      log
+    );
+
+    expect(issued.settled).toBe(true);
+    expect(provider.finalizeCalls).toBe(1);
+    expect(settleSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("create de FS sem estado e releitura inconclusiva não liquida", async () => {
+    const prisma = fakePrisma(
+      saleFor({
+        id: "s-create-stateless-inconclusive",
+        saleCode: "VND-CREATE-INCONCLUSIVE",
+      })
+    );
+    provider.getDocumentPatch = { state: null };
+    const createDocument = provider.createDocument.bind(provider);
+    vi.spyOn(provider, "createDocument").mockImplementationOnce(
+      async (input) => {
+        const created = await createDocument(input);
+        const { state: _omittedState, ...withoutState } = created;
+        return withoutState;
+      }
+    );
+    const settleSpy = vi.spyOn(provider, "settleDocument");
+
+    const issued = await issueInvoiceForSale(
+      prisma,
+      "s-create-stateless-inconclusive",
+      log
+    );
+
+    expect(issued.settled).toBe(false);
+    expect(issued.settlementOutcomeUnknown).toBe(true);
+    expect(settleSpy).not.toHaveBeenCalled();
+  });
+
   it("resposta de liquidação sem estado liquidado cria pendência recuperável", async () => {
     const prisma = fakePrisma(
       saleFor({ id: "s-settle-unconfirmed", saleCode: "VND-SETTLE-UNCONF" })
