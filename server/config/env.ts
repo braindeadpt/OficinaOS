@@ -97,6 +97,13 @@ const schema = z
       (v) => (typeof v === "string" && v.trim() === "" ? undefined : v),
       z.coerce.number().int().positive().default(4443)
     ),
+    // Porta que os clientes usam no anfitrião Docker quando difere da porta
+    // interna do listener. 0 significa "sem porta pública fixa" (HTTP-only no
+    // acesso LAN); unset mantém host/container na mesma porta.
+    LAN_HTTPS_PUBLIC_PORT: z.preprocess(
+      (v) => (typeof v === "string" && v.trim() === "" ? undefined : v),
+      z.coerce.number().int().min(0).max(65_535).optional()
+    ),
     // Override operacional para Docker sem host networking: a app dentro do
     // contentor não consegue descobrir o IPv4 LAN do anfitrião. Quando unset
     // tenta-se APP_URL e depois os adaptadores locais.
@@ -301,6 +308,11 @@ export function resolveUrls(env: Env = loadEnv()) {
     )
   );
   return { appUrl, apiUrl, trustedOrigins, pageOrigins };
+}
+
+export function resolveLanHttpsPublicPort(env: Env = loadEnv()): number | null {
+  const port = env.LAN_HTTPS_PUBLIC_PORT ?? env.HTTPS_PORT;
+  return port === 0 ? null : port;
 }
 
 export function resetEnvForTests(): void {

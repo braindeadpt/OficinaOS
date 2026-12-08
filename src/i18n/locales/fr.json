@@ -692,7 +692,8 @@
     "lan_https_certificate_expired": "Le certificat est expiré ou n'est pas encore valide.",
     "lan_https_hostname_required": "Entrez le nom d'hôte exact non générique pour ce certificat.",
     "lan_https_hostname_mismatch": "Le certificat ne couvre pas le nom d'hôte saisi.",
-    "lan_https_pro_active": "Les certificats manuels sont désactivés lorsque le Pro HTTPS automatique est actif."
+    "lan_https_pro_active": "Les certificats manuels sont désactivés lorsque le Pro HTTPS automatique est actif.",
+    "lan_https_delete_failed": "Le certificat a été désactivé, mais le fichier de clé privée n’a pas pu être supprimé. Vérifiez les permissions du dossier puis réessayez."
   },
   "failed_to_create_part": "Échec de la création de la pièce",
   "failed_to_delete_part": "Échec de la suppression de la pièce",

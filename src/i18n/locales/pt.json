@@ -692,7 +692,8 @@
     "lan_https_certificate_expired": "O certificado expirou ou ainda não é válido.",
     "lan_https_hostname_required": "Introduza o nome DNS exato, sem wildcard, deste certificado.",
     "lan_https_hostname_mismatch": "O certificado não cobre o nome DNS introduzido.",
-    "lan_https_pro_active": "Os certificados manuais ficam desativados enquanto o HTTPS automático Pro estiver ativo."
+    "lan_https_pro_active": "Os certificados manuais ficam desativados enquanto o HTTPS automático Pro estiver ativo.",
+    "lan_https_delete_failed": "O certificado foi desativado, mas o ficheiro da chave privada não pôde ser eliminado. Verifique as permissões da pasta e tente novamente."
   },
   "failed_to_create_part": "Falha ao criar peça",
   "failed_to_delete_part": "Falha ao eliminar peça",

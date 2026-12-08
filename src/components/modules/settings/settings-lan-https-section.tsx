@@ -29,7 +29,7 @@ interface LanHttpsStatus {
   manualConfigured: boolean;
   mode: "cloud" | "manual" | "off";
   moduleEnabled: boolean;
-  port: number;
+  port: number | null;
   renewAfter: string | null;
   url: string | null;
 }

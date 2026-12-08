@@ -165,6 +165,7 @@ beforeEach(async () => {
   setEnv("LAN_HTTPS_ADVERTISE_IP", LAN_IP);
   setEnv("HTTPS_PORT", "4443");
   setEnv("LAN_HTTPS_DIR", path.join(tmpDir, "lan-https"));
+  setEnv("LAN_HTTPS_PUBLIC_PORT", undefined);
   resetEnvForTests();
 });
 
@@ -268,6 +269,29 @@ describe("certificado manual da loja", () => {
     );
   });
 
+  it("usa a porta pública Docker no URL e esconde-o no modo HTTP-only", async () => {
+    const keyPem = newEcKeyPem();
+    const certificatePem = await makeCertificate({ keyPem });
+    const { prisma } = fakePrisma();
+    await installManualLanHttpsCertificate(prisma as never, {
+      certificatePem,
+      hostname: HOSTNAME,
+      keyPem,
+    });
+
+    setEnv("LAN_HTTPS_PUBLIC_PORT", "5443");
+    resetEnvForTests();
+    let status = await getLanHttpsStatus(prisma as never);
+    expect(status.port).toBe(5443);
+    expect(status.url).toBe(`https://${HOSTNAME}:5443`);
+
+    setEnv("LAN_HTTPS_PUBLIC_PORT", "0");
+    resetEnvForTests();
+    status = await getLanHttpsStatus(prisma as never);
+    expect(status.port).toBeNull();
+    expect(status.url).toBeNull();
+  });
+
   it("rejeita hostname que o certificado não cobre", async () => {
     const keyPem = newEcKeyPem();
     const certificatePem = await makeCertificate({ keyPem });
@@ -354,7 +378,7 @@ describe("certificado manual da loja", () => {
 });
 
 describe("renovação Pro pela Cloud", () => {
-  function stubCloud(certificatePem: string) {
+  function stubCloud(certificatePem: string | (() => Promise<string>)) {
     const calls: { body?: unknown; method: string; url: string }[] = [];
     vi.stubGlobal(
       "fetch",
@@ -375,9 +399,12 @@ describe("renovação Pro pela Cloud", () => {
           );
         }
         if (textUrl.endsWith("/shops/lan-https/certificate")) {
-          return Promise.resolve(
+          return Promise.resolve().then(async () =>
             jsonResponse({
-              certificate: certificatePem,
+              certificate:
+                typeof certificatePem === "function"
+                  ? await certificatePem()
+                  : certificatePem,
               expiresAt: new Date(
                 Date.now() + 60 * 24 * 60 * 60 * 1000
               ).toISOString(),
@@ -450,12 +477,22 @@ describe("renovação Pro pela Cloud", () => {
 
   it("reemite quando a BD diz 40 dias mas o volume local perdeu a chave/certificado", async () => {
     await ensureCloudLanKey();
-    const replacementKey = newEcKeyPem();
-    const certificatePem = await makeCertificate({ keyPem: replacementKey });
-    const calls = stubCloud(certificatePem);
+    const previousKey = newEcKeyPem();
+    const previousCertificate = await makeCertificate({ keyPem: previousKey });
+    let regeneratedCertificate = "";
+    const calls = stubCloud(async () => {
+      const regeneratedKey = await fs.readFile(
+        path.join(lanHttpsDir(), "cloud-key.pem"),
+        "utf8"
+      );
+      regeneratedCertificate = await makeCertificate({
+        keyPem: regeneratedKey,
+      });
+      return regeneratedCertificate;
+    });
     const expiresLater = new Date(Date.now() + 40 * 24 * 60 * 60 * 1000);
     const { prisma, row } = fakePrisma(cloudRow(expiresLater));
-    row.lanHttpsCertificatePem = certificatePem;
+    row.lanHttpsCertificatePem = previousCertificate;
     row.lanHttpsHostname = HOSTNAME;
     await fs.unlink(path.join(lanHttpsDir(), "cloud-key.pem"));
 
@@ -464,6 +501,9 @@ describe("renovação Pro pela Cloud", () => {
     expect(
       calls.some((call) => call.url.endsWith("/shops/lan-https/certificate"))
     ).toBe(true);
+    expect(regeneratedCertificate).toContain("BEGIN CERTIFICATE");
+    expect(row.lanHttpsCertificatePem).toBe(regeneratedCertificate);
+    expect(row.lanHttpsLastError).toBeNull();
   });
 
   it("não adia emissão quando o hostname Cloud mudou após novo pairing", () => {

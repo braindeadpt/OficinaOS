@@ -110,19 +110,22 @@ e recria o contentor para aplicar a variável (`docker compose restart` não rel
 docker compose up -d --force-recreate app
 ```
 
-Para mudar a porta HTTPS dentro do contentor:
+Para mudar a porta HTTPS dentro do contentor e publicada no anfitrião (valor por omissão nos dois lados):
 
 ```env
 HTTPS_PORT=5443
 ```
 
-Os ficheiros Compose usam a mesma variável no lado contentor da publicação, por isso basta recriar o contentor com o comando acima. Se quiseres uma porta externa diferente da interna, usa também:
+Os ficheiros Compose publicam `LAN_HTTPS_PUBLIC_PORT` no anfitrião para `HTTPS_PORT` no contentor. Só precisas da primeira quando quiseres uma porta externa diferente da interna:
 
 ```env
-LAN_HTTPS_HOST_PORT=5443
+LAN_HTTPS_PUBLIC_PORT=5443
+HTTPS_PORT=4443
 ```
 
-Se a porta 4443 já estiver ocupada por outro serviço, escolhe uma porta livre em `LAN_HTTPS_HOST_PORT` ou define `LAN_HTTPS_HOST_PORT=0` para não existir uma porta HTTPS fixa publicada (o Docker atribui uma efémera não usada pelos clientes). Assim o contentor arranca e o HTTP permanente continua disponível mesmo numa máquina com conflito na 4443.
+A app usa `LAN_HTTPS_PUBLIC_PORT` no URL copiado nas Definições e na origem HTTPS confiável, por isso o endereço apresentado é o mesmo que os clientes realmente ligam. Depois de mudar portas, recria o contentor com o comando acima.
+
+Se a porta 4443 já estiver ocupada por outro serviço, escolhe uma porta livre em `LAN_HTTPS_PUBLIC_PORT` (ou muda `HTTPS_PORT` quando quiseres os dois lados iguais). Como opção HTTP-only de contingência, define `LAN_HTTPS_PUBLIC_PORT=0`: o Docker não reserva uma porta HTTPS fixa, o contentor arranca sem conflito e o HTTP permanente em 4000 continua disponível; nesse modo o HTTPS LAN fica indisponível até escolheres uma porta livre.
 
 ## Segurança em HTTPS
 

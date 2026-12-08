@@ -692,7 +692,8 @@
     "lan_https_certificate_expired": "The certificate is expired or not valid yet.",
     "lan_https_hostname_required": "Enter the exact non-wildcard hostname for this certificate.",
     "lan_https_hostname_mismatch": "The certificate does not cover the entered hostname.",
-    "lan_https_pro_active": "Manual certificates are disabled while automatic Pro HTTPS is active."
+    "lan_https_pro_active": "Manual certificates are disabled while automatic Pro HTTPS is active.",
+    "lan_https_delete_failed": "The certificate was disabled, but the private key file could not be deleted. Check folder permissions and try again."
   },
   "failed_to_create_part": "Failed to create part",
   "failed_to_delete_part": "Failed to delete part",

@@ -295,6 +295,10 @@ export const ERRORS = {
     status: 409,
     message: "errors.lan_https_pro_active",
   },
+  LAN_HTTPS_DELETE_FAILED: {
+    status: 500,
+    message: "errors.lan_https_delete_failed",
+  },
 
   // ── Intake requests (public pre-check) ───────────────────────────────────
   INTAKE_REQUEST_NOT_FOUND: {

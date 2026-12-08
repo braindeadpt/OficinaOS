@@ -5,7 +5,11 @@ import { betterAuth } from "better-auth";
 import { prismaAdapter } from "better-auth/adapters/prisma";
 import { fromNodeHeaders } from "better-auth/node";
 import { admin, twoFactor, username } from "better-auth/plugins";
-import { loadEnv, resolveUrls } from "../config/env.js";
+import {
+  loadEnv,
+  resolveLanHttpsPublicPort,
+  resolveUrls,
+} from "../config/env.js";
 import { logger } from "../utils/logger.js";
 import { sendPasswordResetEmail } from "./email.js";
 import { buildPasswordResetLink, localeFromRequest } from "./reset-link.js";
@@ -33,9 +37,11 @@ export function createAuth(prisma: PrismaClient) {
         select: { lanHttpsHostname: true },
         where: { id: "default" },
       });
-      const lanOrigin = row?.lanHttpsHostname
-        ? `https://${row.lanHttpsHostname}:${env.HTTPS_PORT}`
-        : null;
+      const lanPublicPort = resolveLanHttpsPublicPort(env);
+      const lanOrigin =
+        row?.lanHttpsHostname && lanPublicPort
+          ? `https://${row.lanHttpsHostname}:${lanPublicPort}`
+          : null;
       return lanOrigin ? [...trustedOrigins, lanOrigin] : trustedOrigins;
     },
     advanced: {

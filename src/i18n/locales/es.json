@@ -692,7 +692,8 @@
     "lan_https_certificate_expired": "El certificado está caducado o aún no es válido.",
     "lan_https_hostname_required": "Ingrese el nombre de host exacto sin comodines para este certificado.",
     "lan_https_hostname_mismatch": "El certificado no cubre el nombre de host ingresado.",
-    "lan_https_pro_active": "Los certificados manuales están deshabilitados mientras Pro HTTPS automático está activo."
+    "lan_https_pro_active": "Los certificados manuales están deshabilitados mientras Pro HTTPS automático está activo.",
+    "lan_https_delete_failed": "El certificado se desactivó, pero no se pudo eliminar el archivo de la clave privada. Compruebe los permisos de la carpeta e inténtelo de nuevo."
   },
   "failed_to_create_part": "No se pudo crear la pieza",
   "failed_to_delete_part": "No se pudo eliminar la parte",

@@ -19,7 +19,7 @@ import {
 import type { FastifyBaseLogger } from "fastify";
 import { AppError } from "../../shared/errors/app-error.js";
 import { ipv4Octets } from "../../shared/utils/ip-address.js";
-import { loadEnv } from "../config/env.js";
+import { loadEnv, resolveLanHttpsPublicPort } from "../config/env.js";
 import { decryptSecret } from "../lib/crypto.js";
 import { lanIpv4Addresses } from "../lib/mdns.js";
 import { isModuleEnabled } from "../utils/modules.js";
@@ -69,7 +69,7 @@ export interface LanHttpsPublicStatus {
   manualConfigured: boolean;
   mode: "cloud" | "manual" | "off";
   moduleEnabled: boolean;
-  port: number;
+  port: number | null;
   renewAfter: string | null;
   url: string | null;
 }
@@ -157,8 +157,13 @@ async function backupPrivateFile(
     await fs.copyFile(targetPath, backupPath);
     await fs.chmod(backupPath, 0o600).catch(() => undefined);
     return { backupPath, targetPath };
-  } catch {
-    return { backupPath: null, targetPath };
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+      return { backupPath: null, targetPath };
+    }
+    // Sem backup confirmado não há comuta segura: uma falha a meio podia
+    // apagar a chave anterior em vez de a restaurar.
+    throw err;
   }
 }
 
@@ -205,16 +210,40 @@ async function replaceManualMaterialPair(input: {
     await fs.unlink(keyStage).catch(() => undefined);
     throw err;
   }
-  const backups = [
-    await backupPrivateFile(paths.keyPath),
-    await backupPrivateFile(paths.certPath),
-  ];
+  const backups: PrivateFileBackup[] = [];
+  try {
+    backups.push(await backupPrivateFile(paths.keyPath));
+    backups.push(await backupPrivateFile(paths.certPath));
+  } catch (err) {
+    // Ainda nada foi comutado: remove staging e qualquer backup parcial para
+    // não deixar cópias extra da chave quando a instalação é abortada.
+    await Promise.all([
+      fs.unlink(keyStage).catch(() => undefined),
+      fs.unlink(certStage).catch(() => undefined),
+      ...backups.flatMap((backup) =>
+        backup.backupPath
+          ? [fs.unlink(backup.backupPath).catch(() => undefined)]
+          : []
+      ),
+    ]);
+    throw err;
+  }
+  const restoredBackups = new Set<PrivateFileBackup>();
+  let rollbackNeeded = false;
   try {
     await renamePrivateStage(keyStage, paths.keyPath);
     await renamePrivateStage(certStage, paths.certPath);
   } catch (err) {
+    rollbackNeeded = true;
     await Promise.all(
-      backups.map((backup) => restorePrivateFile(backup).catch(() => undefined))
+      backups.map(async (backup) => {
+        try {
+          await restorePrivateFile(backup);
+          restoredBackups.add(backup);
+        } catch {
+          // Mantém o .backup: pode ser a única cópia recuperável da chave.
+        }
+      })
     );
     throw err;
   } finally {
@@ -222,7 +251,7 @@ async function replaceManualMaterialPair(input: {
       fs.unlink(keyStage).catch(() => undefined),
       fs.unlink(certStage).catch(() => undefined),
       ...backups.flatMap((backup) =>
-        backup.backupPath
+        backup.backupPath && (!rollbackNeeded || restoredBackups.has(backup))
           ? [fs.unlink(backup.backupPath).catch(() => undefined)]
           : []
       ),
@@ -617,6 +646,7 @@ export async function getLanHttpsStatus(
     Boolean(row?.lanHttpsManualUpdatedAt) ||
     ((await pathExists(manual.keyPath)) && (await pathExists(manual.certPath)));
   const hostname = row?.lanHttpsHostname ?? null;
+  const publicPort = resolveLanHttpsPublicPort(env);
   return {
     certificateIssuedAt: row?.lanHttpsIssuedAt?.toISOString() ?? null,
     certificateValidUntil: row?.lanHttpsExpiresAt?.toISOString() ?? null,
@@ -634,9 +664,9 @@ export async function getLanHttpsStatus(
     manualConfigured,
     mode,
     moduleEnabled: isModuleEnabled(row, "lan-https"),
-    port: env.HTTPS_PORT,
+    port: publicPort,
     renewAfter: row?.lanHttpsRenewAfter?.toISOString() ?? null,
-    url: hostname ? `https://${hostname}:${env.HTTPS_PORT}` : null,
+    url: hostname && publicPort ? `https://${hostname}:${publicPort}` : null,
   };
 }
 
@@ -1013,10 +1043,24 @@ export async function removeManualLanHttpsCertificate(
   });
   const proActive = isModuleEnabled(row, "lan-https");
   const paths = materialPaths("manual");
-  await Promise.all([
-    fs.unlink(paths.keyPath).catch(() => undefined),
-    fs.unlink(paths.certPath).catch(() => undefined),
-  ]);
+  const unlinkErrors = await Promise.all(
+    [paths.keyPath, paths.certPath].map(async (filePath) => {
+      try {
+        await fs.unlink(filePath);
+        return null;
+      } catch (err) {
+        return (err as NodeJS.ErrnoException).code === "ENOENT" ? null : err;
+      }
+    })
+  );
+  if (unlinkErrors.some(Boolean)) {
+    // Parar de servir é seguro, mas não é o mesmo que confirmar a remoção da
+    // chave. O erro explícito deixa os metadados intactos para retry/manual.
+    if (!proActive) {
+      clearLanHttpsCertificate();
+    }
+    throw new AppError("LAN_HTTPS_DELETE_FAILED");
+  }
   if (proActive) {
     // O endpoint é do fallback manual. Com Pro ativo as colunas públicas e o
     // listener descrevem o certificado Cloud — apagar o fallback não os toca.
