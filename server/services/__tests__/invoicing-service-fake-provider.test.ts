@@ -543,6 +543,17 @@ describe("invoicing.service com fornecedor falso em memória", () => {
     const saleMock = (
       prisma as unknown as { sale: { updateMany: ReturnType<typeof vi.fn> } }
     ).sale;
+    expect(saleMock.updateMany).toHaveBeenNthCalledWith(1, {
+      data: {
+        invoiceSettlementOutcomeUnknown: true,
+        invoiceSettlementPending: true,
+      },
+      where: {
+        invoiceDocId: issued.docId,
+        invoiceDocType: "FS",
+        invoiceSettlementPending: true,
+      },
+    });
     expect(saleMock.updateMany).toHaveBeenCalledWith({
       data: {
         invoiceSettlementOutcomeUnknown: false,
@@ -571,6 +582,15 @@ describe("invoicing.service com fornecedor falso em memória", () => {
       settled: false,
       settlementOutcomeUnknown: true,
     });
+    const initialSaleMock = (
+      prisma as unknown as { sale: { update: ReturnType<typeof vi.fn> } }
+    ).sale;
+    const initialFullWrite = initialSaleMock.update.mock.calls.find(
+      (call) => call[0]?.data?.invoiceNumber !== undefined
+    );
+    expect(initialFullWrite?.[0]?.data?.invoiceSettlementOutcomeUnknown).toBe(
+      true
+    );
     vi.mocked(
       (prisma as unknown as { sale: { findFirst: ReturnType<typeof vi.fn> } })
         .sale.findFirst
@@ -597,6 +617,47 @@ describe("invoicing.service com fornecedor falso em memória", () => {
         invoiceSettlementPending: true,
       },
     });
+  });
+
+  it("não liquida quando a releitura omite o estado final do documento", async () => {
+    const prisma = fakePrisma(
+      saleFor({ id: "s-settle-stateless", saleCode: "VND-SETTLE-NOSTATE" })
+    );
+    provider.documents.push({
+      externalId: "doc-stateless",
+      kind: "FS",
+      reference: "VND-SETTLE-NOSTATE",
+    });
+    const settleSpy = vi.spyOn(provider, "settleDocument");
+
+    await expect(
+      recheckDocumentSettlement(prisma, "doc-stateless", "FS")
+    ).resolves.toEqual({ settled: false });
+
+    expect(settleSpy).not.toHaveBeenCalled();
+  });
+
+  it("não chama o provider se a intenção durável de liquidação falhar", async () => {
+    const prisma = fakePrisma(
+      saleFor({ id: "s-settle-intent", saleCode: "VND-SETTLE-INTENT" })
+    );
+    provider.documents.push({
+      externalId: "doc-intent",
+      kind: "FS",
+      reference: "VND-SETTLE-INTENT",
+      state: "final",
+    });
+    const saleMock = (
+      prisma as unknown as { sale: { updateMany: ReturnType<typeof vi.fn> } }
+    ).sale;
+    saleMock.updateMany.mockRejectedValueOnce(new Error("db down"));
+    const settleSpy = vi.spyOn(provider, "settleDocument");
+
+    await expect(
+      recheckDocumentSettlement(prisma, "doc-intent", "FS")
+    ).rejects.toThrow("db down");
+
+    expect(settleSpy).not.toHaveBeenCalled();
   });
 
   it("fallback de metadados também grava o tipo do documento", async () => {
@@ -750,6 +811,53 @@ describe("invoicing.service com fornecedor falso em memória", () => {
     ).resolves.toBe("unknown");
     expect(provider.createInputs).toHaveLength(0);
     expect(provider.documents).toHaveLength(0);
+  });
+
+  it("FS final adotada na recuperação fica incógnita e não vira retryável", async () => {
+    const issuingAt = new Date("2026-01-02T10:00:00Z");
+    const prisma = fakeJobPrisma(
+      {},
+      { id: "j-adopted-fs", invoiceIssuingAt: issuingAt }
+    );
+    provider.documents.push({
+      externalId: "doc-adopted-fs",
+      idempotencyKey: "job:j-adopted-fs",
+      kind: "FS",
+      lines: [
+        {
+          description: "Ecrã",
+          quantity: 1,
+          taxName: "IVA",
+          taxRateValue: 23,
+          unitPriceNet: 104.878,
+        },
+      ],
+      netTotal: 104.88,
+      reference: "JOB-77",
+      state: "final",
+      taxTotal: 24.12,
+    });
+    const settleSpy = vi.spyOn(provider, "settleDocument");
+
+    await expect(
+      resettleJobIssuanceLock(prisma, {
+        id: "j-adopted-fs",
+        invoiceDocId: null,
+        invoiceIssuingAt: issuingAt,
+      })
+    ).resolves.toBe("invoiced");
+
+    expect(settleSpy).not.toHaveBeenCalled();
+    const jobMock = (
+      prisma as unknown as { job: { update: ReturnType<typeof vi.fn> } }
+    ).job;
+    const fullWrite = jobMock.update.mock.calls.find(
+      (call) => call[0]?.data?.invoiceNumber !== undefined
+    );
+    expect(fullWrite?.[0]?.data).toMatchObject({
+      invoiceSettlementOutcomeUnknown: true,
+      invoiceSettlementPending: true,
+    });
   });
 
   it("falha de rede na primeira leitura da ligação não é um resultado fiscal desconhecido", async () => {

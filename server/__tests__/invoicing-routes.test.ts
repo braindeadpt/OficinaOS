@@ -372,7 +372,7 @@ describe("liquidações pendentes", () => {
     );
   });
 
-  it("settle não escreve no provider quando já não há pendência local", async () => {
+  it("settle reconhece uma liquidação já confirmada sem novo write", async () => {
     const { prisma } = fakePrisma();
     vi.mocked(prisma.sale.findFirst).mockResolvedValueOnce({
       id: "s1",
@@ -385,7 +385,8 @@ describe("liquidações pendentes", () => {
       url: "/api/invoicing/documents/FS/55/settle",
     });
 
-    expect(res.statusCode).toBe(404);
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ pending: false, settled: true });
     expect(mocks.recheckDocumentSettlement).not.toHaveBeenCalled();
   });
 });

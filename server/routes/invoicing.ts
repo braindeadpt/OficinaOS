@@ -257,7 +257,10 @@ export const invoicingRoutes: FastifyPluginAsync = async (app) => {
         params.docType
       );
       if (!local.settlementPending) {
-        throw new AppError("NOT_FOUND");
+        // Uma ação antiga pode ficar visível depois de outra verificação já
+        // ter confirmado a liquidação. O documento local certo responde como
+        // confirmado; só vínculos ausentes/errados continuam 404.
+        return reply.send({ pending: false, settled: true });
       }
       const result = await recheckDocumentSettlement(
         app.prisma,

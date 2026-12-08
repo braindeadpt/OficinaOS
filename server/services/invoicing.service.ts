@@ -1191,7 +1191,10 @@ async function adoptedSettlementState(input: {
     return { outcomeUnknown: false, settled: true };
   }
   if (!input.allowFinalize) {
-    return { outcomeUnknown: false, settled: false };
+    // Na adoção recovery-first uma FS final pode já ter passado pela escrita
+    // de liquidação antes do crash/timeout. Sem uma leitura `settled`, não há
+    // prova de que nenhuma liquidação esteja em curso.
+    return { outcomeUnknown: input.kind === "FS", settled: false };
   }
   return await settleAdoptedDocumentIfNeeded(
     input.provider,
@@ -2369,6 +2372,17 @@ async function recheckDocumentSettlementLocked(
     await writeInvoiceSettlementPending(prisma, docId, kind, true, true, true);
     return { settled: false };
   }
+  if (!(current.state === "final" || current.state === "finalized")) {
+    // Uma resposta sem estado não prova que o documento está finalizado e
+    // liquidável. Também um rascunho nunca pode ser liquidado pela recuperação.
+    await writeInvoiceSettlementPending(prisma, docId, kind, true, false, true);
+    return { settled: false };
+  }
+  // Antes de atravessar a fronteira de escrita, a própria intenção fica
+  // durável como incógnita. Se o processo cair aqui, a próxima recuperação
+  // entra no ramo read-only em vez de repetir uma liquidação possivelmente
+  // já enviada. Se esta gravação falhar, o provider nem sequer é chamado.
+  await writeInvoiceSettlementPending(prisma, docId, kind, true, true, true);
   const attempt = await settleDocumentAndConfirm(provider, kind, docId);
   await writeInvoiceSettlementPending(
     prisma,
