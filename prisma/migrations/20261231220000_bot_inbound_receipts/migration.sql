@@ -10,7 +10,6 @@ CREATE TABLE IF NOT EXISTS "bot_inbound_receipts" (
   "silentReply" BOOLEAN NOT NULL DEFAULT false,
   "jobId" TEXT,
   "jobCode" TEXT,
-  "customerName" TEXT,
   "createdAt" TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
   "updatedAt" TIMESTAMPTZ NOT NULL,
 

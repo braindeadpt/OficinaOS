@@ -2220,7 +2220,6 @@ model BotInboundReceipt {
   silentReply        Boolean   @default(false)
   jobId              String?
   jobCode            String?
-  customerName       String?
   createdAt          DateTime  @default(now()) @db.Timestamptz
   updatedAt          DateTime  @updatedAt @db.Timestamptz
 

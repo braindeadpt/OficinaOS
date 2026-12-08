@@ -134,7 +134,6 @@ export interface BotReplyCtx {
   timezone?: string;
 }
 interface BotReceiptState {
-  customerName: string | null;
   handoffCompletedAt: Date | null;
   handoffPendingAt: Date | null;
   jobCode: string | null;
@@ -164,7 +163,6 @@ async function loadBotReceipt(
   try {
     const receipt = await ctx.prisma.botInboundReceipt.findUnique({
       select: {
-        customerName: true,
         handoffCompletedAt: true,
         handoffPendingAt: true,
         jobCode: true,
@@ -192,7 +190,6 @@ async function upsertBotReceipt(
   msg: InboundMessage,
   t: InboundTransport,
   data: {
-    customerName?: string | null;
     handoffCompletedAt?: Date | null;
     handoffPendingAt?: Date | null;
     jobCode?: string | null;
@@ -1093,7 +1090,6 @@ async function markInboundAttempt(args: {
   }
   const now = new Date();
   return await upsertBotReceipt(ctx, msg, t, {
-    customerName: out.customerName,
     jobCode: out.jobCode ?? null,
     jobId: out.jobId,
     silentReply: out.text.length === 0,
@@ -1159,7 +1155,6 @@ async function finalizeInboundReply(args: {
     await upsertBotReceipt(ctx, msg, t, {
       handoffCompletedAt: staffNotified ? new Date() : null,
       handoffPendingAt: staffNotified ? null : new Date(),
-      customerName: out.customerName,
       jobCode: out.jobCode ?? null,
       jobId: out.jobId,
       replyFailedAt: new Date(),
@@ -1205,7 +1200,6 @@ async function persistInboundReceipt(args: {
   const replyDone = sent || out.text.length === 0;
   const now = new Date();
   const metadata = {
-    customerName: out.customerName,
     jobCode: out.jobCode ?? null,
     jobId: out.jobId,
     silentReply: out.text.length === 0,
@@ -1297,8 +1291,13 @@ async function inboundReceiptGate(args: {
   ) {
     return { handoffRetry };
   }
+  const retryCustomers = handoffRetry.pending
+    ? await findCustomersByPhone(ctx.prisma, msg.fromPhone).catch(
+        (): { id: string; name: string }[] => []
+      )
+    : [];
   const silentOut: BotReply = {
-    customerName: receipt?.customerName ?? null,
+    customerName: retryCustomers[0]?.name ?? null,
     escalate: handoffRetry.pending,
     jobCode: receipt?.jobCode ?? null,
     jobId: receipt?.jobId ?? null,

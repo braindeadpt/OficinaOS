@@ -456,6 +456,31 @@ export async function getConversationHistory(
   }));
 }
 
+/** Retenção dos recibos operacionais do bot: não guardam texto nem
+ *  telefone, mas envelhecem com a mesma cadência da inbox para a tabela
+ *  não crescer para sempre. */
+export async function cleanupBotInboundReceipts(
+  prisma: DbClient,
+  log: InboxLogger
+): Promise<number> {
+  const settings = await prisma.shopSettings.findUnique({
+    select: { inboxRetentionDays: true },
+    where: { id: "default" },
+  });
+  const days = settings?.inboxRetentionDays ?? 365;
+  const cutoff = new Date(Date.now() - days * 24 * 3600 * 1000);
+  const removed = await prisma.botInboundReceipt.deleteMany({
+    where: { createdAt: { lt: cutoff } },
+  });
+  if (removed.count > 0) {
+    log.info(
+      { days, removed: removed.count },
+      "bot: retenção de recibos aplicada"
+    );
+  }
+  return removed.count;
+}
+
 /**
  * Retenção configurável (§G.1): apaga conversas fechadas/velhas cujo
  * lastMessageAt excede inboxRetentionDays. Mensagens ligadas por
