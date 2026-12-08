@@ -164,6 +164,17 @@ export const jobImportRowSchema = z.object({
     (v) => (typeof v === "string" && v.trim() === "" ? undefined : v),
     z.string().trim().email().max(254).optional()
   ),
+  customerTaxId: z.preprocess(
+    (v) => (typeof v === "string" && v.trim() === "" ? undefined : v),
+    z
+      .string()
+      .trim()
+      .max(20)
+      .refine(isValidPortugueseOrSpanishTaxId, {
+        error: "validations.invalid_tax_id",
+      })
+      .optional()
+  ),
   deviceBrand: z.string().max(80).optional(),
   deviceModel: z.string().min(1).max(120),
   problem: z.string().min(1).max(2000),

@@ -104,6 +104,14 @@ export async function create(prisma: PrismaClient, input: CreateCustomerInput) {
   if (taxId) {
     updateData.taxId = taxId;
   }
+  const address = input.address?.trim() || null;
+  if (address) {
+    updateData.address = address;
+  }
+  const notes = input.notes?.trim() || null;
+  if (notes) {
+    updateData.notes = notes;
+  }
 
   const phone = existing?.phone ?? e164;
   return await customerUpsert(prisma, { phone }, updateData, {
@@ -111,6 +119,8 @@ export async function create(prisma: PrismaClient, input: CreateCustomerInput) {
     name: input.name,
     phone,
     taxId,
+    address,
+    notes,
     whatsappConsent: input.whatsappConsent ?? false,
     whatsappConsentAt: input.whatsappConsent ? new Date() : null,
   });
@@ -141,6 +151,12 @@ export async function update(
   }
   if (data.taxId !== undefined) {
     updateData.taxId = data.taxId?.trim() || null;
+  }
+  if (data.address !== undefined) {
+    updateData.address = data.address?.trim() || null;
+  }
+  if (data.notes !== undefined) {
+    updateData.notes = data.notes?.trim() || null;
   }
   if (data.whatsappConsent !== undefined) {
     updateData.whatsappConsent = data.whatsappConsent;

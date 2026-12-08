@@ -380,13 +380,15 @@ describe("parts import", () => {
       $queryRaw: vi.fn((query: TemplateStringsArray | string) => {
         const text = Array.isArray(query) ? query.join(" ") : String(query);
         if (text.includes("FOR UPDATE")) {
+          const base = (existing[0] ?? {}) as Record<string, unknown>;
           return Promise.resolve([
             {
+              ...base,
               name:
                 opts.lockedName ??
-                (existing[0] as { name?: string } | undefined)?.name ??
+                (base.name as string | undefined) ??
                 "Screen",
-              stockQuantity: opts.lockedStock ?? 10,
+              stockQuantity: opts.lockedStock ?? base.stockQuantity ?? 10,
             },
           ]);
         }
@@ -575,8 +577,34 @@ describe("parts import", () => {
       payload: { rows: [{ name: "Screen", stock: 10 }] },
     });
     expect(res.statusCode).toBe(200);
-    expect(res.json().updated).toBe(1);
+    expect(res.json().updated).toBe(0);
+    expect(res.json().skipped).toBe(1);
     expect(tx.stockMovement.create).not.toHaveBeenCalled();
+    expect(tx.partsCatalog.update).not.toHaveBeenCalled();
+  });
+
+  it("counts an unchanged price reimport as skipped, not updated", async () => {
+    const { prisma, tx } = prismaWithParts(
+      [
+        {
+          id: "p1",
+          name: "Screen",
+          stockQuantity: 10,
+          defaultPrice: 10,
+        },
+      ],
+      { lockedStock: 10 }
+    );
+    const app = buildApp(prisma);
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/import/parts",
+      payload: { rows: [{ name: "Screen", price: 10, stock: 10 }] },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().updated).toBe(0);
+    expect(res.json().skipped).toBe(1);
+    expect(tx.partsCatalog.update).not.toHaveBeenCalled();
   });
 
   it("a failed absolute UPDATE is a row error, not a fake ledger entry", async () => {
@@ -650,6 +678,55 @@ describe("parts import", () => {
       { data: { supplierId: string | null } },
     ][];
     expect(calls[0][0].data.supplierId).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+describe("repairs import", () => {
+  it("counts an unchanged reimport as skipped, not updated", async () => {
+    const existing = {
+      id: "r1",
+      name: "Screen replacement",
+      category: "HARDWARE",
+      defaultPrice: 39.9,
+      warrantyDays: 365,
+      isActive: true,
+    };
+    const tx = {
+      repairCatalog: {
+        update: vi.fn(async () => ({})),
+      },
+      $queryRaw: vi.fn(async () => [{ ...existing }]),
+    };
+    const prisma = {
+      repairCatalog: {
+        findMany: vi.fn(async () => [{ ...existing }]),
+        update: tx.repairCatalog.update,
+        create: vi.fn(async () => ({ id: "r-new" })),
+      },
+      auditLog: { create: vi.fn(async () => ({})) },
+      $transaction: vi.fn(async (fn: (t: unknown) => unknown) => fn(tx)),
+    };
+    const app = buildApp(prisma);
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/import/repairs",
+      payload: {
+        rows: [
+          {
+            name: "Screen replacement",
+            price: 39.9,
+            warrantyDays: 365,
+            active: true,
+          },
+        ],
+      },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().updated).toBe(0);
+    expect(res.json().skipped).toBe(1);
+    expect(tx.repairCatalog.update).not.toHaveBeenCalled();
   });
 });
 

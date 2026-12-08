@@ -20,7 +20,9 @@
     "tax_id": "Número fiscal (NIF)",
     "tax_id_placeholder": "Opcional – para empresas",
     "duplicate_phone": "Já existe um cliente com este telefone: {{name}}",
-    "use_existing": "Usar cliente existente"
+    "use_existing": "Usar cliente existente",
+    "address": "Morada",
+    "notes": "Notas"
   },
   "add_new_part": "Adicionar nova peça",
   "add_part_modal": {
@@ -3648,5 +3650,7 @@
     "document_date": "A data do documento foi recusada pelo serviço de faturação.",
     "document_series": "A série de documentos foi recusada pelo serviço de faturação.",
     "other": "O serviço de faturação recusou um dos campos do documento."
-  }
+  },
+  "customer_edit_address": "Morada",
+  "customer_edit_notes": "Notas"
 }

@@ -24,6 +24,8 @@ export default function CustomerDetailPage() {
   const [editName, setEditName] = useState("");
   const [editPhone, setEditPhone] = useState("");
   const [editEmail, setEditEmail] = useState("");
+  const [editAddress, setEditAddress] = useState("");
+  const [editNotes, setEditNotes] = useState("");
 
   useEffect(() => {
     if (id) {
@@ -36,6 +38,8 @@ export default function CustomerDetailPage() {
       setEditName(currentCustomer.name);
       setEditPhone(currentCustomer.phone);
       setEditEmail(currentCustomer.email ?? "");
+      setEditAddress(currentCustomer.address ?? "");
+      setEditNotes(currentCustomer.notes ?? "");
     }
   }, [currentCustomer]);
 
@@ -93,6 +97,8 @@ export default function CustomerDetailPage() {
         // Empty string clears the field server-side (PATCH schema accepts
         // "" → null); undefined would leave the old email untouched.
         email,
+        address: editAddress.trim(),
+        notes: editNotes.trim(),
       });
       await fetchCustomer(currentCustomer.id);
       setEditing(false);
@@ -177,6 +183,38 @@ export default function CustomerDetailPage() {
                 value={editEmail}
               />
             </div>
+            <div>
+              <label
+                className="mb-1 block font-medium text-on-surface-variant text-xs"
+                htmlFor="edit-address"
+              >
+                {t("customer_edit_address")}
+              </label>
+              <textarea
+                className="w-full rounded-lg bg-surface-container-high px-3 py-2 text-on-surface"
+                id="edit-address"
+                maxLength={300}
+                onChange={(e) => setEditAddress(e.target.value)}
+                rows={2}
+                value={editAddress}
+              />
+            </div>
+            <div>
+              <label
+                className="mb-1 block font-medium text-on-surface-variant text-xs"
+                htmlFor="edit-notes"
+              >
+                {t("customer_edit_notes")}
+              </label>
+              <textarea
+                className="w-full rounded-lg bg-surface-container-high px-3 py-2 text-on-surface"
+                id="edit-notes"
+                maxLength={2000}
+                onChange={(e) => setEditNotes(e.target.value)}
+                rows={3}
+                value={editNotes}
+              />
+            </div>
             {error && (
               <p className="font-medium text-error text-sm" role="alert">
                 {error}
@@ -205,6 +243,22 @@ export default function CustomerDetailPage() {
                   email
                 </span>
                 {currentCustomer.email}
+              </p>
+            )}
+            {currentCustomer.address && (
+              <p className="whitespace-pre-wrap text-on-surface-variant">
+                <span className="material-symbols-outlined me-2 align-middle text-sm">
+                  location_on
+                </span>
+                {currentCustomer.address}
+              </p>
+            )}
+            {currentCustomer.notes && (
+              <p className="whitespace-pre-wrap text-on-surface-variant">
+                <span className="material-symbols-outlined me-2 align-middle text-sm">
+                  notes
+                </span>
+                {currentCustomer.notes}
               </p>
             )}
           </div>

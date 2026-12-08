@@ -20,7 +20,9 @@
     "tax_id": "Tax number (NIF)",
     "tax_id_placeholder": "Optional — for companies",
     "duplicate_phone": "A customer with this phone already exists: {{name}}",
-    "use_existing": "Use existing customer"
+    "use_existing": "Use existing customer",
+    "address": "Address",
+    "notes": "Notes"
   },
   "add_new_part": "Add New Part",
   "add_part_modal": {
@@ -3648,5 +3650,7 @@
     "document_date": "The document date was refused by the invoicing service.",
     "document_series": "The document series was refused by the invoicing service.",
     "other": "The invoicing service refused one of the document fields."
-  }
+  },
+  "customer_edit_address": "Address",
+  "customer_edit_notes": "Notes"
 }

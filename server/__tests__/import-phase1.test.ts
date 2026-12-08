@@ -391,6 +391,67 @@ describe("catalogue previews", () => {
         .repairCatalog.update
     ).not.toHaveBeenCalled();
   });
+
+  it("parts preview skips an exact reimport instead of counting a fake update", async () => {
+    const db = {
+      partsCatalog: {
+        findMany: vi.fn(async () => [
+          {
+            id: "p1",
+            name: "Screen",
+            category: "SCREEN",
+            defaultPrice: 10,
+            stockQuantity: 10,
+            reorderLevel: 2,
+            supplier: null,
+            supplierId: null,
+            isActive: true,
+          },
+        ]),
+      },
+      supplier: { findMany: vi.fn(async () => []) },
+    } as never;
+    const result = await previewParts(
+      db,
+      [{ name: "Screen", price: 10, stock: 10, reorderLevel: 2, active: true }],
+      "en"
+    );
+    expect(result.updated).toBe(0);
+    expect(result.skipped).toBe(1);
+    expect(result.rows[0]?.reason).toBe("import_skip_no_changes");
+  });
+
+  it("repairs preview skips an exact reimport instead of counting a fake update", async () => {
+    const db = {
+      repairCatalog: {
+        findMany: vi.fn(async () => [
+          {
+            id: "r1",
+            name: "Screen replacement",
+            category: "HARDWARE",
+            defaultPrice: 39.9,
+            warrantyDays: 365,
+            isActive: true,
+          },
+        ]),
+      },
+    } as never;
+    const result = await previewRepairs(
+      db,
+      [
+        {
+          name: "Screen replacement",
+          price: 39.9,
+          warrantyDays: 365,
+          active: true,
+        },
+      ],
+      "en"
+    );
+    expect(result.updated).toBe(0);
+    expect(result.skipped).toBe(1);
+    expect(result.rows[0]?.reason).toBe("import_skip_no_changes");
+  });
 });
 
 function jobDb(existing: CustomerFixture[] = []) {
@@ -411,7 +472,9 @@ function jobDb(existing: CustomerFixture[] = []) {
         id: "c-new",
         ...args.data,
       })),
-      findUniqueOrThrow: vi.fn(async () => ({ id: "c-new" })),
+      findUniqueOrThrow: vi.fn(
+        async ({ where }: { where: { id: string } }) => ({ id: where.id })
+      ),
       update: vi.fn(async () => ({})),
       updateMany: vi.fn(async () => ({ count: 1 })),
     },
@@ -571,6 +634,57 @@ describe("job import open/history split", () => {
     expect(result.skipped).toBe(0);
     expect(result.created).toBe(1);
     expect(tx.job.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("matches an existing customer by customerTaxId when the phone changed", async () => {
+    const { db, tx } = jobDb([
+      customer({
+        id: "c-tax",
+        phone: "+351911111111",
+        taxId: "123456789",
+      }),
+    ]);
+    const result = await processJobRows(
+      db,
+      [
+        {
+          ...VALID_JOB,
+          customerPhone: "922222222",
+          customerTaxId: "123456789",
+          status: "INTAKE",
+        },
+      ],
+      "jobs-open",
+      "en",
+      { duplicatePolicy: "ignore" },
+      true,
+      "u1"
+    );
+    expect(result.created).toBe(1);
+    expect(tx.customer.create).not.toHaveBeenCalled();
+    expect(tx.job.create.mock.calls[0]?.[0].data.customerId).toBe("c-tax");
+  });
+
+  it("an invalid customerTaxId in a repair row is a row error", async () => {
+    const { db, tx } = jobDb();
+    const result = await processJobRows(
+      db,
+      [
+        {
+          ...VALID_JOB,
+          customerTaxId: "123456780",
+          status: "INTAKE",
+        },
+      ],
+      "jobs-open",
+      "en",
+      {},
+      false,
+      "u1"
+    );
+    expect(result.created).toBe(0);
+    expect(result.errors[0]?.field).toBe("customerTaxId");
+    expect(tx.job.create).not.toHaveBeenCalled();
   });
 
   it("an open repair with an existing jobCode is skipped as a duplicate", async () => {

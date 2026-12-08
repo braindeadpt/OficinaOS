@@ -9,7 +9,6 @@ import type {
   ImportRowError,
   ImportSummary,
   PartImportRow,
-  RepairImportRow,
 } from "@shared/schemas/data-io.schema";
 import {
   partImportRowSchema,
@@ -26,9 +25,13 @@ import {
   addCatalogName,
   catalogNameIndex,
   catalogNameMatches,
+  changedPatch,
+  makeSupplierResolver,
   normalizedCatalogName,
+  partCatalogPatch,
   previewParts,
   previewRepairs,
+  repairCatalogPatch,
 } from "./import-catalog.service.js";
 import { processCustomerRows } from "./import-customers.service.js";
 import { processJobRows } from "./import-jobs.service.js";
@@ -284,61 +287,6 @@ function emptySummary(): ImportSummary {
 // Parts / repairs
 // ---------------------------------------------------------------------------
 
-function partPatch(
-  row: PartImportRow,
-  supplierId: string | null
-): Record<string, unknown> {
-  const patch: Record<string, unknown> = {};
-  if (row.category !== undefined) {
-    patch.category = row.category as PartCategoryType;
-  }
-  if (row.price !== undefined) {
-    patch.defaultPrice = row.price;
-  }
-  if (row.reorderLevel !== undefined) {
-    patch.reorderLevel = row.reorderLevel;
-  }
-  if (row.supplier !== undefined) {
-    patch.supplier = row.supplier;
-    patch.supplierId = supplierId;
-  }
-  if (row.active !== undefined) {
-    patch.isActive = row.active;
-  }
-  return patch;
-}
-
-/**
- * A supplier column links the part to a Supplier record only when the name
- * hits exactly one row (case-insensitive, trimmed) — an ambiguous or
- * unknown name keeps the free-text value and leaves supplierId null rather
- * than guessing. Cached per import so 500 rows with the same supplier cost
- * one query.
- */
-function makeSupplierResolver(prisma: PrismaClient) {
-  const cache = new Map<string, string | null>();
-  return async (name: string | undefined): Promise<string | null> => {
-    if (name === undefined) {
-      return null;
-    }
-    const key = name.trim().toLowerCase();
-    if (!key) {
-      return null;
-    }
-    const hit = cache.get(key);
-    if (hit !== undefined) {
-      return hit;
-    }
-    const matches = await prisma.supplier.findMany({
-      where: { name: { equals: name.trim(), mode: "insensitive" } },
-      select: { id: true },
-    });
-    const id = matches.length === 1 ? (matches[0]?.id ?? null) : null;
-    cache.set(key, id);
-    return id;
-  };
-}
-
 /**
  * Per-row transaction: catalog field patch +, when the stock column is
  * present and differs from the LOCKED balance, an ADJUSTMENT StockMovement
@@ -349,16 +297,19 @@ function makeSupplierResolver(prisma: PrismaClient) {
  */
 async function updatePartFromRow(
   prisma: PrismaClient,
-  existing: { id: string; name: string; stockQuantity: number },
+  existing: { id: string; name: string },
   row: PartImportRow,
   userId: string,
   supplierId: string | null
-) {
+): Promise<boolean> {
+  let changed = false;
   await prisma.$transaction(async (tx) => {
     const locked = await tx.$queryRaw<
-      Array<{ name: string; stockQuantity: number | string }>
+      Array<Record<string, unknown> & { name: string; stockQuantity: unknown }>
     >`
-      SELECT "name", "stockQuantity" FROM "parts_catalog"
+      SELECT "name", "stockQuantity", "category", "defaultPrice",
+             "reorderLevel", "supplier", "supplierId", "isActive"
+      FROM "parts_catalog"
       WHERE "id" = ${existing.id}
       FOR UPDATE
     `;
@@ -370,9 +321,10 @@ async function updatePartFromRow(
     ) {
       throw new AppError("CONFLICT");
     }
-    const patch = partPatch(row, supplierId);
+    const patch = changedPatch(lockedRow, partCatalogPatch(row, supplierId));
     if (Object.keys(patch).length > 0) {
       await tx.partsCatalog.update({ where: { id: existing.id }, data: patch });
+      changed = true;
     }
     if (row.stock === undefined) {
       return;
@@ -407,7 +359,94 @@ async function updatePartFromRow(
         createdById: userId,
       },
     });
+    changed = true;
   });
+  return changed;
+}
+
+async function createPartFromRow(
+  prisma: PrismaClient,
+  row: PartImportRow,
+  userId: string,
+  supplierId: string | null
+) {
+  return await retryGeneratedCodeCollision(() =>
+    prisma.$transaction(async (tx) => {
+      const part = await tx.partsCatalog.create({
+        data: {
+          code: await generateUniquePartCode(tx),
+          name: row.name.trim(),
+          category: (row.category ?? "OTHER") as PartCategoryType,
+          defaultPrice: row.price ?? 0,
+          stockQuantity: row.stock ?? 0,
+          reorderLevel: row.reorderLevel ?? 0,
+          supplier: row.supplier ?? null,
+          supplierId,
+          isActive: row.active ?? true,
+        },
+      });
+      const stock = row.stock ?? 0;
+      if (stock > 0) {
+        await tx.stockMovement.create({
+          data: {
+            partId: part.id,
+            type: "ADJUSTMENT",
+            quantity: stock,
+            balanceAfter: stock,
+            note: "import",
+            createdById: userId,
+          },
+        });
+      }
+      return part;
+    })
+  );
+}
+
+type CatalogNameMap = Map<
+  string,
+  Array<Record<string, unknown> & { id: string; name: string }>
+>;
+
+type SupplierResolver = (name: string | undefined) => Promise<string | null>;
+
+async function importPartRow(
+  prisma: PrismaClient,
+  names: CatalogNameMap,
+  row: PartImportRow,
+  userId: string,
+  resolveSupplierId: SupplierResolver
+): Promise<"created" | "duplicate" | "skipped" | "updated"> {
+  // Preview and write share the same trim+case rule, including legacy
+  // stored names with surrounding whitespace.
+  const matches = catalogNameMatches(names, row.name);
+  if (matches.length > 1) {
+    return "duplicate";
+  }
+  const existing = matches[0];
+  const supplierId = await resolveSupplierId(row.supplier);
+  if (existing) {
+    return (await updatePartFromRow(prisma, existing, row, userId, supplierId))
+      ? "updated"
+      : "skipped";
+  }
+  // A brand-new part that arrives with stock still needs the ledger
+  // entry — the opening balance is an ADJUSTMENT like any other.
+  const createdPart = await createPartFromRow(prisma, row, userId, supplierId);
+  if (createdPart?.id) {
+    addCatalogName(names, {
+      id: createdPart.id,
+      name: row.name.trim(),
+      category: row.category ?? "OTHER",
+      defaultPrice: row.price ?? 0,
+      stockQuantity: row.stock ?? 0,
+      reorderLevel: row.reorderLevel ?? 0,
+      supplier: row.supplier ?? null,
+      supplierId,
+      isActive: row.active ?? true,
+    });
+  }
+  return "created";
 }
 
 export async function importParts(
@@ -419,9 +458,24 @@ export async function importParts(
   const summary = emptySummary();
   const resolveSupplierId = makeSupplierResolver(prisma);
   const existingCatalog = await prisma.partsCatalog.findMany({
-    select: { id: true, name: true, stockQuantity: true },
+    select: {
+      id: true,
+      name: true,
+      category: true,
+      defaultPrice: true,
+      stockQuantity: true,
+      reorderLevel: true,
+      supplier: true,
+      supplierId: true,
+      isActive: true,
+    },
   });
-  const names = catalogNameIndex(existingCatalog);
+  const names: CatalogNameMap = catalogNameIndex(
+    existingCatalog.map(
+      (row) =>
+        row as unknown as Record<string, unknown> & { id: string; name: string }
+    )
+  );
   for (const [index, raw] of rows.entries()) {
     const rowNo = index + 2;
     const parsed = partImportRowSchema.safeParse(raw);
@@ -429,12 +483,15 @@ export async function importParts(
       pushIssues(parsed.error, rowNo, summary.errors, locale);
       continue;
     }
-    const row = parsed.data;
     try {
-      // Preview and write share the same trim+case rule, including legacy
-      // stored names with surrounding whitespace.
-      const matches = catalogNameMatches(names, row.name);
-      if (matches.length > 1) {
+      const outcome = await importPartRow(
+        prisma,
+        names,
+        parsed.data,
+        userId,
+        resolveSupplierId
+      );
+      if (outcome === "duplicate") {
         pushRowError(
           rowNo,
           "name",
@@ -442,55 +499,8 @@ export async function importParts(
           summary.errors,
           locale
         );
-        continue;
-      }
-      const existing = matches[0];
-      const supplierId = await resolveSupplierId(row.supplier);
-      if (existing) {
-        await updatePartFromRow(prisma, existing, row, userId, supplierId);
-        summary.updated += 1;
       } else {
-        // A brand-new part that arrives with stock still needs the ledger
-        // entry — the opening balance is an ADJUSTMENT like any other.
-        const createdPart = await retryGeneratedCodeCollision(() =>
-          prisma.$transaction(async (tx) => {
-            const part = await tx.partsCatalog.create({
-              data: {
-                code: await generateUniquePartCode(tx),
-                name: row.name.trim(),
-                category: (row.category ?? "OTHER") as PartCategoryType,
-                defaultPrice: row.price ?? 0,
-                stockQuantity: row.stock ?? 0,
-                reorderLevel: row.reorderLevel ?? 0,
-                supplier: row.supplier ?? null,
-                supplierId,
-                isActive: row.active ?? true,
-              },
-            });
-            const stock = row.stock ?? 0;
-            if (stock > 0) {
-              await tx.stockMovement.create({
-                data: {
-                  partId: part.id,
-                  type: "ADJUSTMENT",
-                  quantity: stock,
-                  balanceAfter: stock,
-                  note: "import",
-                  createdById: userId,
-                },
-              });
-            }
-            return part;
-          })
-        );
-        if (createdPart?.id) {
-          addCatalogName(names, {
-            id: createdPart.id,
-            name: row.name.trim(),
-            stockQuantity: row.stock ?? 0,
-          });
-        }
-        summary.created += 1;
+        summary[outcome] += 1;
       }
     } catch {
       pushRowError(
@@ -505,23 +515,6 @@ export async function importParts(
   return summary;
 }
 
-function repairPatch(row: RepairImportRow): Record<string, unknown> {
-  const patch: Record<string, unknown> = {};
-  if (row.category !== undefined) {
-    patch.category = row.category as RepairCategoryType;
-  }
-  if (row.price !== undefined) {
-    patch.defaultPrice = row.price;
-  }
-  if (row.warrantyDays !== undefined) {
-    patch.warrantyDays = row.warrantyDays;
-  }
-  if (row.active !== undefined) {
-    patch.isActive = row.active;
-  }
-  return patch;
-}
-
 export async function importRepairs(
   prisma: PrismaClient,
   rows: unknown[],
@@ -529,9 +522,21 @@ export async function importRepairs(
 ): Promise<ImportSummary> {
   const summary = emptySummary();
   const existingCatalog = await prisma.repairCatalog.findMany({
-    select: { id: true, name: true },
+    select: {
+      id: true,
+      name: true,
+      category: true,
+      defaultPrice: true,
+      warrantyDays: true,
+      isActive: true,
+    },
   });
-  const names = catalogNameIndex(existingCatalog);
+  const names = catalogNameIndex(
+    existingCatalog.map(
+      (row) =>
+        row as unknown as Record<string, unknown> & { id: string; name: string }
+    )
+  );
   for (const [index, raw] of rows.entries()) {
     const rowNo = index + 2;
     const parsed = repairImportRowSchema.safeParse(raw);
@@ -553,29 +558,39 @@ export async function importRepairs(
         continue;
       }
       const existing = matches[0];
-      const patch = repairPatch(row);
       if (existing) {
+        let changed = false;
         await prisma.$transaction(async (tx) => {
-          const locked = await tx.$queryRaw<Array<{ name: string }>>`
-            SELECT "name" FROM "repair_catalog"
+          const locked = await tx.$queryRaw<
+            Array<Record<string, unknown> & { name: string }>
+          >`
+            SELECT "name", "category", "defaultPrice", "warrantyDays", "isActive"
+            FROM "repair_catalog"
             WHERE "id" = ${existing.id}
             FOR UPDATE
           `;
+          const lockedRow = locked[0];
           if (
-            !locked[0] ||
-            normalizedCatalogName(locked[0].name) !==
+            !lockedRow ||
+            normalizedCatalogName(lockedRow.name) !==
               normalizedCatalogName(existing.name)
           ) {
             throw new AppError("CONFLICT");
           }
+          const patch = changedPatch(lockedRow, repairCatalogPatch(row));
           if (Object.keys(patch).length > 0) {
             await tx.repairCatalog.update({
               where: { id: existing.id },
               data: patch,
             });
+            changed = true;
           }
         });
-        summary.updated += 1;
+        if (changed) {
+          summary.updated += 1;
+        } else {
+          summary.skipped += 1;
+        }
       } else {
         const createdRepair = await retryGeneratedCodeCollision(async () =>
           prisma.repairCatalog.create({
@@ -593,6 +608,10 @@ export async function importRepairs(
           addCatalogName(names, {
             id: createdRepair.id,
             name: row.name.trim(),
+            category: row.category ?? "OTHER",
+            defaultPrice: row.price ?? 0,
+            warrantyDays: row.warrantyDays ?? 0,
+            isActive: row.active ?? true,
           });
         }
         summary.created += 1;

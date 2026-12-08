@@ -269,6 +269,7 @@ function customerRowForJob(row: JobImportRow): CustomerImportRow {
     email: row.customerEmail,
     name: row.customerName,
     phone: row.customerPhone,
+    taxId: row.customerTaxId,
   };
 }
 

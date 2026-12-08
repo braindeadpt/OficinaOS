@@ -1,6 +1,8 @@
 import type {
   ImportPreviewResult,
   ImportRowError,
+  PartImportRow,
+  RepairImportRow,
 } from "@shared/schemas/data-io.schema";
 import {
   partImportRowSchema,
@@ -50,13 +52,146 @@ export function addCatalogName<T extends CatalogNameRecord>(
   index.set(key, rows);
 }
 
-function countNames(rows: { name: string }[]): Map<string, number> {
-  const counts = new Map<string, number>();
-  for (const row of rows) {
-    const key = normalizedCatalogName(row.name);
-    counts.set(key, (counts.get(key) ?? 0) + 1);
+export function makeSupplierResolver(db: DbClient) {
+  const cache = new Map<string, string | null>();
+  return async (name: string | undefined): Promise<string | null> => {
+    if (name === undefined) {
+      return null;
+    }
+    const key = name.trim().toLowerCase();
+    if (!key) {
+      return null;
+    }
+    const hit = cache.get(key);
+    if (hit !== undefined) {
+      return hit;
+    }
+    const matches = await db.supplier.findMany({
+      where: { name: { equals: name.trim(), mode: "insensitive" } },
+      select: { id: true },
+    });
+    const id = matches.length === 1 ? (matches[0]?.id ?? null) : null;
+    cache.set(key, id);
+    return id;
+  };
+}
+
+function sameCatalogScalar(current: unknown, next: unknown): boolean {
+  if (typeof next === "number") {
+    return (
+      current !== null && current !== undefined && Number(current) === next
+    );
   }
-  return counts;
+  return (current ?? null) === (next ?? null);
+}
+
+export function changedPatch<T extends Record<string, unknown>>(
+  current: Record<string, unknown>,
+  patch: T
+): Partial<T> {
+  const changed: Record<string, unknown> = {};
+  for (const [field, value] of Object.entries(patch)) {
+    if (!sameCatalogScalar(current[field], value)) {
+      changed[field] = value;
+    }
+  }
+  return changed as Partial<T>;
+}
+
+export function partCatalogPatch(
+  row: PartImportRow,
+  supplierId: string | null
+): Record<string, unknown> {
+  const patch: Record<string, unknown> = {};
+  if (row.category !== undefined) {
+    patch.category = row.category;
+  }
+  if (row.price !== undefined) {
+    patch.defaultPrice = row.price;
+  }
+  if (row.reorderLevel !== undefined) {
+    patch.reorderLevel = row.reorderLevel;
+  }
+  if (row.supplier !== undefined) {
+    patch.supplier = row.supplier;
+    patch.supplierId = supplierId;
+  }
+  if (row.active !== undefined) {
+    patch.isActive = row.active;
+  }
+  return patch;
+}
+
+export function partHasChanges(
+  existing: Record<string, unknown>,
+  row: PartImportRow,
+  supplierId: string | null
+): boolean {
+  const changed = changedPatch(existing, partCatalogPatch(row, supplierId));
+  if (Object.keys(changed).length > 0) {
+    return true;
+  }
+  return (
+    row.stock !== undefined && Number(existing.stockQuantity) !== row.stock
+  );
+}
+
+export function repairCatalogPatch(
+  row: RepairImportRow
+): Record<string, unknown> {
+  const patch: Record<string, unknown> = {};
+  if (row.category !== undefined) {
+    patch.category = row.category;
+  }
+  if (row.price !== undefined) {
+    patch.defaultPrice = row.price;
+  }
+  if (row.warrantyDays !== undefined) {
+    patch.warrantyDays = row.warrantyDays;
+  }
+  if (row.active !== undefined) {
+    patch.isActive = row.active;
+  }
+  return patch;
+}
+
+export function repairHasChanges(
+  existing: Record<string, unknown>,
+  row: RepairImportRow
+): boolean {
+  return (
+    Object.keys(changedPatch(existing, repairCatalogPatch(row))).length > 0
+  );
+}
+
+function partSnapshotForCreate(
+  row: PartImportRow,
+  supplierId: string | null
+): Record<string, unknown> & CatalogNameRecord {
+  return {
+    id: "",
+    name: row.name.trim(),
+    category: row.category ?? "OTHER",
+    defaultPrice: row.price ?? 0,
+    stockQuantity: row.stock ?? 0,
+    reorderLevel: row.reorderLevel ?? 0,
+    supplier: row.supplier ?? null,
+    supplierId,
+    isActive: row.active ?? true,
+  };
+}
+
+function repairSnapshotForCreate(
+  row: RepairImportRow
+): Record<string, unknown> & CatalogNameRecord {
+  return {
+    id: "",
+    name: row.name.trim(),
+    category: row.category ?? "OTHER",
+    defaultPrice: row.price ?? 0,
+    warrantyDays: row.warrantyDays ?? 0,
+    isActive: row.active ?? true,
+  };
 }
 
 export async function previewParts(
@@ -66,8 +201,25 @@ export async function previewParts(
 ): Promise<ImportPreviewResult> {
   const result = emptyPreviewResult();
   result.totalRows = rows.length;
-  const existing = await db.partsCatalog.findMany({ select: { name: true } });
-  const names = countNames(existing);
+  const existing = await db.partsCatalog.findMany({
+    select: {
+      id: true,
+      name: true,
+      category: true,
+      defaultPrice: true,
+      stockQuantity: true,
+      reorderLevel: true,
+      supplier: true,
+      supplierId: true,
+      isActive: true,
+    },
+  });
+  const names = catalogNameIndex(
+    existing.map(
+      (row) => row as unknown as Record<string, unknown> & CatalogNameRecord
+    )
+  );
+  const resolveSupplierId = makeSupplierResolver(db);
 
   for (const [index, raw] of rows.entries()) {
     const rowNo = index + 2;
@@ -78,9 +230,8 @@ export async function previewParts(
       recordRow(result, rowNo, "error", errors);
       continue;
     }
-    const key = normalizedCatalogName(parsed.data.name);
-    const count = names.get(key) ?? 0;
-    if (count > 1) {
+    const matches = catalogNameMatches(names, parsed.data.name);
+    if (matches.length > 1) {
       const errors: ImportRowError[] = [];
       pushRowError(
         rowNo,
@@ -90,10 +241,18 @@ export async function previewParts(
         locale
       );
       recordRow(result, rowNo, "error", errors);
-    } else if (count === 1) {
-      recordRow(result, rowNo, "update");
+    } else if (matches.length === 1) {
+      const existingRow = matches[0] as unknown as Record<string, unknown>;
+      const supplierId = await resolveSupplierId(parsed.data.supplier);
+      if (partHasChanges(existingRow, parsed.data, supplierId)) {
+        recordRow(result, rowNo, "update");
+      } else {
+        recordRow(result, rowNo, "skip", [], "import_skip_no_changes");
+      }
     } else {
-      names.set(key, 1);
+      const supplierId = await resolveSupplierId(parsed.data.supplier);
+      const created = partSnapshotForCreate(parsed.data, supplierId);
+      addCatalogName(names, created);
       recordRow(result, rowNo, "create");
     }
   }
@@ -107,8 +266,21 @@ export async function previewRepairs(
 ): Promise<ImportPreviewResult> {
   const result = emptyPreviewResult();
   result.totalRows = rows.length;
-  const existing = await db.repairCatalog.findMany({ select: { name: true } });
-  const names = countNames(existing);
+  const existing = await db.repairCatalog.findMany({
+    select: {
+      id: true,
+      name: true,
+      category: true,
+      defaultPrice: true,
+      warrantyDays: true,
+      isActive: true,
+    },
+  });
+  const names = catalogNameIndex(
+    existing.map(
+      (row) => row as unknown as Record<string, unknown> & CatalogNameRecord
+    )
+  );
 
   for (const [index, raw] of rows.entries()) {
     const rowNo = index + 2;
@@ -119,9 +291,8 @@ export async function previewRepairs(
       recordRow(result, rowNo, "error", errors);
       continue;
     }
-    const key = normalizedCatalogName(parsed.data.name);
-    const count = names.get(key) ?? 0;
-    if (count > 1) {
+    const matches = catalogNameMatches(names, parsed.data.name);
+    if (matches.length > 1) {
       const errors: ImportRowError[] = [];
       pushRowError(
         rowNo,
@@ -131,10 +302,16 @@ export async function previewRepairs(
         locale
       );
       recordRow(result, rowNo, "error", errors);
-    } else if (count === 1) {
-      recordRow(result, rowNo, "update");
+    } else if (matches.length === 1) {
+      const existingRow = matches[0] as unknown as Record<string, unknown>;
+      if (repairHasChanges(existingRow, parsed.data)) {
+        recordRow(result, rowNo, "update");
+      } else {
+        recordRow(result, rowNo, "skip", [], "import_skip_no_changes");
+      }
     } else {
-      names.set(key, 1);
+      const created = repairSnapshotForCreate(parsed.data);
+      addCatalogName(names, created);
       recordRow(result, rowNo, "create");
     }
   }

@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import ConfirmDiscardDialog from "@/components/ui/confirm-discard-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import { useCreateCustomer } from "@/hooks/use-create-customer";
 import { useModalEffects } from "@/hooks/use-modal-effects";
 
@@ -19,6 +20,8 @@ const INITIAL_FORM = {
   name: "",
   phone: "",
   taxId: "",
+  address: "",
+  notes: "",
   whatsappConsent: false,
 };
 
@@ -30,6 +33,8 @@ function isDirty(form: typeof INITIAL_FORM): boolean {
     form.phone !== INITIAL_FORM.phone ||
     form.email !== INITIAL_FORM.email ||
     form.taxId !== INITIAL_FORM.taxId ||
+    form.address !== INITIAL_FORM.address ||
+    form.notes !== INITIAL_FORM.notes ||
     form.whatsappConsent !== INITIAL_FORM.whatsappConsent
   );
 }
@@ -113,6 +118,8 @@ export default function AddCustomerModal({
         phone: form.phone.trim(),
         email: form.email.trim() || undefined,
         taxId: form.taxId.trim() || undefined,
+        address: form.address.trim() || undefined,
+        notes: form.notes.trim() || undefined,
         whatsappConsent: form.whatsappConsent || undefined,
       });
       setForm(INITIAL_FORM);
@@ -237,6 +244,32 @@ export default function AddCustomerModal({
                 onChange={(e) => updateForm("taxId", e.target.value)}
                 placeholder={t("add_customer_modal.tax_id_placeholder")}
                 value={form.taxId}
+              />
+            </div>
+
+            <div>
+              <Label htmlFor="add-customer-address">
+                {t("add_customer_modal.address")}
+              </Label>
+              <Textarea
+                id="add-customer-address"
+                maxLength={300}
+                onChange={(e) => updateForm("address", e.target.value)}
+                rows={2}
+                value={form.address}
+              />
+            </div>
+
+            <div>
+              <Label htmlFor="add-customer-notes">
+                {t("add_customer_modal.notes")}
+              </Label>
+              <Textarea
+                id="add-customer-notes"
+                maxLength={2000}
+                onChange={(e) => updateForm("notes", e.target.value)}
+                rows={3}
+                value={form.notes}
               />
             </div>
           </div>

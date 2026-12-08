@@ -20,7 +20,9 @@
     "tax_id": "Numéro fiscal (NIF)",
     "tax_id_placeholder": "Facultatif — pour les entreprises",
     "duplicate_phone": "Un client avec ce téléphone existe déjà : {{name}}",
-    "use_existing": "Utiliser le client existant"
+    "use_existing": "Utiliser le client existant",
+    "address": "Adresse",
+    "notes": "Remarques"
   },
   "add_new_part": "Ajouter une pièce",
   "add_part_modal": {
@@ -3648,5 +3650,7 @@
     "document_date": "La date du document a été refusée par le service facturation.",
     "document_series": "La série de documents a été refusée par le service facturation.",
     "other": "Le service de facturation a refusé un des champs du document."
-  }
+  },
+  "customer_edit_address": "Adresse",
+  "customer_edit_notes": "Remarques"
 }

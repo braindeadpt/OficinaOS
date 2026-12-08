@@ -64,11 +64,23 @@ function detectDelimiter(headerLine: string): Delimiter {
   return comma >= tab ? "," : "\t";
 }
 
-/** Splits the text into physical lines (handles \n and \r\n, keeps \r out). */
-function splitLines(src: string): string[] {
-  const lines: string[] = [];
+interface CsvLogicalLine {
+  startLine: number;
+  text: string;
+}
+
+/**
+ * Splits the text into logical CSV lines (handles \n and \r\n, keeps \r
+ * out) while remembering the physical line where each record started. A
+ * newline inside a quoted field still advances the physical line counter, so
+ * error rows after it point at the line the user sees in the spreadsheet.
+ */
+function splitLines(src: string): CsvLogicalLine[] {
+  const lines: CsvLogicalLine[] = [];
   let cur = "";
   let inQuotes = false;
+  let physicalLine = 1;
+  let startLine = 1;
   for (let i = 0; i < src.length; i++) {
     const ch = src[i];
     if (inQuotes) {
@@ -80,18 +92,23 @@ function splitLines(src: string): string[] {
           inQuotes = false;
         }
         cur += ch;
+        if (ch === "\n") {
+          physicalLine++;
+        }
       }
     } else if (ch === '"') {
       inQuotes = true;
       cur += ch;
     } else if (ch === "\n") {
-      lines.push(cur);
+      lines.push({ startLine, text: cur });
       cur = "";
+      physicalLine++;
+      startLine = physicalLine;
     } else if (ch !== "\r") {
       cur += ch;
     }
   }
-  lines.push(cur);
+  lines.push({ startLine, text: cur });
   return lines;
 }
 
@@ -136,14 +153,14 @@ export interface ParsedTable {
 function parseCsvDetailed(text: string): ParsedTable {
   const src = text.replace(BOM_RE, "");
   const lines = splitLines(src);
-  const delimiter = detectDelimiter(lines[0] ?? "");
+  const delimiter = detectDelimiter(lines[0]?.text ?? "");
   const rows: string[][] = [];
   const lineNos: number[] = [];
-  for (const [idx, line] of lines.entries()) {
-    const cells = parseLine(line, delimiter);
+  for (const line of lines) {
+    const cells = parseLine(line.text, delimiter);
     if (cells.length > 1 || cells[0] !== "") {
       rows.push(cells);
-      lineNos.push(idx + 1);
+      lineNos.push(line.startLine);
     }
   }
   return { lines: lineNos, rows };
@@ -387,6 +404,20 @@ const JOB_ALIASES: Record<string, string> = {
   correo: "customerEmail",
   correo_electronico: "customerEmail",
   correo_electrónico: "customerEmail",
+  customer_tax_id: "customerTaxId",
+  customertaxid: "customerTaxId",
+  customer_nif: "customerTaxId",
+  customernif: "customerTaxId",
+  customer_cif: "customerTaxId",
+  customercif: "customerTaxId",
+  nif: "customerTaxId",
+  nie: "customerTaxId",
+  cif: "customerTaxId",
+  nif_cliente: "customerTaxId",
+  nie_cliente: "customerTaxId",
+  cif_cliente: "customerTaxId",
+  taxid: "customerTaxId",
+  tax_id: "customerTaxId",
   device_brand: "deviceBrand",
   devicebrand: "deviceBrand",
   marca: "deviceBrand",

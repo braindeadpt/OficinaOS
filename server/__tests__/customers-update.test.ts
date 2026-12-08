@@ -153,6 +153,27 @@ describe("PATCH /api/customers/:id", () => {
     );
   });
 
+  it("accepts and forwards imported address and notes instead of stripping them", async () => {
+    mocks.updateCustomer.mockResolvedValue({ id: "cust-1" });
+
+    const app = buildApp("user-1", "OWNER");
+    const res = await app.inject({
+      method: "PATCH",
+      url: "/api/customers/cust-1",
+      payload: { address: "Rua Fictícia 1", notes: "Nota interna" },
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(mocks.updateCustomer).toHaveBeenCalledWith(
+      expect.anything(),
+      "cust-1",
+      {
+        address: "Rua Fictícia 1",
+        notes: "Nota interna",
+      }
+    );
+  });
+
   it("returns 403 when user lacks customers.edit permission", async () => {
     const app = buildApp("user-1", "TECHNICIAN");
     mocks.userHasPermission.mockImplementation(

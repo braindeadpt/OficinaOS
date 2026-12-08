@@ -98,6 +98,20 @@ describe("mapRows", () => {
     expect("price" in (out[0] ?? {})).toBe(false);
   });
 
+  it("maps customer NIF aliases in repair files", () => {
+    const out = mapRows("jobs-open", [
+      {
+        nome_cliente: "A",
+        telefone: "912345678",
+        nif_cliente: "123456789",
+        modelo: "X",
+        problema: "P",
+        estado: "INTAKE",
+      },
+    ]);
+    expect(out[0]?.customerTaxId).toBe("123456789");
+  });
+
   it("maps customer headers in PT, ES and EN", () => {
     expect(
       mapRows("customers", [
@@ -167,6 +181,15 @@ describe("readTableFile", () => {
   it("reads a UTF-8 CSV", async () => {
     const { rows } = await readTableFile(csvFile("nome;preço\nX;1,5"));
     expect(rows).toEqual([{ nome: "X", preço: "1,5" }]);
+  });
+
+  it("keeps physical line numbers after a quoted multiline cell", async () => {
+    const table = await readTableFile(csvFile('nome;notas\nA;"x\ny"\nB;z\n'));
+    expect(table.rows).toEqual([
+      { nome: "A", notas: "x\ny" },
+      { nome: "B", notas: "z" },
+    ]);
+    expect(table.lines).toEqual([2, 4]);
   });
 
   it("falls back to Windows-1252 when UTF-8 fails", async () => {
