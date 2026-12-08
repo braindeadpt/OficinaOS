@@ -164,6 +164,24 @@ export function repairHasChanges(
   );
 }
 
+function applyPartPreviewUpdate(
+  existing: Record<string, unknown>,
+  row: PartImportRow,
+  supplierId: string | null
+) {
+  Object.assign(existing, partCatalogPatch(row, supplierId));
+  if (row.stock !== undefined) {
+    existing.stockQuantity = row.stock;
+  }
+}
+
+function applyRepairPreviewUpdate(
+  existing: Record<string, unknown>,
+  row: RepairImportRow
+) {
+  Object.assign(existing, repairCatalogPatch(row));
+}
+
 function partSnapshotForCreate(
   row: PartImportRow,
   supplierId: string | null
@@ -246,6 +264,7 @@ export async function previewParts(
       const supplierId = await resolveSupplierId(parsed.data.supplier);
       if (partHasChanges(existingRow, parsed.data, supplierId)) {
         recordRow(result, rowNo, "update");
+        applyPartPreviewUpdate(existingRow, parsed.data, supplierId);
       } else {
         recordRow(result, rowNo, "skip", [], "import_skip_no_changes");
       }
@@ -306,6 +325,7 @@ export async function previewRepairs(
       const existingRow = matches[0] as unknown as Record<string, unknown>;
       if (repairHasChanges(existingRow, parsed.data)) {
         recordRow(result, rowNo, "update");
+        applyRepairPreviewUpdate(existingRow, parsed.data);
       } else {
         recordRow(result, rowNo, "skip", [], "import_skip_no_changes");
       }

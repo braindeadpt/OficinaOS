@@ -452,6 +452,66 @@ describe("catalogue previews", () => {
     expect(result.skipped).toBe(1);
     expect(result.rows[0]?.reason).toBe("import_skip_no_changes");
   });
+
+  it("parts preview applies repeated-name updates before judging the next row", async () => {
+    const db = {
+      partsCatalog: {
+        findMany: vi.fn(async () => [
+          {
+            id: "p1",
+            name: "Screen",
+            category: "SCREEN",
+            defaultPrice: 10,
+            stockQuantity: 5,
+            reorderLevel: 2,
+            supplier: null,
+            supplierId: null,
+            isActive: true,
+          },
+        ]),
+      },
+      supplier: { findMany: vi.fn(async () => []) },
+    } as never;
+    const result = await previewParts(
+      db,
+      [
+        { name: "Screen", price: 20, stock: 7 },
+        { name: "Screen", price: 10, stock: 5 },
+      ],
+      "en"
+    );
+    expect(result.updated).toBe(2);
+    expect(result.skipped).toBe(0);
+    expect(result.rows.map((row) => row.action)).toEqual(["update", "update"]);
+  });
+
+  it("repairs preview applies repeated-name updates before judging the next row", async () => {
+    const db = {
+      repairCatalog: {
+        findMany: vi.fn(async () => [
+          {
+            id: "r1",
+            name: "Screen replacement",
+            category: "HARDWARE",
+            defaultPrice: 10,
+            warrantyDays: 365,
+            isActive: true,
+          },
+        ]),
+      },
+    } as never;
+    const result = await previewRepairs(
+      db,
+      [
+        { name: "Screen replacement", price: 20 },
+        { name: "Screen replacement", price: 10 },
+      ],
+      "en"
+    );
+    expect(result.updated).toBe(2);
+    expect(result.skipped).toBe(0);
+    expect(result.rows.map((row) => row.action)).toEqual(["update", "update"]);
+  });
 });
 
 function jobDb(existing: CustomerFixture[] = []) {
