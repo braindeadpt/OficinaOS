@@ -533,6 +533,12 @@ describe("list", () => {
     expect(result.jobs).toHaveLength(2);
     expect(result.totalCount).toBe(2);
     expect(result.nextCursor).toBeNull();
+    const findManyArgs = (prisma.job.findMany as ReturnType<typeof vi.fn>).mock
+      .calls[0][0];
+    expect(findManyArgs.include.customer.select).toMatchObject({
+      address: true,
+      notes: true,
+    });
   });
 
   it("filters by status", async () => {
@@ -653,6 +659,12 @@ describe("getById", () => {
 
     expect(result).not.toBeNull();
     expect(result?.finalCost).toBe(150);
+    const findUniqueArgs = (prisma.job.findUnique as ReturnType<typeof vi.fn>)
+      .mock.calls[0][0];
+    expect(findUniqueArgs.include.customer.select).toMatchObject({
+      address: true,
+      notes: true,
+    });
   });
 });
 

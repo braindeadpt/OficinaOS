@@ -34,7 +34,7 @@ import {
   upsert as customerUpsert,
   findByNormalizedPhone,
 } from "../repositories/customer.repository.js";
-import { customerOperationalSelect } from "../repositories/customer-select.js";
+import { customerJobSelect } from "../repositories/customer-select.js";
 import {
   createBrand,
   findBrandFirst,
@@ -134,7 +134,7 @@ async function validateTechnician(prisma: PrismaClient, technicianId: string) {
 }
 
 const JOB_INCLUDE = {
-  customer: { select: customerOperationalSelect },
+  customer: { select: customerJobSelect },
   device: { include: { brand: true } },
   loanerDevice: true,
   notes: {
@@ -248,7 +248,7 @@ export async function list(prisma: PrismaClient, query: JobListQueryInput) {
   }
 
   const listInclude = {
-    customer: { select: customerOperationalSelect },
+    customer: { select: customerJobSelect },
     device: { include: { brand: true } },
     technician: { select: { id: true, name: true, username: true } },
     // Latest open external repair — powers the "Externo — X" badge.

@@ -20,6 +20,10 @@ import {
   search as searchCustomers,
   update as updateCustomer,
 } from "../services/customers.service.js";
+import {
+  canViewCustomerPersonalData,
+  projectCustomerPersonalData,
+} from "../utils/customer-personal-data.js";
 import { getRole } from "../utils/request.js";
 import { resolveZodErrors } from "../utils/resolve-validation-messages.js";
 
@@ -133,7 +137,14 @@ export const customersRoutes: FastifyPluginAsync = async (app) => {
       const customer = await createCustomer(app.prisma, parsed.data, {
         canEditExisting: editPermission.success === true,
       });
-      return reply.status(201).send(customer);
+      return reply
+        .status(201)
+        .send(
+          projectCustomerPersonalData(
+            customer,
+            await canViewCustomerPersonalData(req)
+          )
+        );
     }
   );
 
@@ -167,7 +178,12 @@ export const customersRoutes: FastifyPluginAsync = async (app) => {
       if (!updated) {
         throw new AppError("CUSTOMER_NOT_FOUND");
       }
-      return reply.send(updated);
+      return reply.send(
+        projectCustomerPersonalData(
+          updated,
+          await canViewCustomerPersonalData(req)
+        )
+      );
     }
   );
 
@@ -218,7 +234,12 @@ export const customersRoutes: FastifyPluginAsync = async (app) => {
       if (!customer) {
         throw new AppError("CUSTOMER_NOT_FOUND");
       }
-      return reply.send(customer);
+      return reply.send(
+        projectCustomerPersonalData(
+          customer,
+          await canViewCustomerPersonalData(req)
+        )
+      );
     }
   );
 

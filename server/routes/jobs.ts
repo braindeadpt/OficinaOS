@@ -74,6 +74,10 @@ import {
 } from "../services/portal.service.js";
 import { renderReceiptHtml } from "../services/receipt.service.js";
 import { createCodeLockout } from "../utils/code-lockout.js";
+import {
+  canViewCustomerPersonalData,
+  projectCustomerRelation,
+} from "../utils/customer-personal-data.js";
 import { getRole, getUserId } from "../utils/request.js";
 import { resolveZodErrors } from "../utils/resolve-validation-messages.js";
 
@@ -275,7 +279,12 @@ export const jobRoutes: FastifyPluginAsync = async (app) => {
       if (!job) {
         throw new AppError("JOB_NOT_FOUND");
       }
-      return reply.send(stripJobPartCosts(job, await canViewCost(req)));
+      return reply.send(
+        projectCustomerRelation(
+          stripJobPartCosts(job, await canViewCost(req)),
+          await canViewCustomerPersonalData(req)
+        )
+      );
     }
   );
 
@@ -313,7 +322,13 @@ export const jobRoutes: FastifyPluginAsync = async (app) => {
         });
       }
       const result = await listJobs(app.prisma, parsed.data);
-      return reply.send(result);
+      const canViewPersonal = await canViewCustomerPersonalData(req);
+      return reply.send({
+        ...result,
+        jobs: result.jobs.map((job) =>
+          projectCustomerRelation(job, canViewPersonal)
+        ),
+      });
     }
   );
 
@@ -343,20 +358,33 @@ export const jobRoutes: FastifyPluginAsync = async (app) => {
         job.loanerAgreementSignatureDataUrl &&
           loanerAgreementMatches(job.loanerAgreementSnapshot, job)
       );
-      const marginResult = await req.server.auth.api.userHasPermission({
-        body: {
-          role: getRole(req),
-          permissions: { parts: ["viewCost"] },
-        },
-      });
+      const [marginResult, canViewPersonal] = await Promise.all([
+        req.server.auth.api.userHasPermission({
+          body: {
+            role: getRole(req),
+            permissions: { parts: ["viewCost"] },
+          },
+        }),
+        canViewCustomerPersonalData(req),
+      ]);
       if (marginResult.success) {
         const margin = await jobMargin(app.prisma, job);
-        return reply.send({ ...job, loanerSignatureValid, margin });
+        return reply.send(
+          projectCustomerRelation(
+            { ...job, loanerSignatureValid, margin },
+            canViewPersonal
+          )
+        );
       }
-      return reply.send({
-        ...stripJobPartCosts(job, false),
-        loanerSignatureValid,
-      });
+      return reply.send(
+        projectCustomerRelation(
+          {
+            ...stripJobPartCosts(job, false),
+            loanerSignatureValid,
+          },
+          canViewPersonal
+        )
+      );
     }
   );
 
@@ -442,7 +470,14 @@ export const jobRoutes: FastifyPluginAsync = async (app) => {
         });
       }
 
-      return reply.status(201).send(result);
+      return reply
+        .status(201)
+        .send(
+          projectCustomerRelation(
+            result,
+            await canViewCustomerPersonalData(req)
+          )
+        );
     }
   );
 
@@ -488,7 +523,12 @@ export const jobRoutes: FastifyPluginAsync = async (app) => {
         throw new AppError("JOB_NOT_FOUND");
       }
       throwIfError(result);
-      return reply.send(stripJobPartCosts(result, await canViewCost(req)));
+      return reply.send(
+        projectCustomerRelation(
+          stripJobPartCosts(result, await canViewCost(req)),
+          await canViewCustomerPersonalData(req)
+        )
+      );
     }
   );
 
@@ -568,7 +608,12 @@ export const jobRoutes: FastifyPluginAsync = async (app) => {
         });
       }
       throwIfError(result);
-      return reply.send(stripJobPartCosts(result, await canViewCost(req)));
+      return reply.send(
+        projectCustomerRelation(
+          stripJobPartCosts(result, await canViewCost(req)),
+          await canViewCustomerPersonalData(req)
+        )
+      );
     }
   );
 
