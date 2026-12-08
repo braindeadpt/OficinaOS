@@ -611,6 +611,28 @@ describe("invoicing.service com fornecedor falso em memória", () => {
     expect(provider.documents).toHaveLength(0);
   });
 
+  it("falha de rede na primeira leitura da ligação não é um resultado fiscal desconhecido", async () => {
+    const prisma = fakeJobPrisma();
+    const fetchConnection = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new ProviderError({ ambiguous: true, kind: "network" })
+      );
+    Object.assign(provider, { fetchConnection });
+
+    const failure = (await issueInvoiceForJob(prisma, "j1", log).catch(
+      (err: unknown) => err
+    )) as { code: string; details: Record<string, unknown> };
+
+    expect(failure).toMatchObject({
+      code: "INVOICING_PROVIDER_FAILED",
+      details: { ambiguous: false, kind: "network" },
+    });
+    expect(provider.createInputs).toHaveLength(0);
+    expect(provider.finalizeCalls).toBe(0);
+    expect(provider.documents).toHaveLength(0);
+  });
+
   it("falha na revalidação pré-create da ligação não é um resultado fiscal desconhecido", async () => {
     const prisma = fakeJobPrisma();
     const connection = {

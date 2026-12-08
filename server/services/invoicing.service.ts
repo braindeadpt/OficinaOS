@@ -306,7 +306,12 @@ async function loadInvoicingConfig(prisma: PrismaClient): Promise<{
   let cloudInvoicingAccountKey: string | null = null;
   let cloudInvoicingProvider: string | null = null;
   if (hasConnectionProbe(provider)) {
-    const connection = await callProvider(() => provider.fetchConnection());
+    let connection: Awaited<ReturnType<typeof provider.fetchConnection>>;
+    try {
+      connection = await callProvider(() => provider.fetchConnection());
+    } catch (err) {
+      preCreateProviderFailure(err);
+    }
     if (!(connection.status === "connected" && connection.accountKey)) {
       throw new AppError("INVOICING_NOT_CONFIGURED");
     }
