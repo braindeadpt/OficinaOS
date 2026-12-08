@@ -14,6 +14,7 @@
 - **Recuperação mais segura.** Quando a resposta do serviço de faturação se perde a meio de uma emissão ou liquidação, a app tenta recuperar o documento em vez de emitir ou liquidar uma segunda vez.
 - **Pendências recuperáveis.** As liquidações pendentes podem ser retomadas com mais segurança e as situações incertas ficam separadas das recusadas.
 - **Erros mais claros.** As falhas passam a indicar o que a loja pode corrigir, sem expor detalhes técnicos desnecessários.
+- **Ponto de venda.** O primeiro clique no aviso para emitir fatura após uma venda passa a responder corretamente.
 
 ### WhatsApp e atendimento com IA (Pro)
 
@@ -35,7 +36,6 @@
 
 - **Nova imagem visual.** As cores e o símbolo da OficinaOS ficam alinhados com a nova identidade da marca.
 - **Retomas e usados.** Correções na atualização da lista de retomas e no cálculo de IVA em documentos sem taxa.
-- **Ponto de venda.** O primeiro clique no aviso para emitir fatura após uma venda passa a responder corretamente.
 - **Dependências atualizadas.** Foram corrigidas vulnerabilidades conhecidas em dependências da app.
 
 ## English
@@ -52,6 +52,7 @@
 - **Safer recovery.** If the invoicing service response is lost during issuance or settlement, the app tries to recover the document instead of issuing or settling it twice.
 - **Recoverable pending items.** Pending settlements can be resumed more safely, and uncertain cases are kept separate from rejected ones.
 - **Clearer errors.** Failures explain what the shop can fix without exposing unnecessary technical details.
+- **Point of sale.** The first click on the invoice prompt after a sale now responds correctly.
 
 ### WhatsApp and AI-assisted service (Pro)
 
@@ -73,5 +74,4 @@
 
 - **New visual identity.** OficinaOS colors and logo are aligned with the new brand identity.
 - **Trade-ins and used devices.** Fixes to trade-in list refreshes and VAT calculation in documents without a tax rate.
-- **Point of sale.** The first click on the invoice prompt after a sale now responds correctly.
 - **Updated dependencies.** Known vulnerabilities in app dependencies were fixed.
