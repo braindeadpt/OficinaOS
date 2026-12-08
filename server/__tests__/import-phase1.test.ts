@@ -49,7 +49,7 @@ function customer(overrides: Partial<CustomerFixture>): CustomerFixture {
 
 function customerDb(existing: CustomerFixture[] = [], countryCode = "PT") {
   let nextId = 1;
-  return {
+  const db = {
     customer: {
       create: vi.fn(async (args: { data: Record<string, unknown> }) => ({
         id: `c-new-${nextId++}`,
@@ -62,6 +62,10 @@ function customerDb(existing: CustomerFixture[] = [], countryCode = "PT") {
     shopSettings: {
       findUnique: vi.fn(async () => ({ countryCode })),
     },
+  };
+  return {
+    ...db,
+    $transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn(db)),
   } as never;
 }
 
@@ -785,7 +789,7 @@ describe("job import open/history split", () => {
     expect(tx.job.create).toHaveBeenCalledTimes(1);
   });
 
-  it("matches an existing customer by customerTaxId when the phone changed", async () => {
+  it("a tax-id customer match with a different phone sends the repair to review", async () => {
     const { db, tx } = jobDb([
       customer({
         id: "c-tax",
@@ -809,9 +813,11 @@ describe("job import open/history split", () => {
       true,
       "u1"
     );
-    expect(result.created).toBe(1);
+    expect(result.review).toBe(1);
+    expect(result.created).toBe(0);
+    expect(result.rows[0]?.reason).toBe("import_review_tracking_phone");
     expect(tx.customer.create).not.toHaveBeenCalled();
-    expect(tx.job.create.mock.calls[0]?.[0].data.customerId).toBe("c-tax");
+    expect(tx.job.create).not.toHaveBeenCalled();
   });
 
   it("an email-only customer match with a different phone sends the repair to review", async () => {
@@ -842,6 +848,44 @@ describe("job import open/history split", () => {
     expect(result.created).toBe(0);
     expect(result.rows[0]?.reason).toBe("import_review_email_phone");
     expect(tx.job.create).not.toHaveBeenCalled();
+  });
+
+  it("the job decision fingerprint changes when the linked customer mutation changes", async () => {
+    const row = {
+      ...VALID_JOB,
+      customerEmail: "cliente@example.com",
+      status: "INTAKE",
+    };
+    const options = { duplicatePolicy: "update" as const };
+    const before = await processJobRows(
+      jobDb([customer({ email: null, id: "c1", phone: "912345678" })]).db,
+      [row],
+      "jobs-open",
+      "en",
+      options,
+      false,
+      "u1"
+    );
+    const after = await processJobRows(
+      jobDb([
+        customer({
+          email: "cliente@example.com",
+          id: "c1",
+          phone: "912345678",
+        }),
+      ]).db,
+      [row],
+      "jobs-open",
+      "en",
+      options,
+      false,
+      "u1"
+    );
+    expect(before.rows[0]?.action).toBe("create");
+    expect(after.rows[0]?.action).toBe("create");
+    expect(before.rows[0]?.targetId).toBeTruthy();
+    expect(after.rows[0]?.targetId).toBeTruthy();
+    expect(before.rows[0]?.targetId).not.toBe(after.rows[0]?.targetId);
   });
 
   it("an invalid customerTaxId in a repair row is a row error", async () => {
@@ -1069,6 +1113,7 @@ describe("preview session store", () => {
 describe("two-phase preview API", () => {
   it("stages chunks, previews cross-chunk duplicates without writes, then confirms once", async () => {
     const db = customerDb() as never as Record<string, unknown> & {
+      $transaction: ReturnType<typeof vi.fn>;
       customer: {
         create: ReturnType<typeof vi.fn>;
         update: ReturnType<typeof vi.fn>;
@@ -1135,6 +1180,10 @@ describe("two-phase preview API", () => {
     expect(confirm.json().created).toBe(1);
     expect(confirm.json().skipped).toBe(1);
     expect(db.customer.create).toHaveBeenCalledTimes(1);
+    expect(db.$transaction).toHaveBeenCalledWith(
+      expect.any(Function),
+      expect.objectContaining({ isolationLevel: "Serializable" })
+    );
 
     const repeated = await app.inject({
       method: "POST",
@@ -1249,6 +1298,41 @@ describe("two-phase preview API", () => {
     });
     expect(confirm.statusCode).toBe(409);
     expect(db.customer.create).not.toHaveBeenCalled();
+  });
+
+  it("maps serializable write conflicts to a stale-preview response", async () => {
+    const db = customerDb() as never as Record<string, unknown> & {
+      $transaction: ReturnType<typeof vi.fn>;
+    };
+    db.auditLog = { create: vi.fn(async () => ({})) };
+    db.$transaction.mockRejectedValue(
+      Object.assign(new Error("serialization conflict"), { code: "P2034" })
+    );
+    const app = buildApiApp(db);
+    const previewId = "preview-serialization-conflict";
+    const preview = await app.inject({
+      method: "POST",
+      url: "/api/import/customers/preview",
+      payload: {
+        chunkIndex: 0,
+        options: {},
+        previewId,
+        rows: [VALID_CUSTOMER],
+        totalChunks: 1,
+      },
+    });
+    expect(preview.statusCode).toBe(200);
+
+    const confirm = await app.inject({
+      method: "POST",
+      url: "/api/import/customers",
+      payload: {
+        previewId,
+        previewToken: preview.json().previewToken,
+      },
+    });
+    expect(confirm.statusCode).toBe(409);
+    expect(confirm.json().code).toBe("IMPORT_PREVIEW_STALE");
   });
 
   it("rejects a mixed preview/direct-write payload instead of stripping previewId", async () => {

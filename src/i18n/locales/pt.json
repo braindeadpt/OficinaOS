@@ -3138,7 +3138,8 @@
     "import_review_existing_customer": "Cliente existente requer revisão",
     "import_skip_no_changes": "Sem alterações para gravar",
     "import_skip_existing_job": "Reparação já importada",
-    "download_review": "Descarregar linhas para rever ({{count}})"
+    "download_review": "Descarregar linhas para rever ({{count}})",
+    "import_review_tracking_phone": "Cliente encontrado com um telefone diferente"
   },
   "tasks": {
     "title": "Tarefas",

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { effectiveDialCode } from "@shared/constants/countries";
 import { AppError } from "@shared/errors/app-error";
 import type {
@@ -46,6 +47,34 @@ const CUSTOMER_FIELDS: CustomerOverwriteField[] = [
   "address",
   "notes",
 ];
+
+/** Opaque destination plus the exact customer mutation reviewed for it. The
+ * patch is hashed in the fixed field order, never exposed in clear text. */
+export function customerDecisionTargetKey(
+  decision: CustomerDecision & { input: CustomerRecord }
+): string | undefined {
+  let base: string | undefined;
+  if (decision.existing) {
+    base = previewTargetKey("customer", decision.existing.id);
+  } else if (decision.action === "create") {
+    base = previewTargetKey(
+      "customer",
+      previewTargetKey("preview-customer", decision.input.phone)
+    );
+  }
+  if (!base) {
+    return;
+  }
+  const patch = CUSTOMER_FIELDS.map((field) => [
+    field,
+    decision.patch?.[field] ?? null,
+  ]);
+  const mutation = createHash("sha256")
+    .update(JSON.stringify([decision.action, patch]))
+    .digest("hex")
+    .slice(0, 16);
+  return `${base}:${decision.action}:${mutation}`;
+}
 
 function emptyToNull(value: string | undefined): string | null {
   return value?.trim() ? value.trim() : null;
@@ -292,6 +321,18 @@ export class CustomerImportMatcher {
     return { action: "update", existing, input, patch };
   }
 
+  /** True when reusing this customer would attach the job to a different
+   * phone identity from the one present in the imported file. */
+  hasTrackingPhoneMismatch(
+    decision: CustomerDecision & { input: CustomerRecord }
+  ): boolean {
+    return Boolean(
+      decision.existing &&
+        normalizePhoneE164(decision.existing.phone, this.dialCode) !==
+          decision.input.phone
+    );
+  }
+
   /**
    * Writes the decided customer mutation without changing the matcher. The
    * caller applies it only after the surrounding row transaction commits.
@@ -412,9 +453,7 @@ export async function processCustomerRows(
     }
 
     const decision = matcher.decide(parsed.data, options);
-    const targetId = decision.existing
-      ? previewTargetKey("customer", decision.existing.id)
-      : undefined;
+    const targetId = customerDecisionTargetKey(decision);
     if (decision.action === "review") {
       recordRow(result, rowNo, "review", [], decision.reason, targetId);
       continue;
@@ -425,15 +464,8 @@ export async function processCustomerRows(
     }
 
     try {
-      const record = await matcher.materialize(decision, db, write);
-      recordRow(
-        result,
-        rowNo,
-        decision.action,
-        [],
-        undefined,
-        record?.id ? previewTargetKey("customer", record.id) : targetId
-      );
+      await matcher.materialize(decision, db, write);
+      recordRow(result, rowNo, decision.action, [], undefined, targetId);
     } catch {
       const errors: ImportRowError[] = [];
       pushRowError(rowNo, "", "validations.import_error", errors, locale);

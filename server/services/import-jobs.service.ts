@@ -1,3 +1,4 @@
+import type { Prisma } from "@generated/client";
 import type { JobStatusType } from "@shared/constants/job-statuses";
 import type {
   CustomerImportRow,
@@ -11,7 +12,10 @@ import {
   jobImportRowSchema,
 } from "@shared/schemas/data-io.schema";
 import type { DbClient } from "../repositories/types.js";
-import { CustomerImportMatcher } from "./import-customers.service.js";
+import {
+  CustomerImportMatcher,
+  customerDecisionTargetKey,
+} from "./import-customers.service.js";
 import {
   emptyPreviewResult,
   previewTargetKey,
@@ -240,20 +244,20 @@ async function writeJobWithCustomer(
   decision: CustomerDecision,
   row: JobImportRow,
   status: JobStatusType,
-  userId: string
+  userId: string,
+  inOuterTransaction = false
 ) {
   let writtenRecord: Awaited<
     ReturnType<CustomerImportMatcher["writeDecision"]>
   >;
-  await db.$transaction(async (tx) => {
-    const txDb = tx as unknown as DbClient;
+  const writeAll = async (txDb: DbClient) => {
     writtenRecord = await matcher.writeDecision(decision, txDb, true);
     const customerId = writtenRecord?.id;
     if (!customerId) {
       throw new Error("import_customer_resolution_failed");
     }
     await createImportedJobInTransaction(
-      tx,
+      txDb as unknown as Prisma.TransactionClient,
       {
         ...row,
         customerId,
@@ -261,7 +265,14 @@ async function writeJobWithCustomer(
       },
       userId
     );
-  });
+  };
+  if (inOuterTransaction) {
+    await writeAll(db);
+  } else {
+    await db.$transaction(async (tx) => {
+      await writeAll(tx as unknown as DbClient);
+    });
+  }
   matcher.applyDecision(decision, writtenRecord);
   return writtenRecord;
 }
@@ -288,7 +299,8 @@ export async function processJobRows(
   locale: string,
   options: ImportOptions,
   write: boolean,
-  userId: string
+  userId: string,
+  inOuterTransaction = false
 ): Promise<ImportPreviewResult> {
   const result = emptyPreviewResult();
   result.totalRows = rows.length;
@@ -322,17 +334,23 @@ export async function processJobRows(
     }
 
     const decision = matcher.decide(customerRowForJob(row), options);
-    if (decision.action === "review") {
+    const targetId = customerDecisionTargetKey(decision);
+    if (
+      decision.action !== "review" &&
+      matcher.hasTrackingPhoneMismatch(decision)
+    ) {
       recordRow(
         result,
         item.rowNo,
         "review",
         [],
-        decision.reason,
-        decision.existing
-          ? previewTargetKey("customer", decision.existing.id)
-          : undefined
+        "import_review_tracking_phone",
+        targetId
       );
+      continue;
+    }
+    if (decision.action === "review") {
+      recordRow(result, item.rowNo, "review", [], decision.reason, targetId);
       continue;
     }
     const status = statusForRow(row, entity);
@@ -342,20 +360,21 @@ export async function processJobRows(
     }
 
     try {
-      const customerRecord = write
-        ? await writeJobWithCustomer(db, matcher, decision, row, status, userId)
-        : await matcher.materialize(decision, db, false);
+      if (write) {
+        await writeJobWithCustomer(
+          db,
+          matcher,
+          decision,
+          row,
+          status,
+          userId,
+          inOuterTransaction
+        );
+      } else {
+        await matcher.materialize(decision, db, false);
+      }
       markRefs(row, refs);
-      recordRow(
-        result,
-        item.rowNo,
-        "create",
-        [],
-        undefined,
-        customerRecord?.id
-          ? previewTargetKey("customer", customerRecord.id)
-          : undefined
-      );
+      recordRow(result, item.rowNo, "create", [], undefined, targetId);
     } catch {
       recordRow(
         result,

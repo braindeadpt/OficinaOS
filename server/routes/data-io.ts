@@ -1,4 +1,4 @@
-import { AuditAction } from "@generated/client";
+import { AuditAction, Prisma } from "@generated/client";
 import { AppError } from "@shared/errors/app-error.js";
 import {
   IMPORT_ENTITIES,
@@ -13,6 +13,7 @@ import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { DEMO_IMPORT_MAX_ROWS, isDemoMode } from "../lib/demo.js";
 import { requirePermission } from "../middlewares/rbac.js";
+import type { DbClient } from "../repositories/types.js";
 import { createAuditLog } from "../services/audit.service.js";
 import {
   exportJobsCsv,
@@ -79,8 +80,28 @@ function assertDemoRows(rows: unknown[]) {
   }
 }
 
+function usesCustomerIdentity(entity: ImportEntity): boolean {
+  return (
+    entity === "customers" ||
+    entity === "jobs-open" ||
+    entity === "jobs-history"
+  );
+}
+
+function isTransactionConflict(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) {
+    return false;
+  }
+  const err = error as { code?: unknown; meta?: { code?: unknown } };
+  return (
+    err.code === "P2034" ||
+    err.meta?.code === "40001" ||
+    err.meta?.code === "40P01"
+  );
+}
+
 async function assertPreviewCurrent(
-  app: Parameters<FastifyPluginAsync>[0],
+  prisma: DbClient,
   entity: ImportEntity,
   rows: unknown[],
   options: ImportOptions,
@@ -92,7 +113,7 @@ async function assertPreviewCurrent(
     return;
   }
   const currentPreview = await previewImport(
-    app.prisma,
+    prisma,
     entity,
     rows,
     options,
@@ -102,6 +123,73 @@ async function assertPreviewCurrent(
   if (importDecisionFingerprint(currentPreview) !== expectedFingerprint) {
     throw new AppError("IMPORT_PREVIEW_STALE");
   }
+}
+
+function handleImportWriteError(error: unknown, previewId?: string): never {
+  if (previewId) {
+    discardPreview(previewId);
+  }
+  if (isTransactionConflict(error)) {
+    throw new AppError("IMPORT_PREVIEW_STALE");
+  }
+  throw error;
+}
+
+async function runConfirmedImport(
+  app: Parameters<FastifyPluginAsync>[0],
+  entity: ImportEntity,
+  rows: unknown[],
+  options: ImportOptions,
+  userId: string,
+  locale: string,
+  previewId: string | undefined,
+  expectedFingerprint: string | undefined
+): Promise<ImportSummary> {
+  if (previewId && usesCustomerIdentity(entity)) {
+    // Customer identity decides both deduplication and public tracking
+    // access. Revalidate and write inside one serializable transaction so
+    // an intervening customer/job write cannot replace the reviewed
+    // destination between the check and the mutation.
+    return await app.prisma.$transaction(
+      async (tx) => {
+        const txDb = tx as unknown as DbClient;
+        await assertPreviewCurrent(
+          txDb,
+          entity,
+          rows,
+          options,
+          userId,
+          locale,
+          expectedFingerprint
+        );
+        return await runImport(
+          txDb,
+          entity,
+          rows,
+          options,
+          userId,
+          locale,
+          true
+        );
+      },
+      {
+        isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+        // A confirmed batch can contain 20k rows; the default 5s interactive
+        // transaction timeout would abort large migrations just before commit.
+        timeout: 120_000,
+      }
+    );
+  }
+  await assertPreviewCurrent(
+    app.prisma,
+    entity,
+    rows,
+    options,
+    userId,
+    locale,
+    expectedFingerprint
+  );
+  return await runImport(app.prisma, entity, rows, options, userId, locale);
 }
 
 async function auditImport(
@@ -282,37 +370,28 @@ export const dataIoRoutes: FastifyPluginAsync = async (app) => {
       }
       assertDemoRows(rows);
       let summary: ImportSummary;
+      const userId = getUserId(req);
       try {
-        await assertPreviewCurrent(
+        summary = await runConfirmedImport(
           app,
           entity,
           rows,
           options,
-          getUserId(req),
+          userId,
           req.locale,
+          previewId,
           expectedFingerprint
         );
-        summary = await runImport(
-          app.prisma,
-          entity,
-          rows,
-          options,
-          getUserId(req),
-          req.locale
-        );
       } catch (error) {
-        if (previewId) {
-          discardPreview(previewId);
-        }
-        throw error;
+        handleImportWriteError(error, previewId);
       }
       if (!previewId) {
-        await auditImport(app, getUserId(req), entity, summary);
+        await auditImport(app, userId, entity, summary);
         return reply.send(summary);
       }
-      finishPreviewWrite(previewId, summary, getUserId(req));
+      finishPreviewWrite(previewId, summary, userId);
       try {
-        await auditImport(app, getUserId(req), entity, summary);
+        await auditImport(app, userId, entity, summary);
         completePreviewAudit(previewId);
       } catch (error) {
         failPreviewAudit(previewId);

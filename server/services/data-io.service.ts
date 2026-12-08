@@ -15,6 +15,7 @@ import {
   repairImportRowSchema,
 } from "@shared/schemas/data-io.schema";
 import type { z } from "zod";
+import type { DbClient } from "../repositories/types.js";
 import {
   generateUniquePartCode,
   generateUniqueServiceCode,
@@ -296,7 +297,7 @@ function emptySummary(): ImportSummary {
  * can't produce a fake delta or a ledger balance that never existed.
  */
 async function updatePartFromRow(
-  prisma: PrismaClient,
+  prisma: DbClient,
   existing: { id: string; name: string },
   row: PartImportRow,
   userId: string,
@@ -365,7 +366,7 @@ async function updatePartFromRow(
 }
 
 async function createPartFromRow(
-  prisma: PrismaClient,
+  prisma: DbClient,
   row: PartImportRow,
   userId: string,
   supplierId: string | null
@@ -411,7 +412,7 @@ type CatalogNameMap = Map<
 type SupplierResolver = (name: string | undefined) => Promise<string | null>;
 
 async function importPartRow(
-  prisma: PrismaClient,
+  prisma: DbClient,
   names: CatalogNameMap,
   row: PartImportRow,
   userId: string,
@@ -450,7 +451,7 @@ async function importPartRow(
 }
 
 export async function importParts(
-  prisma: PrismaClient,
+  prisma: DbClient,
   rows: unknown[],
   userId: string,
   locale: string
@@ -516,7 +517,7 @@ export async function importParts(
 }
 
 export async function importRepairs(
-  prisma: PrismaClient,
+  prisma: DbClient,
   rows: unknown[],
   locale: string
 ): Promise<ImportSummary> {
@@ -634,7 +635,7 @@ export async function importRepairs(
 // ---------------------------------------------------------------------------
 
 export function previewImport(
-  prisma: PrismaClient,
+  prisma: DbClient,
   entity: ImportEntity,
   rows: unknown[],
   options: ImportOptions,
@@ -654,12 +655,13 @@ export function previewImport(
 }
 
 export function runImport(
-  prisma: PrismaClient,
+  prisma: DbClient,
   entity: ImportEntity,
   rows: unknown[],
   options: ImportOptions,
   userId: string,
-  locale: string
+  locale: string,
+  inOuterTransaction = false
 ): Promise<ImportSummary> {
   if (entity === "customers") {
     return processCustomerRows(prisma, rows, locale, options, true);
@@ -670,5 +672,14 @@ export function runImport(
   if (entity === "repairs") {
     return importRepairs(prisma, rows, locale);
   }
-  return processJobRows(prisma, rows, entity, locale, options, true, userId);
+  return processJobRows(
+    prisma,
+    rows,
+    entity,
+    locale,
+    options,
+    true,
+    userId,
+    inOuterTransaction
+  );
 }
