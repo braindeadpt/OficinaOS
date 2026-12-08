@@ -61,6 +61,13 @@ function fetchOk(body: unknown = {}) {
 function fakePrisma(row: Record<string, unknown>) {
   return {
     $queryRaw: vi.fn(async () => []),
+    botInboundReceipt: {
+      findUnique: vi.fn(async () => null),
+      upsert: vi.fn(async (args: { create: Record<string, unknown> }) => ({
+        id: "receipt-1",
+        ...args.create,
+      })),
+    },
     customer: { findMany: vi.fn(async () => []) },
     job: { findMany: vi.fn(async () => []) },
     shopSettings: {

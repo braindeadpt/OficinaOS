@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import type { PrismaClient } from "@generated/client";
 import { toSmsText } from "@shared/utils/gsm7.js";
 import type { FastifyBaseLogger } from "fastify";
@@ -239,13 +239,13 @@ export async function handleInboundSms(
   const msg = {
     createdAt: new Date().toISOString(),
     fromPhone,
-    id: `sms-${Date.now()}`,
+    id: `sms-${randomUUID()}`,
     messageType: "text",
     text,
   };
 
   try {
-    await handleInboundMessage(ctx, msg, {
+    const out = await handleInboundMessage(ctx, msg, {
       channelLabel: "SMS",
       // Livro de ponto: transport=sms — evaluate direto, sempre
       // POR_VALIDAR (sem localização); user.pontoSmsAllowed é o gate.
@@ -264,6 +264,17 @@ export async function handleInboundSms(
         return res.success;
       },
     });
+    if (out && !out.sent) {
+      log.warn(
+        {
+          handoffIncomplete: out.handoffIncomplete === true,
+          msgId: msg.id,
+          receiptIncomplete: out.receiptIncomplete === true,
+          transportFailed: out.transportFailed === true,
+        },
+        "sms-bot inbound incomplete"
+      );
+    }
   } catch (err) {
     log.warn({ err, fromPhone }, "sms-bot inbound failed");
   }

@@ -17,7 +17,13 @@ const mocks = vi.hoisted(() => ({
         send: (text: string) => Promise<boolean>;
         silentSend?: boolean;
       }
-    ) => ({ reply: { text: "resposta" }, sent: true })
+    ): Promise<{
+      handoffIncomplete?: boolean;
+      receiptIncomplete?: boolean;
+      reply: { text: string };
+      sent: boolean;
+      transportFailed?: boolean;
+    }> => ({ reply: { text: "resposta" }, sent: true })
   ),
   resolveWhatsAppChannel: vi.fn(),
   sendWhatsAppText: vi.fn(async () => ({ success: true })),
@@ -124,6 +130,13 @@ describe("pollWhatsAppInbound — fila Meta com transporte Evolution", () => {
       $queryRaw: vi.fn(async () => [
         { id: "c1", name: "Ana", phone: "900000001" },
       ]),
+      botInboundReceipt: {
+        findUnique: vi.fn(async () => null),
+        upsert: vi.fn(async (args: { create: Record<string, unknown> }) => ({
+          id: "receipt-1",
+          ...args.create,
+        })),
+      },
       customer: {
         update: customerUpdate,
       },
@@ -258,6 +271,92 @@ describe("pollWhatsAppInbound — ai-inbox sem canal WhatsApp resolvido", () => 
 });
 
 describe("pollWhatsAppInbound — contrato da fila oficial", () => {
+  function metaQueueSetup(message: Record<string, unknown>) {
+    mocks.getOrCreateShopSettings.mockResolvedValue({
+      whatsappEnabled: true,
+      whatsappTransport: "meta",
+    });
+    mocks.resolveWhatsAppChannel.mockReturnValue({
+      apiUrl: "https://cloud",
+      mode: "cloud",
+      shopToken: "tok",
+    });
+    mocks.cloudFetch.mockImplementation(async () => ({
+      body: { messages: [message] },
+      ok: true,
+    }));
+  }
+
+  it("recibo incompleto fica na fila sem consumir tentativas de envio", async () => {
+    metaQueueSetup({
+      createdAt: new Date().toISOString(),
+      fromPhone: "351900000001",
+      id: "m-receipt-incomplete",
+      text: "olá",
+    });
+    mocks.handleInboundMessage.mockResolvedValue({
+      receiptIncomplete: true,
+      reply: { text: "resposta" },
+      sent: false,
+    });
+    for (let i = 0; i < 4; i += 1) {
+      await pollWhatsAppInbound(prisma, "https://cloud", "tok", log, undefined);
+    }
+    expect(mocks.handleInboundMessage).toHaveBeenCalledTimes(4);
+    expect(mocks.cloudFetch).not.toHaveBeenCalledWith(
+      "https://cloud",
+      "/whatsapp/inbound/ack",
+      expect.anything()
+    );
+  });
+
+  it("handoff incompleto tem prioridade sobre uma falha simultânea de transporte", async () => {
+    metaQueueSetup({
+      createdAt: new Date().toISOString(),
+      fromPhone: "351900000001",
+      id: "m-handoff-and-transport",
+      text: "ajuda",
+    });
+    mocks.handleInboundMessage.mockResolvedValue({
+      handoffIncomplete: true,
+      reply: { text: "resposta" },
+      sent: false,
+      transportFailed: true,
+    });
+    for (let i = 0; i < 4; i += 1) {
+      await pollWhatsAppInbound(prisma, "https://cloud", "tok", log, undefined);
+    }
+    expect(mocks.handleInboundMessage).toHaveBeenCalledTimes(4);
+    expect(mocks.cloudFetch).not.toHaveBeenCalledWith(
+      "https://cloud",
+      "/whatsapp/inbound/ack",
+      expect.anything()
+    );
+  });
+
+  it("falha real do transporte mantém o teto de três tentativas", async () => {
+    metaQueueSetup({
+      createdAt: new Date().toISOString(),
+      fromPhone: "351900000001",
+      id: "m-transport-failed",
+      text: "olá",
+    });
+    mocks.handleInboundMessage.mockResolvedValue({
+      reply: { text: "resposta" },
+      sent: false,
+      transportFailed: true,
+    });
+    for (let i = 0; i < 3; i += 1) {
+      await pollWhatsAppInbound(prisma, "https://cloud", "tok", log, undefined);
+    }
+    expect(mocks.handleInboundMessage).toHaveBeenCalledTimes(3);
+    expect(mocks.cloudFetch).toHaveBeenCalledWith(
+      "https://cloud",
+      "/whatsapp/inbound/ack",
+      expect.objectContaining({ body: { ids: ["m-transport-failed"] } })
+    );
+  });
+
   it("sentAt ISO da row chega intacto ao handler (messageAt do ponto)", async () => {
     // GET /whatsapp/inbound devolve sentAt por row — o poller passa a
     // row inteira e o ponto usa-a como messageAt no /ponto/evaluate
@@ -312,6 +411,13 @@ describe("pollWhatsAppInbound — sunset sem canal nem ai-inbox", () => {
       $queryRaw: vi.fn(async () => [
         { id: "c1", name: "Ana", phone: "900000001" },
       ]),
+      botInboundReceipt: {
+        findUnique: vi.fn(async () => null),
+        upsert: vi.fn(async (args: { create: Record<string, unknown> }) => ({
+          id: "receipt-1",
+          ...args.create,
+        })),
+      },
       customer: { update: customerUpdate },
       shopSettings: {
         findUnique: vi.fn(async () => ({ countryCode: "PT" })),

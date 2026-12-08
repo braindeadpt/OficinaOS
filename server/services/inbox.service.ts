@@ -248,6 +248,26 @@ export async function recordInboundMessage(
   }
 }
 
+async function markFailedOutboundSent(
+  prisma: DbClient,
+  log: InboxLogger,
+  existing: { deliveryStatus: string; id: string },
+  opts: { deliveryStatus?: string; text: string }
+): Promise<void> {
+  if (
+    existing.deliveryStatus !== "FAILED" ||
+    (opts.deliveryStatus ?? "SENT") !== "SENT"
+  ) {
+    return;
+  }
+  await prisma.businessMessage
+    .update({
+      data: { body: opts.text, deliveryStatus: "SENT" },
+      where: { id: existing.id },
+    })
+    .catch((err) => log.warn({ err }, "inbox: atualização do outbound falhou"));
+}
+
 /**
  * Grava uma mensagem outbound (bot, staff ou sistema/notificações) na
  * conversa. deliveryStatus: SENT | FAILED | PENDING.
@@ -287,9 +307,10 @@ export async function recordOutboundMessage(
   if (opts.externalId) {
     const existing = await prisma.businessMessage.findFirst({
       where: { channel: opts.channel, externalId: opts.externalId },
-      select: { id: true, conversationId: true },
+      select: { deliveryStatus: true, id: true, conversationId: true },
     });
     if (existing?.conversationId) {
+      await markFailedOutboundSent(prisma, log, existing, opts);
       return {
         conversationId: existing.conversationId,
         created: false,
@@ -346,9 +367,10 @@ export async function recordOutboundMessage(
     if (opts.externalId) {
       const existing = await prisma.businessMessage.findFirst({
         where: { channel: opts.channel, externalId: opts.externalId },
-        select: { id: true, conversationId: true },
+        select: { deliveryStatus: true, id: true, conversationId: true },
       });
       if (existing?.conversationId) {
+        await markFailedOutboundSent(prisma, log, existing, opts);
         return {
           conversationId: existing.conversationId,
           created: false,
@@ -432,6 +454,31 @@ export async function getConversationHistory(
       | "assistant"
       | "user",
   }));
+}
+
+/** Retenção dos recibos operacionais do bot: não guardam texto nem
+ *  telefone, mas envelhecem com a mesma cadência da inbox para a tabela
+ *  não crescer para sempre. */
+export async function cleanupBotInboundReceipts(
+  prisma: DbClient,
+  log: InboxLogger
+): Promise<number> {
+  const settings = await prisma.shopSettings.findUnique({
+    select: { inboxRetentionDays: true },
+    where: { id: "default" },
+  });
+  const days = settings?.inboxRetentionDays ?? 365;
+  const cutoff = new Date(Date.now() - days * 24 * 3600 * 1000);
+  const removed = await prisma.botInboundReceipt.deleteMany({
+    where: { createdAt: { lt: cutoff } },
+  });
+  if (removed.count > 0) {
+    log.info(
+      { days, removed: removed.count },
+      "bot: retenção de recibos aplicada"
+    );
+  }
+  return removed.count;
 }
 
 /**

@@ -2,8 +2,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   askBotAi: vi.fn(),
-  createManyAndReturnInAppNotifications: vi.fn(async () => []),
-  findManyUsers: vi.fn(async () => []),
+  createManyAndReturnInAppNotifications: vi.fn(
+    async (): Promise<unknown[]> => []
+  ),
+  findManyUsers: vi.fn(async (): Promise<unknown[]> => []),
   recordInboundMessage: vi.fn(async () => ({
     conversationId: "conv-1",
     created: false,
@@ -98,18 +100,56 @@ function makeCtx(opts: {
   customers?: { id: string; name: string; phone: string }[];
   inboxConversation?: { aiPausedAt: Date | null; aiReplyCount: number } | null;
   jobs?: ReturnType<typeof job>[];
+  locale?: string;
 }) {
+  const receipts = new Map<string, Record<string, unknown>>();
+  const receiptKey = (where: {
+    channel_externalId: { channel: string; externalId: string };
+  }) =>
+    `${where.channel_externalId.channel}:${where.channel_externalId.externalId}`;
   const prisma = {
     $executeRaw: vi.fn(async () => 1),
     $queryRaw: vi.fn(async () => opts.customers ?? []),
     auditLog: {
+      findFirst: vi.fn(
+        async (): Promise<Record<string, unknown> | null> => null
+      ),
+    },
+    businessMessage: {
       findFirst: vi.fn(async (): Promise<{ id: string } | null> => null),
+    },
+    botInboundReceipt: {
+      findUnique: vi.fn(
+        async ({ where }: { where: Parameters<typeof receiptKey>[0] }) =>
+          receipts.get(receiptKey(where)) ?? null
+      ),
+      upsert: vi.fn(
+        ({
+          create,
+          update,
+          where,
+        }: {
+          create: Record<string, unknown>;
+          update: Record<string, unknown>;
+          where: Parameters<typeof receiptKey>[0];
+        }) => {
+          const key = receiptKey(where);
+          const next = { ...(receipts.get(key) ?? create), ...update };
+          receipts.set(key, next);
+          return Promise.resolve(next);
+        }
+      ),
     },
     customer: {
       update: vi.fn(async () => ({})),
     },
     inboxConversation: {
       findUnique: vi.fn(async () => opts.inboxConversation ?? null),
+    },
+    jobQuote: {
+      findUnique: vi.fn(
+        async (): Promise<Record<string, unknown> | null> => null
+      ),
     },
     job: {
       findMany: vi.fn(async () => opts.jobs ?? []),
@@ -121,6 +161,7 @@ function makeCtx(opts: {
   const ctx: BotReplyCtx = {
     ai: opts.ai,
     currency: "EUR",
+    locale: opts.locale,
     log: { warn: vi.fn(), error: vi.fn(), info: vi.fn() } as never,
     notifyCtx: undefined,
     prisma: prisma as never,
@@ -586,6 +627,18 @@ describe("composeReply — transporte WP0.4 (regras na Cloud)", () => {
     expect(context.customers).toBeUndefined();
   });
 
+  it("envia a locale da loja no contexto da Cloud", async () => {
+    mocks.askBotAi.mockResolvedValueOnce({ escalate: false, reply: "ok" });
+    const { ctx } = makeCtx({
+      ai: aiCfg,
+      customers: [cust],
+      jobs: [job()],
+      locale: "fr-FR",
+    });
+    await composeReply(ctx, msg("olá"));
+    expect(mocks.askBotAi.mock.calls[0]?.[2].context.locale).toBe("fr-FR");
+  });
+
   it("aiEnabled false quando a flag está desligada", async () => {
     mocks.askBotAi.mockResolvedValueOnce({ escalate: false, reply: "ok" });
     const { ctx } = makeCtx({
@@ -704,6 +757,262 @@ describe("composeReply — transporte WP0.4 (regras na Cloud)", () => {
     expect(out).toBeNull();
     expect(send).not.toHaveBeenCalled();
     expect(prisma.$queryRaw).not.toHaveBeenCalled();
+    expect(mocks.askBotAi).not.toHaveBeenCalled();
+  });
+
+  it("escalada silenciosa sem handoff completo fica recuperável", async () => {
+    mocks.askBotAi.mockReset();
+    mocks.askBotAi.mockResolvedValueOnce({
+      escalate: true,
+      reply: "",
+      via: "regra",
+    });
+    const { ctx } = makeCtx({ ai: aiCfg, customers: [cust], jobs: [job()] });
+    const send = vi.fn(async () => true);
+    const out = await handleInboundMessage(ctx, msg("olá"), {
+      channelLabel: "whatsapp",
+      plainText: false,
+      rateLimitPerHour: 10,
+      send,
+    });
+    expect(out?.reply.text).toBe("");
+    expect(out?.reply.escalate).toBe(true);
+    expect(out?.sent).toBe(false);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("escalada silenciosa com notificação persistida pode confirmar a fila", async () => {
+    mocks.askBotAi.mockReset();
+    mocks.askBotAi.mockResolvedValueOnce({
+      escalate: true,
+      reply: "",
+      via: "regra",
+    });
+    mocks.findManyUsers.mockResolvedValueOnce([{ id: "staff-1" }]);
+    mocks.createManyAndReturnInAppNotifications.mockResolvedValueOnce([
+      {
+        createdAt: new Date(),
+        id: "notification-1",
+        message: "handoff",
+        type: "whatsapp_inbound",
+      },
+    ]);
+    const { ctx } = makeCtx({ ai: aiCfg, customers: [cust], jobs: [job()] });
+    const out = await handleInboundMessage(ctx, msg("olá"), {
+      channelLabel: "whatsapp",
+      plainText: false,
+      rateLimitPerHour: 10,
+      send: vi.fn(async () => true),
+    });
+    expect(out?.reply.text).toBe("");
+    expect(out?.sent).toBe(true);
+  });
+
+  it("retry de escalada falhada mantém o handoff sem nova quota", async () => {
+    mocks.askBotAi.mockReset();
+    mocks.askBotAi.mockResolvedValueOnce({
+      escalate: true,
+      reply: "",
+      via: "regra",
+    });
+    const phone = "351960000222";
+    const { ctx } = makeCtx({
+      ai: aiCfg,
+      customers: [{ ...cust, phone }],
+      jobs: [job()],
+    });
+    const inbound = { ...msg("olá"), fromPhone: phone };
+    const transport = {
+      channelLabel: "whatsapp",
+      plainText: false,
+      rateLimitPerHour: 1,
+      send: vi.fn(async () => true),
+    };
+    const first = await handleInboundMessage(ctx, inbound, transport);
+    expect(first?.sent).toBe(false);
+
+    mocks.findManyUsers.mockResolvedValueOnce([{ id: "staff-1" }]);
+    mocks.createManyAndReturnInAppNotifications.mockResolvedValueOnce([
+      {
+        createdAt: new Date(),
+        id: "notification-1",
+        message: "handoff",
+        type: "whatsapp_inbound",
+      },
+    ]);
+    const retry = await handleInboundMessage(ctx, inbound, transport);
+    expect(retry?.reply.text).toBe("");
+    expect(retry?.sent).toBe(true);
+    expect(mocks.askBotAi).toHaveBeenCalledTimes(1);
+    expect(mocks.createManyAndReturnInAppNotifications).toHaveBeenCalledTimes(
+      1
+    );
+    expect(mocks.createManyAndReturnInAppNotifications).toHaveBeenCalledWith(
+      ctx.prisma,
+      [
+        expect.objectContaining({
+          jobId: "job-1",
+          message: expect.stringContaining(cust.name),
+        }),
+      ]
+    );
+  });
+
+  it("reentrega após sucesso só repete o ACK, sem nova resposta", async () => {
+    mocks.askBotAi.mockReset();
+    mocks.askBotAi.mockResolvedValueOnce({ escalate: false, reply: "ok" });
+    const phone = "351960000223";
+    const { ctx } = makeCtx({
+      ai: aiCfg,
+      customers: [{ ...cust, phone }],
+      jobs: [job()],
+    });
+    const inbound = { ...msg("olá"), fromPhone: phone };
+    const send = vi.fn(async () => true);
+    const transport = {
+      channelLabel: "whatsapp",
+      plainText: false,
+      rateLimitPerHour: 1,
+      send,
+    };
+    const first = await handleInboundMessage(ctx, inbound, transport);
+    const redelivery = await handleInboundMessage(ctx, inbound, transport);
+    expect(first?.reply.text).toBe("ok");
+    expect(redelivery?.reply.text).toBe("");
+    expect(redelivery?.sent).toBe(true);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(mocks.askBotAi).toHaveBeenCalledTimes(1);
+  });
+
+  it("retry de envio falhado não consome nova quota", async () => {
+    mocks.askBotAi.mockReset();
+    mocks.askBotAi.mockResolvedValue({ escalate: false, reply: "ok" });
+    const phone = "351960000224";
+    const { ctx } = makeCtx({
+      ai: aiCfg,
+      customers: [{ ...cust, phone }],
+      jobs: [job()],
+    });
+    const inbound = { ...msg("olá"), fromPhone: phone };
+    const send = vi
+      .fn<() => Promise<boolean>>()
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true);
+    const transport = {
+      channelLabel: "whatsapp",
+      plainText: false,
+      rateLimitPerHour: 1,
+      send,
+    };
+    const first = await handleInboundMessage(ctx, inbound, transport);
+    const retry = await handleInboundMessage(ctx, inbound, transport);
+    expect(first?.sent).toBe(false);
+    expect(retry?.sent).toBe(true);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(mocks.askBotAi).toHaveBeenCalledTimes(2);
+  });
+
+  it("envio incerto depois de um crash não é duplicado", async () => {
+    mocks.askBotAi.mockReset();
+    const { ctx, prisma } = makeCtx({
+      ai: aiCfg,
+      customers: [cust],
+      jobs: [job()],
+    });
+    const inbound = msg("olá");
+    await prisma.botInboundReceipt.upsert({
+      create: {
+        channel: "whatsapp",
+        externalId: inbound.id,
+        replyStartedAt: new Date(),
+      },
+      update: {},
+      where: {
+        channel_externalId: { channel: "whatsapp", externalId: inbound.id },
+      },
+    });
+    const send = vi.fn(async () => true);
+    const out = await handleInboundMessage(ctx, inbound, {
+      channelLabel: "whatsapp",
+      plainText: false,
+      rateLimitPerHour: 10,
+      send,
+    });
+    expect(out?.sent).toBe(true);
+    expect(out?.reply.text).toBe("");
+    expect(send).not.toHaveBeenCalled();
+    expect(mocks.askBotAi).not.toHaveBeenCalled();
+  });
+
+  it("falha ao persistir o recibo final não confirma a mensagem", async () => {
+    mocks.askBotAi.mockReset();
+    mocks.askBotAi.mockResolvedValue({ escalate: false, reply: "ok" });
+    const { ctx, prisma } = makeCtx({
+      ai: aiCfg,
+      customers: [cust],
+      jobs: [job()],
+    });
+    prisma.botInboundReceipt.upsert
+      .mockImplementationOnce(
+        ({ create }: { create: Record<string, unknown> }) =>
+          Promise.resolve({ id: "receipt-1", ...create })
+      )
+      .mockRejectedValueOnce(new Error("db down"));
+    const send = vi.fn(async () => true);
+    const out = await handleInboundMessage(ctx, msg("olá"), {
+      channelLabel: "whatsapp",
+      plainText: false,
+      rateLimitPerHour: 10,
+      send,
+    });
+    expect(out?.sent).toBe(false);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("PARAR revoga o consentimento antes de uma falha do recibo", async () => {
+    mocks.askBotAi.mockReset();
+    const { ctx, prisma } = makeCtx({
+      ai: aiCfg,
+      customers: [cust],
+      jobs: [job()],
+    });
+    prisma.botInboundReceipt.findUnique.mockRejectedValueOnce(
+      new Error("db down")
+    );
+    const send = vi.fn(async () => true);
+    const out = await handleInboundMessage(ctx, msg("PARAR"), {
+      channelLabel: "whatsapp",
+      plainText: false,
+      rateLimitPerHour: 10,
+      send,
+    });
+    expect(prisma.customer.update).toHaveBeenCalledWith({
+      data: { whatsappConsent: false, whatsappConsentAt: null },
+      where: { id: cust.id },
+    });
+    expect(out?.sent).toBe(false);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("falha ao ler o recibo não confirma a mensagem", async () => {
+    mocks.askBotAi.mockReset();
+    const { ctx, prisma } = makeCtx({
+      ai: aiCfg,
+      customers: [cust],
+      jobs: [job()],
+    });
+    prisma.botInboundReceipt.findUnique.mockRejectedValueOnce(
+      new Error("db down")
+    );
+    const send = vi.fn(async () => true);
+    const out = await handleInboundMessage(ctx, msg("olá"), {
+      channelLabel: "whatsapp",
+      plainText: false,
+      rateLimitPerHour: 10,
+      send,
+    });
+    expect(out?.sent).toBe(false);
+    expect(send).not.toHaveBeenCalled();
     expect(mocks.askBotAi).not.toHaveBeenCalled();
   });
 
@@ -921,7 +1230,9 @@ describe("handleInboundMessage — conversa pausada em modo só-regras (AT2b)", 
     // é a leitura do estado de pausa (qualquer update/updateMany partia
     // o mock e o teste falhava).
     expect(out?.reply.text).toBe("Orçamento aceite ✅");
+    expect(out?.reply.escalate).toBe(false);
     expect(out?.sent).toBe(true);
+    expect(mocks.createManyAndReturnInAppNotifications).not.toHaveBeenCalled();
     expect(prisma.inboxConversation.findUnique).toHaveBeenCalledTimes(1);
   });
 
@@ -1083,28 +1394,25 @@ describe("handleInboundMessage — conversa pausada em modo só-regras (AT2b)", 
     expect(out?.sent).toBe(false);
   });
 
-  it("retry da MESMA mensagem já decidida nunca aplica a decisão a outro orçamento", async () => {
+  it("retry da MESMA mensagem já decidida recupera a confirmação sem decidir outra vez", async () => {
     const phone = "351965000019";
-    mocks.askBotAi.mockResolvedValueOnce({
-      action: {
-        decision: "approve",
-        jobCode: "REP-2024-000001-AAA",
-        kind: "quote_decision",
-        quoteId: "q1",
-      },
-      actionSuccessText: "Orçamento aceite ✅",
-      escalate: false,
-      jobId: null,
-      reply: "",
-      via: "regra",
-    });
     const { ctx, prisma } = pausedSetup(phone);
     // Cenário: a decisão commitou e a confirmação falhou — a auditoria
     // (transacional com a decisão) já existe com o id DESTA mensagem.
-    // O retry reconstrói os trabalhos e a Cloud volta a propor uma
-    // decisão, mas uma mensagem só pode decidir um orçamento, sempre o
-    // mesmo: recusa terminal, respondToQuote nem é chamado.
-    prisma.auditLog.findFirst.mockResolvedValueOnce({ id: "audit-1" });
+    // O retry recupera essa decisão em vez de perguntar outra vez à
+    // Cloud, que já não veria o orçamento como SENT.
+    prisma.auditLog.findFirst.mockResolvedValueOnce({
+      id: "audit-1",
+      job: { id: "job-1", jobCode: "REP-2024-000001-AAA" },
+      metadata: {
+        decision: "approve",
+        inboundMessageId: `m-${phone}-sim`,
+        quoteId: "q1",
+      },
+    });
+    prisma.jobQuote.findUnique.mockResolvedValueOnce({
+      amount: { toNumber: () => 100 },
+    });
     const send = vi.fn(async () => true);
     const out = await handleInboundMessage(
       ctx,
@@ -1120,9 +1428,10 @@ describe("handleInboundMessage — conversa pausada em modo só-regras (AT2b)", 
       })
     );
     expect(mocks.respondToQuote).not.toHaveBeenCalled();
-    expect(send).not.toHaveBeenCalled();
-    expect(mocks.recordOutboundMessage).not.toHaveBeenCalled();
-    expect(out?.reply.text).toBe("");
+    expect(mocks.askBotAi).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(out?.reply.text).toContain("aceite");
+    expect(out?.reply.text).toContain("REP-2024-000001-AAA");
     expect(out?.sent).toBe(true);
   });
 

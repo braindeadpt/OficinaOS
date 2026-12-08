@@ -206,6 +206,15 @@ function eur(ctx: CustomerViewCtx, n: number): string {
   }).format(n);
 }
 
+/** Formatação monetária da vistaCliente, também usada na recuperação
+ *  idempotente da confirmação SIM/NÃO. */
+export function formatCustomerViewAmount(
+  ctx: CustomerViewCtx,
+  n: number
+): string {
+  return eur(ctx, n);
+}
+
 /** YYYY-MM-DD no fuso da loja (não no fuso UTC do servidor). */
 function isoDate(d: Date | null, tz: string): string | null {
   if (!d) {
