@@ -1453,6 +1453,13 @@ describe("proteção de dados posteriores ao lote", () => {
     expect(result.changed).toEqual([
       { entity: "job", recordId: "job-1", rowNo: 2 },
     ]);
+    expect(
+      (
+        fixture.db as unknown as {
+          jobNote: { count: ReturnType<typeof vi.fn> };
+        }
+      ).jobNote.count
+    ).toHaveBeenCalledWith({ where: { jobId: "job-1" } });
     expect(db.job.deleteMany).not.toHaveBeenCalled();
     expect(db.auditLog.updateMany).not.toHaveBeenCalled();
   });

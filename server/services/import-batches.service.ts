@@ -1007,10 +1007,8 @@ async function deleteCreatedCustomer(
 
 async function hasPostImportJobActivity(
   db: DbClient,
-  jobId: string,
-  writtenAt: Date
+  jobId: string
 ): Promise<boolean> {
-  const createdAfter = { gt: writtenAt };
   const [
     notes,
     photos,
@@ -1030,17 +1028,15 @@ async function hasPostImportJobActivity(
     warrantyReturns,
     businessMessageLinks,
   ] = await Promise.all([
-    db.jobNote.count({ where: { createdAt: createdAfter, jobId } }),
-    db.jobPhoto.count({ where: { createdAt: createdAfter, jobId } }),
-    db.jobQuote.count({ where: { jobId, sentAt: createdAfter } }),
-    db.jobPart.count({ where: { createdAt: createdAfter, jobId } }),
-    db.jobPartsWaiting.count({ where: { createdAt: createdAfter, jobId } }),
-    db.jobRepair.count({ where: { createdAt: createdAfter, jobId } }),
-    db.payment.count({ where: { createdAt: createdAfter, jobId } }),
-    db.jobReferral.count({ where: { createdAt: createdAfter, jobId } }),
-    db.returnClaim.count({
-      where: { createdAt: createdAfter, originalJobId: jobId },
-    }),
+    db.jobNote.count({ where: { jobId } }),
+    db.jobPhoto.count({ where: { jobId } }),
+    db.jobQuote.count({ where: { jobId } }),
+    db.jobPart.count({ where: { jobId } }),
+    db.jobPartsWaiting.count({ where: { jobId } }),
+    db.jobRepair.count({ where: { jobId } }),
+    db.payment.count({ where: { jobId } }),
+    db.jobReferral.count({ where: { jobId } }),
+    db.returnClaim.count({ where: { originalJobId: jobId } }),
     // These links can only exist after the imported job exists; unlike the
     // rows above, none of them is written by the importer itself.
     db.externalRepair.count({ where: { jobId } }),
@@ -1100,7 +1096,7 @@ async function deleteCreatedJob(
   ) {
     return false;
   }
-  if (await hasPostImportJobActivity(db, record.recordId, record.writtenAt)) {
+  if (await hasPostImportJobActivity(db, record.recordId)) {
     return false;
   }
   const auditRows = await db.auditLog.findMany({

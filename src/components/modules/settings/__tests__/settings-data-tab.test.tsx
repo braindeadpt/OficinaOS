@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { toast } from "sonner";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import SettingsDataTab, {
   physicalImportErrorRow,
@@ -13,6 +14,12 @@ vi.mock("react-i18next", () => ({
 
 vi.mock("@/lib/api", () => ({
   default: { get: vi.fn(), post: vi.fn() },
+  getErrorMessage: (error: { message?: string }, fallback: string) =>
+    error.message || fallback,
+}));
+
+vi.mock("sonner", () => ({
+  toast: { error: vi.fn(), success: vi.fn() },
 }));
 
 vi.mock("@/lib/is-insecure-lan", () => ({
@@ -95,6 +102,47 @@ describe("SettingsDataTab — aviso de transferência insegura", () => {
     };
     expect(payload.mapping.phone).toBe("phone");
     expect(payload.mapping.name).toBeUndefined();
+  });
+
+  it("mostra o erro traduzido quando um lote mais recente bloqueia o undo", async () => {
+    const batch = {
+      createdAt: "2026-01-01T00:00:00.000Z",
+      createdCount: 1,
+      entity: "parts",
+      errorCount: 0,
+      fileName: "artigos.csv",
+      id: "batch-1",
+      reviewCount: 0,
+      skippedCount: 0,
+      status: "COMPLETED",
+      totalRows: 1,
+      updatedCount: 0,
+    };
+    vi.mocked(api.get).mockImplementation((url: string) =>
+      Promise.resolve({
+        data: url === "/import/batches" ? [batch] : [],
+      } as never)
+    );
+    vi.mocked(api.post).mockRejectedValue({
+      code: "IMPORT_UNDO_NEWER_FIRST",
+      message: "errors.import_undo_newer_first",
+    } as never);
+
+    render(<SettingsDataTab />);
+    fireEvent.click(
+      (await screen.findAllByRole("button", { name: "data_io.undo_batch" }))[0]
+    );
+    fireEvent.click(
+      (await screen.findAllByRole("button", { name: "data_io.undo_batch" })).at(
+        -1
+      ) as HTMLElement
+    );
+
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledWith(
+        "errors.import_undo_newer_first"
+      );
+    });
   });
 
   it("desativa as opções de importação enquanto uma operação está pendente", async () => {

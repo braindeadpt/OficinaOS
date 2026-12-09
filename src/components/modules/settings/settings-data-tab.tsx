@@ -30,7 +30,7 @@ import InsecureDownloadNote from "@/components/ui/insecure-download-note";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import api from "@/lib/api";
+import api, { getErrorMessage } from "@/lib/api";
 import {
   type ColumnMapping,
   type ImportedTable,
@@ -1497,8 +1497,8 @@ function ImportBatchesCard() {
         )
       );
       await loadBatches();
-    } catch {
-      toast.error(t("data_io.undo_failed"));
+    } catch (error) {
+      toast.error(getErrorMessage(error, t("data_io.undo_failed")));
     } finally {
       setUndoingId(null);
     }
