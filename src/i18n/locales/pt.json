@@ -693,7 +693,8 @@
     "lan_https_hostname_required": "Introduza o nome DNS exato, sem wildcard, deste certificado.",
     "lan_https_hostname_mismatch": "O certificado não cobre o nome DNS introduzido.",
     "lan_https_pro_active": "Os certificados manuais ficam desativados enquanto o HTTPS automático Pro estiver ativo.",
-    "lan_https_delete_failed": "O certificado foi desativado, mas o ficheiro da chave privada não pôde ser eliminado. Verifique as permissões da pasta e tente novamente."
+    "lan_https_delete_failed": "O certificado foi desativado, mas o ficheiro da chave privada não pôde ser eliminado. Verifique as permissões da pasta e tente novamente.",
+    "lan_https_tls_required": "A substituição de um certificado ativo tem de ser feita através do endereço HTTPS"
   },
   "failed_to_create_part": "Falha ao criar peça",
   "failed_to_delete_part": "Falha ao eliminar peça",
@@ -3690,7 +3691,7 @@
   "lan_https_refresh_success": "Verificação HTTPS concluída.",
   "lan_https_refresh_failed": "Não foi possível executar a verificação HTTPS.",
   "lan_https_manual_title": "Trazer o certificado da loja",
-  "lan_https_manual_hint": "Cole um certificado e a chave privada correspondente, gerados para um nome da rede local. Esta primeira instalação pode passar por HTTP local não cifrado; faça-a no próprio servidor ou num dispositivo confiável da rede da loja. A chave fica apenas neste servidor, com permissões exclusivas para o utilizador do serviço, e nunca é devolvida pela API. Este modo não tem renovação automática.",
+  "lan_https_manual_hint": "Cole um certificado e a chave privada correspondente, gerados para um nome da rede local. A primeira instalação — ou uma recuperação quando o certificado anterior já não está ativo — pode passar por HTTP local não cifrado; faça-a no próprio servidor ou num dispositivo confiável da rede da loja. Se o certificado atual ainda estiver ativo, a substituição tem de ser feita pelo endereço HTTPS. A chave fica apenas neste servidor, com permissões exclusivas para o utilizador do serviço, e nunca é devolvida pela API. Este modo não tem renovação automática.",
   "lan_https_hostname": "Nome DNS",
   "lan_https_certificate": "Certificado (PEM)",
   "lan_https_private_key": "Chave privada (PEM)",

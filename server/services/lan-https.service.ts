@@ -115,6 +115,31 @@ function materialPaths(mode: "cloud" | "manual", env = envOrDefault()) {
       };
 }
 
+async function manualRecoveryBackupPaths(paths: {
+  certPath: string;
+  dir: string;
+  keyPath: string;
+}): Promise<string[]> {
+  const prefixes = [
+    path.basename(paths.keyPath),
+    path.basename(paths.certPath),
+  ];
+  try {
+    return (await fs.readdir(paths.dir))
+      .filter(
+        (name) =>
+          name.endsWith(".backup") &&
+          prefixes.some((prefix) => name.startsWith(`${prefix}.`))
+      )
+      .map((name) => path.join(paths.dir, name));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+      return [];
+    }
+    throw err;
+  }
+}
+
 async function pathExists(filePath: string): Promise<boolean> {
   try {
     await fs.access(filePath);
@@ -420,10 +445,10 @@ export function firstCertificateDnsName(cert: X509Certificate): string | null {
       .map((part) => part.trim())
       .filter((part) => part.startsWith("DNS:"))
       .map((part) => part.slice(4).trim().toLowerCase());
-    const concrete = dnsNames.find((name) => !name.startsWith("*."));
-    return concrete ?? dnsNames[0] ?? null;
+    return dnsNames.find((name) => !name.startsWith("*.")) ?? null;
   }
-  return cnFromSubject(cert.subject);
+  const cn = cnFromSubject(cert.subject);
+  return cn?.startsWith("*.") ? null : cn;
 }
 
 function certificateCoversHostname(
@@ -508,18 +533,30 @@ function effectiveMode(
   return "off";
 }
 
-async function existingMaterialMode(
+async function materialPairExists(
+  mode: "cloud" | "manual",
+  env = envOrDefault()
+): Promise<boolean> {
+  const p = materialPaths(mode, env);
+  return (await pathExists(p.keyPath)) && (await pathExists(p.certPath));
+}
+
+export async function existingMaterialMode(
   row: ShopSettingsRow | null
 ): Promise<"cloud" | "manual" | null> {
   const mode = effectiveMode(row);
   if (mode === "off") {
     return null;
   }
-  const env = envOrDefault();
-  const p = materialPaths(mode, env);
-  return (await pathExists(p.keyPath)) && (await pathExists(p.certPath))
-    ? mode
-    : null;
+  if (await materialPairExists(mode)) {
+    return mode;
+  }
+  // Na primeira ativação Pro ainda não existe material Cloud. Mantém-se o
+  // manual anterior a servir até a primeira emissão ACME comutar o listener.
+  if (mode === "cloud" && (await materialPairExists("manual"))) {
+    return "manual";
+  }
+  return null;
 }
 
 async function readMaterial(mode: "cloud" | "manual") {
@@ -550,9 +587,30 @@ async function cloudMaterialUsable(hostname: string): Promise<boolean> {
   }
 }
 
+let lanHttpsLifecycleTail: Promise<void> = Promise.resolve();
+
+/** Serializa instalação, remoção, emissão e reload do material TLS neste
+ * processo. A comutação usa dois ficheiros; sem esta fila duas operações
+ * podiam intercalar uma chave com o certificado de outra geração. */
+async function withLanHttpsLifecycleLock<T>(
+  operation: () => Promise<T>
+): Promise<T> {
+  const previous = lanHttpsLifecycleTail;
+  let release!: () => void;
+  lanHttpsLifecycleTail = new Promise((resolve) => {
+    release = resolve;
+  });
+  await previous;
+  try {
+    return await operation();
+  } finally {
+    release();
+  }
+}
+
 /** Recarrega o certificado atual no listener depois do arranque. O HTTPS é
  * best-effort; qualquer falha deixa o HTTP intacto. */
-export async function reapplyLanHttpsCertificate(
+async function reapplyLanHttpsCertificateLocked(
   prisma: PrismaClient,
   log?: FastifyBaseLogger
 ): Promise<boolean> {
@@ -576,7 +634,7 @@ export async function reapplyLanHttpsCertificate(
       return false;
     }
     const hostname = row?.lanHttpsHostname ?? firstCertificateDnsName(cert);
-    if (!hostname) {
+    if (!(hostname && certificateCoversHostname(cert, hostname))) {
       clearLanHttpsCertificate();
       return false;
     }
@@ -590,6 +648,15 @@ export async function reapplyLanHttpsCertificate(
     clearLanHttpsCertificate();
     return false;
   }
+}
+
+export function reapplyLanHttpsCertificate(
+  prisma: PrismaClient,
+  log?: FastifyBaseLogger
+): Promise<boolean> {
+  return withLanHttpsLifecycleLock(() =>
+    reapplyLanHttpsCertificateLocked(prisma, log)
+  );
 }
 
 async function updateDnsState(
@@ -696,7 +763,11 @@ async function maintainManual(prisma: PrismaClient): Promise<void> {
     const material = await readMaterial("manual");
     if (certificateMatchesKey(material.certificatePem, material.keyPem)) {
       const cert = parseLeafCertificate(material.certificatePem);
-      hostname = firstCertificateDnsName(cert) ?? hostname;
+      const keepStoredHostname =
+        row?.lanHttpsMode === "manual" &&
+        hostname &&
+        certificateCoversHostname(cert, hostname);
+      hostname = keepStoredHostname ? hostname : firstCertificateDnsName(cert);
       if (hostname) {
         await prisma.shopSettings.update({
           data: {
@@ -716,12 +787,13 @@ async function maintainManual(prisma: PrismaClient): Promise<void> {
     // Sem material válido o reapply abaixo limpa o listener; o HTTP continua.
   }
   if (!hostname) {
+    await reapplyLanHttpsCertificateLocked(prisma);
     return;
   }
   const ip = resolveLanHttpsAdvertiseIp();
   const dnsResult = await verifyLanHttpsDns(hostname, ip);
   await updateDnsState(prisma, dnsResult);
-  await reapplyLanHttpsCertificate(prisma);
+  await reapplyLanHttpsCertificateLocked(prisma);
 }
 
 function cloudCredentials(
@@ -957,7 +1029,7 @@ async function maintainCloud(
       data: { lanHttpsLastIp: ip },
       where: { id: "default" },
     });
-    await reapplyLanHttpsCertificate(prisma);
+    await reapplyLanHttpsCertificateLocked(prisma);
   }
 
   const dnsResult = await verifyLanHttpsDns(cloudStatus.hostname, ip);
@@ -966,9 +1038,7 @@ async function maintainCloud(
 
 let maintaining = false;
 
-/** Manutenção idempotente: atualiza IP/DNS, emite/renova no modo Pro e
- * verifica a resolução local no modo manual. Chamado no arranque e por timer. */
-export async function maintainLanHttps(
+async function maintainLanHttpsLocked(
   prisma: PrismaClient,
   log?: FastifyBaseLogger
 ): Promise<void> {
@@ -986,7 +1056,7 @@ export async function maintainLanHttps(
     } else if (mode === "manual") {
       await maintainManual(prisma);
     } else {
-      await reapplyLanHttpsCertificate(prisma, log);
+      await reapplyLanHttpsCertificateLocked(prisma, log);
     }
   } catch (err) {
     log?.warn({ err }, "lan-https maintenance failed");
@@ -995,7 +1065,16 @@ export async function maintainLanHttps(
   }
 }
 
-export async function installManualLanHttpsCertificate(
+/** Manutenção idempotente: atualiza IP/DNS, emite/renova no modo Pro e
+ * verifica a resolução local no modo manual. Chamado no arranque e por timer. */
+export async function maintainLanHttps(
+  prisma: PrismaClient,
+  log?: FastifyBaseLogger
+): Promise<void> {
+  await withLanHttpsLifecycleLock(() => maintainLanHttpsLocked(prisma, log));
+}
+
+async function installManualLanHttpsCertificateLocked(
   prisma: PrismaClient,
   input: { certificatePem: string; hostname?: string; keyPem: string }
 ): Promise<LanHttpsPublicStatus> {
@@ -1031,11 +1110,20 @@ export async function installManualLanHttpsCertificate(
     expiresAt: validated.expiresAt,
     key: input.keyPem.trim(),
   });
-  await maintainLanHttps(prisma);
+  await maintainLanHttpsLocked(prisma);
   return getLanHttpsStatus(prisma);
 }
 
-export async function removeManualLanHttpsCertificate(
+export function installManualLanHttpsCertificate(
+  prisma: PrismaClient,
+  input: { certificatePem: string; hostname?: string; keyPem: string }
+): Promise<LanHttpsPublicStatus> {
+  return withLanHttpsLifecycleLock(() =>
+    installManualLanHttpsCertificateLocked(prisma, input)
+  );
+}
+
+async function removeManualLanHttpsCertificateLocked(
   prisma: PrismaClient
 ): Promise<LanHttpsPublicStatus> {
   const row = await prisma.shopSettings.findUnique({
@@ -1043,23 +1131,10 @@ export async function removeManualLanHttpsCertificate(
   });
   const proActive = isModuleEnabled(row, "lan-https");
   const paths = materialPaths("manual");
-  const unlinkErrors = await Promise.all(
-    [paths.keyPath, paths.certPath].map(async (filePath) => {
-      try {
-        await fs.unlink(filePath);
-        return null;
-      } catch (err) {
-        return (err as NodeJS.ErrnoException).code === "ENOENT" ? null : err;
-      }
-    })
-  );
-  if (unlinkErrors.some(Boolean)) {
-    // Parar de servir é seguro, mas não é o mesmo que confirmar a remoção da
-    // chave. O erro explícito deixa os metadados intactos para retry/manual.
-    if (!proActive) {
-      clearLanHttpsCertificate();
-    }
-    throw new AppError("LAN_HTTPS_DELETE_FAILED");
+  if (!proActive) {
+    // Retirar primeiro a identidade ao listener evita continuar a servir a
+    // chave se uma falha posterior de I/O ou de BD impedir a remoção limpa.
+    clearLanHttpsCertificate();
   }
   if (proActive) {
     // O endpoint é do fallback manual. Com Pro ativo as colunas públicas e o
@@ -1068,23 +1143,49 @@ export async function removeManualLanHttpsCertificate(
       data: { lanHttpsManualUpdatedAt: null },
       where: { id: "default" },
     });
-    return getLanHttpsStatus(prisma);
+  } else {
+    // A identidade manual é retirada antes da melhor tentativa de apagar os
+    // ficheiros. Se um unlink falhar, o erro impede reportar sucesso mas não
+    // deixa a origem antiga autorizada nem o certificado a ser servido.
+    await prisma.shopSettings.update({
+      data: {
+        lanHttpsCertificatePem: null,
+        lanHttpsDnsDetail: null,
+        lanHttpsDnsStatus: "unknown",
+        lanHttpsExpiresAt: null,
+        lanHttpsHostname: null,
+        lanHttpsIssuedAt: null,
+        lanHttpsLastError: null,
+        lanHttpsManualUpdatedAt: null,
+        lanHttpsMode: "off",
+        lanHttpsRenewAfter: null,
+      },
+      where: { id: "default" },
+    });
   }
-  await prisma.shopSettings.update({
-    data: {
-      lanHttpsCertificatePem: null,
-      lanHttpsDnsDetail: null,
-      lanHttpsDnsStatus: "unknown",
-      lanHttpsExpiresAt: null,
-      lanHttpsHostname: null,
-      lanHttpsIssuedAt: null,
-      lanHttpsLastError: null,
-      lanHttpsManualUpdatedAt: null,
-      lanHttpsMode: "off",
-      lanHttpsRenewAfter: null,
-    },
-    where: { id: "default" },
-  });
-  clearLanHttpsCertificate();
+  const recoveryBackups = await manualRecoveryBackupPaths(paths);
+  const unlinkErrors = await Promise.all(
+    [paths.keyPath, paths.certPath, ...recoveryBackups].map(
+      async (filePath) => {
+        try {
+          await fs.unlink(filePath);
+          return null;
+        } catch (err) {
+          return (err as NodeJS.ErrnoException).code === "ENOENT" ? null : err;
+        }
+      }
+    )
+  );
+  if (unlinkErrors.some(Boolean)) {
+    throw new AppError("LAN_HTTPS_DELETE_FAILED");
+  }
   return getLanHttpsStatus(prisma);
+}
+
+export function removeManualLanHttpsCertificate(
+  prisma: PrismaClient
+): Promise<LanHttpsPublicStatus> {
+  return withLanHttpsLifecycleLock(() =>
+    removeManualLanHttpsCertificateLocked(prisma)
+  );
 }

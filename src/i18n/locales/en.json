@@ -693,7 +693,8 @@
     "lan_https_hostname_required": "Enter the exact non-wildcard hostname for this certificate.",
     "lan_https_hostname_mismatch": "The certificate does not cover the entered hostname.",
     "lan_https_pro_active": "Manual certificates are disabled while automatic Pro HTTPS is active.",
-    "lan_https_delete_failed": "The certificate was disabled, but the private key file could not be deleted. Check folder permissions and try again."
+    "lan_https_delete_failed": "The certificate was disabled, but the private key file could not be deleted. Check folder permissions and try again.",
+    "lan_https_tls_required": "Replacing an active certificate must be done through the HTTPS address."
   },
   "failed_to_create_part": "Failed to create part",
   "failed_to_delete_part": "Failed to delete part",
@@ -3690,7 +3691,7 @@
   "lan_https_refresh_success": "HTTPS check finished.",
   "lan_https_refresh_failed": "Could not run the HTTPS check.",
   "lan_https_manual_title": "Bring your own certificate",
-  "lan_https_manual_hint": "Paste a certificate and the matching private key generated for a name on your local network. This first installation can travel over unencrypted LAN HTTP, so do it on the server itself or on a trusted device on the shop network. The key is stored only on this server, with owner-only permissions, and is never returned by the API. There is no automatic renewal in this mode.",
+  "lan_https_manual_hint": "Paste a certificate and the matching private key generated for a name on your local network. The first installation — or a recovery when the previous certificate is no longer active — can travel over unencrypted LAN HTTP, so do it on the server itself or on a trusted device on the shop network. If the current certificate is still active, replacement must use the HTTPS address. The key is stored only on this server, with owner-only permissions, and is never returned by the API. There is no automatic renewal in this mode.",
   "lan_https_hostname": "Hostname",
   "lan_https_certificate": "Certificate (PEM)",
   "lan_https_private_key": "Private key (PEM)",

@@ -20,6 +20,7 @@ import { encryptSecret } from "../lib/crypto.js";
 import {
   createLanCsr,
   ensureCloudLanKey,
+  existingMaterialMode,
   getLanHttpsStatus,
   installManualLanHttpsCertificate,
   isPrivateLanIpv4,
@@ -77,6 +78,7 @@ function newEcKeyPem(): string {
 async function makeCertificate(input: {
   expired?: boolean;
   hostname?: string;
+  hostnames?: string[];
   keyPem: string;
   validDays?: number;
 }): Promise<string> {
@@ -89,13 +91,15 @@ async function makeCertificate(input: {
   const notAfter = input.expired
     ? new Date(now - 60_000)
     : new Date(now + validDays * 24 * 60 * 60 * 1000);
-  const hostname = input.hostname ?? HOSTNAME;
+  const hostnames = input.hostnames ?? [input.hostname ?? HOSTNAME];
   const cert = await X509CertificateGenerator.createSelfSigned({
     extensions: [
-      new SubjectAlternativeNameExtension([{ type: "dns", value: hostname }]),
+      new SubjectAlternativeNameExtension(
+        hostnames.map((hostname) => ({ type: "dns" as const, value: hostname }))
+      ),
     ],
     keys,
-    name: `CN=${hostname}`,
+    name: `CN=${hostnames[0]}`,
     notAfter,
     notBefore,
     serialNumber: Math.floor(Math.random() * 1_000_000_000).toString(16),
@@ -269,6 +273,25 @@ describe("certificado manual da loja", () => {
     );
   });
 
+  it("preserva o hostname manual escolhido mesmo com certificado wildcard", async () => {
+    const keyPem = newEcKeyPem();
+    const certificatePem = await makeCertificate({
+      hostnames: ["*.example.test"],
+      keyPem,
+    });
+    const { prisma, row } = fakePrisma();
+
+    await installManualLanHttpsCertificate(prisma as never, {
+      certificatePem,
+      hostname: "shop.example.test",
+      keyPem,
+    });
+    expect(row.lanHttpsHostname).toBe("shop.example.test");
+
+    await maintainLanHttps(prisma as never);
+    expect(row.lanHttpsHostname).toBe("shop.example.test");
+  });
+
   it("usa a porta pública Docker no URL e esconde-o no modo HTTP-only", async () => {
     const keyPem = newEcKeyPem();
     const certificatePem = await makeCertificate({ keyPem });
@@ -292,6 +315,61 @@ describe("certificado manual da loja", () => {
     expect(status.url).toBeNull();
   });
 
+  it("mantém o manual a servir até existir o primeiro certificado Pro", async () => {
+    const keyPem = newEcKeyPem();
+    const certificatePem = await makeCertificate({ keyPem });
+    const { prisma, row } = fakePrisma();
+    await installManualLanHttpsCertificate(prisma as never, {
+      certificatePem,
+      hostname: HOSTNAME,
+      keyPem,
+    });
+
+    row.cloudEntitlements = ["lan-https"];
+    row.cloudSyncedAt = new Date();
+    row.lanHttpsMode = "cloud";
+
+    expect(await existingMaterialMode(row as never)).toBe("manual");
+  });
+
+  it("serializa instalações concorrentes sem misturar chave e certificado", async () => {
+    const keyA = newEcKeyPem();
+    const keyB = newEcKeyPem();
+    const certA = await makeCertificate({ keyPem: keyA });
+    const certB = await makeCertificate({ keyPem: keyB });
+    const { prisma } = fakePrisma();
+
+    await Promise.all([
+      installManualLanHttpsCertificate(prisma as never, {
+        certificatePem: certA,
+        hostname: HOSTNAME,
+        keyPem: keyA,
+      }),
+      installManualLanHttpsCertificate(prisma as never, {
+        certificatePem: certB,
+        hostname: HOSTNAME,
+        keyPem: keyB,
+      }),
+    ]);
+
+    const dir = lanHttpsDir();
+    const finalKey = await fs.readFile(
+      path.join(dir, "manual-key.pem"),
+      "utf8"
+    );
+    const finalCert = await fs.readFile(
+      path.join(dir, "manual-cert.pem"),
+      "utf8"
+    );
+    expect(() =>
+      validateManualCertificateBundle({
+        certificatePem: finalCert,
+        hostname: HOSTNAME,
+        keyPem: finalKey,
+      })
+    ).not.toThrow();
+  });
+
   it("rejeita hostname que o certificado não cobre", async () => {
     const keyPem = newEcKeyPem();
     const certificatePem = await makeCertificate({ keyPem });
@@ -304,6 +382,31 @@ describe("certificado manual da loja", () => {
     ).toThrowError(
       expect.objectContaining({ code: "LAN_HTTPS_HOSTNAME_MISMATCH" })
     );
+  });
+
+  it("apagar o manual remove também cópias de recuperação da chave", async () => {
+    const keyPem = newEcKeyPem();
+    const certificatePem = await makeCertificate({ keyPem });
+    const { prisma, row } = fakePrisma();
+    await installManualLanHttpsCertificate(prisma as never, {
+      certificatePem,
+      hostname: HOSTNAME,
+      keyPem,
+    });
+    const backupPath = path.join(
+      lanHttpsDir(),
+      "manual-key.pem.recovery-test.backup"
+    );
+    await fs.writeFile(backupPath, keyPem, { mode: 0o600 });
+
+    await removeManualLanHttpsCertificate(prisma as never);
+
+    expect(row.lanHttpsMode).toBe("off");
+    expect(row.lanHttpsManualUpdatedAt).toBeNull();
+    await expect(fs.stat(backupPath)).rejects.toThrow();
+    await expect(
+      fs.stat(path.join(lanHttpsDir(), "manual-key.pem"))
+    ).rejects.toThrow();
   });
 
   it("apagar o fallback manual preserva os metadados Cloud quando Pro está ativo", async () => {

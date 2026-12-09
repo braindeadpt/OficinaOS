@@ -299,6 +299,10 @@ export const ERRORS = {
     status: 500,
     message: "errors.lan_https_delete_failed",
   },
+  LAN_HTTPS_TLS_REQUIRED: {
+    status: 400,
+    message: "errors.lan_https_tls_required",
+  },
 
   // ── Intake requests (public pre-check) ───────────────────────────────────
   INTAKE_REQUEST_NOT_FOUND: {

@@ -27,6 +27,7 @@ import {
   primaryLanIpv4,
 } from "../lib/mdns.js";
 import { requirePermission } from "../middlewares/rbac.js";
+import { requestArrivedOverHttps } from "../plugins/security.js";
 import {
   findShopSettingsUnique,
   getOrCreateShopSettings,
@@ -523,6 +524,15 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
             req.locale
           ),
         });
+      }
+      const current = await getLanHttpsStatus(app.prisma);
+      if (
+        current.mode === "manual" &&
+        current.manualConfigured &&
+        current.listener.certificateLoaded &&
+        !requestArrivedOverHttps(req)
+      ) {
+        throw new AppError("LAN_HTTPS_TLS_REQUIRED");
       }
       return reply.send(
         await installManualLanHttpsCertificate(app.prisma, parsed.data)

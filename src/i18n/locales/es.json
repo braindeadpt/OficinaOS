@@ -693,7 +693,8 @@
     "lan_https_hostname_required": "Ingrese el nombre de host exacto sin comodines para este certificado.",
     "lan_https_hostname_mismatch": "El certificado no cubre el nombre de host ingresado.",
     "lan_https_pro_active": "Los certificados manuales están deshabilitados mientras Pro HTTPS automático está activo.",
-    "lan_https_delete_failed": "El certificado se desactivó, pero no se pudo eliminar el archivo de la clave privada. Compruebe los permisos de la carpeta e inténtelo de nuevo."
+    "lan_https_delete_failed": "El certificado se desactivó, pero no se pudo eliminar el archivo de la clave privada. Compruebe los permisos de la carpeta e inténtelo de nuevo.",
+    "lan_https_tls_required": "La sustitución de un certificado activo debe hacerse a través de la dirección HTTPS"
   },
   "failed_to_create_part": "No se pudo crear la pieza",
   "failed_to_delete_part": "No se pudo eliminar la parte",
@@ -3690,7 +3691,7 @@
   "lan_https_refresh_success": "Comprobación HTTPS finalizada.",
   "lan_https_refresh_failed": "No se pudo ejecutar la verificación HTTPS.",
   "lan_https_manual_title": "Traiga su propio certificado",
-  "lan_https_manual_hint": "Pegue un certificado y la clave privada correspondiente, generados para un nombre de su red local. Esta primera instalación puede pasar por HTTP local sin cifrar; hágala en el propio servidor o en un dispositivo de confianza de la red de la tienda. La clave se guarda solo en este servidor, con permisos exclusivos para el usuario del servicio, y nunca se devuelve por la API. Este modo no tiene renovación automática.",
+  "lan_https_manual_hint": "Pegue un certificado y la clave privada correspondiente, generados para un nombre de la red local. La primera instalación —o una recuperación cuando el certificado anterior ya no está activo— puede pasar por HTTP local no cifrado; hágala en el propio servidor o en un dispositivo de confianza de la red de la tienda. Si el certificado actual todavía está activo, la sustitución debe hacerse por la dirección HTTPS. La clave queda solo en este servidor, con permisos exclusivos para el usuario del servicio, y nunca es devuelta por la API. Este modo no tiene renovación automática.",
   "lan_https_hostname": "Nombre de host",
   "lan_https_certificate": "Certificado (PEM)",
   "lan_https_private_key": "Clave privada (PEM)",

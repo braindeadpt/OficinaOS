@@ -36,6 +36,15 @@ describe("segurança específica do HTTPS LAN", () => {
     expect(
       lanHttpsTrustedOrigin(
         {
+          lanHttpsHostname: hostname,
+          lanHttpsManualUpdatedAt: new Date(),
+        },
+        443
+      )
+    ).toBe(`https://${hostname}`);
+    expect(
+      lanHttpsTrustedOrigin(
+        {
           cloudEntitlements: ["lan-https"],
           cloudSyncedAt: new Date(),
           lanHttpsHostname: hostname,

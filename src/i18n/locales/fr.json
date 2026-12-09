@@ -693,7 +693,8 @@
     "lan_https_hostname_required": "Entrez le nom d'hôte exact non générique pour ce certificat.",
     "lan_https_hostname_mismatch": "Le certificat ne couvre pas le nom d'hôte saisi.",
     "lan_https_pro_active": "Les certificats manuels sont désactivés lorsque le Pro HTTPS automatique est actif.",
-    "lan_https_delete_failed": "Le certificat a été désactivé, mais le fichier de clé privée n’a pas pu être supprimé. Vérifiez les permissions du dossier puis réessayez."
+    "lan_https_delete_failed": "Le certificat a été désactivé, mais le fichier de clé privée n’a pas pu être supprimé. Vérifiez les permissions du dossier puis réessayez.",
+    "lan_https_tls_required": "Le remplacement d’un certificat actif doit être effectué via l’adresse HTTPS"
   },
   "failed_to_create_part": "Échec de la création de la pièce",
   "failed_to_delete_part": "Échec de la suppression de la pièce",
@@ -3690,7 +3691,7 @@
   "lan_https_refresh_success": "Vérification HTTPS terminée.",
   "lan_https_refresh_failed": "Impossible d'exécuter la vérification HTTPS.",
   "lan_https_manual_title": "Apportez votre propre certificat",
-  "lan_https_manual_hint": "Collez un certificat et la clé privée correspondante, générés pour un nom de votre réseau local. Cette première installation peut passer par HTTP local non chiffré ; faites-la sur le serveur lui-même ou sur un appareil de confiance du réseau de la boutique. La clé est stockée uniquement sur ce serveur, avec des permissions réservées à l’utilisateur du service, et n’est jamais renvoyée par l’API. Ce mode n’a pas de renouvellement automatique.",
+  "lan_https_manual_hint": "Collez un certificat et la clé privée correspondante, générés pour un nom du réseau local. La première installation — ou une récupération lorsque le certificat précédent n’est plus actif — peut passer par HTTP local non chiffré ; faites-la sur le serveur lui-même ou sur un appareil de confiance du réseau du magasin. Si le certificat actuel est encore actif, le remplacement doit être effectué via l’adresse HTTPS. La clé reste uniquement sur ce serveur, avec des permissions exclusives pour l’utilisateur du service, et n’est jamais renvoyée par l’API. Ce mode n’a pas de renouvellement automatique.",
   "lan_https_hostname": "Nom d'hôte",
   "lan_https_certificate": "Certificat (PEM)",
   "lan_https_private_key": "Clé privée (PEM)",

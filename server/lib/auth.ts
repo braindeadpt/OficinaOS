@@ -34,7 +34,9 @@ export function lanHttpsTrustedOrigin(
   }
   const authorized =
     isModuleEnabled(row, "lan-https") || Boolean(row.lanHttpsManualUpdatedAt);
-  return authorized ? `https://${row.lanHttpsHostname}:${publicPort}` : null;
+  return authorized
+    ? new URL(`https://${row.lanHttpsHostname}:${publicPort}`).origin
+    : null;
 }
 
 /**

@@ -58,9 +58,9 @@ A app valida que:
 - o nome DNS indicado é coberto pelo certificado;
 - o nome não é wildcard.
 
-Não há renovação automática neste modo. A app avisa quando faltarem menos de 30 dias para expirar.
+Não há renovação automática neste modo. A app avisa quando faltarem menos de 30 dias para expirar. Se o modo Pro for ativado, o certificado manual existente continua a servir até o primeiro certificado ACME ficar pronto; a comutação só acontece quando há material Cloud completo no disco.
 
-> Importante: antes de existir HTTPS, a primeira instalação manual pode passar por HTTP local não cifrado. Cola a chave a partir do próprio servidor ou de um dispositivo confiável dentro da rede da loja; nunca a envies por email, chat ou pela internet. Depois de guardada, a chave fica só no disco local e não volta a ser mostrada pela API.
+> Importante: antes de existir HTTPS, a primeira instalação manual pode passar por HTTP local não cifrado. Cola a chave a partir do próprio servidor ou de um dispositivo confiável dentro da rede da loja; nunca a envies por email, chat ou pela internet. Quando já existe um certificado manual ativo, a substituição tem de ser feita pelo endereço HTTPS; o HTTP só volta a ser aceite para esta operação se esse certificado deixar de estar a ser servido (expirado, inválido ou removido). Depois de guardada, a chave fica só no disco local e não volta a ser mostrada pela API.
 
 > Importante: um certificado manual só elimina avisos se os clientes confiarem nele. Um certificado autoassinado continua a exigir exceção ou instalação da raiz nos dispositivos. Para uso real sem configuração dos clientes, o modo Pro é o caminho suportado.
 
@@ -125,7 +125,7 @@ HTTPS_PORT=4443
 
 A app usa `LAN_HTTPS_PUBLIC_PORT` no URL copiado nas Definições e na origem HTTPS confiável, por isso o endereço apresentado é o mesmo que os clientes realmente ligam. Depois de mudar portas, recria o contentor com o comando acima.
 
-Se a porta 4443 já estiver ocupada por outro serviço, escolhe uma porta livre em `LAN_HTTPS_PUBLIC_PORT` (ou muda `HTTPS_PORT` quando quiseres os dois lados iguais). Como opção HTTP-only de contingência, define `LAN_HTTPS_PUBLIC_PORT=0`: o Docker não reserva uma porta HTTPS fixa, o contentor arranca sem conflito e o HTTP permanente em 4000 continua disponível; nesse modo o HTTPS LAN fica indisponível até escolheres uma porta livre.
+Se a porta 4443 já estiver ocupada por outro serviço, escolhe uma porta livre em `LAN_HTTPS_PUBLIC_PORT` (ou muda `HTTPS_PORT` quando quiseres os dois lados iguais). A publicação é resolvida pelo Docker antes do arranque do contentor, por isso não existe fallback automático possível dentro da app quando a porta fixa já está ocupada. Como opção HTTP-only de contingência, define `LAN_HTTPS_PUBLIC_PORT=0`: o Docker não reserva uma porta HTTPS fixa, o contentor arranca sem conflito e o HTTP permanente em 4000 continua disponível; nesse modo o HTTPS LAN fica indisponível até escolheres uma porta livre.
 
 ## Segurança em HTTPS
 
