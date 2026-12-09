@@ -69,6 +69,9 @@ const BLOCKED_MUTATIONS = [
   // outside calls.
   "/api/settings/whatsapp",
   "/api/settings/sms",
+  // HTTPS LAN instala/apaga certificados e contacta a Cloud — no demo
+  // partilhado só o GET de estado pode renderizar a secção.
+  "/api/settings/lan-https",
   "/api/settings/ai",
   "/api/settings/invoicing",
   "/api/settings/trade",

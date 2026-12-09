@@ -5,10 +5,50 @@ import { betterAuth } from "better-auth";
 import { prismaAdapter } from "better-auth/adapters/prisma";
 import { fromNodeHeaders } from "better-auth/node";
 import { admin, twoFactor, username } from "better-auth/plugins";
-import { loadEnv, resolveUrls } from "../config/env.js";
+import {
+  loadEnv,
+  resolveLanHttpsPublicPort,
+  resolveUrls,
+} from "../config/env.js";
 import { logger } from "../utils/logger.js";
+import { isModuleEnabled } from "../utils/modules.js";
 import { sendPasswordResetEmail } from "./email.js";
 import { buildPasswordResetLink, localeFromRequest } from "./reset-link.js";
+
+interface LanHttpsTrustRow {
+  cloudEntitlements?: unknown;
+  cloudSyncedAt?: Date | null;
+  lanHttpsHostname?: string | null;
+  lanHttpsManualHostname?: string | null;
+  lanHttpsManualUpdatedAt?: Date | null;
+}
+
+const CLOUD_LAN_HOSTNAME_RE =
+  /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.lan\.oficinaos\.app$/i;
+
+/** As confianças Cloud e manual são independentes. O nome Pro só é confiável
+ * com entitlement fresco; o nome manual só quando os metadados públicos já
+ * voltaram a descrever esse par manual. Assim uma revogação Pro não deixa o
+ * nome Cloud autorizado só por existir um certificado manual guardado. */
+export function lanHttpsTrustedOrigin(
+  row: LanHttpsTrustRow | null,
+  publicPort: number | null
+): string | null {
+  const hostname = row?.lanHttpsHostname;
+  if (!(hostname && publicPort)) {
+    return null;
+  }
+  const cloudTrusted =
+    isModuleEnabled(row, "lan-https") && CLOUD_LAN_HOSTNAME_RE.test(hostname);
+  const manualTrusted = Boolean(
+    row?.lanHttpsManualUpdatedAt &&
+      row.lanHttpsManualHostname &&
+      row.lanHttpsManualHostname === hostname
+  );
+  return cloudTrusted || manualTrusted
+    ? new URL(`https://${hostname}:${publicPort}`).origin
+    : null;
+}
 
 /**
  * Creates a Better Auth instance configured for OficinaOS.
@@ -24,7 +64,27 @@ export function createAuth(prisma: PrismaClient) {
     baseURL: apiUrl,
     basePath: "/api/auth",
     secret: env.BETTER_AUTH_SECRET,
-    trustedOrigins,
+    // O hostname LAN HTTPS é aleatório e específico de cada loja. Adicionar
+    // um wildcard a todo o lan.oficinaos.app enfraquecia o CSRF/origin check:
+    // qualquer outra loja Pro controlaria um subdomínio confiável. Por isso a
+    // origem exata é lida da configuração local em cada pedido auth.
+    trustedOrigins: async () => {
+      const row = await prisma.shopSettings.findUnique({
+        select: {
+          cloudEntitlements: true,
+          cloudSyncedAt: true,
+          lanHttpsHostname: true,
+          lanHttpsManualHostname: true,
+          lanHttpsManualUpdatedAt: true,
+        },
+        where: { id: "default" },
+      });
+      const lanOrigin = lanHttpsTrustedOrigin(
+        row,
+        resolveLanHttpsPublicPort(env)
+      );
+      return lanOrigin ? [...trustedOrigins, lanOrigin] : trustedOrigins;
+    },
     advanced: {
       // Cookie security follows the public origin's scheme instead of a
       // hardcoded value: HTTPS (public deploy, incl. Android Capacitor's

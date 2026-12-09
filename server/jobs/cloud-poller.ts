@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { AppError } from "../../shared/errors/app-error.js";
 import { syncCloudEntitlements } from "../services/cloud.service.js";
+import { maintainLanHttps } from "../services/lan-https.service.js";
 import {
   pontoConfigPushFailed,
   pushPontoCloudConfig,
@@ -36,6 +37,7 @@ export function startCloudPoller(app: FastifyInstance): () => void {
         where: { id: "default" },
       });
       const hadFreshPonto = isModuleEnabled(before, "ponto");
+      const hadFreshLanHttps = isModuleEnabled(before, "lan-https");
       const status = await syncCloudEntitlements(app.prisma, app.log, {
         prisma: app.prisma,
         wsBroadcast: app.wsBroadcast,
@@ -54,6 +56,15 @@ export function startCloudPoller(app: FastifyInstance): () => void {
       ) {
         pushPontoCloudConfig(app.prisma, app.log).catch((err) =>
           app.log.warn({ err }, "ponto config sync após refresh cloud falhou")
+        );
+      }
+      const lanHttpsFresh = status.modules.includes("lan-https");
+      if (hadFreshLanHttps !== lanHttpsFresh) {
+        maintainLanHttps(app.prisma, app.log).catch((err) =>
+          app.log.warn(
+            { err },
+            "lan-https maintenance após refresh cloud falhou"
+          )
         );
       }
     } catch (err) {

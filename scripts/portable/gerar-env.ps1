@@ -50,6 +50,8 @@ COOKIE_SECRET=$(New-Secret)
 SETUP_TOKEN=$setupToken
 
 UPLOAD_DIR=./uploads
+# Chaves HTTPS LAN fora de app\ — app\ é substituída nos updates.
+LAN_HTTPS_DIR=..\data\lan-https
 
 # Sem TZ fixo: o fuso efetivo vem das definições da loja (ou deriva do país);
 # o TZ do processo é apenas o último recurso antes de UTC.

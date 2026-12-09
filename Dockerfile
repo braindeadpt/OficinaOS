@@ -41,13 +41,13 @@ COPY src/i18n/locales ./src/i18n/locales
 COPY --from=build /app/generated ./generated
 COPY --from=build /app/dist ./dist
 
-EXPOSE 4000
+EXPOSE 4000 4443
 
 # /app/uploads é o write-path do named volume. O entrypoint começa como
 # root para corrigir ownership de volumes criados pela imagem antiga (root)
 # e só depois baixa para o utilizador não-root — `USER bun` direto partia
 # uploads em instalações existentes.
-RUN mkdir -p /app/uploads && chown bun:bun /app/uploads
+RUN mkdir -p /app/uploads /app/lan-https && chown -R bun:bun /app/uploads /app/lan-https
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh
 
