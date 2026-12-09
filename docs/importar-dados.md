@@ -55,8 +55,9 @@ the owner confirms the preview.
    Customers whose email matches but whose phone differs, whose phone matches
    but whose tax ID differs, or whose tax ID matches but whose phone differs
    stay in review under every policy — including **ignore** — and need manual
-   inspection. Inspect the phone mismatch in the customer record before
-   retrying the row.
+   inspection. Inspect the conflicting field in the customer record before
+   retrying the row: the phone when the email or tax ID matches but the phone
+   differs, or the tax ID when the phone matches but the tax ID differs.
 6. **Import articles and services.** Import the parts/articles file and the
    service catalogue. Stock writes create normal adjustment movements, so the
    inventory ledger remains auditable.

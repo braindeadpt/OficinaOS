@@ -567,18 +567,13 @@ export const IMPORT_HEADER_ALIASES: Record<string, Record<string, string>> = {
 export type ImportTarget = keyof typeof IMPORT_HEADER_ALIASES;
 
 /**
- * Vendor-specific aliases added for migration templates/profiles. They are
- * only fallback suggestions: long-standing generic aliases keep the existing
- * file-order precedence, and an explicit profile can still choose these.
+ * Additional aliases required by the localized templates. They are only
+ * fallback suggestions: long-standing generic aliases keep the existing
+ * file-order precedence. Vendor-specific identity/name/price columns are
+ * mapped only when the owner explicitly chooses a migration profile.
  */
 const FALLBACK_HEADER_ALIASES: Record<string, Record<string, string>> = {
   parts: {
-    designacao: "name",
-    designação: "name",
-    titulo: "name",
-    título: "name",
-    "preço_(s/iva)": "price",
-    pvp: "price",
     stock_mínimo: "reorderLevel",
     activo: "active",
   },

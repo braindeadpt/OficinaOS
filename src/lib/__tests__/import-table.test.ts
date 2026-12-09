@@ -88,25 +88,34 @@ describe("suggestColumnMapping", () => {
     sourceIndex,
   });
 
-  it("keeps established price columns ahead of vendor aliases", () => {
+  it("keeps established columns ahead of template fallback aliases", () => {
     const mapping = suggestColumnMapping("parts", [
-      column("PVP", 0),
-      column("Price", 1),
+      column("Stock mínimo", 0),
+      column("Reorder level", 1),
     ]);
-    expect(mapping.price).toBe("price");
+    expect(mapping.reorderLevel).toBe("reorder_level");
   });
 
-  it("uses a vendor alias when no established column matches", () => {
+  it("uses a template fallback alias when no established column matches", () => {
     const mapping = suggestColumnMapping("parts", [
-      column("PVP", 0),
+      column("Stock mínimo", 0),
       column("Nome", 1),
     ]);
-    expect(mapping).toMatchObject({ name: "nome", price: "pvp" });
+    expect(mapping).toMatchObject({
+      name: "nome",
+      reorderLevel: "stock_mínimo",
+    });
   });
 
-  it("does not auto-map bare Reference as a catalogue identity", () => {
-    const mapping = suggestColumnMapping("parts", [column("Reference", 0)]);
+  it("does not auto-map vendor-specific catalogue columns", () => {
+    const mapping = suggestColumnMapping("parts", [
+      column("Reference", 0),
+      column("Designação", 1),
+      column("PVP", 2),
+    ]);
     expect(mapping.externalRef).toBeUndefined();
+    expect(mapping.name).toBeUndefined();
+    expect(mapping.price).toBeUndefined();
     expect(
       suggestColumnMapping("parts", [column("External ref", 0)]).externalRef
     ).toBe("external_ref");
