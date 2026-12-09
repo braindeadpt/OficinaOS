@@ -1,16 +1,53 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   getAppVersionInfo,
   resetAppVersionCache,
 } from "../services/app-version.service.js";
 import { isNewerVersion, parseVersion } from "../utils/version.js";
 
+const T0 = new Date("2026-01-01T00:00:00Z").getTime();
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
+
+let uploadDirs: string[] = [];
+
+function useUploadDir(): string {
+  const dir = mkdtempSync(path.join(tmpdir(), "oficinaos-version-test-"));
+  uploadDirs.push(dir);
+  process.env.UPLOAD_DIR = dir;
+  return dir;
+}
+
+function releaseResponse(
+  tag: string,
+  url = "https://example.com/r",
+  etag?: string
+) {
+  return {
+    ok: true,
+    status: 200,
+    headers: new Headers(etag ? { etag } : {}),
+    json: () => Promise.resolve({ tag_name: tag, html_url: url }),
+  } as unknown as Response;
+}
+
+function errorResponse(status: number, headers: Record<string, string> = {}) {
+  return {
+    ok: false,
+    status,
+    headers: new Headers(headers),
+  } as unknown as Response;
+}
+
+function fetchReturning(response: Response) {
+  return (() => Promise.resolve(response)) as unknown as typeof fetch;
+}
+
 function fakeReleaseFetch(tag: string, url = "https://example.com/r") {
-  return (() =>
-    Promise.resolve({
-      ok: true,
-      json: () => Promise.resolve({ tag_name: tag, html_url: url }),
-    })) as unknown as typeof fetch;
+  return fetchReturning(releaseResponse(tag, url));
 }
 
 describe("isNewerVersion", () => {
@@ -33,8 +70,21 @@ describe("isNewerVersion", () => {
 });
 
 describe("getAppVersionInfo", () => {
+  beforeEach(() => {
+    useUploadDir();
+    resetAppVersionCache();
+    vi.useFakeTimers();
+    vi.setSystemTime(T0);
+  });
+
   afterEach(() => {
     resetAppVersionCache();
+    Reflect.deleteProperty(process.env, "UPLOAD_DIR");
+    vi.useRealTimers();
+    for (const dir of uploadDirs) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+    uploadDirs = [];
   });
 
   it("reports an update when GitHub has a newer tag", async () => {
@@ -61,9 +111,7 @@ describe("getAppVersionInfo", () => {
   });
 
   it("stays silent on non-200 responses", async () => {
-    const rateLimited = (() =>
-      Promise.resolve({ ok: false, status: 403 })) as unknown as typeof fetch;
-    const info = await getAppVersionInfo(rateLimited);
+    const info = await getAppVersionInfo(fetchReturning(errorResponse(403)));
     expect(info.updateAvailable).toBe(false);
     expect(info.latest).toBeNull();
   });
@@ -72,14 +120,101 @@ describe("getAppVersionInfo", () => {
     let calls = 0;
     const counting = (() => {
       calls += 1;
-      return Promise.resolve({
-        ok: true,
-        json: () =>
-          Promise.resolve({ tag_name: "v9.9.9", html_url: "https://x" }),
-      });
+      return Promise.resolve(releaseResponse("v9.9.9", "https://x"));
     }) as unknown as typeof fetch;
 
     await getAppVersionInfo(counting);
+    await getAppVersionInfo(counting);
+    expect(calls).toBe(1);
+  });
+
+  it("keeps the cached result across a restart before the TTL", async () => {
+    await getAppVersionInfo(fakeReleaseFetch("v99.0.0"));
+    resetAppVersionCache();
+
+    const forbidden = (() => {
+      throw new Error("must not fetch");
+    }) as unknown as typeof fetch;
+    const info = await getAppVersionInfo(forbidden);
+
+    expect(info.latest).toBe("99.0.0");
+    expect(info.updateAvailable).toBe(true);
+  });
+
+  it("sends the persisted ETag and accepts a 304", async () => {
+    await getAppVersionInfo(
+      fetchReturning(
+        releaseResponse("v99.0.0", "https://example.com/r", '"release-etag"')
+      )
+    );
+
+    resetAppVersionCache();
+    vi.setSystemTime(T0 + DAY_MS + 1);
+    let sentHeaders: Record<string, string> | undefined;
+    const conditional = ((_url: string, init?: RequestInit) => {
+      sentHeaders = init?.headers as Record<string, string>;
+      return Promise.resolve({
+        ok: false,
+        status: 304,
+        headers: new Headers(),
+      } as unknown as Response);
+    }) as unknown as typeof fetch;
+
+    const info = await getAppVersionInfo(conditional);
+
+    expect(sentHeaders?.["If-None-Match"]).toBe('"release-etag"');
+    expect(info.latest).toBe("99.0.0");
+    expect(info.updateAvailable).toBe(true);
+  });
+
+  it("keeps the last release on 403 and waits for Retry-After", async () => {
+    await getAppVersionInfo(fakeReleaseFetch("v99.0.0"));
+
+    vi.setSystemTime(T0 + DAY_MS + 1);
+    const limited = fetchReturning(
+      errorResponse(403, { "retry-after": String(2 * 60 * 60) })
+    );
+    const info = await getAppVersionInfo(limited);
+
+    expect(info.latest).toBe("99.0.0");
+    expect(info.updateAvailable).toBe(true);
+
+    resetAppVersionCache();
+    vi.setSystemTime(T0 + DAY_MS + HOUR_MS + 1);
+    let calls = 0;
+    const counting = (() => {
+      calls += 1;
+      return Promise.resolve(releaseResponse("v99.0.1"));
+    }) as unknown as typeof fetch;
+    await getAppVersionInfo(counting);
+    expect(calls).toBe(0);
+
+    vi.setSystemTime(T0 + DAY_MS + 2 * HOUR_MS + 2);
+    await getAppVersionInfo(counting);
+    expect(calls).toBe(1);
+  });
+
+  it("waits for X-RateLimit-Reset when it is later than the fallback", async () => {
+    await getAppVersionInfo(fakeReleaseFetch("v99.0.0"));
+
+    vi.setSystemTime(T0 + DAY_MS + 1);
+    const resetAt = Math.floor((T0 + DAY_MS + 3 * HOUR_MS) / 1000);
+    const limited = fetchReturning(
+      errorResponse(429, { "x-ratelimit-reset": String(resetAt) })
+    );
+    await getAppVersionInfo(limited);
+
+    resetAppVersionCache();
+    vi.setSystemTime(T0 + DAY_MS + 2 * HOUR_MS);
+    let calls = 0;
+    const counting = (() => {
+      calls += 1;
+      return Promise.resolve(releaseResponse("v99.0.1"));
+    }) as unknown as typeof fetch;
+    await getAppVersionInfo(counting);
+    expect(calls).toBe(0);
+
+    vi.setSystemTime(T0 + DAY_MS + 3 * HOUR_MS + 1);
     await getAppVersionInfo(counting);
     expect(calls).toBe(1);
   });
