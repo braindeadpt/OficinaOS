@@ -793,8 +793,13 @@ async function recoverEvolutionReceiptIfPending(
   config: EvolutionConfig,
   msg: InboundMessage
 ): Promise<boolean | null> {
-  const priorReceipt = await prisma.botInboundReceipt
-    .findUnique({
+  let priorReceipt: {
+    handoffPendingAt: Date | null;
+    replyDoneAt: Date | null;
+    replyStartedAt: Date | null;
+  } | null;
+  try {
+    priorReceipt = await prisma.botInboundReceipt.findUnique({
       select: {
         handoffPendingAt: true,
         replyDoneAt: true,
@@ -806,8 +811,14 @@ async function recoverEvolutionReceiptIfPending(
           externalId: msg.id,
         },
       },
-    })
-    .catch(() => null);
+    });
+  } catch (err) {
+    // Falha de leitura não é ausência de recibo: sem saber se há handoff ou
+    // submissão por reparar, o envelope tem de ser reentregue em vez de
+    // receber 200 e perder a recuperação.
+    ctx.log.warn({ err }, "evolution-bot receipt recovery lookup failed");
+    return true;
+  }
   const pending = Boolean(
     priorReceipt &&
       (priorReceipt.handoffPendingAt != null ||

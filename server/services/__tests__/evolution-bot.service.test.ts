@@ -528,6 +528,21 @@ describe("handleEvolutionInbound — proteções anti-ban", () => {
     expect(mocks.handleInboundMessage).toHaveBeenCalledTimes(1);
   });
 
+  it("falha a ler o recibo de recuperação pede nova entrega sem correr o pipeline", async () => {
+    mocks.getOrCreateShopSettings.mockResolvedValue({ ...SETTINGS });
+    const lookup = (
+      prisma as unknown as {
+        botInboundReceipt: { findUnique: ReturnType<typeof vi.fn> };
+      }
+    ).botInboundReceipt.findUnique;
+    lookup.mockRejectedValueOnce(new Error("db down"));
+
+    await expect(
+      handleEvolutionInbound(prisma, log, undefined, envelope())
+    ).resolves.toBe(true);
+    expect(mocks.handleInboundMessage).not.toHaveBeenCalled();
+  });
+
   it("reentrega com submissão incerta recupera o recibo antes do teto diário", async () => {
     vi.resetModules();
     const fresh = await import("../evolution-bot.service.js");

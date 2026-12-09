@@ -30,6 +30,7 @@ async function markSequenceSubmission(
   sequence: ClaimedBotAiSequence,
   primaryExternalId: string,
   auxiliaryExternalIds: string[],
+  replyText: string,
   submissionMessageIds?: string[]
 ): Promise<number> {
   await tx.$executeRaw`SELECT "id" FROM "bot_ai_reply_sequences" WHERE "id" = ${sequence.id} FOR UPDATE`;
@@ -58,7 +59,7 @@ async function markSequenceSubmission(
     }
   }
   const updated = await tx.botInboundReceipt.updateMany({
-    data: { replySubmittedAt: submittedAt },
+    data: { replySubmittedAt: submittedAt, replyText },
     where: {
       channel: sequence.channel,
       externalId: primaryExternalId,
@@ -74,8 +75,9 @@ async function markSequenceSubmission(
         channel: sequence.channel,
         externalId,
         replySubmittedAt: submittedAt,
+        replyText,
       },
-      update: { replySubmittedAt: submittedAt },
+      update: { replySubmittedAt: submittedAt, replyText },
       where: {
         channel_externalId: { channel: sequence.channel, externalId },
       },
@@ -85,6 +87,7 @@ async function markSequenceSubmission(
     submissionMessageIds ?? sequence.messages.map((message) => message.id);
   await tx.botAiReplySequenceMessage.updateMany({
     data: {
+      submissionRejectedAt: null,
       submittedExternalId: primaryExternalId,
       submittedGeneration: sequence.generation,
     },
@@ -103,7 +106,7 @@ function sequenceTransport(
   settings: Awaited<ReturnType<typeof getOrCreateShopSettings>>,
   sequence: ClaimedBotAiSequence
 ): InboundTransport {
-  const sendWithId = (
+  const sendWithId = async (
     text: string,
     allowedPause?: Date,
     submissionExternalIds: string[] = [],
@@ -113,11 +116,12 @@ function sequenceTransport(
     // tentativa de envio. A primeira marcação é suficiente; sem esta memória
     // local o fallback recusava-se a si próprio por idempotência.
     let submissionMarkedForThisSend = false;
+    let submissionRejectedBeforeProvider = false;
     const primaryExternalId =
       submissionExternalIds[0] ??
       `bot-ai-sequence:${sequence.id}:${sequence.generation}`;
     const auxiliaryExternalIds = submissionExternalIds.slice(1);
-    return sendConversationText(
+    const sendResult = await sendConversationText(
       app.prisma,
       app.log,
       settings,
@@ -150,6 +154,7 @@ function sequenceTransport(
               current.whatsappTransport === settings.whatsappTransport)
           )
         ) {
+          submissionRejectedBeforeProvider = !submissionMarkedForThisSend;
           return false;
         }
         if (submissionMarkedForThisSend) {
@@ -166,11 +171,13 @@ function sequenceTransport(
               sequence,
               primaryExternalId,
               auxiliaryExternalIds,
+              text,
               submissionMessageIds
             )
           )
           .catch(() => 0);
         submissionMarkedForThisSend = submitted > 0;
+        submissionRejectedBeforeProvider = !submissionMarkedForThisSend;
         return submissionMarkedForThisSend;
       },
       sequence.replyTransport
@@ -180,6 +187,9 @@ function sequenceTransport(
           }
         : undefined
     );
+    return submissionRejectedBeforeProvider && !sendResult.success
+      ? { ...sendResult, preSendFailure: true }
+      : sendResult;
   };
   return {
     allowQuoteDecision: true,

@@ -2325,6 +2325,9 @@ model BotInboundReceipt {
   replyStartedAt     DateTime? @db.Timestamptz
   replySubmittedAt   DateTime? @db.Timestamptz
   replyFailedAt      DateTime? @db.Timestamptz
+  // Texto exato na fronteira de submissão: só é necessário se o resultado
+  // ficar incerto; é limpo quando a entrega ou a rejeição fica confirmada.
+  replyText          String?   @db.Text
   sequenceCancelledAt DateTime? @db.Timestamptz
   handoffPendingAt   DateTime? @db.Timestamptz
   handoffCompletedAt DateTime? @db.Timestamptz
@@ -2388,6 +2391,9 @@ model BotAiReplySequenceMessage {
   sequenceGeneration Int?
   submittedGeneration Int?
   submittedExternalId String?
+  // Última rejeição definitiva do provider: a cobertura é reposta sem
+  // perder a prova de que esta mensagem não deve ir para o fecho terminal.
+  submissionRejectedAt DateTime? @db.Timestamptz
   text             String    @db.Text
   messageCreatedAt DateTime  @db.Timestamptz
   createdAt        DateTime  @default(now()) @db.Timestamptz

@@ -539,12 +539,21 @@ describe("bot-ai-sequences — estado persistente", () => {
       claimToken: "token",
       generation: 2,
       now: NOW,
-      processedMessageIds: ["row-1"],
+      exhaustedMessageIds: ["row-1"],
       sequenceId: "seq-1",
     });
     expect(deleteMany).toHaveBeenCalledWith({
       where: {
-        OR: [{ id: { in: ["row-1"] } }, { submittedGeneration: { not: null } }],
+        OR: [
+          {
+            id: { in: ["row-1"] },
+            submissionRejectedAt: null,
+          },
+          {
+            submissionRejectedAt: null,
+            submittedGeneration: { not: null },
+          },
+        ],
         sequenceId: "seq-1",
       },
     });
@@ -557,7 +566,121 @@ describe("bot-ai-sequences — estado persistente", () => {
     });
   });
 
-  it("esgotamento com perguntas descobertas avança uma geração com orçamento próprio", async () => {
+  it("várias passagens sem mensagens novas não reciclam o mesmo trabalho", async () => {
+    const sequence = {
+      claimToken: "token",
+      generation: 2,
+      id: "seq-1",
+      status: "PROCESSING",
+    };
+    const rows = [
+      {
+        id: "row-1",
+        submissionRejectedAt: null as Date | null,
+        submittedGeneration: null as number | null,
+      },
+    ];
+    const deleteMany = vi.fn(
+      ({ where }: { where: { OR: Record<string, unknown>[] } }) => {
+        const matches = (row: (typeof rows)[number]) =>
+          where.OR.some((clause) => {
+            const ids = (clause.id as { in?: string[] } | undefined)?.in;
+            if (
+              ids?.includes(row.id) &&
+              clause.submissionRejectedAt === null &&
+              row.submissionRejectedAt === null
+            ) {
+              return true;
+            }
+            return Boolean(
+              clause.submittedGeneration &&
+                clause.submissionRejectedAt === null &&
+                row.submissionRejectedAt === null &&
+                row.submittedGeneration != null
+            );
+          });
+        const before = rows.length;
+        for (let index = rows.length - 1; index >= 0; index--) {
+          if (matches(rows[index])) {
+            rows.splice(index, 1);
+          }
+        }
+        return Promise.resolve({ count: before - rows.length });
+      }
+    );
+    const update = vi.fn(({ data }: { data: Record<string, unknown> }) => {
+      Object.assign(sequence, data);
+      return Promise.resolve(sequence);
+    });
+    const tx = {
+      $executeRaw: vi.fn(async () => 1),
+      botAiReplySequence: {
+        findUnique: vi.fn(async () => ({ ...sequence })),
+        update,
+      },
+      botAiReplySequenceMessage: {
+        count: vi.fn(async () => rows.length),
+        deleteMany,
+      },
+    };
+    const input = {
+      claimToken: "token",
+      generation: 2,
+      now: NOW,
+      exhaustedMessageIds: ["row-1"],
+      sequenceId: "seq-1",
+    };
+
+    await exhaustBotAiSequenceGeneration(prismaFor(tx), input);
+    await exhaustBotAiSequenceGeneration(prismaFor(tx), input);
+
+    expect(rows).toHaveLength(0);
+    expect(sequence.status).toBe("FAILED");
+    expect(deleteMany).toHaveBeenCalledTimes(1);
+  });
+
+  it("esgotamento preserva uma rejeição definitiva para a sua nova tentativa", async () => {
+    const update = vi.fn(async () => ({}));
+    const rejectedAt = new Date("2026-01-01T10:04:00.000Z");
+    const tx = {
+      $executeRaw: vi.fn(async () => 1),
+      botAiReplySequence: {
+        findUnique: vi.fn(async () => ({
+          claimToken: "token",
+          generation: 2,
+          id: "seq-1",
+          status: "PROCESSING",
+        })),
+        update,
+      },
+      botAiReplySequenceMessage: {
+        // O filtro exclui `submissionRejectedAt != null`; a linha fica e a
+        // contagem real continua 1 mesmo estando no snapshot esgotado.
+        count: vi.fn(async () => 1),
+        deleteMany: vi.fn(async () => ({})),
+      },
+    };
+
+    await exhaustBotAiSequenceGeneration(prismaFor(tx), {
+      claimToken: "token",
+      generation: 2,
+      now: NOW,
+      exhaustedMessageIds: ["row-rejected"],
+      sequenceId: "seq-1",
+    });
+
+    expect(rejectedAt).toBeInstanceOf(Date);
+    expect(update).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        attemptCount: 0,
+        generation: { increment: 1 },
+        status: "PENDING",
+      }),
+      where: { id: "seq-1" },
+    });
+  });
+
+  it("esgotamento preserva só mensagens chegadas depois do snapshot, com orçamento próprio", async () => {
     const update = vi.fn(async () => ({}));
     const tx = {
       $executeRaw: vi.fn(async () => 1),
@@ -579,8 +702,23 @@ describe("bot-ai-sequences — estado persistente", () => {
       claimToken: "token",
       generation: 2,
       now: NOW,
-      processedMessageIds: ["row-covered"],
+      exhaustedMessageIds: ["row-covered", "row-old"],
       sequenceId: "seq-1",
+    });
+    expect(tx.botAiReplySequenceMessage.deleteMany).toHaveBeenCalledWith({
+      where: {
+        OR: [
+          {
+            id: { in: ["row-covered", "row-old"] },
+            submissionRejectedAt: null,
+          },
+          {
+            submissionRejectedAt: null,
+            submittedGeneration: { not: null },
+          },
+        ],
+        sequenceId: "seq-1",
+      },
     });
     expect(update).toHaveBeenCalledWith({
       data: expect.objectContaining({

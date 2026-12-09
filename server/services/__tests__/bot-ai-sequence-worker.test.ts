@@ -172,9 +172,13 @@ it.each([
   const provider = vi.fn(async () => ({ success: true }));
   mock.claim.mockResolvedValueOnce([sequence]).mockResolvedValue([]);
   mock.settings.mockResolvedValue(settings);
-  mock.process.mockImplementation((_ctx, _claim, t: InboundTransport) =>
-    t.send("olá 🏎️")
-  );
+  let transportResult:
+    | Awaited<ReturnType<NonNullable<InboundTransport["sendWithId"]>>>
+    | undefined;
+  mock.process.mockImplementation(async (_ctx, _claim, t: InboundTransport) => {
+    transportResult = await t.sendWithId?.("olá 🏎️");
+    return transportResult?.success;
+  });
   mock.send.mockImplementation(
     async (
       _db,
@@ -198,12 +202,16 @@ it.each([
       transport: "sms_lan",
     });
     expect(provider).toHaveBeenCalledTimes(state === "valid" ? 1 : 0);
+    expect(transportResult?.preSendFailure).toBe(
+      state === "valid" ? undefined : true
+    );
     expect(sequenceMessageUpdateMany).toHaveBeenCalledTimes(
       state === "valid" ? 1 : 0
     );
     if (state === "valid") {
       expect(sequenceMessageUpdateMany).toHaveBeenCalledWith({
         data: {
+          submissionRejectedAt: null,
           submittedExternalId: "bot-ai-sequence:row:1",
           submittedGeneration: 1,
         },
@@ -298,7 +306,7 @@ it("usa o recibo primário da confirmação como chave de envio e cobertura", as
     await vi.advanceTimersByTimeAsync(1000);
     expect(mock.send.mock.calls[0][7]).toBe("bot-ai-quote-decision:quote-1");
     expect(receiptUpdateMany).toHaveBeenCalledWith({
-      data: { replySubmittedAt: expect.any(Date) },
+      data: { replySubmittedAt: expect.any(Date), replyText: "confirmação" },
       where: {
         channel: "sms",
         externalId: "bot-ai-quote-decision:quote-1",
@@ -307,6 +315,7 @@ it("usa o recibo primário da confirmação como chave de envio e cobertura", as
     });
     expect(sequenceMessageUpdateMany).toHaveBeenCalledWith({
       data: {
+        submissionRejectedAt: null,
         submittedExternalId: "bot-ai-quote-decision:quote-1",
         submittedGeneration: 2,
       },

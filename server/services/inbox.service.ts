@@ -1,6 +1,8 @@
+import type { Prisma } from "@generated/client";
 import {
   inboxConversationKey,
   internationalPhoneDigits,
+  legacyInboxConversationKey,
 } from "@shared/utils/phone.js";
 import type { DbClient } from "../repositories/types.js";
 import { findCustomersByPhone } from "./bot-intents.js";
@@ -101,6 +103,103 @@ function subjectFor(channel: string): string {
   return CHANNEL_SUBJECT[channel] ?? channel;
 }
 
+function laterDate(a: Date | null, b: Date | null): Date | null {
+  if (!a) {
+    return b;
+  }
+  if (!b) {
+    return a;
+  }
+  return a.getTime() >= b.getTime() ? a : b;
+}
+
+/** Funde uma conversa criada antes da normalização de trunk zeros na chave
+ *  canónica. As mensagens/rascunhos mudam de conversa dentro da mesma
+ *  transação do inbound; quando a chave canónica ainda não existia, o estado
+ *  operacional da conversa legada vem junto em vez de se perder. */
+async function mergeLegacyConversationKey(
+  tx: Prisma.TransactionClient,
+  args: {
+    canonicalExisted: boolean;
+    conversation: {
+      aiPausedAt: Date | null;
+      aiReplyCount: number;
+      aiReplyWindowStart: Date | null;
+      assignedToId: string | null;
+      customerId: string | null;
+      escalatedAt: Date | null;
+      handoffSummary: string | null;
+      id: string;
+      lastInboundAt: Date | null;
+      lastMessageAt: Date;
+      lastOutboundAt: Date | null;
+      status: string;
+    };
+    key: string;
+    legacyKey: string;
+  }
+): Promise<void> {
+  const { canonicalExisted, conversation, key, legacyKey } = args;
+  if (legacyKey === key) {
+    return;
+  }
+  const legacy = await tx.inboxConversation.findUnique({
+    where: { conversationKey: legacyKey },
+  });
+  if (!legacy || legacy.id === conversation.id) {
+    return;
+  }
+  await tx.businessMessage.updateMany({
+    data: { conversationId: conversation.id, conversationKey: key },
+    where: { conversationId: legacy.id },
+  });
+  await tx.inboxDraft.updateMany({
+    data: { conversationId: conversation.id },
+    where: { conversationId: legacy.id },
+  });
+  await tx.botAiReplySequence.updateMany({
+    data: { inboxConversationKey: key },
+    where: { inboxConversationKey: legacyKey },
+  });
+  await tx.inboxConversation.update({
+    data: {
+      customerId: conversation.customerId ?? legacy.customerId,
+      lastInboundAt: laterDate(
+        conversation.lastInboundAt,
+        legacy.lastInboundAt
+      ),
+      lastMessageAt:
+        conversation.lastMessageAt.getTime() >= legacy.lastMessageAt.getTime()
+          ? conversation.lastMessageAt
+          : legacy.lastMessageAt,
+      lastOutboundAt: laterDate(
+        conversation.lastOutboundAt,
+        legacy.lastOutboundAt
+      ),
+      unreadCount: { increment: legacy.unreadCount },
+      ...(canonicalExisted
+        ? {
+            assignedToId: conversation.assignedToId ?? legacy.assignedToId,
+            aiPausedAt: conversation.aiPausedAt ?? legacy.aiPausedAt,
+            escalatedAt: conversation.escalatedAt ?? legacy.escalatedAt,
+            handoffSummary:
+              conversation.handoffSummary ?? legacy.handoffSummary,
+          }
+        : {
+            aiPausedAt: legacy.aiPausedAt,
+            aiReplyCount: legacy.aiReplyCount,
+            aiReplyWindowStart: legacy.aiReplyWindowStart,
+            assignedToId: legacy.assignedToId,
+            escalatedAt: legacy.escalatedAt,
+            handoffSummary: legacy.handoffSummary,
+            status: legacy.status,
+          }),
+    },
+    where: { id: conversation.id },
+  });
+  await tx.inboxConversation.delete({ where: { id: legacy.id } });
+}
+
 /**
  * Grava uma mensagem inbound na conversa (canal+telefone). Idempotente:
  * externalId repetido devolve a mensagem existente sem duplicar nem
@@ -114,6 +213,11 @@ export async function recordInboundMessage(
   const at = opts.at ?? new Date();
   const countryCode = await shopCountryCode(prisma);
   const key = inboxConversationKey(opts.channel, opts.phone, countryCode);
+  const legacyKey = legacyInboxConversationKey(
+    opts.channel,
+    opts.phone,
+    countryCode
+  );
   // O phone guardado vai em dígitos internacionais (mesma regra da key)
   // — um número local como "912345678" gravado cru fazia o reply staff
   // enviar para "+912345678", entrega falhada.
@@ -145,6 +249,12 @@ export async function recordInboundMessage(
     opts.customerId ?? (await matchCustomer(prisma, opts.phone));
   try {
     const [conversation, message] = await prisma.$transaction(async (tx) => {
+      const canonicalExisted = Boolean(
+        await tx.inboxConversation.findUnique({
+          select: { id: true },
+          where: { conversationKey: key },
+        })
+      );
       const conv = await tx.inboxConversation.upsert({
         create: {
           channel: opts.channel,
@@ -162,6 +272,12 @@ export async function recordInboundMessage(
           unreadCount: { increment: 1 },
         },
         where: { conversationKey: key },
+      });
+      await mergeLegacyConversationKey(tx, {
+        canonicalExisted,
+        conversation: conv,
+        key,
+        legacyKey,
       });
       // Mensagens recuperadas da fila chegam fora de ordem: as datas da
       // conversa nunca recuam — um retry antigo escondia conversas do

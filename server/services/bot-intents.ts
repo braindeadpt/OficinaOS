@@ -168,6 +168,7 @@ interface BotReceiptState {
   replyFailedAt: Date | null;
   replyStartedAt: Date | null;
   replySubmittedAt: Date | null;
+  replyText: string | null;
   silentReply: boolean;
 }
 
@@ -198,6 +199,7 @@ async function loadBotReceipt(
         replyFailedAt: true,
         replyStartedAt: true,
         replySubmittedAt: true,
+        replyText: true,
         silentReply: true,
       },
       where: {
@@ -226,6 +228,7 @@ async function upsertBotReceipt(
     replyFailedAt?: Date | null;
     replyStartedAt?: Date | null;
     replySubmittedAt?: Date | null;
+    replyText?: string | null;
     silentReply?: boolean;
   }
 ): Promise<boolean> {
@@ -256,7 +259,11 @@ async function upsertBotReceipt(
         // transação: se esta escrita falhar, o recibo também não fica
         // persistido e a reentrega recomeça sem deixar mensagens órfãs.
         await tx.botAiReplySequenceMessage.updateMany({
-          data: { submittedExternalId: null, submittedGeneration: null },
+          data: {
+            submissionRejectedAt: new Date(),
+            submittedExternalId: null,
+            submittedGeneration: null,
+          },
           where: {
             id: { in: msg.submissionMessageIds },
             submittedExternalId: msg.id,
@@ -625,6 +632,9 @@ export interface InboundResult {
   /** O transporte não confirmou se o provider aceitou a mensagem. Não
    *  é uma rejeição confirmada: repetir automaticamente podia duplicar. */
   uncertainDelivery?: boolean;
+  /** Texto exato recuperado da fronteira de submissão quando a resposta
+   *  incerta já não pode ser recomposta. */
+  uncertainReplyText?: string;
 }
 
 function serializeJobs(
@@ -1189,6 +1199,8 @@ export interface InboundTransport {
   ) => Promise<{
     messageId?: string;
     metaError?: TransportMetaError;
+    /** O envio foi recusado antes de qualquer submissão ao provider. */
+    preSendFailure?: boolean;
     success: boolean;
     uncertain?: boolean;
   }>;
@@ -1385,9 +1397,9 @@ async function sendAndRecordReply(
   handledBy: string = INBOX_HANDLED_BOT,
   allowedPause?: Date,
   conversationId?: string
-): Promise<{ sent: boolean; uncertain: boolean }> {
+): Promise<{ preSendFailure: boolean; sent: boolean; uncertain: boolean }> {
   if (text.length === 0) {
-    return { sent: true, uncertain: false };
+    return { preSendFailure: false, sent: true, uncertain: false };
   }
   const externalId = botReplyExternalId(msg, text);
   if (ctx.inbox?.enabled && !t.silentSend) {
@@ -1403,13 +1415,14 @@ async function sendAndRecordReply(
       })
       .catch(() => null);
     if (alreadySent) {
-      return { sent: true, uncertain: false };
+      return { preSendFailure: false, sent: true, uncertain: false };
     }
   }
   let sent = true;
   let uncertain = false;
   let messageId: string | undefined;
   let metaError: TransportMetaError | undefined;
+  let preSendFailure = false;
   try {
     if (t.sendWithId) {
       const result = await t.sendWithId(
@@ -1422,6 +1435,7 @@ async function sendAndRecordReply(
       uncertain = result.uncertain === true;
       messageId = result.messageId;
       metaError = result.metaError;
+      preSendFailure = result.preSendFailure === true;
     } else {
       sent = await t.send(text);
     }
@@ -1434,7 +1448,7 @@ async function sendAndRecordReply(
   }
   // §G — a resposta do bot também vai para a conversa (SENT/FAILED).
   // silentSend=true: envio suprimido, não há outbound a registar.
-  if (ctx.inbox?.enabled && !t.silentSend) {
+  if (ctx.inbox?.enabled && !t.silentSend && !preSendFailure) {
     await recordOutboundMessage(ctx.prisma, ctx.log, {
       channel: ctx.inbox.channel,
       conversationId,
@@ -1451,7 +1465,7 @@ async function sendAndRecordReply(
       ctx.log.warn({ err }, `${t.channelLabel}: inbox outbound falhou`)
     );
   }
-  return { sent, uncertain };
+  return { preSendFailure, sent, uncertain };
 }
 
 async function handleEscalation(
@@ -1578,6 +1592,54 @@ function failedReceiptState(now: Date, uncertain: boolean) {
   };
 }
 
+async function finalizeLimitedHandoffFailure(args: {
+  ctx: BotReplyCtx;
+  inboxRecord: { conversationId: string };
+  limitPausedAt: Date;
+  msg: InboundMessage;
+  out: BotReply;
+  t: InboundTransport;
+  uncertainDelivery: boolean;
+}): Promise<InboundResult> {
+  const { ctx, inboxRecord, limitPausedAt, msg, out, t, uncertainDelivery } =
+    args;
+  await rollbackFailedLimitHandoff(
+    ctx.prisma,
+    inboxRecord.conversationId,
+    limitPausedAt
+  );
+  const staffNotified = await escalateToStaff(
+    ctx,
+    t.channelLabel,
+    msg,
+    out.customerName,
+    out.jobId
+  ).then(
+    (notified) => notified,
+    (err) => {
+      ctx.log.warn({ err }, `${t.channelLabel}-bot escalate failed`);
+      return false;
+    }
+  );
+  const receiptPersisted = await upsertBotReceipt(ctx, msg, t, {
+    handoffCompletedAt: staffNotified ? new Date() : null,
+    handoffPendingAt: staffNotified ? null : new Date(),
+    jobCode: out.jobCode ?? null,
+    jobId: out.jobId,
+    ...failedReceiptState(new Date(), uncertainDelivery),
+    ...(uncertainDelivery ? {} : { replyText: null }),
+    silentReply: false,
+  });
+  return {
+    handoffIncomplete: !staffNotified,
+    receiptIncomplete: !receiptPersisted,
+    reply: out,
+    sent: false,
+    transportFailed: out.text.length > 0,
+    uncertainDelivery,
+  };
+}
+
 async function finalizeInboundReply(args: {
   aiRepliesForSummary: number;
   ctx: BotReplyCtx;
@@ -1588,6 +1650,9 @@ async function finalizeInboundReply(args: {
   msg: InboundMessage;
   out: BotReply;
   t: InboundTransport;
+  /** Recuperação de uma submissão incerta: não volta a sair texto ao
+   *  cliente, mas o recibo conserva o estado incerto até ao fecho da fila. */
+  uncertainReplyText?: string;
 }): Promise<InboundResult> {
   const {
     aiRepliesForSummary,
@@ -1599,16 +1664,19 @@ async function finalizeInboundReply(args: {
     msg,
     out,
     t,
+    uncertainReplyText,
   } = args;
   const handoffRequired = out.escalate || handoffRetry.pending;
-  const attemptMarked = await markInboundAttempt({
-    ctx,
-    handoffRequired,
-    handoffRetry,
-    msg,
-    out,
-    t,
-  });
+  const attemptMarked = uncertainReplyText
+    ? true
+    : await markInboundAttempt({
+        ctx,
+        handoffRequired,
+        handoffRetry,
+        msg,
+        out,
+        t,
+      });
   if (!attemptMarked) {
     if (limitHandled && inboxRecord && limitPausedAt) {
       await rollbackFailedLimitHandoff(
@@ -1624,55 +1692,40 @@ async function finalizeInboundReply(args: {
       sent: false,
     };
   }
-  const sendResult = await sendAndRecordReply(
-    ctx,
-    msg,
-    t,
-    out.text,
-    INBOX_HANDLED_BOT,
-    limitPausedAt,
-    inboxRecord?.conversationId
-  );
+  const sendResult = uncertainReplyText
+    ? { preSendFailure: false, sent: false, uncertain: true }
+    : await sendAndRecordReply(
+        ctx,
+        msg,
+        t,
+        out.text,
+        INBOX_HANDLED_BOT,
+        limitPausedAt,
+        inboxRecord?.conversationId
+      );
+  if (sendResult.preSendFailure) {
+    return {
+      preSendFailure: true,
+      reply: out,
+      sent: false,
+    };
+  }
   const sent = sendResult.sent;
-  const uncertainDelivery = !sent && sendResult.uncertain;
-  if (uncertainDelivery) {
+  const uncertainDelivery =
+    Boolean(uncertainReplyText) || (!sent && sendResult.uncertain);
+  if (uncertainDelivery && out.text) {
     await archiveUncertainSequenceReply(ctx, msg, out.text);
   }
   if (limitHandled && !sent && inboxRecord && limitPausedAt) {
-    await rollbackFailedLimitHandoff(
-      ctx.prisma,
-      inboxRecord.conversationId,
-      limitPausedAt
-    );
-    const staffNotified = await escalateToStaff(
+    return await finalizeLimitedHandoffFailure({
       ctx,
-      t.channelLabel,
+      inboxRecord,
+      limitPausedAt,
       msg,
-      out.customerName,
-      out.jobId
-    ).then(
-      (notified) => notified,
-      (err) => {
-        ctx.log.warn({ err }, `${t.channelLabel}-bot escalate failed`);
-        return false;
-      }
-    );
-    const receiptPersisted = await upsertBotReceipt(ctx, msg, t, {
-      handoffCompletedAt: staffNotified ? new Date() : null,
-      handoffPendingAt: staffNotified ? null : new Date(),
-      jobCode: out.jobCode ?? null,
-      jobId: out.jobId,
-      ...failedReceiptState(new Date(), uncertainDelivery),
-      silentReply: false,
-    });
-    return {
-      handoffIncomplete: !staffNotified,
-      receiptIncomplete: !receiptPersisted,
-      reply: out,
-      sent: false,
-      transportFailed: out.text.length > 0,
+      out,
+      t,
       uncertainDelivery,
-    };
+    });
   }
   const handoffComplete =
     handoffRetry.completed ||
@@ -1692,6 +1745,7 @@ async function finalizeInboundReply(args: {
     handoffRequired,
     msg,
     out,
+    preserveUncertainReceipt: Boolean(uncertainReplyText),
     sendUncertain: uncertainDelivery,
     sent,
     t,
@@ -1703,6 +1757,7 @@ async function finalizeInboundReply(args: {
     sent: sent && handoffComplete && receiptPersisted,
     transportFailed: out.text.length > 0 && !sent,
     uncertainDelivery,
+    uncertainReplyText,
   };
 }
 
@@ -1712,6 +1767,7 @@ async function persistInboundReceipt(args: {
   handoffRequired: boolean;
   msg: InboundMessage;
   out: BotReply;
+  preserveUncertainReceipt: boolean;
   sendUncertain: boolean;
   sent: boolean;
   t: InboundTransport;
@@ -1722,24 +1778,28 @@ async function persistInboundReceipt(args: {
     handoffRequired,
     msg,
     out,
+    preserveUncertainReceipt,
     sendUncertain,
     sent,
     t,
   } = args;
-  const replyDone = sent || out.text.length === 0;
+  const replyDone =
+    !preserveUncertainReceipt && (sent || out.text.length === 0);
   const now = new Date();
   const metadata = {
     jobCode: out.jobCode ?? null,
     jobId: out.jobId,
-    silentReply: out.text.length === 0,
+    silentReply: preserveUncertainReceipt ? false : out.text.length === 0,
   };
   const replyState = replyDone
     ? { replyDoneAt: now, replyFailedAt: null, replyStartedAt: null }
     : failedReceiptState(now, sendUncertain);
+  const replyTextState = replyDone || !sendUncertain ? { replyText: null } : {};
   if (handoffRequired && !handoffComplete) {
     return await upsertBotReceipt(ctx, msg, t, {
       ...metadata,
       ...replyState,
+      ...replyTextState,
       handoffPendingAt: now,
     });
   }
@@ -1747,6 +1807,7 @@ async function persistInboundReceipt(args: {
     return await upsertBotReceipt(ctx, msg, t, {
       ...metadata,
       ...replyState,
+      ...replyTextState,
       handoffPendingAt: null,
       ...(handoffRequired ? { handoffCompletedAt: now } : {}),
     });
@@ -1754,8 +1815,56 @@ async function persistInboundReceipt(args: {
   return await upsertBotReceipt(ctx, msg, t, {
     ...metadata,
     ...replyState,
+    ...replyTextState,
     handoffPendingAt: null,
     ...(handoffRequired ? { handoffCompletedAt: now } : {}),
+  });
+}
+
+async function recoverInboundReceipt(args: {
+  convState: { aiPausedAt: Date | null; aiReplyCount: number } | null;
+  ctx: BotReplyCtx;
+  handoffRetry: HandoffRetryState;
+  inboxRecord: { conversationId: string } | null;
+  msg: InboundMessage;
+  receipt: BotReceiptState | null;
+  t: InboundTransport;
+  uncertainReplyText?: string;
+}): Promise<InboundResult> {
+  const {
+    convState,
+    ctx,
+    handoffRetry,
+    inboxRecord,
+    msg,
+    receipt,
+    t,
+    uncertainReplyText,
+  } = args;
+  const retryCustomers = handoffRetry.pending
+    ? await findCustomersByPhone(ctx.prisma, msg.fromPhone).catch(
+        (): { id: string; name: string }[] => []
+      )
+    : [];
+  const silentOut: BotReply = {
+    customerName: retryCustomers[0]?.name ?? null,
+    escalate: handoffRetry.pending,
+    jobCode: receipt?.jobCode ?? null,
+    jobId: receipt?.jobId ?? null,
+    text: "",
+    via: "regra",
+  };
+  return await finalizeInboundReply({
+    aiRepliesForSummary: convState?.aiReplyCount ?? 0,
+    ctx,
+    handoffRetry,
+    inboxRecord,
+    limitHandled: false,
+    limitPausedAt: undefined,
+    msg,
+    out: silentOut,
+    t,
+    ...(uncertainReplyText ? { uncertainReplyText } : {}),
   });
 }
 
@@ -1829,31 +1938,19 @@ async function inboundReceiptGate(args: {
   ) {
     return { handoffRetry };
   }
-  const retryCustomers = handoffRetry.pending
-    ? await findCustomersByPhone(ctx.prisma, msg.fromPhone).catch(
-        (): { id: string; name: string }[] => []
-      )
-    : [];
-  const silentOut: BotReply = {
-    customerName: retryCustomers[0]?.name ?? null,
-    escalate: handoffRetry.pending,
-    jobCode: receipt?.jobCode ?? null,
-    jobId: receipt?.jobId ?? null,
-    text: "",
-    via: "regra",
-  };
   return {
     handoffRetry,
-    result: await finalizeInboundReply({
-      aiRepliesForSummary: convState?.aiReplyCount ?? 0,
+    result: await recoverInboundReceipt({
+      convState,
       ctx,
       handoffRetry,
       inboxRecord,
-      limitHandled: false,
-      limitPausedAt: undefined,
       msg,
-      out: silentOut,
+      receipt,
       t,
+      ...(replyUncertain && receipt?.replyText
+        ? { uncertainReplyText: receipt.replyText }
+        : {}),
     }),
   };
 }
@@ -2270,6 +2367,9 @@ function latestPriorSubmittedGeneration(
 async function recoverPriorSequenceSubmission(args: {
   conversation: { aiReplyCount: number; escalatedAt?: Date | null } | null;
   ctx: BotReplyCtx;
+  /** `replyDoneAt` já prova entrega mesmo quando o registo inbox está off
+   *  ou o outbound antigo já saiu pela retenção. */
+  deliveryProven?: boolean;
   externalId: string;
   generation: number;
   inboxRecord: { conversationId: string } | null;
@@ -2286,6 +2386,7 @@ async function recoverPriorSequenceSubmission(args: {
   const {
     conversation,
     ctx,
+    deliveryProven = false,
     externalId,
     generation,
     inboxRecord,
@@ -2293,20 +2394,22 @@ async function recoverPriorSequenceSubmission(args: {
     sequence,
     t,
   } = args;
-  if (!ctx.inbox?.enabled) {
-    return false;
-  }
-  const outbound = await ctx.prisma.businessMessage.findFirst({
-    select: { id: true },
-    where: {
-      channel: ctx.inbox.channel,
-      deliveryStatus: "SENT",
-      direction: "OUTBOUND",
-      externalId: `bot-reply:${externalId}`,
-    },
-  });
-  if (!outbound) {
-    return false;
+  if (!deliveryProven) {
+    if (!ctx.inbox?.enabled) {
+      return false;
+    }
+    const outbound = await ctx.prisma.businessMessage.findFirst({
+      select: { id: true },
+      where: {
+        channel: ctx.inbox.channel,
+        deliveryStatus: "SENT",
+        direction: "OUTBOUND",
+        externalId: `bot-reply:${externalId}`,
+      },
+    });
+    if (!outbound) {
+      return false;
+    }
   }
   const coveredMessages = sequence.messages.filter(
     (message) =>
@@ -2421,13 +2524,36 @@ async function assertPriorSequenceSubmissionResolved(args: {
       },
     },
   });
-  if (
-    !(
-      receipt?.replySubmittedAt &&
+  if (!receipt) {
+    return;
+  }
+  const handoffPending = receipt.handoffPendingAt != null;
+  const submissionInFlight = Boolean(
+    receipt?.replySubmittedAt &&
       receipt.replyDoneAt == null &&
       receipt.replyFailedAt == null
-    )
-  ) {
+  );
+  if (!(handoffPending || submissionInFlight)) {
+    return;
+  }
+  if (handoffPending && receipt?.replyDoneAt != null) {
+    const recovered = await recoverPriorSequenceSubmission({
+      conversation,
+      ctx,
+      deliveryProven: true,
+      externalId,
+      generation,
+      inboxRecord,
+      receipt,
+      sequence,
+      t,
+    });
+    if (!recovered) {
+      throw new Error("Previous sequence handoff is unresolved");
+    }
+    return;
+  }
+  if (!(submissionInFlight && receipt.replySubmittedAt)) {
     return;
   }
   const recovered = await recoverPriorSequenceSubmission({
@@ -2527,7 +2653,7 @@ async function settleClaimedSequenceResult(
       ctx,
       sequence,
       processedMessageIds,
-      result.reply.text
+      result.uncertainReplyText ?? result.reply.text
     );
     return;
   }
@@ -2687,10 +2813,43 @@ async function restoreRejectedSequenceCoverage(
   return restored ? new Set(rejectedMessageIds) : new Set();
 }
 
+/** Uma rejeição definitiva preservada na BD garante UMA nova passagem de
+ *  processamento. Ao entrar nessa passagem, a prova é consumida: se este
+ *  ciclo também esgotar sem chegar ao provider, a mensagem sai para o estado
+ *  terminal em vez de ganhar orçamentos ilimitados. */
+async function consumeRejectedSubmissionRetries(
+  ctx: BotReplyCtx,
+  sequence: ClaimedBotAiSequence
+): Promise<void> {
+  if (!sequence.messages.some((message) => message.submissionRejectedAt)) {
+    return;
+  }
+  await ctx.prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT "id" FROM "bot_ai_reply_sequences" WHERE "id" = ${sequence.id} FOR UPDATE`;
+    const fresh = await tx.botAiReplySequence.findUnique({
+      select: { claimToken: true, generation: true, status: true },
+      where: { id: sequence.id },
+    });
+    if (!sequenceClaimMatches(fresh, sequence)) {
+      return;
+    }
+    await tx.botAiReplySequenceMessage.updateMany({
+      data: { submissionRejectedAt: null },
+      where: {
+        sequenceId: sequence.id,
+        submissionRejectedAt: { not: null },
+        submittedExternalId: null,
+        submittedGeneration: null,
+      },
+    });
+  });
+}
+
 async function restorableActiveSequenceMessages(
   ctx: BotReplyCtx,
   sequence: ClaimedBotAiSequence
 ): Promise<ClaimedBotAiSequence["messages"]> {
+  await consumeRejectedSubmissionRetries(ctx, sequence);
   const restoredCoverage = await restoreRejectedSequenceCoverage(ctx, sequence);
   return sequence.messages.filter(
     (message) =>
@@ -2960,13 +3119,9 @@ export async function retryClaimedBotAiSequence(
       claimToken: sequence.claimToken,
       generation: sequence.generation,
       sequenceId: sequence.id,
-      processedMessageIds: sequence.messages
-        .filter(
-          (message) =>
-            message.submittedGeneration != null ||
-            message.submittedExternalId != null
-        )
-        .map((message) => message.id),
+      // O snapshot inteiro é o trabalho esgotado. Mensagens que chegarem
+      // depois do claim não constam deste array e sobrevivem na BD com orçamento próprio.
+      exhaustedMessageIds: sequence.messages.map((message) => message.id),
     });
     return;
   }

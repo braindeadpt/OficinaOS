@@ -3,6 +3,7 @@ import type { Prisma, PrismaClient } from "@generated/client";
 import {
   inboxConversationKey,
   internationalPhoneDigits,
+  legacyInboxConversationKey,
 } from "@shared/utils/phone.js";
 
 /** Teto total da espera — uma sequência nunca fica mais de 60 s aberta. */
@@ -41,9 +42,15 @@ function cancellationConversationKeys(
   phone: string,
   countryCode: string
 ): string[] {
-  return ["evolution", "sms", "whatsapp"].map((channel) =>
-    inboxConversationKey(channel, phone, countryCode)
-  );
+  return [
+    ...new Set(
+      ["evolution", "sms", "whatsapp"].flatMap((channel) => {
+        const current = inboxConversationKey(channel, phone, countryCode);
+        const legacy = legacyInboxConversationKey(channel, phone, countryCode);
+        return current === legacy ? [current] : [current, legacy];
+      })
+    ),
+  ];
 }
 
 function botAiConversationKeysWhere(conversationKeys: string[]) {
@@ -650,10 +657,11 @@ export async function finishBotAiSequenceSuccess(
 
 /**
  * Esgota o orçamento de retries da geração atual sem a deixar imediatamente
- * elegível outra vez. Mensagens já submetidas saem da fila; se restarem
- * perguntas nunca submetidas, a sequência avança uma geração interna com o
- * seu próprio orçamento (sem resposta nova nem envio duplicado). Sem trabalho
- * por cobrir, a sequência fica terminal FAILED para reconciliação/limpeza.
+ * elegível outra vez. Todas as mensagens do snapshot reclamado saem da fila —
+ * são o trabalho que já falhou vezes suficientes; só mensagens chegadas depois
+ * desse snapshot podem continuar, agora com uma geração/orçamento próprios.
+ * Sem trabalho novo por cobrir, a sequência fica terminal FAILED para
+ * reconciliação/limpeza.
  */
 export async function exhaustBotAiSequenceGeneration(
   prisma: PrismaClient,
@@ -661,7 +669,7 @@ export async function exhaustBotAiSequenceGeneration(
     claimToken: string;
     generation: number;
     now?: Date;
-    processedMessageIds: string[];
+    exhaustedMessageIds: string[];
     sequenceId: string;
   }
 ): Promise<void> {
@@ -697,8 +705,14 @@ export async function exhaustBotAiSequenceGeneration(
     await tx.botAiReplySequenceMessage.deleteMany({
       where: {
         OR: [
-          { id: { in: input.processedMessageIds } },
-          { submittedGeneration: { not: null } },
+          {
+            id: { in: input.exhaustedMessageIds },
+            submissionRejectedAt: null,
+          },
+          {
+            submissionRejectedAt: null,
+            submittedGeneration: { not: null },
+          },
         ],
         sequenceId: fresh.id,
       },
@@ -724,9 +738,9 @@ export async function exhaustBotAiSequenceGeneration(
       return;
     }
 
-    // As perguntas nunca submetidas continuam elegíveis, mas não herdam o
-    // orçamento já esgotado: a geração interna nova recomeça em backoff e a
-    // resposta é recomposta (o rascunho reservado pertencia à geração velha).
+    // Apenas mensagens chegadas depois do snapshot esgotado continuam
+    // elegíveis. Não herdam o orçamento já gasto: a geração interna nova
+    // recomeça em backoff e a resposta é recomposta.
     await tx.botAiReplySequence.update({
       data: {
         attemptCount: 0,
