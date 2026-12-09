@@ -159,15 +159,17 @@ function isUniqueViolation(err: unknown): boolean {
   );
 }
 
+type StaffReplyStatus = "SENT" | "SENDING";
+
 async function sendStaffReplyDraft(
   prisma: PrismaClient,
   log: FastifyBaseLogger,
   draftId: string,
   userId: string
-): Promise<void> {
+): Promise<StaffReplyStatus> {
   const out = await sendApprovedDraft(prisma, log, draftId, userId);
   if (!out.error) {
-    return;
+    return "SENT";
   }
   // Idempotente: uma segunda submissão durante o envio da primeira não é
   // erro — a mensagem já está reservada (SENDING) ou enviada. O lock de
@@ -178,8 +180,8 @@ async function sendStaffReplyDraft(
       where: { id: draftId },
     })
   )?.status;
-  if (status && ["SENDING", "SENT"].includes(status)) {
-    return;
+  if (status === "SENDING" || status === "SENT") {
+    return status;
   }
   throw new AppError("VALIDATION_ERROR", { message: out.error });
 }
@@ -482,7 +484,11 @@ export const inboxRoutes: FastifyPluginAsync = async (app) => {
               where: { idempotencyKey: body.idempotencyKey },
             })
           : null;
-      const sendExistingKeyedDraft = async (
+      const replyWithStatus = (status: StaffReplyStatus) =>
+        status === "SENT"
+          ? reply.send({ ok: true })
+          : reply.code(202).send({ ok: false, status });
+      const sendExistingKeyedDraft = (
         keyed: {
           conversationId: string;
           id: string;
@@ -491,18 +497,20 @@ export const inboxRoutes: FastifyPluginAsync = async (app) => {
         } | null
       ) => {
         if (!keyed) {
-          return false;
+          return null;
         }
         if (keyed.conversationId !== id || keyed.text !== body.texto) {
           throw new AppError("CONFLICT");
         }
-        if (!["SENDING", "SENT"].includes(keyed.status)) {
-          await sendStaffReplyDraft(app.prisma, app.log, keyed.id, userId);
-        }
-        return true;
+        return keyed.status === "SENT"
+          ? "SENT"
+          : sendStaffReplyDraft(app.prisma, app.log, keyed.id, userId);
       };
-      if (await sendExistingKeyedDraft(await findKeyedDraft())) {
-        return reply.send({ ok: true });
+      const existingStatus = await sendExistingKeyedDraft(
+        await findKeyedDraft()
+      );
+      if (existingStatus) {
+        return replyWithStatus(existingStatus);
       }
       let draft: { id: string };
       try {
@@ -527,13 +535,17 @@ export const inboxRoutes: FastifyPluginAsync = async (app) => {
         if (!(body.idempotencyKey && isUniqueViolation(err))) {
           throw err;
         }
-        if (!(await sendExistingKeyedDraft(await findKeyedDraft()))) {
+        const racedStatus = await sendExistingKeyedDraft(
+          await findKeyedDraft()
+        );
+        if (!racedStatus) {
           throw err;
         }
-        return reply.send({ ok: true });
+        return replyWithStatus(racedStatus);
       }
-      await sendStaffReplyDraft(app.prisma, app.log, draft.id, userId);
-      return reply.send({ ok: true });
+      return replyWithStatus(
+        await sendStaffReplyDraft(app.prisma, app.log, draft.id, userId)
+      );
     }
   );
 

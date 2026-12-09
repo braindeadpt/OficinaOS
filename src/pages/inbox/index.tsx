@@ -17,44 +17,26 @@ const POLL_MS = 15_000;
 const STATUS_POLL_MS = 60_000;
 const COMPOSER_DRAFTS_KEY = "oficinaos.inbox-drafts.v1";
 
-function readComposerDrafts(): Record<string, string> {
-  if (typeof window === "undefined") {
-    return {};
-  }
-  try {
-    const raw = window.localStorage.getItem(COMPOSER_DRAFTS_KEY);
-    if (!raw) {
-      return {};
-    }
-    const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return {};
-    }
-    const drafts: Record<string, string> = {};
-    for (const [conversationId, text] of Object.entries(parsed)) {
-      if (typeof text === "string") {
-        drafts[conversationId] = text;
-      }
-    }
-    return drafts;
-  } catch {
-    return {};
-  }
+interface ComposerDraft {
+  idempotencyKey?: string;
+  text: string;
 }
 
-function writeComposerDrafts(drafts: Record<string, string>): void {
-  if (typeof window === "undefined") {
-    return;
-  }
-  try {
-    if (Object.keys(drafts).length === 0) {
-      window.localStorage.removeItem(COMPOSER_DRAFTS_KEY);
-    } else {
-      window.localStorage.setItem(COMPOSER_DRAFTS_KEY, JSON.stringify(drafts));
+function composerDraftKey(conversationId: string): string {
+  return `${COMPOSER_DRAFTS_KEY}:${conversationId}`;
+}
+
+function readLegacyComposerDraft(conversationId: string): ComposerDraft | null {
+  const raw = window.localStorage.getItem(COMPOSER_DRAFTS_KEY);
+  if (raw) {
+    const text = (JSON.parse(raw) as Record<string, unknown> | null)?.[
+      conversationId
+    ];
+    if (typeof text === "string") {
+      return { text };
     }
-  } catch {
-    // Sem storage o compositor continua a funcionar só em memória.
   }
+  return null;
 }
 
 function newIdempotencyKey(): string {
@@ -298,14 +280,18 @@ export default function InboxPage() {
   const [users, setUsers] = useState<StaffUser[]>([]);
   const [filter, setFilter] = useState<Filter | null>(null);
   const [channel, setChannel] = useState("");
-  const [replyText, setReplyText] = useState("");
+  const [composerDraft, setComposerDraft] = useState<ComposerDraft | null>(
+    null
+  );
+  const replyText = composerDraft?.text ?? "";
   const [sending, setSending] = useState(false);
   // Ref (não state): dois Enter no mesmo tick liam sending=false — o
   // servidor criava um rascunho por pedido e o cliente recebia a
   // resposta em duplicado (BUG #164 r8).
   const sendingRef = useRef(false);
-  const idempotencyKeyRef = useRef<string | null>(null);
-  const composerDraftsRef = useRef<Record<string, string> | null>(null);
+  const unsavedComposerDraftsRef = useRef(
+    new Map<string, ComposerDraft | null>()
+  );
   const selectedIdRef = useRef<string | null>(null);
   const detailReqSeqRef = useRef(0);
   const appliedDetailSeqRef = useRef(0);
@@ -315,29 +301,37 @@ export default function InboxPage() {
   const [notEnabled, setNotEnabled] = useState(false);
   const threadRef = useRef<HTMLDivElement>(null);
 
-  function getComposerDrafts(): Record<string, string> {
-    if (composerDraftsRef.current === null) {
-      composerDraftsRef.current = readComposerDrafts();
+  function getComposerDraft(conversationId: string): ComposerDraft | null {
+    const unsaved = unsavedComposerDraftsRef.current.get(conversationId);
+    if (unsaved !== undefined) {
+      return unsaved;
     }
-    return composerDraftsRef.current;
+    try {
+      const raw = window.localStorage.getItem(composerDraftKey(conversationId));
+      if (raw === null) {
+        return readLegacyComposerDraft(conversationId);
+      }
+      const draft = JSON.parse(raw) as ComposerDraft | null;
+      return typeof draft?.text === "string" ? draft : null;
+    } catch {
+      return null;
+    }
   }
 
-  function setComposerDraft(conversationId: string, text: string): void {
-    const next = { ...getComposerDrafts() };
-    if (text.trim()) {
-      next[conversationId] = text;
-    } else {
-      delete next[conversationId];
+  function storeComposerDraft(
+    conversationId: string,
+    draft: ComposerDraft | null
+  ): void {
+    try {
+      // O marcador null impede que um rascunho antigo volte a aparecer.
+      window.localStorage.setItem(
+        composerDraftKey(conversationId),
+        JSON.stringify(draft)
+      );
+      unsavedComposerDraftsRef.current.delete(conversationId);
+    } catch {
+      unsavedComposerDraftsRef.current.set(conversationId, draft);
     }
-    composerDraftsRef.current = next;
-    writeComposerDrafts(next);
-  }
-
-  function clearComposerDraft(conversationId: string): void {
-    const next = { ...getComposerDrafts() };
-    delete next[conversationId];
-    composerDraftsRef.current = next;
-    writeComposerDrafts(next);
   }
 
   useEffect(() => {
@@ -464,7 +458,7 @@ export default function InboxPage() {
     if (id !== selectedId) {
       // Cada tecla já gravou o rascunho da conversa anterior; aqui só se
       // restaura o desta. Cada conversa tem o seu, nunca o texto de outra.
-      setReplyText(getComposerDrafts()[id] ?? "");
+      setComposerDraft(getComposerDraft(id));
     }
     if (id !== selectedId) {
       setSelected(null);
@@ -534,17 +528,30 @@ export default function InboxPage() {
     sendingRef.current = true;
     setSending(true);
     try {
-      if (!idempotencyKeyRef.current) {
-        idempotencyKeyRef.current = newIdempotencyKey();
+      const draft = composerDraft?.idempotencyKey
+        ? composerDraft
+        : getComposerDraft(selectedId);
+      const idempotencyKey =
+        (draft?.text === replyText && draft.idempotencyKey) ||
+        newIdempotencyKey();
+      const pendingDraft = { idempotencyKey, text: replyText };
+      setComposerDraft(pendingDraft);
+      storeComposerDraft(selectedId, pendingDraft);
+      const res = await api.post<{ ok: boolean }>(
+        `/inbox/conversations/${selectedId}/reply`,
+        { idempotencyKey, texto: text }
+      );
+      if (res.data?.ok !== true) {
+        return;
       }
-      const idempotencyKey = idempotencyKeyRef.current;
-      await api.post(`/inbox/conversations/${selectedId}/reply`, {
-        idempotencyKey,
-        texto: text,
-      });
-      idempotencyKeyRef.current = null;
-      setReplyText("");
-      clearComposerDraft(selectedId);
+      if (getComposerDraft(selectedId)?.idempotencyKey === idempotencyKey) {
+        storeComposerDraft(selectedId, null);
+      }
+      if (selectedIdRef.current === selectedId) {
+        setComposerDraft((current) =>
+          current?.idempotencyKey === idempotencyKey ? null : current
+        );
+      }
       await loadConversationDetail(selectedId);
       await loadMessages(selectedId);
     } catch (err) {
@@ -824,10 +831,12 @@ export default function InboxPage() {
                     className="min-h-11 flex-1 resize-none rounded-xl border border-outline-variant bg-surface-container-lowest px-3 py-2.5 text-sm"
                     onChange={(e) => {
                       const text = e.target.value;
-                      idempotencyKeyRef.current = null;
-                      setReplyText(text);
+                      setComposerDraft({ text });
                       if (selectedId) {
-                        setComposerDraft(selectedId, text);
+                        storeComposerDraft(
+                          selectedId,
+                          text.trim() ? { text } : null
+                        );
                       }
                     }}
                     onKeyDown={(e) => {

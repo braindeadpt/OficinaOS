@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useAiInboxStore } from "@/stores/ai-inbox";
 import InboxPage from "..";
@@ -59,7 +59,7 @@ describe("inbox composer drafts", () => {
     vi.clearAllMocks();
     window.localStorage.clear();
     useAiInboxStore.setState({ enabled: true });
-    mocks.post.mockResolvedValue({ data: {} });
+    mocks.post.mockReset().mockResolvedValue({ data: { ok: true } });
     mocks.get.mockImplementation((url: string) => {
       if (url === "/users") {
         return Promise.resolve({ data: { users: [] } });
@@ -136,6 +136,117 @@ describe("inbox composer drafts", () => {
     await openConversation("Cliente B");
     expect(screen.getByPlaceholderText("inbox.reply_placeholder")).toHaveValue(
       "rascunho da conversa B"
+    );
+  });
+  it("retoma a mesma chave após 202 ou reload e usa outra após editar", async () => {
+    mocks.post.mockResolvedValue({ data: { ok: false, status: "SENDING" } });
+    const first = render(<InboxPage />);
+    await flush();
+    await openConversation("Cliente A");
+
+    const composer = () =>
+      screen.getByPlaceholderText("inbox.reply_placeholder");
+    async function send() {
+      fireEvent.keyDown(composer(), { key: "Enter" });
+      await flush();
+      return mocks.post.mock.lastCall?.[1];
+    }
+
+    fireEvent.change(composer(), { target: { value: "resposta A" } });
+    const original = await send();
+    expect(composer()).toHaveValue("resposta A");
+    expect(original.idempotencyKey).toEqual(expect.any(String));
+
+    await openConversation("Cliente B");
+    fireEvent.change(composer(), { target: { value: "resposta A" } });
+    const other = await send();
+    expect(other.idempotencyKey).not.toBe(original.idempotencyKey);
+
+    first.unmount();
+    render(<InboxPage />);
+    await flush();
+    await openConversation("Cliente A");
+    expect(composer()).toHaveValue("resposta A");
+    expect(await send()).toEqual(original);
+
+    fireEvent.change(composer(), { target: { value: "resposta editada" } });
+    mocks.post.mockResolvedValueOnce({ data: { ok: true } });
+    const edited = await send();
+    expect(edited.texto).toBe("resposta editada");
+    expect(edited.idempotencyKey).not.toBe(original.idempotencyKey);
+    expect(composer()).toHaveValue("");
+
+    await openConversation("Cliente B");
+    expect(await send()).toEqual(other);
+    await openConversation("Cliente A");
+    expect(composer()).toHaveValue("");
+  });
+
+  it("uma confirmação atrasada preserva novas edições e a conversa aberta", async () => {
+    let confirm: (() => void) | undefined;
+    mocks.post.mockReturnValueOnce(
+      new Promise((resolve) => {
+        confirm = () => resolve({ data: { ok: true } });
+      })
+    );
+    render(<InboxPage />);
+    await flush();
+    await openConversation("Cliente A");
+    const composer = () =>
+      screen.getByPlaceholderText("inbox.reply_placeholder");
+    fireEvent.change(composer(), { target: { value: "resposta A" } });
+    fireEvent.keyDown(composer(), { key: "Enter" });
+    fireEvent.change(composer(), { target: { value: "nova resposta A" } });
+
+    await openConversation("Cliente B");
+    fireEvent.change(composer(), { target: { value: "resposta B" } });
+    await act(async () => {
+      confirm?.();
+      await Promise.resolve();
+    });
+    expect(composer()).toHaveValue("resposta B");
+
+    await openConversation("Cliente A");
+    expect(composer()).toHaveValue("nova resposta A");
+  });
+
+  it("gravar ou limpar numa aba preserva o rascunho de outra conversa noutra aba", async () => {
+    window.localStorage.setItem(
+      "oficinaos.inbox-drafts.v1",
+      JSON.stringify({ "conv-a": "rascunho anterior" })
+    );
+    const firstTab = render(<InboxPage />);
+    const secondTab = render(<InboxPage />);
+    await flush();
+    const composer = (container: HTMLElement) =>
+      within(container).getByPlaceholderText("inbox.reply_placeholder");
+
+    fireEvent.click(within(firstTab.container).getByText("Cliente A"));
+    await flush();
+    expect(composer(firstTab.container)).toHaveValue("rascunho anterior");
+
+    fireEvent.click(within(secondTab.container).getByText("Cliente B"));
+    await flush();
+    fireEvent.change(composer(secondTab.container), {
+      target: { value: "resposta B" },
+    });
+    fireEvent.change(composer(firstTab.container), {
+      target: { value: "resposta A" },
+    });
+    fireEvent.keyDown(composer(firstTab.container), { key: "Enter" });
+    await flush();
+
+    firstTab.unmount();
+    secondTab.unmount();
+    render(<InboxPage />);
+    await flush();
+    await openConversation("Cliente A");
+    expect(screen.getByPlaceholderText("inbox.reply_placeholder")).toHaveValue(
+      ""
+    );
+    await openConversation("Cliente B");
+    expect(screen.getByPlaceholderText("inbox.reply_placeholder")).toHaveValue(
+      "resposta B"
     );
   });
 });

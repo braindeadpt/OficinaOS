@@ -145,6 +145,57 @@ describe("inbox staff reply idempotency", () => {
     expect(mockSendApprovedDraft).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    false,
+    true,
+  ])("SENDING devolve 202 até a recuperação confirmar o envio (corrida unique: %s)", async (hideFirstKeyLookup) => {
+    const { drafts, prisma } = makeFakePrisma({ hideFirstKeyLookup });
+    const payload = {
+      idempotencyKey: "browser-key-recovery",
+      texto: "Resposta ao cliente",
+    };
+    const draft = {
+      approvedAt: new Date(),
+      approvedById: "u-1",
+      conversationId: "conv-1",
+      createdById: "u-1",
+      id: "draft-recovery",
+      idempotencyKey: payload.idempotencyKey,
+      status: "SENDING",
+      text: payload.texto,
+    };
+    drafts.set(draft.id, draft);
+    mockSendApprovedDraft
+      .mockResolvedValueOnce({ error: "rascunho já está a ser enviado" })
+      .mockImplementationOnce(() => {
+        draft.status = "SENT";
+        return Promise.resolve({ result: { ja_enviado: true } });
+      });
+    const app = await buildApp(prisma);
+    const send = () =>
+      app.inject({
+        method: "POST",
+        payload,
+        url: "/inbox/conversations/conv-1/reply",
+      });
+
+    const pending = await send();
+    expect(pending.statusCode).toBe(202);
+    expect(pending.json()).toEqual({ ok: false, status: "SENDING" });
+
+    const recovered = await send();
+    expect(recovered.statusCode).toBe(200);
+    expect(recovered.json()).toEqual({ ok: true });
+    expect(drafts.size).toBe(1);
+    expect(mockSendApprovedDraft).toHaveBeenCalledTimes(2);
+    expect(mockSendApprovedDraft).toHaveBeenLastCalledWith(
+      prisma,
+      expect.anything(),
+      draft.id,
+      "u-1"
+    );
+  });
+
   it("uma corrida perdida na unique retoma o rascunho já criado", async () => {
     const { drafts, prisma } = makeFakePrisma({ hideFirstKeyLookup: true });
     drafts.set("draft-existing", {
