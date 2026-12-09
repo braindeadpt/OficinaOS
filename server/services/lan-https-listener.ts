@@ -14,8 +14,10 @@ import { reconcileLanHttpsFirewall } from "./windows-lan-security.js";
  * Bun 1.4.4 does not implement node:https.Server#setSecureContext. The
  * public listener is therefore a plain TCP server whose accepted sockets are
  * wrapped in tls.TLSSocket with the *current* SecureContext. Replacing that
- * context affects only new handshakes — certificate rotation stays hot —
- * while clearLanHttpsCertificate destroys the active TLS sockets explicitly.
+ * context affects only new handshakes — certificate rotation stays hot.
+ * Sessions carry the material mode captured at their handshake, so a later
+ * Cloud/manual transition can retire only that identity after any response
+ * already in flight finishes.
  */
 let tcpServer: net.Server | null = null;
 let parserServer: http.Server | null = null;
@@ -25,7 +27,66 @@ let certificateLoaded = false;
 let activeCertificateExpiresAt: Date | null = null;
 let activeSecureContext: tls.SecureContext | null = null;
 let activeMaterialMode: "cloud" | "manual" | null = null;
+interface ActiveTlsSocketMeta {
+  materialMode: "cloud" | "manual" | null;
+  pendingResponses: number;
+  retireAfterResponse: boolean;
+  retireTimer: NodeJS.Timeout | null;
+  upgraded: boolean;
+}
+
 const activeTlsSockets = new Set<tls.TLSSocket>();
+const tlsSocketMeta = new Map<tls.TLSSocket, ActiveTlsSocketMeta>();
+// Respostas pequenas como unpair/remoção terminam em milissegundos; o limite
+// existe para streams ou clientes pendurados não manterem uma identidade
+// revogada aberta indefinidamente.
+const RETIRE_RESPONSE_GRACE_MS = 5000;
+
+function retireTlsSocketWhenDrained(socket: tls.TLSSocket): void {
+  const meta = tlsSocketMeta.get(socket);
+  if (!(meta && meta.pendingResponses > 0) || meta?.upgraded) {
+    socket.destroy();
+    return;
+  }
+  if (meta.retireAfterResponse) {
+    return;
+  }
+  meta.retireAfterResponse = true;
+  meta.retireTimer = setTimeout(() => {
+    socket.destroy();
+  }, RETIRE_RESPONSE_GRACE_MS);
+  meta.retireTimer.unref();
+}
+
+function trackResponseLifecycle(
+  socket: tls.TLSSocket,
+  res: http.ServerResponse
+): void {
+  const meta = tlsSocketMeta.get(socket);
+  if (!meta) {
+    return;
+  }
+  meta.pendingResponses += 1;
+  let settled = false;
+  const settle = () => {
+    if (settled) {
+      return;
+    }
+    settled = true;
+    meta.pendingResponses = Math.max(0, meta.pendingResponses - 1);
+    if (meta.pendingResponses === 0 && meta.retireAfterResponse) {
+      if (meta.retireTimer) {
+        clearTimeout(meta.retireTimer);
+        meta.retireTimer = null;
+      }
+      // `finish` já entregou a resposta ao kernel; end() fecha o TLS sem
+      // transformar essa última resposta num reset.
+      socket.end();
+    }
+  };
+  res.once("finish", settle);
+  res.once("close", settle);
+}
 
 async function reconcileWindowsFirewall(enabled: boolean): Promise<void> {
   try {
@@ -92,6 +153,7 @@ function acceptTlsConnection(
   app: FastifyInstance
 ): void {
   const secureContext = activeSecureContext;
+  const materialMode = activeMaterialMode;
   if (!secureContext) {
     raw.destroy();
     return;
@@ -108,7 +170,21 @@ function acceptTlsConnection(
     return;
   }
   activeTlsSockets.add(tlsSocket);
-  tlsSocket.once("close", () => activeTlsSockets.delete(tlsSocket));
+  tlsSocketMeta.set(tlsSocket, {
+    materialMode,
+    pendingResponses: 0,
+    retireAfterResponse: false,
+    retireTimer: null,
+    upgraded: false,
+  });
+  tlsSocket.once("close", () => {
+    const meta = tlsSocketMeta.get(tlsSocket);
+    if (meta?.retireTimer) {
+      clearTimeout(meta.retireTimer);
+    }
+    activeTlsSockets.delete(tlsSocket);
+    tlsSocketMeta.delete(tlsSocket);
+  });
   tlsSocket.once("error", (err) => {
     app.log.debug({ err }, "lan-https client error");
   });
@@ -141,6 +217,13 @@ export async function startLanHttpsListener(
   registeredApp = app;
   const env = loadEnv();
   const parser = http.createServer((req, res) => {
+    const socket = req.socket as tls.TLSSocket;
+    if (tlsSocketMeta.get(socket)?.retireAfterResponse) {
+      // Pipelining não pode reutilizar uma identidade já reformada: trabalho
+      // novo é descartado e a ligação fecha quando a resposta anterior sair.
+      return;
+    }
+    trackResponseLifecycle(socket, res);
     app.routing(req, res);
   });
   parser.requestTimeout = 30_000;
@@ -148,6 +231,10 @@ export async function startLanHttpsListener(
     if ((req.url ?? "").split("?", 1)[0] !== "/ws") {
       socket.destroy();
       return;
+    }
+    const meta = tlsSocketMeta.get(socket as tls.TLSSocket);
+    if (meta) {
+      meta.upgraded = true;
     }
     proxyWebSocketUpgrade(req, socket, head, app);
   });
@@ -190,17 +277,25 @@ export function updateLanHttpsCertificate(input: {
   cert: string;
   expiresAt?: Date | null;
   key: string;
-  materialMode?: "cloud" | "manual";
+  materialMode: "cloud" | "manual";
 }): boolean {
   if (!tcpServer) {
     return false;
   }
+  const previousMaterialMode = activeMaterialMode;
   activeSecureContext = tls.createSecureContext({
     cert: input.cert,
     key: input.key,
   });
   activeCertificateExpiresAt = input.expiresAt ?? null;
-  activeMaterialMode = input.materialMode ?? null;
+  activeMaterialMode = input.materialMode;
+  if (
+    previousMaterialMode &&
+    activeMaterialMode &&
+    previousMaterialMode !== activeMaterialMode
+  ) {
+    retireLanHttpsTlsMaterialMode(previousMaterialMode);
+  }
   certificateLoaded = true;
   syncWindowsFirewall();
   return true;
@@ -217,11 +312,18 @@ export function clearLanHttpsCertificate(options?: {
   activeMaterialMode = null;
   activeSecureContext = null;
   for (const socket of activeTlsSockets) {
-    socket.destroy();
+    retireTlsSocketWhenDrained(socket);
   }
-  activeTlsSockets.clear();
   if (options?.syncFirewall !== false) {
     syncWindowsFirewall();
+  }
+}
+
+export function retireLanHttpsTlsMaterialMode(mode: "cloud" | "manual"): void {
+  for (const socket of activeTlsSockets) {
+    if (tlsSocketMeta.get(socket)?.materialMode === mode) {
+      retireTlsSocketWhenDrained(socket);
+    }
   }
 }
 
@@ -259,12 +361,10 @@ export async function stopLanHttpsListener(options?: {
     await reconcileWindowsFirewall(false);
     return;
   }
-  await new Promise<void>((resolve) => {
-    currentTcp.close(() => resolve());
-    for (const socket of activeTlsSockets) {
-      socket.destroy();
-    }
-  });
+  // close() deixa imediatamente de aceitar handshakes novos. Não se espera
+  // pelo callback: as respostas já em curso terminam primeiro e fecham-se
+  // graciosamente no listener de finish acima.
+  currentTcp.close();
   currentParser?.removeAllListeners();
   await reconcileWindowsFirewall(false);
 }

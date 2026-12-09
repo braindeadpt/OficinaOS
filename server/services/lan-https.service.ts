@@ -673,6 +673,24 @@ async function reapplyLanHttpsCertificateLocked(
       await stopLanHttpsListener();
       return false;
     }
+    // Ao sair do Pro, as colunas públicas ainda podem descrever o certificado
+    // Cloud. Reconcilia-as antes de servir o fallback: caso contrário o
+    // hostname manual ficaria sem trusted origin até à manutenção agendada.
+    if (mode === "manual" && effectiveMode(row) === "manual") {
+      await prisma.shopSettings.update({
+        data: {
+          lanHttpsCertificatePem: material.certificatePem,
+          lanHttpsExpiresAt: cert.validToDate,
+          lanHttpsHostname: hostname,
+          lanHttpsManualHostname: hostname,
+          lanHttpsMode: "manual",
+          lanHttpsRenewAfter: new Date(
+            cert.validToDate.getTime() - RENEW_BEFORE_MS
+          ),
+        },
+        where: { id: "default" },
+      });
+    }
     return await applyLanHttpsCertificate({
       cert: material.certificatePem,
       expiresAt: cert.validToDate,

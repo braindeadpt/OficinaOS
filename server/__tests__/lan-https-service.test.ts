@@ -556,6 +556,36 @@ describe("certificado manual da loja", () => {
     expect(row.lanHttpsHostname).toBe(HOSTNAME);
   });
 
+  it("reconcilia os metadados manuais no reload imediato depois do ciclo Pro", async () => {
+    const port = await freePort();
+    setEnv("HTTPS_PORT", String(port));
+    resetEnvForTests();
+    const app = Fastify({ logger: false });
+    registerLanHttpsApp(app);
+    const keyPem = newEcKeyPem();
+    const certificatePem = await makeCertificate({ keyPem });
+    const { prisma, row } = fakePrisma();
+    await installManualLanHttpsCertificate(prisma as never, {
+      certificatePem,
+      hostname: HOSTNAME,
+      keyPem,
+    });
+
+    row.lanHttpsCertificatePem = "cloud-public-certificate";
+    row.lanHttpsHostname = "abc123.lan.oficinaos.app";
+    row.lanHttpsMode = "cloud";
+
+    await expect(reapplyLanHttpsCertificate(prisma as never)).resolves.toBe(
+      true
+    );
+
+    expect(row.lanHttpsMode).toBe("manual");
+    expect(row.lanHttpsCertificatePem).toBe(`${certificatePem.trimEnd()}
+`);
+    expect(row.lanHttpsHostname).toBe(HOSTNAME);
+    expect(row.lanHttpsManualHostname).toBe(HOSTNAME);
+  });
+
   it("recusa chave trocada e certificado expirado", async () => {
     const keyPem = newEcKeyPem();
     const otherKeyPem = newEcKeyPem();

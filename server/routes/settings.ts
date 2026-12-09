@@ -73,6 +73,7 @@ import {
   reapplyLanHttpsCertificate,
   removeManualLanHttpsCertificate,
 } from "../services/lan-https.service.js";
+import { retireLanHttpsTlsMaterialMode } from "../services/lan-https-listener.js";
 import { pushPontoCloudConfig } from "../services/ponto/config-sync.js";
 import {
   clearInvoicingTaxSelection,
@@ -568,10 +569,12 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
     async (req, reply) => {
       assertNotDemoMode();
       const { cloudDeleted } = await unpairCloud(app.prisma, req.log);
-      // O unpair já fecha um contexto Cloud ativo. Este reload imediato faz a
-      // transição para o modo gratuito guardado (manual válido), ou confirma
-      // TLS desligado quando não existe fallback utilizável.
+      // O reload imediato faz a transição para o modo gratuito guardado
+      // (manual válido), ou confirma TLS desligado quando não existe fallback
+      // utilizável. As sessões aceites com o certificado Cloud são reformadas
+      // pela identidade do handshake; a resposta atual termina antes do close.
       await reapplyLanHttpsCertificate(app.prisma, req.log);
+      retireLanHttpsTlsMaterialMode("cloud");
       return reply.send({ ok: true, cloudDeleted });
     }
   );

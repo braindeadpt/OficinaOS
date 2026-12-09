@@ -18,6 +18,7 @@ import { resetEnvForTests } from "../config/env.js";
 import {
   lanHttpsListenerMaterialMode,
   lanHttpsListenerState,
+  retireLanHttpsTlsMaterialMode,
   startLanHttpsListener,
   stopLanHttpsListener,
   updateLanHttpsCertificate,
@@ -69,6 +70,39 @@ async function makeCertificate(hostname: string): Promise<{
     cert: cert.toString("pem"),
     key: keyObject.export({ format: "pem", type: "pkcs8" }).toString(),
   };
+}
+
+function httpsRequest(
+  port: number,
+  path: string,
+  servername: string
+): Promise<{ body: string; status: number }> {
+  return new Promise((resolve, reject) => {
+    const socket = tls.connect(
+      {
+        host: "127.0.0.1",
+        port,
+        rejectUnauthorized: false,
+        servername,
+      },
+      () => {
+        socket.write(
+          `GET ${path} HTTP/1.1\r\nHost: ${servername}\r\nConnection: close\r\n\r\n`
+        );
+      }
+    );
+    const chunks: Buffer[] = [];
+    socket.on("data", (chunk: Buffer) => chunks.push(chunk));
+    socket.once("end", () => {
+      const raw = Buffer.concat(chunks).toString();
+      const [head, ...rest] = raw.split("\r\n\r\n");
+      resolve({
+        body: rest.join("\r\n\r\n"),
+        status: Number(head?.split(" ")[1]),
+      });
+    });
+    socket.once("error", reject);
+  });
 }
 
 function peerCertificateSan(port: number, servername: string): Promise<string> {
@@ -140,6 +174,78 @@ describe("listener HTTPS LAN", () => {
     expect(lanHttpsListenerState().certificateLoaded).toBe(true);
   });
 
+  it("preserva a resposta HTTPS que pediu o stop do listener", async () => {
+    const port = await freePort();
+    process.env.HTTPS_PORT = String(port);
+    process.env.HOST = "127.0.0.1";
+    resetEnvForTests();
+
+    const app = Fastify({ logger: false });
+    app.get("/api/stop", async () => {
+      await stopLanHttpsListener();
+      return { ok: true };
+    });
+    await app.ready();
+    await startLanHttpsListener(app);
+    const material = await makeCertificate("stop.test.local");
+    expect(
+      updateLanHttpsCertificate({
+        cert: material.cert,
+        expiresAt: new Date(Date.now() + 60_000),
+        key: material.key,
+        materialMode: "cloud",
+      })
+    ).toBe(true);
+
+    const response = await httpsRequest(port, "/api/stop", "stop.test.local");
+
+    expect(response.status).toBe(200);
+    expect(response.body).toContain('"ok":true');
+    expect(lanHttpsListenerState().listening).toBe(false);
+  });
+
+  it("reforma só as sessões aceites com o material Cloud", async () => {
+    const port = await freePort();
+    process.env.HTTPS_PORT = String(port);
+    process.env.HOST = "127.0.0.1";
+    resetEnvForTests();
+
+    let releaseHold!: () => void;
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    const app = Fastify({ logger: false });
+    app.get("/api/hold", async () => {
+      markStarted();
+      await new Promise<void>((resolve) => {
+        releaseHold = resolve;
+      });
+      return { ok: true };
+    });
+    await app.ready();
+    await startLanHttpsListener(app);
+    const material = await makeCertificate("cloud.test.local");
+    expect(
+      updateLanHttpsCertificate({
+        cert: material.cert,
+        expiresAt: new Date(Date.now() + 60_000),
+        key: material.key,
+        materialMode: "cloud",
+      })
+    ).toBe(true);
+
+    const pending = httpsRequest(port, "/api/hold", "cloud.test.local");
+    await started;
+    retireLanHttpsTlsMaterialMode("manual");
+    retireLanHttpsTlsMaterialMode("cloud");
+    releaseHold();
+
+    const response = await pending;
+    expect(response.status).toBe(200);
+    expect(response.body).toContain('"ok":true');
+  });
+
   it("encaminha upgrades /ws do TLS para o listener HTTP interno", async () => {
     const httpPort = await freePort();
     const httpsPort = await freePort();
@@ -164,6 +270,7 @@ describe("listener HTTPS LAN", () => {
           cert: material.cert,
           expiresAt: new Date(Date.now() + 60_000),
           key: material.key,
+          materialMode: "manual",
         })
       ).toBe(true);
 
