@@ -3203,6 +3203,7 @@
     "recon_sample_rows": "Linhas aleatórias para conferir: {{rows}}",
     "batches_title": "Lotes de importação",
     "batches_desc": "Importações confirmadas recentes. Desfazer remove registos criados ainda inalterados, repõe atualizações inalteradas e cria movimentos inversos de stock.",
+    "batches_load_failed": "Não foi possível carregar os lotes de importação.",
     "no_batches": "Ainda não há lotes de importação.",
     "undo_batch": "Desfazer lote",
     "undo_confirm": "Desfazer o lote importado de {{file}}? Os registos alterados depois da importação não são mexidos.",

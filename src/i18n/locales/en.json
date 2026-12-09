@@ -3203,6 +3203,7 @@
     "recon_sample_rows": "Random rows to check: {{rows}}",
     "batches_title": "Import batches",
     "batches_desc": "Recent confirmed imports. Undoing removes unchanged created records, restores unchanged updates and creates inverse stock movements.",
+    "batches_load_failed": "Could not load the import batches.",
     "no_batches": "No import batches yet.",
     "undo_batch": "Undo batch",
     "undo_confirm": "Undo the import batch from {{file}}? Records changed after the import are left untouched.",

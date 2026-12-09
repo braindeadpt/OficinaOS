@@ -8,6 +8,7 @@ import {
   IMPORT_STOCK_SOURCE,
   IMPORT_UNDO_STOCK_SOURCE,
   NON_IMPORT_MOVEMENT_COUNT_KEY,
+  stockMovementIdentity,
 } from "./import-stock-source.js";
 import { withImportRowSavepoint } from "./import-transaction.js";
 
@@ -552,7 +553,7 @@ async function restorePartStock(
         note: "import undo",
         source: IMPORT_UNDO_STOCK_SOURCE,
         partId: record.recordId,
-        partName: current.name,
+        ...stockMovementIdentity(current),
         quantity,
         type: "ADJUSTMENT",
       },
@@ -570,6 +571,7 @@ async function restoreUpdatedPart(
   const current = await db.partsCatalog.findUnique({
     select: {
       category: true,
+      code: true,
       defaultPrice: true,
       externalRef: true,
       isActive: true,
@@ -1205,7 +1207,7 @@ async function deleteCreatedPart(
         note: "import undo",
         source: IMPORT_UNDO_STOCK_SOURCE,
         partId: null,
-        partName: current.name,
+        ...stockMovementIdentity(current),
         quantity: -current.stockQuantity,
         type: "ADJUSTMENT",
       },

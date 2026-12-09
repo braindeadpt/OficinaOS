@@ -164,7 +164,9 @@ Undo works in reverse write order:
   so it can be retried after the cause is fixed;
 - stock is restored with inverse `ADJUSTMENT` movements — stock ledger rows are
   never deleted. When the imported article itself is deleted, the movement keeps
-  the immutable `partName` snapshot and the nullable FK becomes `NULL`;
+  immutable `partName`, `partCode` and `partCategory` snapshots and the nullable
+  FK becomes `NULL`, so an inventory rerun for a prior date can still include
+  that article until the inverse movement date;
 - the undo itself is audited as `DATA_IMPORT_UNDONE` with counts only;
 - once undo reaches a terminal state (`UNDONE` or `PARTIALLY_UNDONE`), the
   reversible before/after payloads are cleared from the batch records. The

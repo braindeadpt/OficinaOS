@@ -3203,6 +3203,7 @@
     "recon_sample_rows": "Lignes aléatoires à vérifier : {{rows}}",
     "batches_title": "Lots d’importation",
     "batches_desc": "Importations confirmées récentes. Annuler supprime les enregistrements créés encore inchangés, restaure les mises à jour inchangées et crée des mouvements de stock inverses.",
+    "batches_load_failed": "Impossible de charger les lots d’importation.",
     "no_batches": "Aucun lot d’importation pour le moment.",
     "undo_batch": "Annuler le lot",
     "undo_confirm": "Annuler le lot importé de {{file}} ? Les enregistrements modifiés après l’importation ne sont pas touchés.",

@@ -24,6 +24,7 @@ vi.mock("sonner", () => ({
 
 const OLD_BATCH_TEXT = /antigos\.csv/;
 const RECENT_BATCH_TEXT = /recentes\.csv/;
+const REFRESHED_BATCH_TEXT = /refrescado\.csv/;
 
 vi.mock("@/lib/is-insecure-lan", () => ({
   isInsecureLanHttp: () => true,
@@ -151,6 +152,95 @@ describe("SettingsDataTab — aviso de transferência insegura", () => {
     expect(api.get).toHaveBeenCalledWith("/import/batches", {
       params: { offset: 20 },
     });
+  });
+
+  it("mantém o cursor quando carregar outra página falha", async () => {
+    const batch = {
+      createdAt: "2026-01-02T00:00:00.000Z",
+      createdCount: 1,
+      entity: "customers",
+      errorCount: 0,
+      fileName: "recentes.csv",
+      id: "batch-1",
+      reviewCount: 0,
+      skippedCount: 0,
+      status: "COMPLETED",
+      totalRows: 1,
+      updatedCount: 0,
+    };
+    vi.mocked(api.get).mockImplementation((url: string, config?: unknown) => {
+      if (url !== "/import/batches") {
+        return Promise.resolve({ data: [] } as never);
+      }
+      const offset = (config as { params?: { offset?: number } } | undefined)
+        ?.params?.offset;
+      if (offset === 20) {
+        return Promise.reject(new Error("network") as never);
+      }
+      return Promise.resolve({
+        data: { items: [batch], nextOffset: 20 },
+      } as never);
+    });
+
+    render(<SettingsDataTab />);
+    fireEvent.click(await screen.findByRole("button", { name: "load_more" }));
+
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledWith("data_io.batches_load_failed");
+    });
+    expect(
+      screen.getByRole("button", { name: "load_more" })
+    ).toBeInTheDocument();
+  });
+
+  it("descarta uma página antiga quando a lista é refrescada", async () => {
+    const batch = {
+      createdAt: "2026-01-02T00:00:00.000Z",
+      createdCount: 1,
+      entity: "customers",
+      errorCount: 0,
+      fileName: "recentes.csv",
+      id: "batch-1",
+      reviewCount: 0,
+      skippedCount: 0,
+      status: "COMPLETED",
+      totalRows: 1,
+      updatedCount: 0,
+    };
+    const refreshed = { ...batch, fileName: "refrescado.csv", id: "batch-3" };
+    const oldPage = { ...batch, fileName: "antigos.csv", id: "batch-2" };
+    let firstPageCalls = 0;
+    let resolveOldPage: ((value: { data: unknown }) => void) | undefined;
+    vi.mocked(api.get).mockImplementation((url: string, config?: unknown) => {
+      if (url !== "/import/batches") {
+        return Promise.resolve({ data: [] } as never);
+      }
+      const offset = (config as { params?: { offset?: number } } | undefined)
+        ?.params?.offset;
+      if (offset === 20) {
+        return new Promise((resolve) => {
+          resolveOldPage = resolve as (value: { data: unknown }) => void;
+        }) as never;
+      }
+      firstPageCalls += 1;
+      return Promise.resolve({
+        data: {
+          items: [firstPageCalls === 1 ? batch : refreshed],
+          nextOffset: 20,
+        },
+      } as never);
+    });
+
+    render(<SettingsDataTab />);
+    fireEvent.click(await screen.findByRole("button", { name: "load_more" }));
+    fireEvent.click(screen.getByRole("button", { name: "refresh" }));
+    await screen.findByText(REFRESHED_BATCH_TEXT);
+    resolveOldPage?.({ data: { items: [oldPage], nextOffset: null } });
+
+    await waitFor(() => {
+      expect(screen.queryByText(OLD_BATCH_TEXT)).toBeNull();
+    });
+    expect(screen.getByText(REFRESHED_BATCH_TEXT)).toBeInTheDocument();
   });
 
   it("mostra o erro traduzido quando um lote mais recente bloqueia o undo", async () => {

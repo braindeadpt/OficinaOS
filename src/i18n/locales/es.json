@@ -3203,6 +3203,7 @@
     "recon_sample_rows": "Filas aleatorias para comprobar: {{rows}}",
     "batches_title": "Lotes de importación",
     "batches_desc": "Importaciones confirmadas recientes. Deshacer elimina los registros creados aún sin cambios, restaura actualizaciones sin cambios y crea movimientos inversos de stock.",
+    "batches_load_failed": "No se pudieron cargar los lotes de importación.",
     "no_batches": "Todavía no hay lotes de importación.",
     "undo_batch": "Deshacer lote",
     "undo_confirm": "¿Deshacer el lote importado de {{file}}? Los registros modificados después de la importación no se tocan.",

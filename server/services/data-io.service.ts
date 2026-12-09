@@ -46,6 +46,7 @@ import {
   IMPORT_STOCK_SOURCE,
   IMPORT_UNDO_STOCK_SOURCE,
   NON_IMPORT_MOVEMENT_COUNT_KEY,
+  stockMovementIdentity,
 } from "./import-stock-source.js";
 import {
   rethrowImportWriteFailure,
@@ -346,7 +347,11 @@ async function adjustImportedPartStock(
   await tx.stockMovement.create({
     data: {
       partId: existing.id,
-      partName: String(lockedRow.name ?? existing.name),
+      ...stockMovementIdentity({
+        category: lockedRow.category,
+        code: lockedRow.code,
+        name: String(lockedRow.name ?? existing.name),
+      }),
       type: "ADJUSTMENT",
       quantity: delta,
       balanceAfter,
@@ -382,7 +387,7 @@ async function updatePartFromRow(
     const locked = await tx.$queryRaw<
       Array<Record<string, unknown> & { name: string; stockQuantity: unknown }>
     >`
-      SELECT "name", "stockQuantity", "category", "defaultPrice",
+      SELECT "name", "code", "stockQuantity", "category", "defaultPrice",
              "reorderLevel", "supplier", "supplierId", "externalRef", "isActive"
       FROM "parts_catalog"
       WHERE "id" = ${existing.id}
@@ -491,7 +496,7 @@ async function createPartFromRow(
       await tx.stockMovement.create({
         data: {
           partId: part.id,
-          partName: part.name,
+          ...stockMovementIdentity(part),
           type: "ADJUSTMENT",
           quantity: stock,
           balanceAfter: stock,

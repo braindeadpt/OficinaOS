@@ -582,6 +582,8 @@ describe("desfazer lotes de importação", () => {
     expect(fixture.movements[0]).toMatchObject({
       balanceAfter: 0,
       note: "import undo",
+      partCategory: "SCREEN",
+      partCode: "P000001",
       partId: null,
       partName: "Vidro fictício",
       quantity: -10,

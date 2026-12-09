@@ -1020,11 +1020,13 @@ model JobPart {
 model StockMovement {
   id     String       @id @default(cuid())
   // Nullable only so undoing an imported part can remove the catalogue row
-  // without erasing the append-only ledger. partName keeps the article
-  // identity after the FK is set null.
-  partId   String?
-  part     PartsCatalog? @relation(fields: [partId], references: [id], onDelete: SetNull)
-  partName String?      @db.VarChar(120)
+  // without erasing the append-only ledger. The part* snapshots keep the
+  // article identity after the FK is set null.
+  partId       String?
+  part         PartsCatalog? @relation(fields: [partId], references: [id], onDelete: SetNull)
+  partName     String?       @db.VarChar(120)
+  partCode     String?       @db.VarChar(80)
+  partCategory String?       @db.VarChar(40)
 
   type         MovementType
   quantity     Int // signed delta: positive in, negative out

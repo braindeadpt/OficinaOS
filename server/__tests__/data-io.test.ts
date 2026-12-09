@@ -583,6 +583,9 @@ describe("parts import", () => {
     expect(tx.stockMovement.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
         partId: "p-new",
+        partCategory: "OTHER",
+        partCode: expect.any(String),
+        partName: "Screen",
         type: "ADJUSTMENT",
         quantity: 7,
         balanceAfter: 7,

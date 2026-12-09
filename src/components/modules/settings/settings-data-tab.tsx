@@ -1450,32 +1450,46 @@ function ImportBatchesCard() {
   >([]);
   const [undoingId, setUndoingId] = useState<string | null>(null);
   const [nextOffset, setNextOffset] = useState<number | null>(null);
+  const loadGeneration = useRef(0);
+  const batchesLoadFailedMessage = t("data_io.batches_load_failed");
 
-  const loadBatches = useCallback(async (offset = 0) => {
-    try {
-      const res = await api.get("/import/batches", { params: { offset } });
-      const body = res.data as {
-        items: ImportBatchListItem[];
-        nextOffset: number | null;
-      };
-      setBatches((current) => {
-        if (offset === 0) {
-          return body.items;
+  const loadBatches = useCallback(
+    async (offset = 0) => {
+      const generation =
+        offset === 0 ? ++loadGeneration.current : loadGeneration.current;
+      try {
+        const res = await api.get("/import/batches", { params: { offset } });
+        if (generation !== loadGeneration.current) {
+          return;
         }
-        const knownIds = new Set(current.map((batch) => batch.id));
-        return [
-          ...current,
-          ...body.items.filter((batch) => !knownIds.has(batch.id)),
-        ];
-      });
-      setNextOffset(body.nextOffset);
-    } catch {
-      if (offset === 0) {
-        setBatches([]);
+        const body = res.data as {
+          items: ImportBatchListItem[];
+          nextOffset: number | null;
+        };
+        setBatches((current) => {
+          if (offset === 0) {
+            return body.items;
+          }
+          const knownIds = new Set(current.map((batch) => batch.id));
+          return [
+            ...current,
+            ...body.items.filter((batch) => !knownIds.has(batch.id)),
+          ];
+        });
+        setNextOffset(body.nextOffset);
+      } catch {
+        if (generation !== loadGeneration.current) {
+          return;
+        }
+        if (offset === 0) {
+          setBatches([]);
+          setNextOffset(null);
+        }
+        toast.error(batchesLoadFailedMessage);
       }
-      setNextOffset(null);
-    }
-  }, []);
+    },
+    [batchesLoadFailedMessage]
+  );
 
   useEffect(() => {
     loadBatches();
