@@ -24,12 +24,96 @@ interface DuplicateGroup {
 }
 
 interface MergePreview {
+  address?: string | null;
   consentConflict: boolean;
   email: string | null;
   jobCount: number;
+  mergedNotesLost: boolean;
+  notes?: string | null;
+  notesFrom: "keep" | "merged" | "combined" | null;
   saleCount: number;
   taxId: string | null;
   whatsappConsent: boolean;
+}
+
+function MergePreviewPanel({
+  busy,
+  confirmConsent,
+  data,
+  onCancel,
+  onConfirm,
+  onConfirmConsentChange,
+}: {
+  busy: boolean;
+  confirmConsent: boolean;
+  data: MergePreview;
+  onCancel: () => void;
+  onConfirm: () => void;
+  onConfirmConsentChange: (checked: boolean) => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <div className="mt-3 rounded-lg bg-surface-container p-3 text-sm">
+      <p className="font-medium text-on-surface">
+        {t("duplicates.preview_title")}
+      </p>
+      <ul className="mt-1 text-on-surface-variant">
+        <li>
+          {t("duplicates.preview_counts", {
+            jobs: data.jobCount,
+            sales: data.saleCount,
+          })}
+        </li>
+        <li>{t("duplicates.preview_email", { value: data.email ?? "—" })}</li>
+        <li>{t("duplicates.preview_taxid", { value: data.taxId ?? "—" })}</li>
+        {data.address === undefined ? null : (
+          <li>
+            {t("duplicates.preview_address", { value: data.address ?? "—" })}
+          </li>
+        )}
+        {data.notes === undefined ? null : (
+          <li className="whitespace-pre-wrap">
+            {t("duplicates.preview_notes", { value: data.notes ?? "—" })}
+          </li>
+        )}
+        {data.notes !== undefined && data.notesFrom === "combined" ? (
+          <li>{t("duplicates.preview_notes_combined")}</li>
+        ) : null}
+        {data.notes !== undefined && data.mergedNotesLost ? (
+          <li className="text-warning">{t("duplicates.preview_notes_lost")}</li>
+        ) : null}
+        <li>
+          {data.whatsappConsent || (data.consentConflict && confirmConsent)
+            ? t("duplicates.preview_consent_yes")
+            : t("duplicates.preview_consent_no")}
+        </li>
+      </ul>
+      {data.consentConflict ? (
+        <div className="mt-2 rounded-lg border border-warning/40 bg-warning/5 p-2 text-xs">
+          <Field horizontal label={t("duplicates.consent_conflict_warning")}>
+            <Checkbox
+              checked={confirmConsent}
+              disabled={busy}
+              onChange={(e) => onConfirmConsentChange(e.target.checked)}
+            />
+          </Field>
+        </div>
+      ) : null}
+      <div className="mt-2 flex gap-2">
+        <Button disabled={busy} onClick={onConfirm} size="sm">
+          {t("duplicates.confirm_merge")}
+        </Button>
+        <Button
+          disabled={busy}
+          onClick={onCancel}
+          size="sm"
+          variant="secondary"
+        >
+          {t("cancel")}
+        </Button>
+      </div>
+    </div>
+  );
 }
 
 /**
@@ -186,65 +270,17 @@ export default function SettingsDuplicatesSection() {
                 })}
               </div>
               {preview?.groupKey === group.normalizedPhone ? (
-                <div className="mt-3 rounded-lg bg-surface-container p-3 text-sm">
-                  <p className="font-medium text-on-surface">
-                    {t("duplicates.preview_title")}
-                  </p>
-                  <ul className="mt-1 text-on-surface-variant">
-                    <li>
-                      {t("duplicates.preview_counts", {
-                        jobs: preview.data.jobCount,
-                        sales: preview.data.saleCount,
-                      })}
-                    </li>
-                    <li>
-                      {t("duplicates.preview_email", {
-                        value: preview.data.email ?? "—",
-                      })}
-                    </li>
-                    <li>
-                      {t("duplicates.preview_taxid", {
-                        value: preview.data.taxId ?? "—",
-                      })}
-                    </li>
-                    <li>
-                      {preview.data.whatsappConsent ||
-                      (preview.data.consentConflict && confirmConsent)
-                        ? t("duplicates.preview_consent_yes")
-                        : t("duplicates.preview_consent_no")}
-                    </li>
-                  </ul>
-                  {preview.data.consentConflict ? (
-                    <div className="mt-2 rounded-lg border border-warning/40 bg-warning/5 p-2 text-xs">
-                      <Field
-                        horizontal
-                        label={t("duplicates.consent_conflict_warning")}
-                      >
-                        <Checkbox
-                          checked={confirmConsent}
-                          disabled={busy}
-                          onChange={(e) => setConfirmConsent(e.target.checked)}
-                        />
-                      </Field>
-                    </div>
-                  ) : null}
-                  <div className="mt-2 flex gap-2">
-                    <Button disabled={busy} onClick={confirmMerge} size="sm">
-                      {t("duplicates.confirm_merge")}
-                    </Button>
-                    <Button
-                      disabled={busy}
-                      onClick={() => {
-                        setPreview(null);
-                        setConfirmConsent(false);
-                      }}
-                      size="sm"
-                      variant="secondary"
-                    >
-                      {t("cancel")}
-                    </Button>
-                  </div>
-                </div>
+                <MergePreviewPanel
+                  busy={busy}
+                  confirmConsent={confirmConsent}
+                  data={preview.data}
+                  onCancel={() => {
+                    setPreview(null);
+                    setConfirmConsent(false);
+                  }}
+                  onConfirm={confirmMerge}
+                  onConfirmConsentChange={setConfirmConsent}
+                />
               ) : null}
             </div>
           ))}
