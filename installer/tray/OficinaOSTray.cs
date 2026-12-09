@@ -14,6 +14,7 @@ using System.Windows.Forms;
 [assembly: AssemblyDescription("OficinaOS service tray controller")]
 [assembly: AssemblyCompany("OficinaOS")]
 [assembly: AssemblyProduct("OficinaOS")]
+[assembly: AssemblyCopyright("Copyright (c) 2026 OficinaOS contributors")]
 
 internal static class Program
 {
@@ -121,7 +122,7 @@ internal static class Program
     {
         var ps1 = Path.Combine(InstallRoot, @"tools\backup.ps1");
         var psi = new ProcessStartInfo("powershell.exe",
-            "-NoProfile -ExecutionPolicy Bypass -File \"" + ps1 + "\"")
+            "-NoProfile -ExecutionPolicy RemoteSigned -File \"" + ps1 + "\"")
         { UseShellExecute = true, Verb = "runas" }; // ProgramData exige elevação
         try { Process.Start(psi); }
         catch { /* UAC recusado */ }
@@ -161,7 +162,7 @@ internal static class Program
             return;
         }
         var psi = new ProcessStartInfo("powershell.exe",
-            "-NoProfile -ExecutionPolicy Bypass -File \"" + ps1 + "\"")
+            "-NoProfile -ExecutionPolicy RemoteSigned -File \"" + ps1 + "\"")
         { UseShellExecute = true, Verb = "runas" };
         try { Process.Start(psi); }
         catch { /* UAC recusado */ }

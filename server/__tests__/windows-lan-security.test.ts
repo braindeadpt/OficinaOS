@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   hardenWindowsLanHttpsDirectory,
   reconcileLanHttpsFirewall,
+  reconcileOficinaHttpFirewall,
 } from "../services/windows-lan-security.js";
 
 interface ExecCall {
@@ -20,7 +21,7 @@ function execRecorder() {
   };
 }
 
-describe("windows LAN HTTPS hardening", () => {
+describe("windows LAN security", () => {
   it("não corre fora de Windows", async () => {
     const { calls, execFile } = execRecorder();
     await hardenWindowsLanHttpsDirectory("C:\\oficinaos\\data\\lan-https", {
@@ -87,6 +88,35 @@ describe("windows LAN HTTPS hardening", () => {
     ]);
   });
 
+  it("reconcilia a regra 4000 com o executável real do processo", async () => {
+    const { calls, execFile } = execRecorder();
+    const listenerExe = "C:\\Windows\\SystemTemp\\bun-node-abc123\\bun.exe";
+    await reconcileOficinaHttpFirewall(4000, {
+      cwd: "C:\\Program Files\\OficinaOS\\app",
+      execFile,
+      execPath: listenerExe,
+      installMode: "service",
+      platform: "win32",
+    });
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.file).toBe("powershell.exe");
+    expect(calls[0]?.args).toEqual([
+      "-NoProfile",
+      "-ExecutionPolicy",
+      "Bypass",
+      "-File",
+      "C:\\Program Files\\OficinaOS\\app\\scripts\\lan-https-firewall.ps1",
+      "-Enable",
+      "-Port",
+      "4000",
+      "-Program",
+      listenerExe,
+      "-RuleName",
+      "OficinaOS",
+    ]);
+  });
+
   it("remove a regra no modo serviço quando o HTTPS é desligado", async () => {
     const { calls, execFile } = execRecorder();
     await reconcileLanHttpsFirewall(false, 4443, {
@@ -102,6 +132,11 @@ describe("windows LAN HTTPS hardening", () => {
   it("não tenta alterar a firewall no modo portátil", async () => {
     const { calls, execFile } = execRecorder();
     await reconcileLanHttpsFirewall(true, 4443, {
+      execFile,
+      installMode: "portable",
+      platform: "win32",
+    });
+    await reconcileOficinaHttpFirewall(4000, {
       execFile,
       installMode: "portable",
       platform: "win32",

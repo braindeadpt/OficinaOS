@@ -8,7 +8,10 @@ function repoFile(name: string): string {
 describe("scripts Windows do HTTPS LAN", () => {
   it("o instalador cria só a regra HTTP e limpa a HTTPS antes do arranque", () => {
     const setup = repoFile("installer/setup-service.ps1");
-    expect(setup).toContain("-LocalPort 4000 -Action Allow -Profile Any");
+    expect(setup).toContain(
+      "-LocalPort 4000 -Action Allow -Profile Private,Domain | Out-Null"
+    );
+    expect(setup).not.toContain("-Program $bun");
     expect(setup).not.toContain("-LocalPort 4000,4443");
 
     const install = setup.slice(setup.indexOf("& $winsw install"));
@@ -21,6 +24,30 @@ describe("scripts Windows do HTTPS LAN", () => {
     expect(removals[0]?.index).toBeLessThan(
       install.indexOf("Start-Service -Name $svcApp")
     );
+
+    const httpRemovals = [
+      ...install.matchAll(
+        /^Remove-NetFirewallRule -DisplayName "OficinaOS" -ErrorAction/gm
+      ),
+    ];
+    expect(httpRemovals).toHaveLength(1);
+    const createHttpIndex = install.indexOf(
+      'New-NetFirewallRule -DisplayName "OficinaOS"'
+    );
+    expect(httpRemovals[0]?.index).toBeLessThan(createHttpIndex);
+    expect(createHttpIndex).toBeLessThan(
+      install.indexOf("Start-Service -Name $svcApp")
+    );
+  });
+
+  it("o arranque reconcilia a regra HTTP com o executável real do processo", () => {
+    const service = repoFile("server/services/windows-lan-security.ts");
+    expect(service).toContain("reconcileOficinaHttpFirewall");
+    expect(service).toContain('"OficinaOS"');
+    expect(service).toContain("process.execPath");
+
+    const index = repoFile("server/index.ts");
+    expect(index).toContain("reconcileOficinaHttpFirewall(env.PORT)");
   });
 
   it("a regra 4443 dinâmica é por executável e nunca inclui Public", () => {
