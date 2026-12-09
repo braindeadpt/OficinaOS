@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   findShopSettingsUnique: vi.fn(),
   markOutboxFailureReconciled: vi.fn(),
   transitionOutboxEntry: vi.fn(),
+  updateOutboxEntry: vi.fn(),
   recordOutboundMessage: vi.fn(),
   updateExistingOutboundFailure: vi.fn(),
   sendWhatsApp: vi.fn(),
@@ -60,6 +61,7 @@ vi.mock("../repositories/notification.repository.js", () => ({
   findOutboxEntryById: vi.fn(),
   markOutboxFailureReconciled: mocks.markOutboxFailureReconciled,
   transitionOutboxEntry: mocks.transitionOutboxEntry,
+  updateOutboxEntry: mocks.updateOutboxEntry,
 }));
 
 vi.mock("../repositories/settings.repository.js", () => ({
@@ -79,9 +81,13 @@ vi.mock("../repositories/customer.repository.js", () => ({
   findCustomerByPhone: mocks.findCustomerByPhone,
 }));
 
-const prisma = {} as any;
-prisma.$transaction = async (fn: (tx: unknown) => Promise<unknown>) =>
-  fn(prisma);
+const tx = {};
+const transaction = vi.fn(
+  async (write: (client: typeof tx) => Promise<void>) => {
+    await write(tx);
+  }
+);
+const prisma = { $transaction: transaction } as any;
 
 // Decisao 2026-11-23: todo o envio e Pro — os fixtures de envio
 // precisam do entitlement "whatsapp-bot" com cache de sync fresco.
@@ -211,7 +217,7 @@ describe("processOutbox", () => {
     mocks.recordOutboundMessage.mockResolvedValue({
       conversationId: "conv-1",
       created: true,
-      messageId: "msg-1",
+      messageId: "actual-message",
     });
   });
 
@@ -374,7 +380,7 @@ describe("processOutbox", () => {
     await processOutbox(prisma);
 
     expect(mocks.transitionOutboxEntry).toHaveBeenCalledWith(
-      prisma,
+      tx,
       "out-terminal-cancelled",
       OutboxStatus.QUEUED,
       expect.objectContaining({ status: OutboxStatus.FAILED })
@@ -382,11 +388,12 @@ describe("processOutbox", () => {
     expect(mocks.recordOutboundMessage).not.toHaveBeenCalled();
   });
 
-  it("falha terminal ganha pelo worker grava outbox e inbox na mesma transação", async () => {
-    const tx = { transaction: true } as any;
-    const originalTransaction = prisma.$transaction;
-    prisma.$transaction = async (fn: (txArg: unknown) => Promise<unknown>) =>
-      fn(tx);
+  it.each([
+    "recorded",
+    "write rejected",
+    "no message",
+    "inbox disabled",
+  ] as const)("settles a terminal failure atomically when the inbox result is %s", async (inboxResult) => {
     mocks.findManyOutboxEntries.mockResolvedValue([
       {
         id: "out-terminal-failed",
@@ -398,7 +405,10 @@ describe("processOutbox", () => {
     ]);
     mocks.findShopSettingsUnique.mockResolvedValue({
       ...WA_PRO,
-      cloudEntitlements: ["whatsapp-bot", "ai-inbox"],
+      cloudEntitlements:
+        inboxResult === "inbox disabled"
+          ? ["whatsapp-bot"]
+          : ["whatsapp-bot", "ai-inbox"],
       countryCode: "PT",
       whatsappApiTokenEncrypted: "enc-token",
       whatsappBusinessId: "biz-1",
@@ -421,38 +431,61 @@ describe("processOutbox", () => {
     });
     mocks.transitionOutboxEntry.mockResolvedValue(1);
 
-    try {
-      await processOutbox(prisma);
-    } finally {
-      prisma.$transaction = originalTransaction;
+    if (inboxResult === "no message") {
+      mocks.recordOutboundMessage.mockResolvedValueOnce(null);
+    } else if (inboxResult === "write rejected") {
+      mocks.recordOutboundMessage.mockRejectedValueOnce(
+        new Error("inbox write failed")
+      );
     }
 
+    await processOutbox(prisma);
+
+    expect(mocks.transitionOutboxEntry).toHaveBeenCalledExactlyOnceWith(
+      inboxResult === "inbox disabled" ? prisma : tx,
+      "out-terminal-failed",
+      OutboxStatus.QUEUED,
+      expect.objectContaining({
+        failureCategory: "meta_unavailable",
+        failureFbtraceId: "trace-fake",
+        failureInboxChannel: "whatsapp",
+        status: OutboxStatus.FAILED,
+      })
+    );
+    if (inboxResult === "inbox disabled") {
+      expect(transaction).not.toHaveBeenCalled();
+      expect(mocks.recordOutboundMessage).not.toHaveBeenCalled();
+      expect(mocks.updateOutboxEntry).not.toHaveBeenCalled();
+      expect(mocks.transitionOutboxEntry.mock.calls[0]?.[3]).not.toHaveProperty(
+        "inboxMessageId"
+      );
+      return;
+    }
+
+    expect(transaction).toHaveBeenCalledTimes(1);
     expect(mocks.recordOutboundMessage).toHaveBeenCalledWith(
       tx,
       expect.anything(),
       expect.objectContaining({
         deliveryStatus: "FAILED",
         externalId: "outbox:out-terminal-failed",
+        inTransaction: true,
         waErrorCategory: "meta_unavailable",
         waErrorFbtraceId: "trace-fake",
       })
     );
-    const terminalTransition = mocks.transitionOutboxEntry.mock.calls.find(
-      (call) => call[1] === "out-terminal-failed"
-    );
-    expect(terminalTransition?.[0]).toBe(tx);
-    expect(terminalTransition?.[3]).toEqual(
-      expect.objectContaining({
-        failureCategory: "meta_unavailable",
-        failureFbtraceId: "trace-fake",
-        failureInboxChannel: "whatsapp",
-        inboxMessageId: expect.any(String),
-        status: OutboxStatus.FAILED,
-      })
-    );
-    expect(mocks.recordOutboundMessage.mock.calls[0][2].businessMessageId).toBe(
-      terminalTransition?.[3].inboxMessageId
-    );
+    const settlement = transaction.mock.results[0]?.value;
+    if (inboxResult === "recorded") {
+      await expect(settlement).resolves.toBeUndefined();
+      expect(mocks.updateOutboxEntry).toHaveBeenCalledWith(
+        tx,
+        { id: "out-terminal-failed" },
+        { inboxMessageId: "actual-message" }
+      );
+    } else {
+      await expect(settlement).rejects.toThrow();
+      expect(mocks.updateOutboxEntry).not.toHaveBeenCalled();
+    }
   });
 
   it("does nothing when no pending entries exist", async () => {

@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { NotifyChannel, OutboxStatus } from "@generated/client";
 import { AppError } from "@shared/errors/app-error.js";
 import { resolveShopTimezone } from "../../shared/timezones";
@@ -11,6 +10,7 @@ import {
   findOutboxEntryById,
   markOutboxFailureReconciled,
   transitionOutboxEntry,
+  updateOutboxEntry,
 } from "../repositories/notification.repository.js";
 import { findShopSettingsUnique } from "../repositories/settings.repository.js";
 import type { DbClient } from "../repositories/types.js";
@@ -21,6 +21,7 @@ import {
   INBOX_CHANNEL_SMS,
   INBOX_CHANNEL_WHATSAPP,
   INBOX_HANDLED_SYSTEM,
+  type RecordedMessage,
   recordOutboundMessage,
   updateExistingOutboundFailure,
 } from "./inbox.service.js";
@@ -141,7 +142,6 @@ interface TerminalFailureMetadata {
   failureInboxChannel: string;
   failureRetryable: boolean | null;
   failureSubcode: number | null;
-  inboxMessageId: string;
 }
 
 interface WhatsAppFailureResult {
@@ -174,8 +174,7 @@ function whatsappInboxChannel(channel: WhatsAppChannel): string {
 
 function terminalFailureMetadata(
   channel: WhatsAppChannel,
-  result: WhatsAppFailureResult,
-  inboxMessageId: string
+  result: WhatsAppFailureResult
 ): TerminalFailureMetadata {
   const metaError = channel.mode === "evolution" ? undefined : result.metaError;
   return {
@@ -185,7 +184,6 @@ function terminalFailureMetadata(
     failureInboxChannel: whatsappInboxChannel(channel),
     failureRetryable: metaError?.retryable ?? null,
     failureSubcode: metaError?.subcode ?? null,
-    inboxMessageId,
   };
 }
 
@@ -247,8 +245,9 @@ async function handleRetry(
   entryId: string,
   currentRetries: number,
   errorMessage: string,
-  terminalMetadata?: TerminalFailureMetadata
-): Promise<boolean> {
+  terminalMetadata?: TerminalFailureMetadata,
+  recordFailure?: (tx: DbClient) => Promise<RecordedMessage | null>
+): Promise<void> {
   if (currentRetries < MAX_RETRIES) {
     const nextRetry = new Date(
       Date.now() + BACKOFF_MS[Math.min(currentRetries, BACKOFF_MS.length - 1)]
@@ -260,20 +259,39 @@ async function handleRetry(
       retryCount: currentRetries + 1,
       status: OutboxStatus.QUEUED,
     });
-    return false;
+    return;
   }
-  const transitioned = await transitionOutboxEntry(
-    prisma,
-    entryId,
-    OutboxStatus.QUEUED,
-    {
-      ...(terminalMetadata ?? {}),
+
+  const fail = (db: DbClient) =>
+    transitionOutboxEntry(db, entryId, OutboxStatus.QUEUED, {
+      ...terminalMetadata,
       error: errorMessage,
       nextRetryAt: null,
       status: OutboxStatus.FAILED,
+    });
+  if (!recordFailure) {
+    await fail(prisma);
+    return;
+  }
+
+  await prisma.$transaction(async (tx) => {
+    // Win the guarded transition before creating a message. Both writes
+    // commit together, so reconciliation cannot see a half-written failure.
+    if ((await fail(tx)) === 0) {
+      return;
     }
-  );
-  return transitioned === 1;
+    const recorded = await recordFailure(tx);
+    if (!recorded) {
+      throw new AppError("INTERNAL_ERROR", { entryId });
+    }
+    await updateOutboxEntry(
+      tx,
+      { id: entryId },
+      {
+        inboxMessageId: recorded.messageId,
+      }
+    );
+  });
 }
 
 async function markSent(prisma: DbClient, entryId: string): Promise<void> {
@@ -543,30 +561,16 @@ async function sendWhatsAppAndSettle(
     return;
   }
   try {
-    const inboxMessageId = randomUUID();
-    await prisma.$transaction(async (tx) => {
-      const terminal = await handleRetry(
-        tx,
-        entry.id,
-        entry.retryCount ?? 0,
-        result.error ?? "Unknown error",
-        terminalFailureMetadata(channel, result, inboxMessageId)
-      );
-      if (!terminal) {
-        return;
-      }
-      const recorded = await recordSystemSendFailure(
-        tx,
-        settings,
-        channel,
-        entry,
-        result,
-        inboxMessageId
-      );
-      if (!recorded) {
-        throw new Error("inbox terminal failure record failed");
-      }
-    });
+    await handleRetry(
+      prisma,
+      entry.id,
+      entry.retryCount ?? 0,
+      result.error ?? "Unknown error",
+      terminalFailureMetadata(channel, result),
+      isModuleEnabled(settings, "ai-inbox")
+        ? (tx) => recordSystemSendFailure(tx, channel, entry, result)
+        : undefined
+    );
   } catch (retryDbErr) {
     logger.error(
       { err: retryDbErr, entryId: entry.id },
@@ -600,27 +604,19 @@ async function recordSystemSend(
  * continuam no painel operacional sem encher a conversa com duplicados.
  * A gravação terminal é atómica com a transição para FAILED — se uma das
  * escritas falhar, ambas revertem e a entrada pode ser liquidada novamente. */
-async function recordSystemSendFailure(
+function recordSystemSendFailure(
   prisma: DbClient,
-  settings: ShopSettingsRow | null,
   channel: WhatsAppChannel,
   entry: OutboxEntry,
-  result: WhatsAppFailureResult,
-  inboxMessageId: string
-): Promise<boolean> {
-  if (!isModuleEnabled(settings, "ai-inbox")) {
-    return true;
-  }
-  const inboxChannel =
-    channel.mode === "evolution"
-      ? INBOX_CHANNEL_EVOLUTION
-      : INBOX_CHANNEL_WHATSAPP;
-  const recorded = await recordOutboundMessage(prisma, logger, {
-    businessMessageId: inboxMessageId,
+  result: WhatsAppFailureResult
+): Promise<RecordedMessage | null> {
+  const inboxChannel = whatsappInboxChannel(channel);
+  return recordOutboundMessage(prisma, logger, {
     channel: inboxChannel,
     deliveryStatus: "FAILED",
     externalId: `outbox:${entry.id}`,
     handledBy: INBOX_HANDLED_SYSTEM,
+    inTransaction: true,
     phone: entry.recipientPhone,
     text: entry.renderedBody,
     ...(inboxChannel === INBOX_CHANNEL_WHATSAPP && result.metaError
@@ -633,7 +629,6 @@ async function recordSystemSendFailure(
         }
       : {}),
   });
-  return recorded !== null;
 }
 
 async function processSmsEntry(
@@ -838,7 +833,7 @@ async function reconcileFailedOutboxEntry(
 }
 
 /** Reconcilia falhas terminais atualizando apenas a mensagem já existente
- * com o inboxMessageId pré-atribuído. Nunca insere mensagens/conversas, não
+ * com o inboxMessageId registado. Nunca insere mensagens/conversas, não
  * escreve o texto da notificação e não procura o destinatário pelo telefone;
  * se a mensagem já não existir, a entrada fica tratada sem recriar nada.
  * Mensagens entretanto reenviadas com sucesso ficam SENT porque a atualização

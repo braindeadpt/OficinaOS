@@ -461,6 +461,35 @@ describe("recordInboundMessage", () => {
     expect(conv?.lastOutboundAt ?? null).toBeNull();
   });
 
+  it("propagates an inbox write error to the owning transaction", async () => {
+    const error = new Error("message insert failed");
+    const tx = {
+      shopSettings: { findUnique: vi.fn().mockResolvedValue(null) },
+      inboxConversation: {
+        upsert: vi.fn().mockResolvedValue({ id: "conv-1" }),
+      },
+      businessMessage: {
+        create: vi.fn().mockRejectedValue(error),
+        findFirst: vi.fn().mockResolvedValue(null),
+      },
+      $queryRaw: vi.fn().mockResolvedValue([]),
+      $transaction: vi.fn(),
+    };
+
+    await expect(
+      recordOutboundMessage(tx as never, log, {
+        channel: "whatsapp",
+        deliveryStatus: "FAILED",
+        externalId: "outbox:entry-fake",
+        handledBy: "SYSTEM",
+        inTransaction: true,
+        phone: "+351912345678",
+        text: "mensagem de serviço",
+      })
+    ).rejects.toBe(error);
+    expect(tx.$transaction).not.toHaveBeenCalled();
+  });
+
   it("reconciliação atrasada não faz regressar um reenvio com sucesso", async () => {
     const { tx, messages } = fakePrisma();
     const base = {

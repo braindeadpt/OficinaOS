@@ -293,6 +293,7 @@ async function markFailedOutboundSent(
   opts: {
     at?: Date;
     deliveryStatus?: string;
+    inTransaction?: boolean;
     text: string;
     waMessageId?: string | null;
   }
@@ -305,7 +306,7 @@ async function markFailedOutboundSent(
   }
   try {
     const sentAt = opts.at ?? new Date();
-    await prisma.$transaction(async (tx) => {
+    const markSent = async (tx: DbClient) => {
       await tx.businessMessage.update({
         data: {
           body: opts.text,
@@ -336,9 +337,17 @@ async function markFailedOutboundSent(
           },
         });
       }
-    });
+    };
+    if (opts.inTransaction) {
+      await markSent(prisma);
+    } else {
+      await prisma.$transaction(markSent);
+    }
     return true;
   } catch (err) {
+    if (opts.inTransaction) {
+      throw err;
+    }
     log.warn({ err }, "inbox: atualização do outbound falhou");
     return false;
   }
@@ -352,7 +361,7 @@ async function refreshFailedOutbound(
     deliveryStatus: string;
     id: string;
   },
-  opts: RecordBase & { at?: Date; deliveryStatus?: string }
+  opts: OutboundRecordOptions
 ): Promise<boolean> {
   if (
     existing.deliveryStatus !== "FAILED" ||
@@ -383,19 +392,23 @@ async function refreshFailedOutbound(
     }
     return true;
   } catch (err) {
+    if (opts.inTransaction) {
+      throw err;
+    }
     log.warn({ err }, "inbox: atualização da falha outbound falhou");
     return true;
   }
 }
 
 type OutboundRecordOptions = RecordBase & {
-  /** Id local pré-atribuído — usado pelo outbox para gravar a correlação
-   *  antes da transição terminal e para o reconciliador retomar a mesma linha. */
+  /** Id local pré-atribuído, quando fornecido pelo chamador. */
   businessMessageId?: string | null;
   conversationId?: string | null;
   createdById?: string | null;
   deliveryStatus?: string;
   handledBy: string;
+  /** The caller owns the transaction and must see write errors. */
+  inTransaction?: boolean;
 };
 
 interface ExistingOutboundFailureOptions {
@@ -501,55 +514,55 @@ export async function recordOutboundMessage(
   const customerFacing =
     (opts.direction ?? "OUTBOUND") !== "NOTE" &&
     opts.deliveryStatus !== "FAILED";
-  try {
-    const [conversation, message] = await prisma.$transaction(async (tx) => {
-      const conv = await tx.inboxConversation.upsert({
-        create: {
-          channel: opts.channel,
-          conversationKey: key,
-          customerId,
-          lastMessageAt: at,
-          ...(customerFacing ? { lastOutboundAt: at } : {}),
-          phone: intlPhone,
-        },
-        update: {
-          ...(customerId ? { customerId } : {}),
-          lastMessageAt: at,
-          ...(customerFacing ? { lastOutboundAt: at } : {}),
-          phone: intlPhone,
-        },
-        where: { conversationKey: key },
-      });
-      const msg = await tx.businessMessage.create({
-        data: {
-          ...(opts.businessMessageId ? { id: opts.businessMessageId } : {}),
-          body: opts.text,
-          channel: opts.channel,
-          conversationId: conv.id,
-          conversationKey: key,
-          correspondent: intlPhone,
-          createdById: opts.createdById ?? null,
-          customerId,
-          deliveryStatus: opts.deliveryStatus ?? "SENT",
-          direction: opts.direction ?? "OUTBOUND",
-          externalId: opts.externalId ?? null,
-          handledBy: opts.handledBy,
-          subject: subjectFor(opts.channel),
-          waMessageId: opts.waMessageId ?? null,
-          waErrorCategory: opts.waErrorCategory ?? null,
-          waErrorCode: opts.waErrorCode ?? null,
-          waErrorFbtraceId: opts.waErrorFbtraceId ?? null,
-          waErrorRetryable: opts.waErrorRetryable ?? null,
-          waErrorSubcode: opts.waErrorSubcode ?? null,
-        },
-      });
-      return [conv, msg] as const;
+  const write = async (tx: DbClient): Promise<RecordedMessage> => {
+    const conv = await tx.inboxConversation.upsert({
+      create: {
+        channel: opts.channel,
+        conversationKey: key,
+        customerId,
+        lastMessageAt: at,
+        ...(customerFacing ? { lastOutboundAt: at } : {}),
+        phone: intlPhone,
+      },
+      update: {
+        ...(customerId ? { customerId } : {}),
+        lastMessageAt: at,
+        ...(customerFacing ? { lastOutboundAt: at } : {}),
+        phone: intlPhone,
+      },
+      where: { conversationKey: key },
     });
-    return {
-      conversationId: conversation.id,
-      created: true,
-      messageId: message.id,
-    };
+    const msg = await tx.businessMessage.create({
+      data: {
+        ...(opts.businessMessageId ? { id: opts.businessMessageId } : {}),
+        body: opts.text,
+        channel: opts.channel,
+        conversationId: conv.id,
+        conversationKey: key,
+        correspondent: intlPhone,
+        createdById: opts.createdById ?? null,
+        customerId,
+        deliveryStatus: opts.deliveryStatus ?? "SENT",
+        direction: opts.direction ?? "OUTBOUND",
+        externalId: opts.externalId ?? null,
+        handledBy: opts.handledBy,
+        subject: subjectFor(opts.channel),
+        waMessageId: opts.waMessageId ?? null,
+        waErrorCategory: opts.waErrorCategory ?? null,
+        waErrorCode: opts.waErrorCode ?? null,
+        waErrorFbtraceId: opts.waErrorFbtraceId ?? null,
+        waErrorRetryable: opts.waErrorRetryable ?? null,
+        waErrorSubcode: opts.waErrorSubcode ?? null,
+      },
+    });
+    return { conversationId: conv.id, created: true, messageId: msg.id };
+  };
+  // With a caller-owned transaction, a failed write must abort that transaction.
+  if (opts.inTransaction) {
+    return await write(prisma);
+  }
+  try {
+    return await prisma.$transaction(write);
   } catch (err) {
     const existing = await reconcileExistingOutbound(prisma, log, opts);
     if (existing) {
