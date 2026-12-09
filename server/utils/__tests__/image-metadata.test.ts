@@ -110,6 +110,18 @@ describe("stripImageMetadata", () => {
     expect(output?.includes(Buffer.from("IEND"))).toBe(true);
   });
 
+  it("rejects animated PNGs instead of exporting a different still image", () => {
+    const input = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      pngChunk("IHDR", Buffer.alloc(13)),
+      pngChunk("acTL", Buffer.alloc(8)),
+      pngChunk("IDAT", Buffer.from([1, 2, 3])),
+      pngChunk("IEND", Buffer.alloc(0)),
+    ]);
+
+    expect(stripImageMetadata(input)).toBeNull();
+  });
+
   it("removes WebP EXIF/XMP/unknown metadata and clears the extended flags", () => {
     const secret = Buffer.from("cliente@example.com");
     const vp8x = Buffer.alloc(10);

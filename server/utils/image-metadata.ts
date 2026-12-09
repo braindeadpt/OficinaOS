@@ -138,6 +138,9 @@ function stripPngMetadata(buffer: Buffer): Buffer | null {
       return null;
     }
     const type = buffer.subarray(offset + 4, offset + 8).toString("ascii");
+    if (type === "acTL" || type === "fcTL" || type === "fdAT") {
+      return null;
+    }
     const first = type.charCodeAt(0);
     if ((first >= 65 && first <= 90) || type === "tRNS") {
       parts.push(buffer.subarray(offset, offset + totalLength));
