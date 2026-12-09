@@ -3,6 +3,7 @@ import type { DbClient } from "../repositories/types.js";
 import {
   getAppVersionInfo,
   resetAppVersionCache,
+  storeFreshLatestRelease,
 } from "../services/app-version.service.js";
 import { isNewerVersion, parseVersion } from "../utils/version.js";
 
@@ -326,5 +327,75 @@ describe("getAppVersionInfo", () => {
 
     expect(info.latest).toBe("99.0.0");
     expect(info.updateAvailable).toBe(true);
+  });
+
+  it("does not let a slower failed refresh overwrite a fresh install confirmation", async () => {
+    const store = fakeCachePrisma(expiredSuccessfulRow("1.0.1"));
+    let resolveRefresh!: (response: Response) => void;
+    const refreshGate = new Promise<Response>((resolve) => {
+      resolveRefresh = resolve;
+    });
+    let refreshStarted!: () => void;
+    const refreshStartedPromise = new Promise<void>((resolve) => {
+      refreshStarted = resolve;
+    });
+    const refreshFetch = vi.fn(() => {
+      refreshStarted();
+      return refreshGate;
+    }) as unknown as typeof fetch;
+
+    const refreshPromise = getAppVersionInfo(store.prisma, refreshFetch);
+    await refreshStartedPromise;
+    const confirmation = storeFreshLatestRelease(store.prisma, {
+      etag: '"confirmed-etag"',
+      latest: "100.0.0",
+      releaseUrl: "https://example.com/release/v100.0.0",
+    });
+    resolveRefresh(errorResponse(500));
+    await Promise.all([refreshPromise, confirmation]);
+
+    expect(store.row()?.latest).toBe("100.0.0");
+    expect(store.row()?.etag).toBe('"confirmed-etag"');
+
+    resetAppVersionCache();
+    const forbidden = vi.fn(() => {
+      throw new Error("must not fetch");
+    }) as unknown as typeof fetch;
+    const info = await getAppVersionInfo(store.prisma, forbidden);
+    expect(forbidden).not.toHaveBeenCalled();
+    expect(info.latest).toBe("100.0.0");
+  });
+
+  it("bounds the install confirmation cache write behind a stalled refresh", async () => {
+    const store = fakeCachePrisma(expiredSuccessfulRow("1.0.1"));
+    let resolveRefresh!: (response: Response) => void;
+    const refreshGate = new Promise<Response>((resolve) => {
+      resolveRefresh = resolve;
+    });
+    let refreshStarted!: () => void;
+    const refreshStartedPromise = new Promise<void>((resolve) => {
+      refreshStarted = resolve;
+    });
+    const refreshFetch = vi.fn(() => {
+      refreshStarted();
+      return refreshGate;
+    }) as unknown as typeof fetch;
+
+    const refreshPromise = getAppVersionInfo(store.prisma, refreshFetch);
+    await refreshStartedPromise;
+    const confirmation = storeFreshLatestRelease(store.prisma, {
+      etag: '"confirmed-etag"',
+      latest: "100.0.0",
+      releaseUrl: "https://example.com/release/v100.0.0",
+    });
+
+    const completedWithinDeadline = await Promise.race([
+      confirmation.then(() => true),
+      vi.advanceTimersByTimeAsync(600).then(() => false),
+    ]);
+    expect(completedWithinDeadline).toBe(true);
+
+    resolveRefresh(errorResponse(500));
+    await refreshPromise;
   });
 });

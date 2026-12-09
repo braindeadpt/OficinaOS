@@ -15,6 +15,7 @@ import { resetAppVersionCache } from "../services/app-version.service.js";
 import {
   buildPaths,
   detectInstallMode,
+  getUpdateState,
   isUpdateInProgress,
   readUpdateStatus,
   releaseDownloadBase,
@@ -203,6 +204,42 @@ function updateTestDeps(dir: string) {
     paths,
   };
 }
+
+describe("getUpdateState", () => {
+  it("returns the local update status without waiting indefinitely for the database", async () => {
+    vi.useFakeTimers();
+    try {
+      const dir = mkTmp();
+      const { deps, paths } = updateTestDeps(dir);
+      mkdirSync(paths.stagingDir, { recursive: true });
+      writeFileSync(
+        paths.statusFile,
+        JSON.stringify({
+          state: "downloading",
+          detail: "99.0.0",
+          updatedAt: new Date().toISOString(),
+        })
+      );
+      const prisma = {
+        appUpdateCache: {
+          findUnique: () => new Promise(() => undefined),
+          upsert: vi.fn(),
+        },
+      } as never;
+
+      const statePromise = getUpdateState(prisma, deps as never);
+      await vi.advanceTimersByTimeAsync(500);
+      const state = await statePromise;
+
+      expect(state.status.state).toBe("downloading");
+      expect(state.status.detail).toBe("99.0.0");
+      expect(state.latest).toBeNull();
+      expect(state.updateAvailable).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
 
 describe("startUpdate fresh release confirmation", () => {
   it.each([
