@@ -24,10 +24,10 @@ COPY prisma.config.ts ./
 # Os aliases @shared/@generated são resolvidos pelo Bun a partir deste tsconfig.
 COPY tsconfig.json ./
 # `--ignore-scripts` evita o `prepare` do Husky (devDependency ausente em
-# produção); os artefactos nativos/gerados necessários já vêm do build.
-# `--omit=peer` evita arrastar peers opcionais de ferramentas (vitest/vite,
-# React para o Prisma Studio, TypeScript) que não são usadas pelo servidor.
-RUN bun install --frozen-lockfile --production --ignore-scripts --omit=dev --omit=optional --omit=peer \
+# produção); o sharp usa binários libvips pré-compilados em dependências
+# opcionais, por isso estas não podem ser omitidas aqui. `--omit=peer` evita
+# arrastar peers de ferramentas que não são usadas pelo servidor.
+RUN bun install --frozen-lockfile --production --ignore-scripts --omit=dev --omit=peer \
  && bun node_modules/@prisma/engines/scripts/postinstall.js
 
 # O servidor corre TypeScript diretamente com Bun. Estas árvores são o que o

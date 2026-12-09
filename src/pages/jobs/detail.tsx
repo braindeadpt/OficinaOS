@@ -26,6 +26,7 @@ import StatusPopover from "@/components/modules/jobs/status-popover";
 import TechnicianSelect from "@/components/modules/jobs/technician-select";
 import CreateWizardModal from "@/components/modules/returns/create-wizard-modal";
 import { RecordWorkflow } from "@/components/modules/tasks/record-workflow";
+import { TradeListingAction } from "@/components/modules/trade/trade-listing-action";
 import { Icon } from "@/components/ui/icon";
 import { useFormatCurrency } from "@/hooks/use-format-currency";
 import { copyTextToClipboard } from "@/lib/clipboard";
@@ -569,6 +570,7 @@ export default function JobDetailPage() {
             onChanged={fetchJob}
             published={portalPublished}
           />
+          <TradeListingAction source="job" sourceId={job.id} />
           <button
             className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-outline-variant/60 bg-surface-container-lowest px-4 font-medium text-on-surface-variant text-sm transition-colors hover:bg-surface-container hover:text-on-surface"
             onClick={() =>
