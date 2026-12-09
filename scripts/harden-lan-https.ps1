@@ -11,13 +11,12 @@ if (-not (Test-Path $Path -PathType Container)) {
     throw "Diretorio lan-https nao existe: $Path"
 }
 
-# SIDs em vez de nomes localizados: utilizador atual, SYSTEM, NETWORK SERVICE
-# e Administrators. No modo portatil o utilizador atual precisa de ler a chave;
-# em modo servico a app corre como SYSTEM.
+# SIDs em vez de nomes localizados: utilizador atual, SYSTEM e Administrators.
+# No modo portatil o utilizador atual precisa de ler a chave; em modo servico
+# a app corre como SYSTEM. Contas genericas de servico ficam fora da chave.
 $principals = @(
     [System.Security.Principal.WindowsIdentity]::GetCurrent().User,
     [System.Security.Principal.SecurityIdentifier]"S-1-5-18",
-    [System.Security.Principal.SecurityIdentifier]"S-1-5-19",
     [System.Security.Principal.SecurityIdentifier]"S-1-5-32-544"
 )
 
