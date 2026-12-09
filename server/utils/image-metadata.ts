@@ -1,6 +1,7 @@
 const JPEG_SOI = 0xff_d8;
 const JPEG_SOS = 0xda;
 const JPEG_COM = 0xfe;
+const JPEG_EOI = 0xd9;
 const PNG_SIGNATURE = Buffer.from([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
 ]);
@@ -70,9 +71,34 @@ function readJpegSegment(buffer: Buffer, start: number) {
   return { marker, markerEnd, segmentEnd };
 }
 
+function findJpegScanEnd(buffer: Buffer, start: number): number | null {
+  let offset = start;
+  while (offset < buffer.length) {
+    if (buffer[offset] !== 0xff) {
+      offset += 1;
+      continue;
+    }
+    const markerStart = offset;
+    while (offset < buffer.length && buffer[offset] === 0xff) {
+      offset += 1;
+    }
+    if (offset >= buffer.length) {
+      return null;
+    }
+    const marker = buffer[offset];
+    offset += 1;
+    if (marker === 0x00 || (marker >= 0xd0 && marker <= 0xd7)) {
+      continue;
+    }
+    return markerStart;
+  }
+  return null;
+}
+
 function stripJpegMetadata(buffer: Buffer): Buffer | null {
   const parts: Buffer[] = [buffer.subarray(0, 2)];
   let offset = 2;
+  let sawScan = false;
 
   while (offset < buffer.length) {
     const segment = readJpegSegment(buffer, offset);
@@ -83,8 +109,17 @@ function stripJpegMetadata(buffer: Buffer): Buffer | null {
       parts.push(buffer.subarray(offset, segment.segmentEnd));
     }
     if (segment.marker === JPEG_SOS) {
-      parts.push(buffer.subarray(segment.segmentEnd));
-      return Buffer.concat(parts);
+      const scanEnd = findJpegScanEnd(buffer, segment.segmentEnd);
+      if (scanEnd === null) {
+        return null;
+      }
+      parts.push(buffer.subarray(segment.segmentEnd, scanEnd));
+      sawScan = true;
+      offset = scanEnd;
+      continue;
+    }
+    if (segment.marker === JPEG_EOI) {
+      return sawScan ? Buffer.concat(parts) : null;
     }
     offset = segment.segmentEnd;
   }
@@ -104,7 +139,7 @@ function stripPngMetadata(buffer: Buffer): Buffer | null {
     }
     const type = buffer.subarray(offset + 4, offset + 8).toString("ascii");
     const first = type.charCodeAt(0);
-    if (first >= 65 && first <= 90) {
+    if ((first >= 65 && first <= 90) || type === "tRNS") {
       parts.push(buffer.subarray(offset, offset + totalLength));
     }
     offset += totalLength;

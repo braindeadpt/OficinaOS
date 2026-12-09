@@ -59,6 +59,35 @@ describe("stripImageMetadata", () => {
     expect(output?.includes(Buffer.from([0xff, 0xda]))).toBe(true);
   });
 
+  it("removes JPEG metadata between scans without eating stuffed scan bytes", () => {
+    const secret = Buffer.from("cliente entre scans");
+    const input = Buffer.concat([
+      Buffer.from([0xff, 0xd8]),
+      jpegSegment(0xdb, Buffer.from([1, 2, 3])),
+      jpegSegment(0xda, Buffer.from([1])),
+      Buffer.from([0x11, 0xff, 0x00, 0x22, 0xff, 0xd0, 0x33]),
+      jpegSegment(0xfe, secret),
+      jpegSegment(0xc4, Buffer.from([4, 5, 6])),
+      jpegSegment(0xda, Buffer.from([1])),
+      Buffer.from([0x44, 0xff, 0x00, 0x55]),
+      Buffer.from([0xff, 0xd9]),
+    ]);
+
+    const output = stripImageMetadata(input);
+
+    expect(output).not.toBeNull();
+    expect(output?.includes(secret)).toBe(false);
+    expect(
+      output?.includes(Buffer.from([0x11, 0xff, 0x00, 0x22, 0xff, 0xd0, 0x33]))
+    ).toBe(true);
+    expect(output?.includes(Buffer.from([0xff, 0xc4]))).toBe(true);
+    expect(
+      output?.filter(
+        (value, index) => value === 0xff && output[index + 1] === 0xda
+      )
+    ).toHaveLength(2);
+  });
+
   it("removes PNG ancillary chunks that can carry text or EXIF", () => {
     const secret = Buffer.from("Rua Privada 1");
     const input = Buffer.concat([
@@ -66,6 +95,7 @@ describe("stripImageMetadata", () => {
       pngChunk("IHDR", Buffer.alloc(13)),
       pngChunk("tEXt", secret),
       pngChunk("eXIf", Buffer.from("GPS")),
+      pngChunk("tRNS", Buffer.from([0, 128, 255])),
       pngChunk("IDAT", Buffer.from([1, 2, 3])),
       pngChunk("IEND", Buffer.alloc(0)),
     ]);
@@ -75,6 +105,7 @@ describe("stripImageMetadata", () => {
     expect(output).not.toBeNull();
     expect(output?.includes(secret)).toBe(false);
     expect(output?.includes(Buffer.from("IHDR"))).toBe(true);
+    expect(output?.includes(Buffer.from("tRNS"))).toBe(true);
     expect(output?.includes(Buffer.from("IDAT"))).toBe(true);
     expect(output?.includes(Buffer.from("IEND"))).toBe(true);
   });
