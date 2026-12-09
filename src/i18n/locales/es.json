@@ -3665,5 +3665,5 @@
   "customer_edit_address": "Dirección",
   "customer_edit_notes": "Notas",
   "bot_reply_debounce_label": "Esperar a que el cliente termine de escribir (segundos)",
-  "bot_reply_debounce_help": "La IA espera tanto tiempo sin recibir mensajes nuevos y luego envía una respuesta para toda la secuencia (0–30; 0 respuestas inmediatamente, como antes)."
+  "bot_reply_debounce_help": "La IA espera tanto tiempo sin recibir mensajes nuevos y luego envía una respuesta para toda la secuencia (0–30; con 0, responde inmediatamente, como antes)."
 }

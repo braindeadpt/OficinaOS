@@ -2275,6 +2275,10 @@ model BotInboundReceipt {
 // resposta única da IA. O estado fica na BD para sobreviver a reinícios;
 // o texto transitório é apagado quando a sequência termina.
 model BotAiReplySequence {
+  claimToken          String?
+  cancelVersion       Int       @default(0)
+  reservedGeneration  Int?
+  reservedReply       String?
   id                  String    @id @default(cuid())
   channel             String
   conversationKey     String    @unique

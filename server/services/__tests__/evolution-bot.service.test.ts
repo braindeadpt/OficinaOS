@@ -44,7 +44,10 @@ vi.mock("../evolution.service.js", () => ({
   sendEvolutionText: mocks.sendEvolutionText,
 }));
 
-import { handleEvolutionInbound } from "../evolution-bot.service.js";
+import {
+  handleEvolutionInbound,
+  sendViaEvolutionAntiBan,
+} from "../evolution-bot.service.js";
 
 const prisma = { shopSettings: { update: mocks.updateSettings } } as never;
 const log = { warn: vi.fn(), error: vi.fn(), info: vi.fn() } as never;
@@ -94,6 +97,37 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+it.each([
+  true,
+  false,
+])("checks the claim after presence and delay (valid=%s)", async (valid) => {
+  let authorized = true;
+  const result = sendViaEvolutionAntiBan(
+    prisma,
+    log,
+    { apiKey: "test", baseUrl: "http://evo", instance: "test" },
+    "351912345000",
+    "reply",
+    200,
+    undefined,
+    (dispatch) => {
+      if (!authorized) {
+        throw new Error("cancelled");
+      }
+      return dispatch();
+    }
+  ).then(
+    () => true,
+    () => false
+  );
+  expect(mocks.sendEvolutionPresence).toHaveBeenCalledOnce();
+  expect(mocks.sendEvolutionText).not.toHaveBeenCalled();
+  authorized = valid;
+  await vi.runAllTimersAsync();
+  expect(await result).toBe(valid);
+  expect(mocks.sendEvolutionText).toHaveBeenCalledTimes(valid ? 1 : 0);
 });
 
 describe("handleEvolutionInbound — gates", () => {

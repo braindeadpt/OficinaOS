@@ -15,6 +15,7 @@ import {
   cancelBotAiSequence,
   enqueueBotAiSequenceMessage,
   finishBotAiSequenceSuccess,
+  readCancellationVersion,
   requeueBotAiSequence,
   requeueInterruptedBotAiSequence,
 } from "./bot-ai-sequences.js";
@@ -32,6 +33,7 @@ import {
   INBOX_HANDLED_SYSTEM,
   recordInboundMessage,
   recordOutboundMessage,
+  redactHistoryLinks,
 } from "./inbox.service.js";
 import {
   buildHandoffSummary,
@@ -738,6 +740,7 @@ export async function composeReply(
     /** Mensagens anteriores da mesma sequência — entram como user messages
      *  antes da atual sem dependerem de a inbox estar ativa. */
     additionalUserMessages?: string[];
+    beforeAiCall?: () => Promise<void>;
     allowQuoteDecision?: boolean;
     /** Mensagem inbound já gravada na inbox — a IA lê o histórico da
      *  conversa excluindo-a (o userText vai à parte, §G.4). */
@@ -805,7 +808,7 @@ export async function composeReply(
     : undefined;
   const sequenceHistory = (opts.additionalUserMessages ?? []).map(
     (content) => ({
-      content,
+      content: redactHistoryLinks(content),
       role: "user" as const,
     })
   );
@@ -815,6 +818,7 @@ export async function composeReply(
       : undefined;
 
   if (ai.enabled) {
+    await opts.beforeAiCall?.();
     opts.onAiStart?.();
   }
   const res = await askBotAi(toolCtx, ai, {
@@ -1011,7 +1015,10 @@ export interface InboundTransport {
    *  perguntas de seguimento para a citação da resposta apontar para a
    *  mensagem real a que o trabalhador respondeu. Ausente quando o
    *  canal não devolve ids (SMS, envio suprimido). */
-  sendWithId?: (text: string) => Promise<{
+  sendWithId?: (
+    text: string,
+    allowedPause?: Date
+  ) => Promise<{
     messageId?: string;
     metaError?: TransportMetaError;
     success: boolean;
@@ -1087,7 +1094,8 @@ async function applyConversationAiLimit(
   msg: InboundMessage,
   out: BotReply,
   conversationId: string,
-  currentCount: number
+  currentCount: number,
+  reserve?: (limit: number, now: Date) => Promise<boolean>
 ): Promise<{
   aiReplies: number;
   limitHandled: boolean;
@@ -1097,8 +1105,13 @@ async function applyConversationAiLimit(
   const now = new Date();
   let claimed: boolean;
   try {
-    claimed = await claimAiReplySlot(ctx.prisma, conversationId, limit, now);
+    claimed = reserve
+      ? await reserve(limit, now)
+      : await claimAiReplySlot(ctx.prisma, conversationId, limit, now);
   } catch (err) {
+    if (reserve) {
+      throw err;
+    }
     ctx.log.warn({ err }, "bot: claimAiReplySlot falhou (fail-closed)");
     out.text = "";
     out.escalate = true;
@@ -1178,7 +1191,8 @@ async function sendAndRecordReply(
   msg: InboundMessage,
   t: InboundTransport,
   text: string,
-  handledBy: string = INBOX_HANDLED_BOT
+  handledBy: string = INBOX_HANDLED_BOT,
+  allowedPause?: Date
 ): Promise<boolean> {
   if (text.length === 0) {
     return true;
@@ -1205,7 +1219,9 @@ async function sendAndRecordReply(
   let metaError: TransportMetaError | undefined;
   try {
     if (t.sendWithId) {
-      const result = await t.sendWithId(text);
+      const result = allowedPause
+        ? await t.sendWithId(text, allowedPause)
+        : await t.sendWithId(text);
       sent = result.success;
       messageId = result.messageId;
       metaError = result.metaError;
@@ -1354,7 +1370,14 @@ async function finalizeInboundReply(args: {
     }
     return { receiptIncomplete: true, reply: out, sent: false };
   }
-  const sent = await sendAndRecordReply(ctx, msg, t, out.text);
+  const sent = await sendAndRecordReply(
+    ctx,
+    msg,
+    t,
+    out.text,
+    INBOX_HANDLED_BOT,
+    limitPausedAt
+  );
   if (limitHandled && !sent && inboxRecord && limitPausedAt) {
     await rollbackFailedLimitHandoff(
       ctx.prisma,
@@ -1774,6 +1797,41 @@ async function recoverCommittedQuoteDecision(args: {
   });
 }
 
+function reserveSequenceSlot(
+  prisma: PrismaClient,
+  sequence: ClaimedBotAiSequence,
+  out: BotReply,
+  conversationId: string,
+  limit: number,
+  now: Date
+) {
+  return prisma.$transaction(async (tx) => {
+    const owned = await tx.botAiReplySequence.updateMany({
+      where: {
+        id: sequence.id,
+        status: "PROCESSING",
+        claimToken: sequence.claimToken,
+        generation: sequence.generation,
+      },
+      data: {
+        reservedGeneration: sequence.generation,
+        reservedReply: JSON.stringify(out),
+      },
+    });
+    if (!owned.count) {
+      throw new Error("Sequence claim expired");
+    }
+    if (await claimAiReplySlot(tx, conversationId, limit, now)) {
+      return true;
+    }
+    await tx.botAiReplySequence.update({
+      where: { id: sequence.id },
+      data: { reservedGeneration: null, reservedReply: null },
+    });
+    return false;
+  });
+}
+
 /**
  * Processa uma sequência já reclamada pelo worker. A resposta conta UMA
  * vez no limite AT2 e passa pelo mesmo finalize/recibos das respostas
@@ -1782,40 +1840,35 @@ async function recoverCommittedQuoteDecision(args: {
 export async function processClaimedBotAiSequence(
   ctx: BotReplyCtx,
   sequence: ClaimedBotAiSequence,
-  t: InboundTransport
+  t: InboundTransport,
+  beforeAiCall?: () => Promise<void>
 ): Promise<void> {
-  const finishWithoutReply = async () => {
+  const finish = async () => {
     await finishBotAiSequenceSuccess(ctx.prisma, {
+      claimToken: sequence.claimToken,
       generation: sequence.generation,
       processedMessageIds: sequence.messages.map((m) => m.id),
       sequenceId: sequence.id,
     });
   };
 
+  const settle = async (result: InboundResult) => {
+    if (result.sent && !result.receiptIncomplete && !result.handoffIncomplete) {
+      await finish();
+    } else {
+      await retryClaimedBotAiSequence(ctx.prisma, sequence);
+    }
+  };
   const latest = sequence.messages.at(-1);
   if (!latest) {
-    await finishWithoutReply();
+    await finish();
     return;
   }
 
-  const conversation = await ctx.prisma.inboxConversation
-    .findUnique({
-      select: { aiPausedAt: true, aiReplyCount: true, id: true },
-      where: { conversationKey: sequence.conversationKey },
-    })
-    .catch(() => null);
-  if (
-    conversation?.aiPausedAt ||
-    !ctx.ai?.enabled ||
-    !ctx.ai.modules.includes(ctx.ai.module)
-  ) {
-    await cancelBotAiSequence(ctx.prisma, {
-      channel: sequence.channel,
-      phone: sequence.phone,
-    });
-    return;
-  }
-
+  const conversation = await ctx.prisma.inboxConversation.findUnique({
+    select: { aiPausedAt: true, aiReplyCount: true, id: true },
+    where: { conversationKey: sequence.conversationKey },
+  });
   const synthetic: InboundMessage = {
     createdAt: latest.messageCreatedAt.toISOString(),
     fromPhone: sequence.phone,
@@ -1836,41 +1889,56 @@ export async function processClaimedBotAiSequence(
         }
       : null;
 
-  const out = await composeReply(ctx, synthetic, t.plainText, {
-    additionalUserMessages: sequence.messages.slice(0, -1).map((m) => m.text),
-    allowQuoteDecision: t.allowQuoteDecision,
-    inboxRecord: inboxRecord ?? undefined,
+  const gate = await inboundReceiptGate({
+    ctx,
+    convState: conversation,
+    inboxRecord,
+    msg: synthetic,
+    t,
   });
-
-  // Texto novo ou cancelamento durante a chamada à IA invalida esta geração —
-  // verificação imediatamente antes do envio.
-  const fresh = await ctx.prisma.botAiReplySequence
-    .findUnique({
-      select: { generation: true, status: true },
-      where: { id: sequence.id },
-    })
-    .catch(() => null);
-  const freshConversation = conversation
-    ? await ctx.prisma.inboxConversation
-        .findUnique({
-          select: { aiPausedAt: true },
-          where: { id: conversation.id },
-        })
-        .catch(() => null)
-    : null;
-  if (freshConversation?.aiPausedAt) {
-    await cancelBotAiSequence(ctx.prisma, {
-      channel: sequence.channel,
-      phone: sequence.phone,
-    });
+  if (gate.result) {
+    await settle(gate.result);
     return;
   }
   if (
+    conversation?.aiPausedAt ||
+    !ctx.ai?.enabled ||
+    !ctx.ai.modules.includes(ctx.ai.module)
+  ) {
+    await finish();
+    return;
+  }
+  const reserved =
+    sequence.reservedGeneration === sequence.generation &&
+    sequence.reservedReply;
+  const out: BotReply = reserved
+    ? JSON.parse(reserved)
+    : await composeReply(ctx, synthetic, t.plainText, {
+        beforeAiCall,
+        additionalUserMessages: sequence.messages
+          .slice(0, -1)
+          .map((m) => m.text),
+        allowQuoteDecision: t.allowQuoteDecision,
+        inboxRecord: inboxRecord ?? undefined,
+      });
+
+  // Texto novo ou cancelamento durante a chamada à IA invalida esta geração —
+  // verificação imediatamente antes do envio.
+  const fresh = await ctx.prisma.botAiReplySequence.findUnique({
+    select: { generation: true, claimToken: true, status: true },
+    where: { id: sequence.id },
+  });
+  if (
     !fresh ||
     fresh.generation !== sequence.generation ||
+    fresh.claimToken !== sequence.claimToken ||
     fresh.status !== "PROCESSING"
   ) {
-    await requeueInterruptedBotAiSequence(ctx.prisma, sequence.id);
+    await requeueInterruptedBotAiSequence(
+      ctx.prisma,
+      sequence.id,
+      sequence.claimToken
+    );
     return;
   }
 
@@ -1878,25 +1946,29 @@ export async function processClaimedBotAiSequence(
   let limitPausedAt: Date | undefined;
   let aiRepliesForSummary = conversation?.aiReplyCount ?? 0;
   const isAiReply = out.via !== "regra" && out.text.length > 0 && !t.silentSend;
-  if (inboxRecord && isAiReply) {
+  if (inboxRecord && isAiReply && !reserved) {
     const res = await applyConversationAiLimit(
       ctx,
       synthetic,
       out,
       inboxRecord.conversationId,
-      aiRepliesForSummary
+      aiRepliesForSummary,
+      (limit, now) =>
+        reserveSequenceSlot(
+          ctx.prisma,
+          sequence,
+          out,
+          inboxRecord.conversationId,
+          limit,
+          now
+        )
     );
     aiRepliesForSummary = res.aiReplies;
     limitHandled = res.limitHandled;
     limitPausedAt = res.limitPausedAt;
   }
 
-  const handoffRetry: HandoffRetryState = {
-    completed: false,
-    pending: false,
-    replyFailed: false,
-    suppressReply: false,
-  };
+  const handoffRetry = gate.handoffRetry;
   const result = await finalizeInboundReply({
     aiRepliesForSummary,
     ctx,
@@ -1909,25 +1981,26 @@ export async function processClaimedBotAiSequence(
     t,
   });
 
-  if (result.sent && !result.receiptIncomplete && !result.handoffIncomplete) {
-    await finishBotAiSequenceSuccess(ctx.prisma, {
+  await settle(result);
+}
+
+export async function retryClaimedBotAiSequence(
+  prisma: PrismaClient,
+  sequence: ClaimedBotAiSequence
+) {
+  if (sequence.attemptCount >= 5) {
+    await finishBotAiSequenceSuccess(prisma, {
+      claimToken: sequence.claimToken,
       generation: sequence.generation,
-      processedMessageIds: sequence.messages.map((m) => m.id),
       sequenceId: sequence.id,
+      processedMessageIds: sequence.messages.map((m) => m.id),
+      failed: true,
     });
     return;
   }
-
-  if (sequence.attemptCount >= 5) {
-    ctx.log.warn(
-      { sequenceId: sequence.id },
-      "bot-ai-sequence: máximo de tentativas atingido"
-    );
-    await finishWithoutReply();
-    return;
-  }
   const retryMs = Math.min(60_000, 10_000 * sequence.attemptCount);
-  await requeueBotAiSequence(ctx.prisma, {
+  await requeueBotAiSequence(prisma, {
+    claimToken: sequence.claimToken,
     generation: sequence.generation,
     retryAt: new Date(Date.now() + retryMs),
     sequenceId: sequence.id,
@@ -1974,6 +2047,24 @@ async function classifyMessageForAiSequence(args: {
     return { kind: "normal" };
   }
 
+  let countryCode: string;
+  let cancelVersion: number;
+  try {
+    const settings = await ctx.prisma.shopSettings.findUnique({
+      select: { countryCode: true },
+      where: { id: "default" },
+    });
+    countryCode = settings?.countryCode ?? "PT";
+    cancelVersion = await readCancellationVersion(
+      ctx.prisma,
+      ai.channel,
+      msg.fromPhone,
+      countryCode
+    );
+  } catch (err) {
+    ctx.log.warn({ err }, "bot-ai-sequence: ordering marker unavailable");
+    return { kind: "normal" };
+  }
   const { customers, jobs } = await findCustomerJobs(ctx, msg.fromPhone);
   const customerName = customers[0]?.name ?? null;
   const toolCtx = buildToolCtx(ctx, ai, customers);
@@ -2011,15 +2102,12 @@ async function classifyMessageForAiSequence(args: {
     return { kind: "immediate", out };
   }
 
-  const settings = await ctx.prisma.shopSettings.findUnique({
-    select: { countryCode: true },
-    where: { id: "default" },
-  });
-  const createdAt = new Date(msg.createdAt);
   try {
+    const createdAt = new Date(msg.createdAt);
     await enqueueBotAiSequenceMessage(ctx.prisma, {
       channel: ai.channel,
-      countryCode: settings?.countryCode ?? "PT",
+      countryCode,
+      cancelVersion,
       debounceSeconds: waitSeconds,
       externalId: msg.id,
       inboxMessageId: inboxRecord?.messageId,
@@ -2041,16 +2129,11 @@ async function classifyMessageForAiSequence(args: {
     text: "",
     via: "regra",
   };
-  const receiptPersisted = await upsertBotReceipt(ctx, msg, t, {
-    replyDoneAt: new Date(),
-    silentReply: true,
-  });
   return {
     kind: "deferred",
     result: {
-      receiptIncomplete: !receiptPersisted,
       reply: silent,
-      sent: receiptPersisted,
+      sent: true,
     },
   };
 }
@@ -2059,7 +2142,7 @@ async function cancelPendingAiSequenceForStop(
   ctx: BotReplyCtx,
   msg: InboundMessage,
   t: InboundTransport
-): Promise<void> {
+): Promise<boolean> {
   try {
     const settings = await ctx.prisma.shopSettings.findUnique({
       select: { countryCode: true },
@@ -2070,11 +2153,13 @@ async function cancelPendingAiSequenceForStop(
       countryCode: settings?.countryCode ?? "PT",
       phone: msg.fromPhone,
     });
+    return true;
   } catch (err) {
     ctx.log.warn(
       { err },
       `${t.channelLabel}: cancelamento da sequência falhou`
     );
+    return false;
   }
 }
 
@@ -2172,8 +2257,12 @@ export async function handleInboundMessage(
     return stop.failure;
   }
   const isStop = stop.isStop;
-  if (isStop) {
-    await cancelPendingAiSequenceForStop(ctx, msg, t);
+  if (isStop && !(await cancelPendingAiSequenceForStop(ctx, msg, t))) {
+    return {
+      receiptIncomplete: true,
+      reply: { customerName: null, escalate: false, jobId: null, text: "" },
+      sent: false,
+    };
   }
   // §G — caixa de entrada: grava TODAS as mensagens inbound antes de
   // qualquer decisão. A mensagem floodada por rate-limit também fica

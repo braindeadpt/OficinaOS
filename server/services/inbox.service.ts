@@ -758,6 +758,10 @@ export async function markConversationRead(
   ]);
 }
 
+export function redactHistoryLinks(text: string): string {
+  return text.replace(/https?:\/\/\S+|www\.\S+/gi, "[link]");
+}
+
 /**
  * Últimas mensagens da conversa para o contexto da IA (§G.4): o bot
  * deixa de transportar histórico na request e lê a conversa persistida.
@@ -792,7 +796,7 @@ export async function getConversationHistory(
   return rows.reverse().map((r) => ({
     // URLs (links de assinatura, portal) nunca vão para o fornecedor de
     // IA — o histórico é contexto de conversa, não um arquivo de links.
-    content: r.body.replace(/https?:\/\/\S+|www\.\S+/gi, "[link]"),
+    content: redactHistoryLinks(r.body),
     role: (r.direction === "INBOUND" ? "user" : "assistant") as
       | "assistant"
       | "user",

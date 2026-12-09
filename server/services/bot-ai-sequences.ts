@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { Prisma, PrismaClient } from "@generated/client";
 import {
   inboxConversationKey,
@@ -9,6 +10,7 @@ export const BOT_AI_SEQUENCE_MAX_WAIT_MS = 60_000;
 const STALE_PROCESSING_MS = 120_000;
 
 export interface BotAiSequenceEnqueueInput {
+  cancelVersion: number;
   channel: string;
   countryCode?: string;
   debounceSeconds: number;
@@ -18,6 +20,21 @@ export interface BotAiSequenceEnqueueInput {
   now?: Date;
   phone: string;
   text: string;
+}
+
+export async function readCancellationVersion(
+  prisma: PrismaClient,
+  channel: string,
+  phone: string,
+  countryCode: string
+): Promise<number> {
+  const sequence = await prisma.botAiReplySequence.findUnique({
+    where: {
+      conversationKey: inboxConversationKey(channel, phone, countryCode),
+    },
+    select: { cancelVersion: true },
+  });
+  return sequence?.cancelVersion ?? 0;
 }
 
 function isUniqueViolation(error: unknown): boolean {
@@ -51,6 +68,23 @@ async function enqueueInTransaction(
   phone: string,
   conversationKey: string
 ): Promise<"duplicate" | "enqueued"> {
+  const key = { channel: input.channel, externalId: input.externalId };
+  // Also serializes creation of a parent that does not exist yet.
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${conversationKey}, 0))`;
+  const receipt = await tx.botInboundReceipt.findUnique({
+    where: { channel_externalId: key },
+    select: { replyDoneAt: true },
+  });
+  if (receipt?.replyDoneAt) {
+    return "duplicate";
+  }
+  const done = { replyDoneAt: now, silentReply: true };
+  await tx.botInboundReceipt.upsert({
+    where: { channel_externalId: key },
+    create: { ...key, ...done },
+    update: done,
+  });
+
   const existing = await tx.botAiReplySequenceMessage.findUnique({
     select: { id: true },
     where: {
@@ -75,6 +109,10 @@ async function enqueueInTransaction(
     });
   }
 
+  if (sequence && input.cancelVersion !== sequence.cancelVersion) {
+    return "duplicate";
+  }
+
   const active =
     sequence?.status === "PENDING" || sequence?.status === "PROCESSING";
   const firstMessageAt =
@@ -90,7 +128,9 @@ async function enqueueInTransaction(
   if (sequence) {
     sequence = await tx.botAiReplySequence.update({
       data: {
-        attemptCount: active ? sequence.attemptCount : 0,
+        attemptCount: 0,
+        reservedGeneration: null,
+        reservedReply: null,
         dueAt,
         firstMessageAt,
         generation: { increment: 1 },
@@ -179,25 +219,38 @@ export async function cancelBotAiSequence(
     input.phone,
     input.countryCode ?? "PT"
   );
-  const sequence = await prisma.botAiReplySequence.findUnique({
-    select: { id: true },
-    where: { conversationKey },
-  });
-  if (!sequence) {
-    return;
-  }
   await prisma.$transaction(async (tx) => {
-    await tx.botAiReplySequenceMessage.deleteMany({
-      where: { sequenceId: sequence.id },
-    });
-    await tx.botAiReplySequence.update({
-      data: {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${conversationKey}, 0))`;
+    const now = new Date();
+    // ON CONFLICT ... DO UPDATE locks the parent before deleting its children.
+    const sequence = await tx.botAiReplySequence.upsert({
+      where: { conversationKey },
+      update: {
+        cancelVersion: { increment: 1 },
         generation: { increment: 1 },
-        processedAt: new Date(),
+        claimToken: null,
+        reservedGeneration: null,
+        reservedReply: null,
+        processedAt: now,
         processingStartedAt: null,
         status: "DONE",
       },
-      where: { id: sequence.id },
+      create: {
+        channel: input.channel,
+        phone: input.phone,
+        conversationKey,
+        firstMessageAt: now,
+        lastMessageAt: now,
+        dueAt: now,
+        maxWaitUntil: now,
+        cancelVersion: 1,
+        processedAt: now,
+        status: "DONE",
+      },
+      select: { id: true },
+    });
+    await tx.botAiReplySequenceMessage.deleteMany({
+      where: { sequenceId: sequence.id },
     });
   });
 }
@@ -213,7 +266,7 @@ export async function claimDueBotAiSequences(
   limit = 10
 ) {
   await prisma.botAiReplySequence.updateMany({
-    data: { processingStartedAt: null, status: "PENDING" },
+    data: { claimToken: null, processingStartedAt: null, status: "PENDING" },
     where: {
       processingStartedAt: {
         lt: new Date(now.getTime() - STALE_PROCESSING_MS),
@@ -237,18 +290,36 @@ export async function claimDueBotAiSequences(
     where: { dueAt: { lte: now }, status: "PENDING" },
   });
 
-  const claimed: typeof rows = [];
+  const claimed: ((typeof rows)[number] & {
+    claimToken: string;
+    processingStartedAt: Date;
+  })[] = [];
   for (const row of rows) {
+    const claimToken = randomUUID();
+    const processingStartedAt = new Date();
     const result = await prisma.botAiReplySequence.updateMany({
       data: {
         attemptCount: { increment: 1 },
-        processingStartedAt: now,
+        claimToken,
+        processingStartedAt,
         status: "PROCESSING",
       },
-      where: { generation: row.generation, id: row.id, status: "PENDING" },
+      where: {
+        generation: row.generation,
+        attemptCount: row.attemptCount,
+        dueAt: row.dueAt,
+        id: row.id,
+        status: "PENDING",
+      },
     });
     if (result.count === 1) {
-      claimed.push({ ...row, attemptCount: row.attemptCount + 1 });
+      claimed.push({
+        ...row,
+        claimToken,
+        processingStartedAt,
+        status: "PROCESSING",
+        attemptCount: row.attemptCount + 1,
+      });
     }
   }
   return claimed;
@@ -261,7 +332,9 @@ export async function claimDueBotAiSequences(
 export async function finishBotAiSequenceSuccess(
   prisma: PrismaClient,
   input: {
+    claimToken: string;
     generation: number;
+    failed?: boolean;
     now?: Date;
     processedMessageIds: string[];
     sequenceId: string;
@@ -271,51 +344,63 @@ export async function finishBotAiSequenceSuccess(
   await prisma.$transaction(async (tx) => {
     await tx.$executeRaw`SELECT "id" FROM "bot_ai_reply_sequences" WHERE "id" = ${input.sequenceId} FOR UPDATE`;
     const fresh = await tx.botAiReplySequence.findUnique({
-      include: { messages: true },
+      select: { id: true, status: true, generation: true, claimToken: true },
       where: { id: input.sequenceId },
     });
-    if (!fresh) {
-      return;
-    }
-
     if (
-      fresh.generation !== input.generation &&
-      fresh.status === "PROCESSING"
+      !fresh ||
+      fresh.status !== "PROCESSING" ||
+      fresh.claimToken !== input.claimToken
     ) {
-      await tx.botAiReplySequenceMessage.deleteMany({
-        where: { id: { in: input.processedMessageIds }, sequenceId: fresh.id },
-      });
-      await tx.botAiReplySequence.update({
-        data: { processingStartedAt: null, status: "PENDING" },
-        where: { id: fresh.id },
-      });
       return;
     }
 
-    if (fresh.generation === input.generation) {
-      await tx.botAiReplySequenceMessage.deleteMany({
-        where: { sequenceId: fresh.id },
-      });
+    if (fresh.generation !== input.generation) {
+      if (!input.failed) {
+        await tx.botAiReplySequenceMessage.deleteMany({
+          where: {
+            id: { in: input.processedMessageIds },
+            sequenceId: fresh.id,
+          },
+        });
+      }
       await tx.botAiReplySequence.update({
         data: {
-          processedAt: now,
+          claimToken: null,
           processingStartedAt: null,
-          status: "DONE",
+          status: "PENDING",
         },
         where: { id: fresh.id },
       });
+      return;
     }
+
+    await tx.botAiReplySequenceMessage.deleteMany({
+      where: { sequenceId: fresh.id },
+    });
+    await tx.botAiReplySequence.update({
+      data: {
+        reservedGeneration: null,
+        reservedReply: null,
+        claimToken: null,
+        processedAt: now,
+        processingStartedAt: null,
+        status: "DONE",
+      },
+      where: { id: fresh.id },
+    });
   });
 }
 
 /** Processamento invalidado por texto novo antes do envio: reabre sem apagar nada. */
 export async function requeueInterruptedBotAiSequence(
   prisma: PrismaClient,
-  sequenceId: string
+  sequenceId: string,
+  claimToken: string
 ): Promise<void> {
   await prisma.botAiReplySequence.updateMany({
-    data: { processingStartedAt: null, status: "PENDING" },
-    where: { id: sequenceId, status: "PROCESSING" },
+    data: { claimToken: null, processingStartedAt: null, status: "PENDING" },
+    where: { id: sequenceId, claimToken, status: "PROCESSING" },
   });
 }
 
@@ -323,21 +408,31 @@ export async function requeueInterruptedBotAiSequence(
 export async function requeueBotAiSequence(
   prisma: PrismaClient,
   input: {
+    claimToken: string;
     generation: number;
     retryAt: Date;
     sequenceId: string;
   }
 ): Promise<void> {
-  await prisma.botAiReplySequence.updateMany({
+  const released = await prisma.botAiReplySequence.updateMany({
     data: {
+      claimToken: null,
       dueAt: input.retryAt,
       processingStartedAt: null,
       status: "PENDING",
     },
     where: {
       generation: input.generation,
+      claimToken: input.claimToken,
       id: input.sequenceId,
       status: "PROCESSING",
     },
   });
+  if (!released.count) {
+    await requeueInterruptedBotAiSequence(
+      prisma,
+      input.sequenceId,
+      input.claimToken
+    );
+  }
 }

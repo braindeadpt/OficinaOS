@@ -16,6 +16,7 @@ function txForNewSequence() {
   );
   const createdMessage = vi.fn(async () => ({ id: "row-1" }));
   const tx = {
+    botInboundReceipt: { findUnique: vi.fn(), upsert: vi.fn() },
     $executeRaw: vi.fn(async () => 1),
     botAiReplySequence: {
       create: createdSequence,
@@ -42,6 +43,7 @@ describe("bot-ai-sequences — estado persistente", () => {
     const { createdSequence, tx } = txForNewSequence();
     const result = await enqueueBotAiSequenceMessage(prismaFor(tx), {
       channel: "whatsapp",
+      cancelVersion: 0,
       debounceSeconds: 8,
       externalId: "m1",
       messageCreatedAt: NOW,
@@ -67,6 +69,7 @@ describe("bot-ai-sequences — estado persistente", () => {
     });
     const result = await enqueueBotAiSequenceMessage(prismaFor(tx), {
       channel: "whatsapp",
+      cancelVersion: 0,
       debounceSeconds: 8,
       externalId: "m1",
       messageCreatedAt: NOW,
@@ -80,6 +83,7 @@ describe("bot-ai-sequences — estado persistente", () => {
 
   it("mensagem nova numa sequência ativa reinicia a espera sem ultrapassar o teto", async () => {
     const existing = {
+      cancelVersion: 0,
       attemptCount: 0,
       dueAt: new Date("2026-01-01T10:00:08.000Z"),
       firstMessageAt: new Date("2026-01-01T09:59:30.000Z"),
@@ -96,6 +100,7 @@ describe("bot-ai-sequences — estado persistente", () => {
       })
     );
     const tx = {
+      botInboundReceipt: { findUnique: vi.fn(), upsert: vi.fn() },
       $executeRaw: vi.fn(async () => 1),
       botAiReplySequence: {
         create: vi.fn(),
@@ -111,6 +116,7 @@ describe("bot-ai-sequences — estado persistente", () => {
     const now = new Date("2026-01-01T10:00:25.000Z");
     await enqueueBotAiSequenceMessage(prismaFor(tx), {
       channel: "whatsapp",
+      cancelVersion: 0,
       debounceSeconds: 8,
       externalId: "m2",
       messageCreatedAt: now,
@@ -152,6 +158,7 @@ describe("bot-ai-sequences — estado persistente", () => {
     );
     expect(updateMany.mock.calls[0][0].where.status).toBe("PROCESSING");
     expect(claimed).toHaveLength(2);
+    expect(claimed[0].claimToken).not.toBe(claimed[1].claimToken);
     expect(claimed[0].attemptCount).toBe(1);
     expect(updateMany.mock.calls[1][0].where).toEqual(
       expect.objectContaining({ generation: 3, id: "seq-1", status: "PENDING" })

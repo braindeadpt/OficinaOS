@@ -157,7 +157,7 @@ export function maskHandoffSummary(
 }
 
 export async function claimAiReplySlot(
-  prisma: DbClient,
+  prisma: Pick<DbClient, "$executeRaw">,
   conversationId: string,
   limit: number,
   now = new Date()

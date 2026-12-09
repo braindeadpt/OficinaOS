@@ -1,0 +1,141 @@
+import type { FastifyInstance } from "fastify";
+import { afterEach, expect, it, vi } from "vitest";
+import { startBotAiSequenceWorker } from "../../jobs/bot-ai-sequence-worker.js";
+import type { InboundTransport } from "../bot-intents.js";
+
+const mock = vi.hoisted(() => ({
+  claim: vi.fn(),
+  process: vi.fn(),
+  retry: vi.fn(),
+  settings: vi.fn(),
+  send: vi.fn(),
+}));
+vi.mock("../bot-ai-sequences.js", () => ({
+  claimDueBotAiSequences: mock.claim,
+}));
+vi.mock("../bot-intents.js", () => ({
+  processClaimedBotAiSequence: mock.process,
+  retryClaimedBotAiSequence: mock.retry,
+}));
+vi.mock("../../repositories/settings.repository.js", () => ({
+  getOrCreateShopSettings: mock.settings,
+}));
+vi.mock("../../lib/crypto.js", () => ({ decryptSecret: () => "fixture" }));
+vi.mock("../staff-inbox-tools.js", () => ({ sendConversationText: mock.send }));
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.resetAllMocks();
+});
+
+it("keeps four claims active, renews leases and frees a slot after a failure", async () => {
+  vi.useFakeTimers();
+  const renew = vi.fn(async () => ({ count: 1 }));
+  const app = {
+    prisma: { botAiReplySequence: { updateMany: renew } },
+    log: { warn: vi.fn() },
+  } as unknown as FastifyInstance;
+  let id = 0;
+  mock.claim.mockImplementation(() => [
+    { id: String(++id), channel: "sms", claimToken: String(id) },
+  ]);
+  mock.settings.mockResolvedValue({});
+  let rejectFirst!: (err: Error) => void;
+  const first = new Promise<void>((_, reject) => {
+    rejectFirst = reject;
+  });
+  mock.process
+    .mockImplementationOnce(() => first)
+    .mockImplementation(() => new Promise(() => undefined));
+  const stop = startBotAiSequenceWorker(app);
+  try {
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(mock.process).toHaveBeenCalledTimes(4);
+    expect(mock.claim).toHaveBeenCalledTimes(4);
+    expect(renew).toHaveBeenCalledTimes(4);
+    rejectFirst(new Error("one claim failed"));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(mock.retry).toHaveBeenCalledOnce();
+    expect(mock.process).toHaveBeenCalledTimes(5);
+  } finally {
+    stop();
+  }
+});
+
+it.each([
+  "valid",
+  "reclaimed",
+  "new text",
+  "paused",
+  "disabled",
+])("authorizes SMS when the transport takes ownership: %s", async (state) => {
+  vi.useFakeTimers();
+  const settings = {
+    botAiEnabled: true,
+    smsEnabled: true,
+    cloudApiUrl: "http://cloud",
+    cloudShopTokenEncrypted: "test",
+    cloudEntitlements: ["sms"],
+    cloudSyncedAt: new Date(),
+  };
+  const sequence = {
+    id: "row",
+    channel: "sms",
+    conversationKey: "sms:123",
+    phone: "123",
+    generation: 1,
+    claimToken: "claim",
+  };
+  const tx = {
+    $executeRaw: vi.fn(),
+    $queryRaw: vi.fn(async () => [
+      { aiPausedAt: state === "paused" ? new Date() : null },
+    ]),
+    botAiReplySequence: {
+      findUniqueOrThrow: vi.fn(async () => ({
+        ...sequence,
+        status: "PROCESSING",
+        generation: state === "new text" ? 2 : 1,
+        claimToken: state === "reclaimed" ? "other" : "claim",
+      })),
+    },
+    shopSettings: {
+      findUniqueOrThrow: vi.fn(async () => ({
+        ...settings,
+        botAiEnabled: state !== "disabled",
+      })),
+    },
+  };
+  const app = {
+    prisma: { $transaction: (fn: (client: typeof tx) => unknown) => fn(tx) },
+    log: { warn: vi.fn() },
+  } as unknown as FastifyInstance;
+  const provider = vi.fn(async () => ({ success: true }));
+  mock.claim.mockResolvedValueOnce([sequence]).mockResolvedValue([]);
+  mock.settings.mockResolvedValue(settings);
+  mock.process.mockImplementation((_ctx, _claim, t: InboundTransport) =>
+    t.send("olá 🏎️")
+  );
+  mock.send.mockImplementation(
+    (
+      _db,
+      _log,
+      _settings,
+      _channel,
+      _phone,
+      _at,
+      _text,
+      _id,
+      _signal,
+      dispatch
+    ) => dispatch(provider)
+  );
+  const stop = startBotAiSequenceWorker(app);
+  try {
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(mock.send.mock.calls[0][6]).not.toContain("🏎");
+    expect(provider).toHaveBeenCalledTimes(state === "valid" ? 1 : 0);
+  } finally {
+    stop();
+  }
+});

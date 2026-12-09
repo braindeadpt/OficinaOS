@@ -26,6 +26,7 @@ vi.mock("../bot-ai.js", () => ({
   probeBotRules: mocks.probeBotRules,
 }));
 vi.mock("../bot-ai-sequences.js", () => ({
+  readCancellationVersion: vi.fn(async () => 0),
   cancelBotAiSequence: mocks.cancelBotAiSequence,
   claimDueBotAiSequences: mocks.claimDueBotAiSequences,
   enqueueBotAiSequenceMessage: mocks.enqueueBotAiSequenceMessage,
@@ -56,13 +57,18 @@ interface ReceiptWhere {
 
 function makePrisma() {
   const receipts = new Map<string, Record<string, unknown>>();
-  return {
+  const prisma = {
     $executeRaw: vi.fn(async () => 1),
     $queryRaw: vi.fn(async () => []),
-    $transaction: vi.fn(),
+    $transaction: vi.fn(async (fn) => fn(prisma)),
     auditLog: { findFirst: vi.fn(async () => null) },
     botAiReplySequence: {
-      findUnique: vi.fn(async () => ({ generation: 1, status: "PROCESSING" })),
+      updateMany: vi.fn(async () => ({ count: 1 })),
+      findUnique: vi.fn(async () => ({
+        claimToken: "token",
+        generation: 1,
+        status: "PROCESSING",
+      })),
     },
     botInboundReceipt: {
       findUnique: vi.fn(({ where }: { where: ReceiptWhere }) => {
@@ -109,6 +115,7 @@ function makePrisma() {
     jobQuote: { findUnique: vi.fn(async () => null) },
     shopSettings: { findUnique: vi.fn(async () => ({ countryCode: "PT" })) },
   };
+  return prisma;
 }
 
 function makeCtx(prisma: ReturnType<typeof makePrisma>, debounce = 8) {
@@ -152,6 +159,10 @@ const transport = () => ({
 
 function claimedSequence(texts: string[]) {
   return {
+    claimToken: "token",
+    reservedReply: null,
+    reservedGeneration: null,
+    cancelVersion: 0,
     attemptCount: 1,
     channel: "whatsapp",
     conversationKey: `whatsapp:${PHONE}`,
@@ -214,7 +225,7 @@ describe("espera da IA por sequências", () => {
     const send = vi.fn(async () => true);
     await processClaimedBotAiSequence(
       ctx,
-      claimedSequence(["m-a", "m-b", "m-c"]),
+      claimedSequence(["m-a https://secret.test", "m-b", "m-c"]),
       {
         channelLabel: "WhatsApp",
         send,
@@ -224,13 +235,71 @@ describe("espera da IA por sequências", () => {
     const input = mocks.askBotAi.mock.calls[0][2];
     expect(input.userText).toBe("m-c");
     expect(input.history).toEqual([
-      { content: "m-a", role: "user" },
+      { content: "m-a [link]", role: "user" },
       { content: "m-b", role: "user" },
     ]);
     expect(send).toHaveBeenCalledTimes(1);
     // Único UPDATE atomico da conversa: uma reserva AT2 para a sequência inteira.
     expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
     expect(mocks.finishBotAiSequenceSuccess).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses the synthetic receipt after a crash even with the inbox disabled", async () => {
+    const prisma = makePrisma();
+    const ctx = makeCtx(prisma);
+    ctx.inbox = { channel: "whatsapp", enabled: false };
+    prisma.botInboundReceipt.findUnique.mockResolvedValueOnce({
+      replyDoneAt: new Date(),
+      handoffPendingAt: null,
+    });
+    const t = transport();
+    await processClaimedBotAiSequence(ctx, claimedSequence(["hello"]), t);
+    expect(
+      prisma.botInboundReceipt.findUnique.mock.calls[0][0].where
+        .channel_externalId.externalId
+    ).toBe("bot-ai-sequence:seq-1:1");
+    expect(mocks.askBotAi).not.toHaveBeenCalled();
+    expect(t.send).not.toHaveBeenCalled();
+    expect(mocks.finishBotAiSequenceSuccess).toHaveBeenCalledOnce();
+  });
+
+  it("retries a failed send with the reserved answer and slot", async () => {
+    const prisma = makePrisma();
+    prisma.botInboundReceipt.findUnique.mockResolvedValueOnce({
+      replyFailedAt: new Date(),
+      replyDoneAt: null,
+    });
+    const t = transport();
+    await processClaimedBotAiSequence(
+      makeCtx(prisma),
+      {
+        ...claimedSequence(["hello"]),
+        reservedGeneration: 1,
+        reservedReply: JSON.stringify({
+          text: "original",
+          via: "ia",
+          escalate: false,
+          customerName: null,
+          jobId: null,
+        }),
+      },
+      t
+    );
+    expect(t.send).toHaveBeenCalledWith("original");
+    expect(mocks.askBotAi).not.toHaveBeenCalled();
+    expect(prisma.$executeRaw).not.toHaveBeenCalled();
+  });
+
+  it("does not acknowledge STOP if cancellation fails", async () => {
+    mocks.cancelBotAiSequence.mockRejectedValueOnce(
+      new Error("db unavailable")
+    );
+    const result = await handleInboundMessage(
+      makeCtx(makePrisma()),
+      inbound("STOP", "stop-1"),
+      transport()
+    );
+    expect(result).toMatchObject({ receiptIncomplete: true, sent: false });
   });
 
   it("uma regra determinística responde logo e não entra na sequência", async () => {
@@ -281,7 +350,7 @@ describe("espera da IA por sequências", () => {
     });
     expect(send).not.toHaveBeenCalled();
     expect(mocks.askBotAi).not.toHaveBeenCalled();
-    expect(mocks.cancelBotAiSequence).toHaveBeenCalledTimes(1);
+    expect(mocks.finishBotAiSequenceSuccess).toHaveBeenCalledTimes(1);
   });
 
   it("N = 0 mantém o comportamento imediato anterior", async () => {

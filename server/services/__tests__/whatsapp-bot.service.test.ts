@@ -128,6 +128,16 @@ describe("pollWhatsAppInbound — fila Meta com transporte Evolution", () => {
     );
     const customerUpdate = vi.fn(async () => ({}));
     const prismaReal = {
+      $transaction: vi.fn(async (fn) =>
+        fn({
+          $executeRaw: vi.fn(),
+          botAiReplySequence: {
+            upsert: vi.fn(async () => ({ id: "seq" })),
+            update: vi.fn(),
+          },
+          botAiReplySequenceMessage: { deleteMany: vi.fn() },
+        })
+      ),
       $queryRaw: vi.fn(async () => [
         { id: "c1", name: "Ana", phone: "900000001" },
       ]),
