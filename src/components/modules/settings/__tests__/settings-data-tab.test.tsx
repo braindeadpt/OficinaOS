@@ -89,6 +89,9 @@ describe("SettingsDataTab — aviso de transferência insegura", () => {
     const profileSelect = await screen.findByLabelText(
       "data_io.profiles_label"
     );
+    expect(
+      screen.getByText("data_io.profile_moloni_customers")
+    ).toBeInTheDocument();
     fireEvent.change(profileSelect, {
       target: { value: "moloni-customers" },
     });

@@ -31,7 +31,11 @@ import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import api, { getErrorMessage } from "@/lib/api";
-import { importProfilesFor, resolveImportProfile } from "@/lib/import-profiles";
+import {
+  IMPORT_PROFILE_LABEL_KEYS,
+  importProfilesFor,
+  resolveImportProfile,
+} from "@/lib/import-profiles";
 import {
   type ColumnMapping,
   type ImportedTable,
@@ -1092,7 +1096,7 @@ function ImportCard({
               </option>
               {importProfilesFor(entity).map((profile) => (
                 <option key={profile.id} value={profile.id}>
-                  {t(`data_io.profile_${profile.id}`)}
+                  {t(IMPORT_PROFILE_LABEL_KEYS[profile.id])}
                 </option>
               ))}
             </Select>

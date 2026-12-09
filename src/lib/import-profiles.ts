@@ -11,6 +11,13 @@ export type ImportProfileId =
   | "moloni-parts"
   | "vendus-parts";
 
+export const IMPORT_PROFILE_LABEL_KEYS: Record<ImportProfileId, string> = {
+  generic: "data_io.profile_generic",
+  "moloni-customers": "data_io.profile_moloni_customers",
+  "moloni-parts": "data_io.profile_moloni_parts",
+  "vendus-parts": "data_io.profile_vendus_parts",
+};
+
 export interface ImportProfile {
   entity: ImportEntity;
   /** Canonical field → documented source-header candidates, already normalized. */
