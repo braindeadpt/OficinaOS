@@ -14,7 +14,7 @@ em cima do bundle portátil (Bun + PostgreSQL + app já compilados).
 | Serviço `OficinaOS-DB` | Postgres via `pg_ctl register`, arranque automático |
 | Serviço `OficinaOS` | app via WinSW (`tools\OficinaOS.exe` + `.xml`), depende do DB |
 | `OficinaOSTray` | ícone na bandeja (HKLM Run): Abrir / Estado / Backup / Recuperar acesso / Parar / Reiniciar |
-| Firewall | regra inbound TCP 4000/4443 — HTTP permanente + HTTPS LAN opcional |
+| Firewall | TCP 4000 sempre; TCP 4443 só enquanto o HTTPS LAN está ativo, limitado ao executável e a redes Privada/Domínio |
 | Tarefa `OficinaOS Backup` | `backup.ps1` diário às 03:30 como SYSTEM |
 
 `.env` é gerado uma vez em `app\.env` com `APP_URL=http://oficinaos.local:4000`
@@ -41,7 +41,7 @@ Docker/Linux: `docker compose exec app bun run recover-access -- --user
 
 ## Desinstalar
 
-Remove serviços, regra de firewall, tarefa de backup e ficheiros; pergunta se
+Remove serviços, regras de firewall HTTP/HTTPS, tarefa de backup e ficheiros; pergunta se
 apaga `C:\ProgramData\OficinaOS` (BD + backups). "Não" = upgrade posterior
 reaproveita os dados.
 

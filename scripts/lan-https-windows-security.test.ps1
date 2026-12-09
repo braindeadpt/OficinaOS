@@ -1,0 +1,109 @@
+﻿# lan-https-windows-security.test.ps1 — prova real dos scripts de firewall/ACL.
+# Corre com powershell 5.1+ em Windows elevado (windows-latest no CI).
+$ErrorActionPreference = 'Stop'
+$firewallScript = Join-Path $PSScriptRoot 'lan-https-firewall.ps1'
+$aclScript = Join-Path $PSScriptRoot 'harden-lan-https.ps1'
+$failures = [System.Collections.Generic.List[string]]::new()
+
+function Assert([bool]$cond, [string]$name) {
+  if ($cond) { Write-Host "  PASS $name" } else {
+    Write-Host "  FAIL $name" -ForegroundColor Red
+    $script:failures.Add($name)
+  }
+}
+
+function Invoke-ScriptFile([string]$script, [string[]]$scriptArgs) {
+  & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script @scriptArgs | Out-Null
+  return $LASTEXITCODE
+}
+
+function SidString($identity) {
+  try {
+    return $identity.Translate([System.Security.Principal.SecurityIdentifier]).Value
+  } catch {
+    return [string]$identity
+  }
+}
+
+# ---------- Firewall dinamica ----------
+Write-Host 'A) firewall 4443 — enable/idempotencia/disable'
+$ruleName = 'OficinaOS HTTPS LAN TEST ' + [guid]::NewGuid().ToString('N')
+$program = Join-Path $PSHOME 'powershell.exe'
+Remove-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue
+try {
+  $rc = Invoke-ScriptFile $firewallScript @('-Enable', '-Port', '4443', '-Program', $program, '-RuleName', $ruleName)
+  Assert ($rc -eq 0) "A: enable sai 0 (era $rc)"
+  $fw = Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue
+  Assert ($null -ne $fw) 'A: regra existe apos enable'
+  if ($fw) {
+    $profileValue = [int]$fw.Profile
+    Assert (($profileValue -band 1) -ne 0) 'A: perfil Domain incluido'
+    Assert (($profileValue -band 2) -ne 0) 'A: perfil Private incluido'
+    Assert (($profileValue -band 4) -eq 0) 'A: perfil Public nunca incluido'
+    $portFilter = $fw | Get-NetFirewallPortFilter
+    Assert ([string]$portFilter.LocalPort -eq '4443') 'A: LocalPort 4443'
+    $appFilter = $fw | Get-NetFirewallApplicationFilter
+    Assert ([string]::Equals([string]$appFilter.Program, $program, [StringComparison]::OrdinalIgnoreCase)) 'A: limitada ao executavel'
+  }
+
+  # Simula uma regra antiga/alterada: o proximo enable recria sem Public.
+  Set-NetFirewallRule -DisplayName $ruleName -Profile Any
+  $rc = Invoke-ScriptFile $firewallScript @('-Enable', '-Port', '4443', '-Program', $program, '-RuleName', $ruleName)
+  Assert ($rc -eq 0) "A: segundo enable idempotente sai 0 (era $rc)"
+  $fw = Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue
+  Assert ($null -ne $fw) 'A: regra continua apos segundo enable'
+  if ($fw) {
+    Assert ((([int]$fw.Profile) -band 4) -eq 0) 'A: enable corrige Public para fora da regra'
+  }
+
+  $rc = Invoke-ScriptFile $firewallScript @('-Disable', '-Program', $program, '-RuleName', $ruleName)
+  Assert ($rc -eq 0) "A: disable sai 0 (era $rc)"
+  Assert ($null -eq (Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue)) 'A: disable remove a regra'
+
+  $rc = Invoke-ScriptFile $firewallScript @('-Disable', '-Program', $program, '-RuleName', $ruleName)
+  Assert ($rc -eq 0) "A: disable repetido e idempotente (era $rc)"
+
+  $rc = Invoke-ScriptFile $firewallScript @('-Enable', '-Program', 'C:\caminho\que\nao\existe.exe', '-RuleName', $ruleName)
+  Assert ($rc -ne 0) 'A: executavel inexistente falha sem criar regra'
+  Assert ($null -eq (Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue)) 'A: falha nao deixa regra parcial'
+} finally {
+  Remove-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue
+}
+
+# ---------- ACL da chave no caminho portatil ----------
+Write-Host 'B) ACL portatil — remove Users e protege chaves existentes'
+$aclRoot = Join-Path $env:TEMP ('oficinaos-acl-test-' + [guid]::NewGuid().ToString('N'))
+try {
+  New-Item -ItemType Directory -Force $aclRoot | Out-Null
+  Set-Content (Join-Path $aclRoot 'manual-key.pem') 'PRIVATE KEY TEST'
+  # Pior caso: uma permissao explicita legivel por qualquer utilizador local.
+  & icacls.exe $aclRoot /grant '*S-1-5-32-545:(OI)(CI)R' /t /c | Out-Null
+
+  $rc = Invoke-ScriptFile $aclScript @('-Path', $aclRoot)
+  Assert ($rc -eq 0) "B: harden sai 0 (era $rc)"
+
+  function Assert-KeyAcl([string]$target, [string]$label) {
+    $acl = Get-Acl $target
+    Assert $acl.AreAccessRulesProtected "$label: heranca desligada"
+    $ids = @($acl.Access | ForEach-Object { SidString $_.IdentityReference })
+    Assert (-not ($ids -contains 'S-1-5-32-545')) "$label: Users sem acesso"
+    $currentSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    Assert ($ids -contains $currentSid) "$label: utilizador atual com acesso"
+    Assert ($ids -contains 'S-1-5-18') "$label: SYSTEM com acesso"
+    Assert ($ids -contains 'S-1-5-32-544') "$label: Administrators com acesso"
+  }
+  Assert-KeyAcl $aclRoot 'B: diretorio'
+  Assert-KeyAcl (Join-Path $aclRoot 'manual-key.pem') 'B: chave existente'
+
+  $rc = Invoke-ScriptFile $aclScript @('-Path', $aclRoot)
+  Assert ($rc -eq 0) "B: harden repetido e idempotente (era $rc)"
+} finally {
+  Remove-Item $aclRoot -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+if ($failures.Count -gt 0) {
+  Write-Host "`n$($failures.Count) falha(s): $($failures -join '; ')" -ForegroundColor Red
+  exit 1
+}
+Write-Host "`nTodos os cenarios passaram"
+exit 0

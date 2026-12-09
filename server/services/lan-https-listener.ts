@@ -3,6 +3,7 @@ import net from "node:net";
 import tls from "node:tls";
 import type { FastifyInstance } from "fastify";
 import { loadEnv } from "../config/env.js";
+import { reconcileLanHttpsFirewall } from "./windows-lan-security.js";
 
 /**
  * HTTPS LAN listener running beside the permanent HTTP listener. Fastify
@@ -25,6 +26,21 @@ let activeCertificateExpiresAt: Date | null = null;
 let activeSecureContext: tls.SecureContext | null = null;
 let activeMaterialMode: "cloud" | "manual" | null = null;
 const activeTlsSockets = new Set<tls.TLSSocket>();
+
+async function reconcileWindowsFirewall(enabled: boolean): Promise<void> {
+  try {
+    await reconcileLanHttpsFirewall(enabled, loadEnv().HTTPS_PORT);
+  } catch (err) {
+    registeredApp?.log.warn(
+      { err, enabled },
+      "lan-https windows firewall reconcile failed"
+    );
+  }
+}
+
+function syncWindowsFirewall(): void {
+  reconcileWindowsFirewall(listening && certificateLoaded);
+}
 
 function loopbackHost(host: string): string {
   return host === "0.0.0.0" || host === "::" || host === ""
@@ -186,13 +202,16 @@ export function updateLanHttpsCertificate(input: {
   activeCertificateExpiresAt = input.expiresAt ?? null;
   activeMaterialMode = input.materialMode ?? null;
   certificateLoaded = true;
+  syncWindowsFirewall();
   return true;
 }
 
 /** Retirar um certificado não exige reiniciar a porta: as sessões TLS ativas
  * são fechadas e as novas handshakes passam a não ter SecureContext. O HTTP
  * permanente nunca é tocado. */
-export function clearLanHttpsCertificate(): void {
+export function clearLanHttpsCertificate(options?: {
+  syncFirewall?: boolean;
+}): void {
   certificateLoaded = false;
   activeCertificateExpiresAt = null;
   activeMaterialMode = null;
@@ -201,6 +220,9 @@ export function clearLanHttpsCertificate(): void {
     socket.destroy();
   }
   activeTlsSockets.clear();
+  if (options?.syncFirewall !== false) {
+    syncWindowsFirewall();
+  }
 }
 
 export function lanHttpsListenerMaterialMode(): "cloud" | "manual" | null {
@@ -229,11 +251,12 @@ export async function stopLanHttpsListener(options?: {
   tcpServer = null;
   parserServer = null;
   listening = false;
-  clearLanHttpsCertificate();
+  clearLanHttpsCertificate({ syncFirewall: false });
   if (options?.forgetApp) {
     registeredApp = null;
   }
   if (!currentTcp) {
+    await reconcileWindowsFirewall(false);
     return;
   }
   await new Promise<void>((resolve) => {
@@ -243,4 +266,5 @@ export async function stopLanHttpsListener(options?: {
     }
   });
   currentParser?.removeAllListeners();
+  await reconcileWindowsFirewall(false);
 }

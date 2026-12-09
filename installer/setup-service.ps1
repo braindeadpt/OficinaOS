@@ -59,6 +59,7 @@ if ($Stop) { Stop-Transcript | Out-Null; exit 0 }
 if ($Uninstall) {
     Remove-OurServices
     Remove-NetFirewallRule -DisplayName "OficinaOS" -ErrorAction SilentlyContinue
+    Remove-NetFirewallRule -DisplayName "OficinaOS HTTPS LAN" -ErrorAction SilentlyContinue
     Unregister-ScheduledTask -TaskName "OficinaOS Backup" -Confirm:$false `
         -ErrorAction SilentlyContinue
     Write-Output "Servicos e regras removidos. Dados ficam em $dataRoot"
@@ -237,10 +238,14 @@ try {
     Write-Output "Start-Service $svcApp falhou: $($_.Exception.Message) — o health check decide"
 }
 
-# Firewall — sem esta regra os tablets/telemoveis da loja nao ligam
+# Firewall — o HTTP permanente precisa da regra para tablets/telemoveis da
+# loja. A porta 4443 NAO entra aqui: a regra "OficinaOS HTTPS LAN" e criada
+# pela app apenas enquanto ha certificado valido carregado, limitada ao
+# executavel e a Private+Domain, e removida quando o HTTPS e desligado.
 Remove-NetFirewallRule -DisplayName "OficinaOS" -ErrorAction SilentlyContinue
+Remove-NetFirewallRule -DisplayName "OficinaOS HTTPS LAN" -ErrorAction SilentlyContinue
 New-NetFirewallRule -DisplayName "OficinaOS" -Direction Inbound -Protocol TCP `
-    -LocalPort 4000,4443 -Action Allow -Profile Any | Out-Null
+    -LocalPort 4000 -Action Allow -Profile Any | Out-Null
 
 # Backup diario as 03:30 como SYSTEM (o equivalente ao sidecar do Docker).
 # schtasks /tr partia as aspas no PS 5.1 e a tarefa nunca era criada —

@@ -31,6 +31,7 @@ import {
   stopLanHttpsListener,
   updateLanHttpsCertificate,
 } from "./lan-https-listener.js";
+import { hardenWindowsLanHttpsDirectory } from "./windows-lan-security.js";
 
 const RENEW_BEFORE_MS = 30 * 24 * 60 * 60 * 1000;
 const RETRY_ISSUANCE_MS = 24 * 60 * 60 * 1000;
@@ -156,6 +157,9 @@ async function writePrivateStage(
   content: string
 ): Promise<string> {
   await fs.mkdir(path.dirname(filePath), { mode: 0o700, recursive: true });
+  // Em Windows o modo POSIX não toca na DACL herdada. Falhar aqui é melhor
+  // do que escrever uma chave privada legível por outros utilizadores locais.
+  await hardenWindowsLanHttpsDirectory(path.dirname(filePath));
   const tmp = `${filePath}.${randomUUID()}.tmp`;
   await fs.writeFile(tmp, content, { mode: 0o600 });
   await fs.chmod(tmp, 0o600).catch(() => undefined);
@@ -623,9 +627,16 @@ async function applyLanHttpsCertificate(input: {
     return false;
   }
   if (!(await ensureLanHttpsListener())) {
+    // Um bind falhado também é HTTPS indisponível: remove qualquer regra
+    // dinâmica deixada por uma execução anterior em vez de a manter aberta.
+    await stopLanHttpsListener();
     return false;
   }
-  return updateLanHttpsCertificate(input);
+  const loaded = updateLanHttpsCertificate(input);
+  if (!loaded) {
+    await stopLanHttpsListener();
+  }
+  return loaded;
 }
 
 /** Recarrega o certificado atual no listener depois do arranque. O HTTPS é
