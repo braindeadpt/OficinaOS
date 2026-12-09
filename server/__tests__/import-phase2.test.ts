@@ -1965,6 +1965,134 @@ describe("desfazer lotes de importação", () => {
     expect(creation.deleted()).toBe(true);
   });
 
+  it("ignora linhas só de stock ao colapsar proveniência já revertida", async () => {
+    const createdAt = new Date("2026-01-02T00:00:00Z");
+    const priceMutationAt = new Date("2026-01-02T00:00:01Z");
+    const reorderMutationAt = new Date("2026-01-02T00:00:02Z");
+    const fixture = undoDb({
+      current: {
+        ...createdPartSnapshot,
+        id: "part-1",
+        reorderLevel: 2,
+        updatedAt: reorderMutationAt,
+      },
+      laterImportRecords: [
+        {
+          action: "update",
+          batchId: "batch-price",
+          entity: "part",
+          id: "line-price-reversed",
+          mutationFields: [],
+          mutationUpdatedAt: priceMutationAt,
+          mutationValues: null,
+          previousUpdatedAt: createdAt,
+          recordId: "part-1",
+          sequence: 1,
+          undoState: "undone",
+          writeOrder: 11,
+          writtenAt: priceMutationAt,
+        },
+        {
+          action: "update",
+          batchId: "batch-stock",
+          entity: "part",
+          id: "line-stock-reversed",
+          mutationFields: [],
+          mutationUpdatedAt: priceMutationAt,
+          mutationValues: null,
+          previousUpdatedAt: priceMutationAt,
+          recordId: "part-1",
+          sequence: 1,
+          undoState: "undone",
+          writeOrder: 12,
+          writtenAt: priceMutationAt,
+        },
+      ],
+      record: {
+        action: "update",
+        mutationValues: { reorderLevel: 2 },
+        previousValues: {
+          [IMPORT_UNDO_PROVENANCE_KEY]: {
+            mutationUpdatedAt: reorderMutationAt.toISOString(),
+            previousUpdatedAt: priceMutationAt.toISOString(),
+          },
+          reorderLevel: 0,
+        },
+        writeOrder: 13,
+        writtenAt: reorderMutationAt,
+      },
+    });
+    const result = await undoImportBatch(fixture.db, "batch-1", "owner-1");
+    expect(result.status).toBe("UNDONE");
+    expect(fixture.part.reorderLevel).toBe(0);
+    expect(fixture.part.updatedAt).toEqual(createdAt);
+
+    const creation = undoDb({
+      current: { ...fixture.part },
+      record: {
+        action: "create",
+        snapshot: createdPartSnapshot,
+        writtenAt: new Date("2026-01-02T00:00:00.500Z"),
+      },
+    });
+    const creationResult = await undoImportBatch(
+      creation.db,
+      "batch-1",
+      "owner-1"
+    );
+    expect(creationResult.status).toBe("UNDONE");
+    expect(creation.deleted()).toBe(true);
+  });
+
+  it("segue cadeias de proveniência revertidas com mais de 100 escritas", async () => {
+    const timestampAt = (step: number) =>
+      new Date(Date.parse("2026-01-02T00:00:00Z") + step * 1000);
+    const reorderMutationAt = timestampAt(102);
+    const priceRows = Array.from({ length: 101 }, (_, index) => {
+      const step = index + 1;
+      return {
+        action: "update",
+        batchId: `batch-price-${step}`,
+        entity: "part",
+        id: `line-price-${step}`,
+        mutationFields: [],
+        mutationUpdatedAt: timestampAt(step),
+        mutationValues: null,
+        previousUpdatedAt: timestampAt(step - 1),
+        recordId: "part-1",
+        sequence: 1,
+        undoState: "undone",
+        writeOrder: step,
+        writtenAt: timestampAt(step),
+      };
+    });
+    const fixture = undoDb({
+      current: {
+        ...createdPartSnapshot,
+        id: "part-1",
+        reorderLevel: 2,
+        updatedAt: reorderMutationAt,
+      },
+      laterImportRecords: priceRows,
+      record: {
+        action: "update",
+        mutationValues: { reorderLevel: 2 },
+        previousValues: {
+          [IMPORT_UNDO_PROVENANCE_KEY]: {
+            mutationUpdatedAt: reorderMutationAt.toISOString(),
+            previousUpdatedAt: timestampAt(101).toISOString(),
+          },
+          reorderLevel: 0,
+        },
+        writeOrder: 102,
+        writtenAt: reorderMutationAt,
+      },
+    });
+    const result = await undoImportBatch(fixture.db, "batch-1", "owner-1");
+    expect(result.status).toBe("UNDONE");
+    expect(fixture.part.updatedAt).toEqual(timestampAt(0));
+  });
+
   it("não apaga uma criação de catálogo depois de edição manual revertida", async () => {
     const createWrittenAt = new Date("2026-01-02T00:00:01Z");
     const beforeMutationAt = new Date("2026-01-02T00:00:01Z");
@@ -2108,7 +2236,8 @@ describe("desfazer lotes de importação", () => {
         typeof sql === "string" &&
         sql.includes('FROM "parts_catalog"') &&
         sql.includes("ANY($1::text[])") &&
-        sql.includes('ORDER BY "id"')
+        sql.includes('ORDER BY "id"') &&
+        sql.includes("FOR UPDATE")
     );
     expect(prelockIndex).toBeGreaterThanOrEqual(0);
     const firstOwnershipRead =
@@ -2643,6 +2772,43 @@ describe("proteção de dados posteriores ao lote", () => {
       status: "PARTIALLY_UNDONE",
     });
     expect(updateRecord).not.toHaveBeenCalled();
+  });
+
+  it("devolve o resultado persistido quando perde a corrida de undo", async () => {
+    const stored = {
+      changed: [],
+      deleted: 1,
+      partiallyRestored: 0,
+      restored: 2,
+      status: "UNDONE",
+    };
+    let reads = 0;
+    const db = {
+      $transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn(db)),
+      importBatch: {
+        findUnique: vi.fn(() => {
+          reads += 1;
+          if (reads === 1) {
+            return Promise.resolve({
+              createdAt: new Date(),
+              entity: "parts",
+              id: "batch-1",
+              records: [],
+              status: "COMPLETED",
+            });
+          }
+          return Promise.resolve({ status: "UNDONE", undoResult: stored });
+        }),
+        updateMany: vi.fn(async () => ({ count: 0 })),
+      },
+    };
+    const result = await undoImportBatch(db as never, "batch-1", "owner-1");
+    expect(result).toMatchObject({
+      batchId: "batch-1",
+      deleted: 1,
+      restored: 2,
+      status: "UNDONE",
+    });
   });
 
   it("marca lotes RUNNING interrompidos como FAILED ao reiniciar", async () => {

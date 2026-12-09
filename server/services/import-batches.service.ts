@@ -915,7 +915,10 @@ interface CatalogProvenanceRow {
   writtenAt: Date;
 }
 
-type CatalogProvenanceIndex = Map<string, CatalogProvenanceRow[]>;
+interface CatalogProvenanceIndex {
+  byId: Map<string, CatalogProvenanceRow>;
+  byTimestamp: Map<string, CatalogProvenanceRow[]>;
+}
 
 function provenanceChainKey(
   entity: CatalogUndoEntity,
@@ -929,7 +932,10 @@ async function loadCatalogProvenanceIndex(
   db: DbClient,
   records: BatchRecordRow[]
 ): Promise<CatalogProvenanceIndex> {
-  const index: CatalogProvenanceIndex = new Map();
+  const index: CatalogProvenanceIndex = {
+    byId: new Map<string, CatalogProvenanceRow>(),
+    byTimestamp: new Map<string, CatalogProvenanceRow[]>(),
+  };
   const catalogRecords = records.filter((record) =>
     catalogUndoEntity(record.entity)
   );
@@ -970,12 +976,19 @@ async function loadCatalogProvenanceIndex(
         row.recordId,
         row.mutationUpdatedAt
       );
-      const chain = index.get(key) ?? [];
+      index.byId.set(row.id, row);
+      if (
+        row.previousUpdatedAt &&
+        row.previousUpdatedAt.getTime() === row.mutationUpdatedAt.getTime()
+      ) {
+        continue;
+      }
+      const chain = index.byTimestamp.get(key) ?? [];
       chain.push(row);
-      index.set(key, chain);
+      index.byTimestamp.set(key, chain);
     }
   }
-  for (const chain of index.values()) {
+  for (const chain of index.byTimestamp.values()) {
     chain.sort((a, b) =>
       compareBigints(recordWriteOrder(b), recordWriteOrder(a))
     );
@@ -991,21 +1004,22 @@ function collapseReversedImportTimestamp(
 ): Date {
   let target = timestamp;
   const seen = new Set<number>();
-  // At most one hop per already-reversed import write. The guard only prevents
-  // a malformed legacy chain from looping; normal chains are much shorter.
-  for (let depth = 0; depth < 100; depth += 1) {
+  // The timestamp set prevents malformed legacy chains from looping; valid
+  // import chains can be arbitrarily long and must be followed to the end.
+  for (;;) {
     if (seen.has(target.getTime())) {
       return target;
     }
     seen.add(target.getTime());
-    const chain = index?.get(provenanceChainKey(entity, recordId, target));
+    const chain = index?.byTimestamp.get(
+      provenanceChainKey(entity, recordId, target)
+    );
     const latest = chain?.[0];
     if (!latest || latest.undoState !== "undone" || !latest.previousUpdatedAt) {
       return target;
     }
     target = latest.previousUpdatedAt;
   }
-  return target;
 }
 
 async function restoreCatalogUpdatedAt(
@@ -2084,18 +2098,10 @@ function markProvenanceRowUndone(
   record: BatchRecordRow,
   context: SameBatchUndoContext
 ): void {
-  if (
-    !(
-      catalogUndoEntity(record.entity) &&
-      record.mutationUpdatedAt instanceof Date
-    )
-  ) {
+  if (!catalogUndoEntity(record.entity)) {
     return;
   }
-  const chain = context.catalogProvenance?.get(
-    provenanceChainKey(record.entity, record.recordId, record.mutationUpdatedAt)
-  );
-  const row = chain?.find((candidate) => candidate.id === record.id);
+  const row = context.catalogProvenance?.byId.get(record.id);
   if (row) {
     row.undoState = "undone";
   }
@@ -2342,6 +2348,16 @@ export async function undoImportBatch(
         where: { id: batchId, status: { in: ["COMPLETED", "FAILED"] } },
       });
       if (claimed.count === 0) {
+        const current = await txDb.importBatch.findUnique({
+          select: { status: true, undoResult: true },
+          where: { id: batchId },
+        });
+        if (
+          current?.status === "UNDONE" ||
+          current?.status === "PARTIALLY_UNDONE"
+        ) {
+          return storedUndoResult(current.undoResult, batchId, current.status);
+        }
         throw new AppError("CONFLICT");
       }
       const result: ImportUndoResult = {
