@@ -36,6 +36,19 @@ export interface AppVersionInfo {
 
 let memoryCache: LatestCache | null = null;
 let loadAndRefreshInFlight: Promise<LatestCache> | null = null;
+let cacheOperationQueue: Promise<void> = Promise.resolve();
+
+// Keep cache reads/writes ordered inside this process. In particular, a slow
+// failed refresh must not finish after a fresh install confirmation and put
+// the older outcome back into memory or the database.
+function enqueueCacheOperation<T>(operation: () => Promise<T>): Promise<T> {
+  const run = cacheOperationQueue.then(operation, operation);
+  cacheOperationQueue = run.then(
+    () => undefined,
+    () => undefined
+  );
+  return run;
+}
 
 function cacheFresh(cache: LatestCache, now: number): boolean {
   return cache.nextCheckAt.getTime() > now;
@@ -157,13 +170,15 @@ export async function storeFreshLatestRelease(
   release: FreshLatestRelease
 ): Promise<void> {
   const checkedAt = new Date();
-  await storeCache(prisma, {
-    checkedAt,
-    etag: release.etag,
-    latest: release.latest,
-    nextCheckAt: new Date(checkedAt.getTime() + OK_TTL_MS),
-    releaseUrl: release.releaseUrl,
-  });
+  await enqueueCacheOperation(() =>
+    storeCache(prisma, {
+      checkedAt,
+      etag: release.etag,
+      latest: release.latest,
+      nextCheckAt: new Date(checkedAt.getTime() + OK_TTL_MS),
+      releaseUrl: release.releaseUrl,
+    })
+  );
 }
 
 function validDate(value: Date | null): Date | null {
@@ -326,7 +341,9 @@ export async function getAppVersionInfo(
     return asVersionInfo(memoryCache);
   }
 
-  loadAndRefreshInFlight ??= loadAndRefresh(prisma, fetchImpl).finally(() => {
+  loadAndRefreshInFlight ??= enqueueCacheOperation(() =>
+    loadAndRefresh(prisma, fetchImpl)
+  ).finally(() => {
     loadAndRefreshInFlight = null;
   });
   return asVersionInfo(await loadAndRefreshInFlight);
@@ -336,4 +353,5 @@ export async function getAppVersionInfo(
 export function resetAppVersionCache(): void {
   memoryCache = null;
   loadAndRefreshInFlight = null;
+  cacheOperationQueue = Promise.resolve();
 }
