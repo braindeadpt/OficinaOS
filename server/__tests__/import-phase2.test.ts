@@ -336,6 +336,7 @@ function undoDb(options: {
             row.entity === where.entity &&
             row.id !== (where.id as { not?: string }).not &&
             row.recordId === where.recordId &&
+            row.stockMutation === true &&
             included
           );
         });
@@ -423,6 +424,7 @@ function undoDb(options: {
         return Promise.resolve({});
       }),
     },
+    shopSettings: { update: vi.fn(async () => ({})) },
   };
   return {
     audit,
@@ -763,6 +765,10 @@ describe("desfazer lotes de importação", () => {
       quantity: -6,
       source: "IMPORT_UNDO",
     });
+    expect(fixture.mocks.shopSettings.update).toHaveBeenCalledWith({
+      data: { pricesDirty: true, storeDirty: true },
+      where: { id: "default" },
+    });
     expect(
       (
         fixture.db as unknown as {
@@ -919,6 +925,7 @@ describe("desfazer lotes de importação", () => {
           mutationValues: { stockQuantity: 5 },
           previousValues: { stockQuantity: 10 },
           recordId: "part-1",
+          stockMutation: true,
           sequence: 1,
           writtenAt: new Date("2026-01-02T00:00:02Z"),
         },
@@ -955,6 +962,7 @@ describe("desfazer lotes de importação", () => {
           id: "line-terminal",
           mutationValues: { stockQuantity: 15 },
           recordId: "part-1",
+          stockMutation: true,
           sequence: 1,
           undoState: "changed-after-import",
           writtenAt: new Date("2026-01-02T00:00:02Z"),
@@ -967,6 +975,7 @@ describe("desfazer lotes de importação", () => {
           id: "line-newer",
           mutationValues: { defaultPrice: 20, stockQuantity: 25 },
           recordId: "part-1",
+          stockMutation: true,
           sequence: 1,
           writtenAt: new Date("2026-01-02T00:00:03Z"),
         },
@@ -1000,8 +1009,9 @@ describe("desfazer lotes de importação", () => {
           batchStatus: "PARTIALLY_UNDONE",
           entity: "part",
           id: "line-2",
-          mutationValues: { stockQuantity: 10 },
+          mutationValues: null,
           recordId: "part-1",
+          stockMutation: true,
           sequence: 1,
           writtenAt: new Date("2026-01-02T00:00:02Z"),
         },
@@ -1038,6 +1048,7 @@ describe("desfazer lotes de importação", () => {
           id: "line-2",
           mutationValues: { stockQuantity: 10 },
           recordId: "part-1",
+          stockMutation: true,
           sequence: 1,
           undoState: "stock-restored",
           writtenAt: new Date("2026-01-02T00:00:02Z"),
@@ -1060,8 +1071,9 @@ describe("desfazer lotes de importação", () => {
       }
     ).importBatchRecord;
     const lineageQuery = importBatchRecord.findMany.mock.calls[0]?.[0] as {
-      where: { AND: Record<string, unknown>[] };
+      where: { AND: Record<string, unknown>[]; stockMutation?: boolean };
     };
+    expect(lineageQuery.where.stockMutation).toBe(true);
     expect(lineageQuery.where.AND[0]?.OR).toEqual([
       { undoState: null },
       { undoState: { notIn: ["stock-restored", "undone"] } },
@@ -1284,6 +1296,7 @@ function jobUndoDb(
       deleteMany: vi.fn(async () => ({ count: deleteCount })),
       findUnique: vi.fn(async () => job),
     },
+    businessMessageLink: { count: zeroCount },
     jobNote: { count: vi.fn(async () => noteCount) },
     jobPart: { count: zeroCount },
     jobPartsWaiting: { count: zeroCount },
@@ -1344,6 +1357,7 @@ describe("proteção de dados posteriores ao lote", () => {
           id: "line-2",
           mutationValues: { stockQuantity: 15 },
           recordId: "part-1",
+          stockMutation: true,
           sequence: 1,
           undoState: "changed-after-import",
           writtenAt: new Date("2026-01-02T00:00:02Z"),
@@ -1371,6 +1385,7 @@ describe("proteção de dados posteriores ao lote", () => {
       mutationValues: { stockQuantity: 15 },
       recordId: "part-1",
       sequence: 1,
+      stockMutation: true,
       undoState: null as string | null,
       writtenAt: new Date("2026-01-02T00:00:02Z"),
     };

@@ -425,11 +425,25 @@ export const businessRoutes: FastifyPluginAsync = (app) => {
       await assertNotInboxMessage(id);
       const data = parseInput(messageLink, req.body);
       await authorizeWorkflow(req, data.entityType, "edit", data.entityId);
-      return {
-        data: await app.prisma.businessMessageLink.upsert({
+      const upsert = (db: typeof app.prisma) =>
+        db.businessMessageLink.upsert({
           where: { messageId_entityType_entityId: { messageId: id, ...data } },
           create: { messageId: id, ...data },
           update: {},
+        });
+      if (data.entityType !== "JOB") {
+        return { data: await upsert(app.prisma) };
+      }
+      return {
+        data: await app.prisma.$transaction(async (tx) => {
+          const locked = await tx.$queryRaw<Array<{ id: string }>>`
+            SELECT "id" FROM "jobs" WHERE "id" = ${data.entityId}
+            FOR UPDATE
+          `;
+          if (locked.length === 0) {
+            throw new AppError("NOT_FOUND");
+          }
+          return upsert(tx as unknown as typeof app.prisma);
         }),
       };
     });

@@ -827,6 +827,7 @@ model ImportBatchRecord {
   snapshot       Json?
   previousValues Json?
   mutationValues Json?
+  stockMutation  Boolean     @default(false)
   undoState      String?
   writtenAt      DateTime    @default(now()) @db.Timestamptz
   createdAt      DateTime    @default(now()) @db.Timestamptz

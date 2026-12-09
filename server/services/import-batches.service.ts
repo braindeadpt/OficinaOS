@@ -131,7 +131,6 @@ async function laterImportedStockMutations(
       batch: { select: { status: true } },
       batchId: true,
       id: true,
-      mutationValues: true,
       sequence: true,
       writtenAt: true,
     },
@@ -140,6 +139,7 @@ async function laterImportedStockMutations(
       entity: "part",
       id: { not: record.id },
       recordId: record.recordId,
+      stockMutation: true,
       AND: [
         {
           OR: [
@@ -165,24 +165,16 @@ async function laterImportedStockMutations(
       ],
     },
   });
-  // The database query above carries the wall-clock/sequence ordering rule;
-  // the JSON stock check stays application-side because Prisma cannot ask
-  // PostgreSQL whether a JSON object has a key.
   return (
     candidates as Array<
       Pick<BatchRecordRow, "batchId" | "id" | "sequence" | "writtenAt"> & {
         batch: { status: string };
-        mutationValues: unknown;
       }
     >
-  )
-    .filter(
-      (candidate) => "stockQuantity" in asObject(candidate.mutationValues)
-    )
-    .map((candidate) => ({
-      batchId: candidate.batchId,
-      batchStatus: candidate.batch.status,
-    }));
+  ).map((candidate) => ({
+    batchId: candidate.batchId,
+    batchStatus: candidate.batch.status,
+  }));
 }
 
 function isUndoableLaterOwner(
@@ -375,6 +367,11 @@ async function updateExternalRefOwnership(
   if (!context) {
     return;
   }
+  const fromKey = normalizedOwnedRef(fromRef);
+  const toKey = normalizedOwnedRef(toRef);
+  if (!(fromKey || toKey) || fromKey === toKey) {
+    return;
+  }
   const owners = await externalRefOwners(db, context);
   const remember = (key: string): void => {
     context.externalRefJournal?.push({
@@ -382,7 +379,6 @@ async function updateExternalRefOwnership(
       previous: owners.has(key) ? new Set(owners.get(key)) : null,
     });
   };
-  const fromKey = normalizedOwnedRef(fromRef);
   if (fromKey) {
     remember(fromKey);
     const ids = owners.get(fromKey);
@@ -391,7 +387,6 @@ async function updateExternalRefOwnership(
       owners.delete(fromKey);
     }
   }
-  const toKey = normalizedOwnedRef(toRef);
   if (toKey) {
     remember(toKey);
     const ids = owners.get(toKey) ?? new Set<string>();
@@ -417,7 +412,8 @@ async function countNonImportMovements(
     (typeof baseline === "number" || typeof baseline === "string") &&
     Number.isFinite(Number(baseline));
   const cached = usesBaseline
-    ? context?.nonImportMovementCounts.get(record.recordId)
+    ? (context?.stagedNonImportMovementCounts?.get(record.recordId) ??
+      context?.nonImportMovementCounts.get(record.recordId))
     : undefined;
   const count =
     cached ??
@@ -434,7 +430,10 @@ async function countNonImportMovements(
       },
     }));
   if (usesBaseline && cached === undefined) {
-    context?.nonImportMovementCounts.set(record.recordId, count);
+    const target =
+      context?.stagedNonImportMovementCounts ??
+      context?.nonImportMovementCounts;
+    target?.set(record.recordId, count);
   }
   return { baseline, count, usesBaseline };
 }
@@ -662,7 +661,10 @@ interface SameBatchUndoContext {
   externalRefJournal?: ExternalRefOwnershipJournalEntry[];
   externalRefOwners?: Map<string, Set<string>>;
   nonImportMovementCounts: Map<string, number>;
+  pricesDirty?: boolean;
   reversedUpdates: Map<string, number>;
+  stagedNonImportMovementCounts?: Map<string, number>;
+  storeDirty?: boolean;
   totalUpdates: Map<string, number>;
 }
 
@@ -1026,6 +1028,7 @@ async function hasPostImportJobActivity(
     intakeRequests,
     inboundReceipts,
     warrantyReturns,
+    businessMessageLinks,
   ] = await Promise.all([
     db.jobNote.count({ where: { createdAt: createdAfter, jobId } }),
     db.jobPhoto.count({ where: { createdAt: createdAfter, jobId } }),
@@ -1047,6 +1050,9 @@ async function hasPostImportJobActivity(
     db.intakeRequest.count({ where: { jobId } }),
     db.botInboundReceipt.count({ where: { jobId } }),
     db.job.count({ where: { warrantyForJobId: jobId } }),
+    db.businessMessageLink.count({
+      where: { entityId: jobId, entityType: "JOB" },
+    }),
   ]);
   return [
     notes,
@@ -1065,6 +1071,7 @@ async function hasPostImportJobActivity(
     intakeRequests,
     inboundReceipts,
     warrantyReturns,
+    businessMessageLinks,
   ].some((count) => count > 0);
 }
 
@@ -1501,6 +1508,26 @@ function partRecordTouchesExternalRef(record: BatchRecordRow): boolean {
   );
 }
 
+async function markCatalogSyncDirty(
+  db: DbClient,
+  context: SameBatchUndoContext
+): Promise<void> {
+  if (!(context.storeDirty || context.pricesDirty)) {
+    return;
+  }
+  try {
+    await db.shopSettings.update({
+      data: {
+        ...(context.pricesDirty ? { pricesDirty: true } : {}),
+        ...(context.storeDirty ? { storeDirty: true } : {}),
+      },
+      where: { id: "default" },
+    });
+  } catch {
+    // Catalog sync is best-effort here, as in the ordinary catalog services.
+  }
+}
+
 async function undoBatchRecords(
   db: DbClient,
   records: BatchRecordRow[],
@@ -1537,13 +1564,14 @@ async function undoBatchRecords(
       const rowContext: SameBatchUndoContext = {
         ...context,
         externalRefJournal: [],
-        nonImportMovementCounts: new Map(context.nonImportMovementCounts),
+        stagedNonImportMovementCounts: new Map<string, number>(),
       };
       externalRefJournal = rowContext.externalRefJournal;
       outcome = await withImportRowSavepoint(db, record.sequence, () =>
         undoOneRecord(db, record, userId, rowContext)
       );
-      for (const [partId, count] of rowContext.nonImportMovementCounts) {
+      for (const [partId, count] of rowContext.stagedNonImportMovementCounts ??
+        []) {
         context.nonImportMovementCounts.set(partId, count);
       }
     } catch (error) {
@@ -1556,8 +1584,17 @@ async function undoBatchRecords(
       }
       outcome = "changed";
     }
+    if (
+      outcome !== "changed" &&
+      outcome !== "skipped" &&
+      (record.entity === "part" || record.entity === "repair")
+    ) {
+      context.pricesDirty = true;
+      context.storeDirty ||= record.entity === "part";
+    }
     await applyUndoOutcome(db, result, record, outcome, context);
   }
+  await markCatalogSyncDirty(db, context);
 }
 
 /** Reverses one completed batch in reverse write order. Rows changed after

@@ -197,6 +197,11 @@ export async function finalizeImportBatch(
         rowNo: record.rowNo,
         sequence: record.sequence ?? 0,
         snapshot: record.snapshot as Prisma.InputJsonValue,
+        stockMutation:
+          record.action === "update" &&
+          record.entity === "part" &&
+          record.mutationValues !== undefined &&
+          "stockQuantity" in record.mutationValues,
         writtenAt: record.writtenAt ?? new Date(),
       })),
     });

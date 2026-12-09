@@ -168,9 +168,10 @@ Undo works in reverse write order:
 - the undo itself is audited as `DATA_IMPORT_UNDONE` with counts only;
 - once undo reaches a terminal state (`UNDONE` or `PARTIALLY_UNDONE`), the
   reversible before/after payloads are cleared from the batch records. The
-  batch keeps only counts, row outcomes and audit metadata, so customer
-  addresses, contact details, tax IDs and notes are not retained after they
-  are no longer needed for reversal.
+  batch keeps only counts, row outcomes, audit metadata and a non-sensitive
+  boolean marker for unreversed stock ownership, so customer addresses,
+  contact details, tax IDs and notes are not retained after they are no
+  longer needed for reversal.
 
 ## External part references
 

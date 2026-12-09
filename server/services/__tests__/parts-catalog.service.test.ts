@@ -618,6 +618,12 @@ describe("remove", () => {
 
     expect(result).toMatchObject({ id: "p1" });
     expect(prisma.$queryRaw).toHaveBeenCalled();
+    const [strings, ...values] = prisma.$queryRaw.mock.calls[0] as [
+      readonly string[],
+      ...unknown[],
+    ];
+    expect(strings.join(" ")).toContain("FOR UPDATE");
+    expect(values).toContain("p1");
     expect(prisma.stockMovement.count).toHaveBeenCalled();
     expect(prisma.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
       prisma.stockMovement.count.mock.invocationCallOrder[0]
