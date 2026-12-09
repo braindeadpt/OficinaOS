@@ -22,6 +22,7 @@ import {
   INBOX_CHANNEL_WHATSAPP,
   INBOX_HANDLED_SYSTEM,
   recordOutboundMessage,
+  updateExistingOutboundFailure,
 } from "./inbox.service.js";
 import { formatTemplateVars, renderTemplate } from "./notification-renderer.js";
 import { formatPhone } from "./notification-sender.js";
@@ -155,7 +156,6 @@ interface WhatsAppFailureResult {
 
 const POLL_INTERVAL_MS = 5000;
 const FAILURE_RECONCILE_BATCH_SIZE = 10;
-const DEFAULT_INBOX_RETENTION_DAYS = 365;
 const MAX_RETRIES = 3;
 const BACKOFF_MS = [60_000, 300_000, 900_000];
 // A status notification sent a day late is worse than none — stale
@@ -786,56 +786,34 @@ async function processEntry(
   }
 }
 
-function terminalFailureInboxChannel(entry: OutboxEntry): string | null {
-  if (
-    entry.failureInboxChannel === INBOX_CHANNEL_EVOLUTION ||
-    entry.failureInboxChannel === INBOX_CHANNEL_WHATSAPP
-  ) {
-    return entry.failureInboxChannel;
-  }
-  return null;
-}
-
 async function reconcileFailedOutboxEntry(
   prisma: DbClient,
   entry: OutboxEntry
 ): Promise<void> {
   const inboxMessageId = entry.inboxMessageId;
-  const inboxChannel = terminalFailureInboxChannel(entry);
-  if (!(inboxMessageId && inboxChannel)) {
+  if (!inboxMessageId) {
     return;
   }
-  const recorded = await recordOutboundMessage(prisma, logger, {
-    businessMessageId: inboxMessageId,
-    channel: inboxChannel,
-    deliveryStatus: "FAILED",
-    externalId: `outbox:${entry.id}`,
-    handledBy: INBOX_HANDLED_SYSTEM,
-    phone: entry.recipientPhone,
-    text: entry.renderedBody,
-    ...(inboxChannel === INBOX_CHANNEL_WHATSAPP
-      ? {
-          waErrorCategory: entry.failureCategory ?? null,
-          waErrorCode: entry.failureCode ?? null,
-          waErrorFbtraceId: entry.failureFbtraceId ?? null,
-          waErrorRetryable: entry.failureRetryable ?? null,
-          waErrorSubcode: entry.failureSubcode ?? null,
-        }
-      : {}),
-  }).catch((err) => {
+  try {
+    await updateExistingOutboundFailure(prisma, {
+      businessMessageId: inboxMessageId,
+      waErrorCategory: entry.failureCategory,
+      waErrorCode: entry.failureCode,
+      waErrorFbtraceId: entry.failureFbtraceId,
+      waErrorRetryable: entry.failureRetryable,
+      waErrorSubcode: entry.failureSubcode,
+    });
+  } catch (err) {
     logger.warn(
       { err, entryId: entry.id },
       "outbox: failed to reconcile terminal failure in inbox"
     );
-    return null;
-  });
-  if (!recorded) {
     return;
   }
   const marked = await markOutboxFailureReconciled(
     prisma,
     entry.id,
-    recorded.messageId,
+    inboxMessageId,
     new Date()
   ).catch((err) => {
     logger.warn(
@@ -852,14 +830,12 @@ async function reconcileFailedOutboxEntry(
   }
 }
 
-/** Repara falhas terminais cuja escrita na conversa se perdeu (crash entre
- * a transição FAILED e a gravação da inbox). Só entram falhas gravadas
- * depois desta migração — com inboxMessageId pré-atribuído e canal conhecido —
- * e dentro da janela de retenção; fora dela a reparação nunca recria uma
- * conversa ou mensagem que já possa ter sido apagada. A chave
- * externalId=`outbox:<id>` mantém a operação idempotente; mensagens
- * entretanto reenviadas com sucesso ficam SENT porque recordOutboundMessage
- * nunca as faz regressar a FAILED. */
+/** Reconcilia falhas terminais atualizando apenas a mensagem já existente
+ * com o inboxMessageId pré-atribuído. Nunca insere mensagens/conversas, não
+ * escreve o texto da notificação e não procura o destinatário pelo telefone;
+ * se a mensagem já não existir, a entrada fica tratada sem recriar nada.
+ * Mensagens entretanto reenviadas com sucesso ficam SENT porque a atualização
+ * as exclui explicitamente. */
 export async function reconcileFailedOutboxEntries(
   prisma: DbClient
 ): Promise<void> {
@@ -872,19 +848,10 @@ export async function reconcileFailedOutboxEntries(
     if (!isModuleEnabled(settings, "ai-inbox")) {
       return;
     }
-    const retentionDays =
-      settings?.inboxRetentionDays ?? DEFAULT_INBOX_RETENTION_DAYS;
-    const retentionCutoff = new Date(
-      Date.now() - retentionDays * 24 * 3600 * 1000
-    );
     const entries = await findManyOutboxEntries(
       prisma,
       {
         channel: NotifyChannel.WHATSAPP,
-        createdAt: { gte: retentionCutoff },
-        failureInboxChannel: {
-          in: [INBOX_CHANNEL_EVOLUTION, INBOX_CHANNEL_WHATSAPP],
-        },
         inboxFailureRecordedAt: null,
         inboxMessageId: { not: null },
         status: OutboxStatus.FAILED,

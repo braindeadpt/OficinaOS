@@ -4,6 +4,7 @@ import {
   markConversationRead,
   recordInboundMessage,
   recordOutboundMessage,
+  updateExistingOutboundFailure,
 } from "../services/inbox.service.js";
 
 /**
@@ -177,19 +178,47 @@ function fakePrisma() {
         data,
         where,
       }: {
-        data: { readAt: Date };
-        where: { conversationId: string; direction: string; readAt: null };
+        data: Record<string, unknown>;
+        where: {
+          conversationId?: string;
+          deliveryStatus?: { not?: string };
+          direction?: string;
+          id?: string;
+          readAt?: null;
+        };
       }) => {
         let count = 0;
         for (const m of messages) {
-          if (
-            m.conversationId === where.conversationId &&
-            m.direction === "INBOUND" &&
-            m.readAt === null
-          ) {
-            m.readAt = data.readAt;
-            count += 1;
+          if (where.id !== undefined && m.id !== where.id) {
+            continue;
           }
+          if (
+            where.conversationId !== undefined &&
+            m.conversationId !== where.conversationId
+          ) {
+            continue;
+          }
+          if (
+            where.direction !== undefined &&
+            m.direction !== where.direction
+          ) {
+            continue;
+          }
+          if (where.readAt === null && m.readAt !== null) {
+            continue;
+          }
+          if (
+            where.deliveryStatus?.not !== undefined &&
+            m.deliveryStatus === where.deliveryStatus.not
+          ) {
+            continue;
+          }
+          for (const [key, value] of Object.entries(data)) {
+            if (value !== undefined) {
+              m[key] = value;
+            }
+          }
+          count += 1;
         }
         return Promise.resolve({ count });
       }
@@ -556,6 +585,156 @@ describe("recordInboundMessage", () => {
     expect(
       messages.find((m) => m.externalId === base.externalId)?.deliveryStatus
     ).toBe("FAILED");
+  });
+
+  it("mensagem existente passa a FAILED sem reescrever o texto", async () => {
+    const { tx, messages } = fakePrisma();
+    await recordOutboundMessage(tx, log, {
+      businessMessageId: "msg-crash",
+      channel: "whatsapp",
+      deliveryStatus: "PENDING",
+      handledBy: "SYSTEM",
+      phone: "+351912345678",
+      text: "texto original da notificação",
+    });
+    const original = messages[0];
+
+    const updated = await updateExistingOutboundFailure(tx, {
+      businessMessageId: "msg-crash",
+      waErrorCategory: "recipient_not_on_whatsapp",
+      waErrorFbtraceId: "trace-fake",
+    });
+
+    expect(updated).toBe(1);
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toMatchObject({
+      body: original.body,
+      deliveryStatus: "FAILED",
+      id: "msg-crash",
+      waErrorCategory: "recipient_not_on_whatsapp",
+      waErrorFbtraceId: "trace-fake",
+    });
+  });
+
+  it("mensagem apagada não é recriada pela atualização de falha", async () => {
+    const { tx, messages } = fakePrisma();
+
+    const updated = await updateExistingOutboundFailure(tx, {
+      businessMessageId: "msg-apagada",
+      waErrorCategory: "recipient_not_on_whatsapp",
+      waErrorFbtraceId: "trace-fake",
+    });
+
+    expect(updated).toBe(0);
+    expect(messages).toHaveLength(0);
+    expect(
+      (tx as never as { businessMessage: { create: ReturnType<typeof vi.fn> } })
+        .businessMessage.create
+    ).not.toHaveBeenCalled();
+  });
+
+  it("conversa de outro cliente com o mesmo telefone não é tocada", async () => {
+    const { tx, messages } = fakePrisma();
+    messages.push(
+      {
+        body: "mensagem do cliente alvo",
+        channel: "whatsapp",
+        conversationId: "conv-cliente-alvo",
+        correspondent: "351912345678",
+        customerId: "customer-alvo",
+        deliveryStatus: "PENDING",
+        direction: "OUTBOUND",
+        id: "msg-target",
+      },
+      {
+        body: "mensagem de outro cliente",
+        channel: "whatsapp",
+        conversationId: "conv-outro-cliente",
+        correspondent: "351912345678",
+        customerId: "customer-outro",
+        deliveryStatus: "PENDING",
+        direction: "OUTBOUND",
+        id: "msg-other",
+      }
+    );
+
+    const updated = await updateExistingOutboundFailure(tx, {
+      businessMessageId: "msg-target",
+      waErrorCategory: "recipient_not_on_whatsapp",
+      waErrorFbtraceId: "trace-fake",
+    });
+
+    expect(updated).toBe(1);
+    expect(messages.find((m) => m.id === "msg-target")).toMatchObject({
+      deliveryStatus: "FAILED",
+      waErrorCategory: "recipient_not_on_whatsapp",
+      waErrorFbtraceId: "trace-fake",
+    });
+    const other = messages.find((m) => m.id === "msg-other");
+    expect(other).toMatchObject({
+      body: "mensagem de outro cliente",
+      deliveryStatus: "PENDING",
+    });
+    expect(other?.waErrorCategory).toBeUndefined();
+    expect(other?.waErrorFbtraceId).toBeUndefined();
+  });
+
+  it("metadados ausentes na entrada preservam o diagnóstico existente", async () => {
+    const { tx, messages } = fakePrisma();
+    messages.push({
+      body: "mensagem com diagnóstico",
+      channel: "whatsapp",
+      conversationId: "conv-1",
+      correspondent: "351912345678",
+      customerId: "customer-1",
+      deliveryStatus: "PENDING",
+      direction: "OUTBOUND",
+      id: "msg-keep-diagnostics",
+      waErrorCategory: "categoria-existente",
+      waErrorFbtraceId: "trace-existente",
+    });
+
+    const updated = await updateExistingOutboundFailure(tx, {
+      businessMessageId: "msg-keep-diagnostics",
+      waErrorCategory: null,
+      waErrorFbtraceId: null,
+    });
+
+    expect(updated).toBe(1);
+    expect(messages[0]).toMatchObject({
+      deliveryStatus: "FAILED",
+      waErrorCategory: "categoria-existente",
+      waErrorFbtraceId: "trace-existente",
+    });
+  });
+
+  it("mensagem já SENT não regressa a FAILED", async () => {
+    const { tx, messages } = fakePrisma();
+    messages.push({
+      body: "mensagem entregue",
+      channel: "whatsapp",
+      conversationId: "conv-1",
+      correspondent: "351912345678",
+      customerId: "customer-1",
+      deliveryStatus: "SENT",
+      direction: "OUTBOUND",
+      id: "msg-sent",
+      waErrorFbtraceId: null,
+      waMessageId: "wamid.fake.sent",
+    });
+
+    const updated = await updateExistingOutboundFailure(tx, {
+      businessMessageId: "msg-sent",
+      waErrorCategory: "recipient_not_on_whatsapp",
+      waErrorFbtraceId: "trace-fake",
+    });
+
+    expect(updated).toBe(0);
+    expect(messages[0]).toMatchObject({
+      deliveryStatus: "SENT",
+      waErrorFbtraceId: null,
+      waMessageId: "wamid.fake.sent",
+    });
   });
 
   it("markConversationRead zera não-lidas e marca readAt nas inbound", async () => {

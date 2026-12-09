@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   markOutboxFailureReconciled: vi.fn(),
   transitionOutboxEntry: vi.fn(),
   recordOutboundMessage: vi.fn(),
+  updateExistingOutboundFailure: vi.fn(),
   sendWhatsApp: vi.fn(),
   sendWhatsAppTemplate: vi.fn(),
   decryptWhatsAppConfig: vi.fn(),
@@ -71,6 +72,7 @@ vi.mock("../services/inbox.service.js", () => ({
   INBOX_CHANNEL_WHATSAPP: "whatsapp",
   INBOX_HANDLED_SYSTEM: "SYSTEM",
   recordOutboundMessage: mocks.recordOutboundMessage,
+  updateExistingOutboundFailure: mocks.updateExistingOutboundFailure,
 }));
 
 vi.mock("../repositories/customer.repository.js", () => ({
@@ -1084,18 +1086,13 @@ describe("reconcileFailedOutboxEntries", () => {
     mocks.findShopSettingsUnique.mockResolvedValue({
       cloudEntitlements: ["ai-inbox"],
       cloudSyncedAt: new Date(),
-      inboxRetentionDays: 30,
       whatsappTransport: "meta",
     });
     mocks.markOutboxFailureReconciled.mockResolvedValue(1);
-    mocks.recordOutboundMessage.mockResolvedValue({
-      conversationId: "conv-1",
-      created: true,
-      messageId: "msg-crash",
-    });
+    mocks.updateExistingOutboundFailure.mockResolvedValue(1);
   });
 
-  it("repara uma falha terminal perdida depois da transição FAILED", async () => {
+  it("atualiza uma mensagem existente para FAILED com os metadados da falha", async () => {
     mocks.findManyOutboxEntries.mockResolvedValue([failedEntry]);
 
     await reconcileFailedOutboxEntries(prisma);
@@ -1104,8 +1101,6 @@ describe("reconcileFailedOutboxEntries", () => {
       prisma,
       {
         channel: "WHATSAPP",
-        createdAt: { gte: expect.any(Date) },
-        failureInboxChannel: { in: ["evolution", "whatsapp"] },
         inboxFailureRecordedAt: null,
         inboxMessageId: { not: null },
         status: OutboxStatus.FAILED,
@@ -1113,20 +1108,15 @@ describe("reconcileFailedOutboxEntries", () => {
       { createdAt: "asc" },
       10
     );
-    expect(mocks.recordOutboundMessage).toHaveBeenCalledWith(
-      prisma,
-      expect.anything(),
-      expect.objectContaining({
-        businessMessageId: "msg-crash",
-        channel: "whatsapp",
-        deliveryStatus: "FAILED",
-        externalId: "outbox:out-crash",
-        waErrorCategory: "recipient_not_on_whatsapp",
-        waErrorCode: 131_030,
-        waErrorFbtraceId: "trace-fake",
-        waErrorRetryable: false,
-      })
-    );
+    expect(mocks.updateExistingOutboundFailure).toHaveBeenCalledWith(prisma, {
+      businessMessageId: "msg-crash",
+      waErrorCategory: "recipient_not_on_whatsapp",
+      waErrorCode: 131_030,
+      waErrorFbtraceId: "trace-fake",
+      waErrorRetryable: false,
+      waErrorSubcode: null,
+    });
+    expect(mocks.recordOutboundMessage).not.toHaveBeenCalled();
     expect(mocks.markOutboxFailureReconciled).toHaveBeenCalledWith(
       prisma,
       "out-crash",
@@ -1135,25 +1125,29 @@ describe("reconcileFailedOutboxEntries", () => {
     );
   });
 
-  it("limita a seleção à janela de retenção da inbox", async () => {
-    mocks.findManyOutboxEntries.mockResolvedValue([]);
-    const cutoffBefore = Date.now() - 30 * 24 * 3600 * 1000;
+  it("mensagem apagada: não recria nada e marca a entrada como tratada", async () => {
+    mocks.findManyOutboxEntries.mockResolvedValue([failedEntry]);
+    mocks.updateExistingOutboundFailure.mockResolvedValue(0);
 
     await reconcileFailedOutboxEntries(prisma);
 
-    const cutoffAfter = Date.now() - 30 * 24 * 3600 * 1000;
-    const where = mocks.findManyOutboxEntries.mock.calls[0][1];
-    expect(where.createdAt.gte.getTime()).toBeGreaterThanOrEqual(cutoffBefore);
-    expect(where.createdAt.gte.getTime()).toBeLessThanOrEqual(cutoffAfter);
+    expect(mocks.recordOutboundMessage).not.toHaveBeenCalled();
+    expect(mocks.markOutboxFailureReconciled).toHaveBeenCalledWith(
+      prisma,
+      "out-crash",
+      "msg-crash",
+      expect.any(Date)
+    );
   });
 
-  it("não repara uma falha sem inboxMessageId pré-atribuído", async () => {
+  it("não reconcilia uma falha sem inboxMessageId pré-atribuído", async () => {
     mocks.findManyOutboxEntries.mockResolvedValue([
       { ...failedEntry, inboxMessageId: null },
     ]);
 
     await reconcileFailedOutboxEntries(prisma);
 
+    expect(mocks.updateExistingOutboundFailure).not.toHaveBeenCalled();
     expect(mocks.recordOutboundMessage).not.toHaveBeenCalled();
     expect(mocks.markOutboxFailureReconciled).not.toHaveBeenCalled();
   });
@@ -1166,28 +1160,19 @@ describe("reconcileFailedOutboxEntries", () => {
     await reconcileFailedOutboxEntries(prisma);
     await reconcileFailedOutboxEntries(prisma);
 
-    expect(mocks.recordOutboundMessage).toHaveBeenCalledTimes(1);
+    expect(mocks.updateExistingOutboundFailure).toHaveBeenCalledTimes(1);
+    expect(mocks.recordOutboundMessage).not.toHaveBeenCalled();
     expect(mocks.markOutboxFailureReconciled).toHaveBeenCalledTimes(1);
   });
 
-  it("mantém uma mensagem reenviada com sucesso quando reconcilia a mesma chave", async () => {
+  it("não volta a escrever quando a atualização encontra uma mensagem já resolvida", async () => {
     mocks.findManyOutboxEntries.mockResolvedValue([failedEntry]);
-    mocks.recordOutboundMessage.mockResolvedValue({
-      conversationId: "conv-1",
-      created: false,
-      messageId: "msg-crash",
-    });
+    mocks.updateExistingOutboundFailure.mockResolvedValue(0);
 
     await reconcileFailedOutboxEntries(prisma);
 
-    expect(mocks.recordOutboundMessage).toHaveBeenCalledWith(
-      prisma,
-      expect.anything(),
-      expect.objectContaining({
-        deliveryStatus: "FAILED",
-        externalId: "outbox:out-crash",
-      })
-    );
+    expect(mocks.updateExistingOutboundFailure).toHaveBeenCalledTimes(1);
+    expect(mocks.recordOutboundMessage).not.toHaveBeenCalled();
     expect(mocks.markOutboxFailureReconciled).toHaveBeenCalledWith(
       prisma,
       "out-crash",

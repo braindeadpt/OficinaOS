@@ -398,6 +398,41 @@ type OutboundRecordOptions = RecordBase & {
   handledBy: string;
 };
 
+interface ExistingOutboundFailureOptions {
+  businessMessageId: string;
+  waErrorCategory?: string | null;
+  waErrorCode?: number | null;
+  waErrorFbtraceId?: string | null;
+  waErrorRetryable?: boolean | null;
+  waErrorSubcode?: number | null;
+}
+
+/** Atualiza apenas uma mensagem outbound já existente com os metadados de
+ * uma falha terminal. Não cria conversas/mensagens, não escreve corpo nem
+ * procura destinatários; null nos metadados significa "preservar o que lá está".
+ * Mensagens já SENT não são feitas regressar a FAILED. */
+export async function updateExistingOutboundFailure(
+  prisma: DbClient,
+  opts: ExistingOutboundFailureOptions
+): Promise<number> {
+  const result = await prisma.businessMessage.updateMany({
+    data: {
+      deliveryStatus: "FAILED",
+      waErrorCategory: opts.waErrorCategory ?? undefined,
+      waErrorCode: opts.waErrorCode ?? undefined,
+      waErrorFbtraceId: opts.waErrorFbtraceId ?? undefined,
+      waErrorRetryable: opts.waErrorRetryable ?? undefined,
+      waErrorSubcode: opts.waErrorSubcode ?? undefined,
+    },
+    where: {
+      deliveryStatus: { not: "SENT" },
+      direction: "OUTBOUND",
+      id: opts.businessMessageId,
+    },
+  });
+  return result.count;
+}
+
 async function reconcileExistingOutbound(
   prisma: DbClient,
   log: InboxLogger,
