@@ -26,6 +26,7 @@ import { isModuleEnabled } from "../utils/modules.js";
 import { cloudFetch, errorMessage } from "./cloud.service.js";
 import {
   clearLanHttpsCertificate,
+  lanHttpsListenerMaterialMode,
   lanHttpsListenerState,
   updateLanHttpsCertificate,
 } from "./lan-https-listener.js";
@@ -633,7 +634,11 @@ async function reapplyLanHttpsCertificateLocked(
       clearLanHttpsCertificate();
       return false;
     }
-    const hostname = row?.lanHttpsHostname ?? firstCertificateDnsName(cert);
+    const storedHostname =
+      mode === "manual"
+        ? (row?.lanHttpsManualHostname ?? row?.lanHttpsHostname)
+        : row?.lanHttpsHostname;
+    const hostname = storedHostname ?? firstCertificateDnsName(cert);
     if (!(hostname && certificateCoversHostname(cert, hostname))) {
       clearLanHttpsCertificate();
       return false;
@@ -642,6 +647,7 @@ async function reapplyLanHttpsCertificateLocked(
       cert: material.certificatePem,
       expiresAt: cert.validToDate,
       key: material.keyPem,
+      materialMode: mode,
     });
   } catch (err) {
     log?.warn({ err }, "lan-https certificate reload failed");
@@ -758,13 +764,13 @@ async function maintainManual(prisma: PrismaClient): Promise<void> {
   // Um ciclo Pro pode ter usado as colunas públicas para o certificado ACME.
   // Quando o módulo é perdido, o modo gratuito volta ao material manual —
   // por isso os metadados são reconstruídos do PEM manual real, nunca da chave.
-  let hostname = row?.lanHttpsHostname;
+  let hostname = row?.lanHttpsManualHostname ?? row?.lanHttpsHostname;
   try {
     const material = await readMaterial("manual");
     if (certificateMatchesKey(material.certificatePem, material.keyPem)) {
       const cert = parseLeafCertificate(material.certificatePem);
       const keepStoredHostname =
-        row?.lanHttpsMode === "manual" &&
+        (row?.lanHttpsManualHostname || row?.lanHttpsMode === "manual") &&
         hostname &&
         certificateCoversHostname(cert, hostname);
       hostname = keepStoredHostname ? hostname : firstCertificateDnsName(cert);
@@ -774,6 +780,7 @@ async function maintainManual(prisma: PrismaClient): Promise<void> {
             lanHttpsCertificatePem: material.certificatePem,
             lanHttpsExpiresAt: cert.validToDate,
             lanHttpsHostname: hostname,
+            lanHttpsManualHostname: hostname,
             lanHttpsMode: "manual",
             lanHttpsRenewAfter: new Date(
               cert.validToDate.getTime() - RENEW_BEFORE_MS
@@ -823,6 +830,7 @@ async function saveCloudCertificate(
     cert: input.certificatePem,
     expiresAt: input.expiresAt,
     key: input.keyPem,
+    materialMode: "cloud",
   });
   const renewAfter = new Date(input.expiresAt.getTime() - RENEW_BEFORE_MS);
   await prisma.shopSettings.update({
@@ -1099,6 +1107,7 @@ async function installManualLanHttpsCertificateLocked(
       lanHttpsHostname: validated.hostname,
       lanHttpsIssuedAt: new Date(),
       lanHttpsLastError: null,
+      lanHttpsManualHostname: validated.hostname,
       lanHttpsManualUpdatedAt: new Date(),
       lanHttpsMode: "manual",
       lanHttpsRenewAfter: renewAfter,
@@ -1109,6 +1118,7 @@ async function installManualLanHttpsCertificateLocked(
     cert: validated.certificatePem,
     expiresAt: validated.expiresAt,
     key: input.keyPem.trim(),
+    materialMode: "manual",
   });
   await maintainLanHttpsLocked(prisma);
   return getLanHttpsStatus(prisma);
@@ -1131,16 +1141,18 @@ async function removeManualLanHttpsCertificateLocked(
   });
   const proActive = isModuleEnabled(row, "lan-https");
   const paths = materialPaths("manual");
-  if (!proActive) {
+  const manualContextActive = lanHttpsListenerMaterialMode() === "manual";
+  if (!proActive || manualContextActive) {
     // Retirar primeiro a identidade ao listener evita continuar a servir a
     // chave se uma falha posterior de I/O ou de BD impedir a remoção limpa.
+    // Com Pro isto só acontece quando o contexto ativo ainda é o fallback manual.
     clearLanHttpsCertificate();
   }
   if (proActive) {
     // O endpoint é do fallback manual. Com Pro ativo as colunas públicas e o
     // listener descrevem o certificado Cloud — apagar o fallback não os toca.
     await prisma.shopSettings.update({
-      data: { lanHttpsManualUpdatedAt: null },
+      data: { lanHttpsManualHostname: null, lanHttpsManualUpdatedAt: null },
       where: { id: "default" },
     });
   } else {
@@ -1156,6 +1168,7 @@ async function removeManualLanHttpsCertificateLocked(
         lanHttpsHostname: null,
         lanHttpsIssuedAt: null,
         lanHttpsLastError: null,
+        lanHttpsManualHostname: null,
         lanHttpsManualUpdatedAt: null,
         lanHttpsMode: "off",
         lanHttpsRenewAfter: null,

@@ -22,6 +22,7 @@ let listening = false;
 let certificateLoaded = false;
 let activeCertificateExpiresAt: Date | null = null;
 let activeSecureContext: tls.SecureContext | null = null;
+let activeMaterialMode: "cloud" | "manual" | null = null;
 const activeTlsSockets = new Set<tls.TLSSocket>();
 
 function loopbackHost(host: string): string {
@@ -156,6 +157,7 @@ export function updateLanHttpsCertificate(input: {
   cert: string;
   expiresAt?: Date | null;
   key: string;
+  materialMode?: "cloud" | "manual";
 }): boolean {
   if (!tcpServer) {
     return false;
@@ -165,6 +167,7 @@ export function updateLanHttpsCertificate(input: {
     key: input.key,
   });
   activeCertificateExpiresAt = input.expiresAt ?? null;
+  activeMaterialMode = input.materialMode ?? null;
   certificateLoaded = true;
   return true;
 }
@@ -175,11 +178,16 @@ export function updateLanHttpsCertificate(input: {
 export function clearLanHttpsCertificate(): void {
   certificateLoaded = false;
   activeCertificateExpiresAt = null;
+  activeMaterialMode = null;
   activeSecureContext = null;
   for (const socket of activeTlsSockets) {
     socket.destroy();
   }
   activeTlsSockets.clear();
+}
+
+export function lanHttpsListenerMaterialMode(): "cloud" | "manual" | null {
+  return certificateLoaded ? activeMaterialMode : null;
 }
 
 export function lanHttpsListenerState(): {

@@ -84,6 +84,20 @@ function ManualCertificateForm({
   async function installManual() {
     setBusy(true);
     try {
+      // O estado do ecrã pode estar velho; esta verificação imediata evita
+      // enviar a chave privada por HTTP se outro operador já ativou HTTPS.
+      const current = await api.get<LanHttpsStatus>("/settings/lan-https");
+      const replacementUrl =
+        current.data.manualConfigured && current.data.listener.certificateLoaded
+          ? current.data.url
+          : null;
+      if (replacementUrl && window.location.protocol !== "https:") {
+        onToast(
+          `${t("errors.lan_https_tls_required")} ${replacementUrl}`,
+          "error"
+        );
+        return;
+      }
       const res = await api.post<LanHttpsStatus>("/settings/lan-https/manual", {
         certificatePem,
         hostname: hostname.trim() || undefined,

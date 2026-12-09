@@ -125,6 +125,7 @@ function fakePrisma(initial: Record<string, unknown> = {}) {
     lanHttpsLastAttemptAt: null,
     lanHttpsLastError: null,
     lanHttpsLastIp: null,
+    lanHttpsManualHostname: null,
     lanHttpsManualUpdatedAt: null,
     lanHttpsMode: "off",
     lanHttpsRenewAfter: null,
@@ -287,9 +288,13 @@ describe("certificado manual da loja", () => {
       keyPem,
     });
     expect(row.lanHttpsHostname).toBe("shop.example.test");
+    expect(row.lanHttpsManualHostname).toBe("shop.example.test");
 
+    row.lanHttpsHostname = "abc123.lan.oficinaos.app";
+    row.lanHttpsMode = "cloud";
     await maintainLanHttps(prisma as never);
     expect(row.lanHttpsHostname).toBe("shop.example.test");
+    expect(row.lanHttpsManualHostname).toBe("shop.example.test");
   });
 
   it("usa a porta pública Docker no URL e esconde-o no modo HTTP-only", async () => {

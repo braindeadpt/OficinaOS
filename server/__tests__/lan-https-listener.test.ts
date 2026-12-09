@@ -16,6 +16,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import { resetEnvForTests } from "../config/env.js";
 import {
+  lanHttpsListenerMaterialMode,
   lanHttpsListenerState,
   startLanHttpsListener,
   stopLanHttpsListener,
@@ -116,8 +117,10 @@ describe("listener HTTPS LAN", () => {
         cert: first.cert,
         expiresAt: new Date(Date.now() + 60_000),
         key: first.key,
+        materialMode: "manual",
       })
     ).toBe(true);
+    expect(lanHttpsListenerMaterialMode()).toBe("manual");
     await expect(peerCertificateSan(port, "one.test.local")).resolves.toContain(
       "DNS:one.test.local"
     );
@@ -127,8 +130,10 @@ describe("listener HTTPS LAN", () => {
         cert: second.cert,
         expiresAt: new Date(Date.now() + 60_000),
         key: second.key,
+        materialMode: "cloud",
       })
     ).toBe(true);
+    expect(lanHttpsListenerMaterialMode()).toBe("cloud");
     await expect(peerCertificateSan(port, "two.test.local")).resolves.toContain(
       "DNS:two.test.local"
     );

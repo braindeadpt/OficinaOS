@@ -1520,6 +1520,10 @@ model ShopSettings {
   lanHttpsLastError           String?
   lanHttpsLastAttemptAt       DateTime? @db.Timestamptz
   lanHttpsManualUpdatedAt     DateTime? @db.Timestamptz
+  // Hostname concreto escolhido na instalação manual. As colunas públicas
+  // lanHttps* são reutilizadas pelo modo Cloud, por isso este valor tem de
+  // sobreviver ao ciclo Pro para restaurar o fallback correto.
+  lanHttpsManualHostname      String?
   // Loja online (Pro module "storefront") — public page on the cloud.
   storePublished              Boolean   @default(false)
   storeDescription            String?   @db.Text
