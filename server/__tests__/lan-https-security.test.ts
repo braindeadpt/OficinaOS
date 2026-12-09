@@ -19,49 +19,83 @@ describe("segurança específica do HTTPS LAN", () => {
     expect(alreadySecure.match(/SameSite=/g)).toHaveLength(1);
   });
 
-  it("só confia na origem LAN com Pro ativo ou fallback manual", () => {
-    const hostname = "abc123.lan.oficinaos.app";
+  it("separa a confiança do nome Cloud da do nome manual", () => {
+    const cloudHost = "abc123.lan.oficinaos.app";
+    const manualHost = "loja1.example.test";
     expect(
-      lanHttpsTrustedOrigin({ lanHttpsHostname: hostname }, 4443)
+      lanHttpsTrustedOrigin({ lanHttpsHostname: cloudHost }, 4443)
     ).toBeNull();
+
+    // Fallback manual: só quando o hostname público voltou a ser o manual.
     expect(
       lanHttpsTrustedOrigin(
         {
-          lanHttpsHostname: hostname,
+          lanHttpsHostname: manualHost,
+          lanHttpsManualHostname: manualHost,
           lanHttpsManualUpdatedAt: new Date(),
         },
         4443
       )
-    ).toBe(`https://${hostname}:4443`);
+    ).toBe(`https://${manualHost}:4443`);
     expect(
       lanHttpsTrustedOrigin(
         {
-          lanHttpsHostname: hostname,
+          lanHttpsHostname: manualHost,
+          lanHttpsManualHostname: manualHost,
           lanHttpsManualUpdatedAt: new Date(),
         },
         443
       )
-    ).toBe(`https://${hostname}`);
+    ).toBe(`https://${manualHost}`);
+
+    // Pro fresco confia no nome Cloud exato; sem porta pública não confia.
     expect(
       lanHttpsTrustedOrigin(
         {
           cloudEntitlements: ["lan-https"],
           cloudSyncedAt: new Date(),
-          lanHttpsHostname: hostname,
+          lanHttpsHostname: cloudHost,
         },
         4443
       )
-    ).toBe(`https://${hostname}:4443`);
+    ).toBe(`https://${cloudHost}:4443`);
     expect(
       lanHttpsTrustedOrigin(
         {
           cloudEntitlements: ["lan-https"],
           cloudSyncedAt: new Date(),
-          lanHttpsHostname: hostname,
+          lanHttpsHostname: cloudHost,
         },
         null
       )
     ).toBeNull();
+
+    // Depois da revogação, um manual guardado não reautoriza o nome Cloud.
+    expect(
+      lanHttpsTrustedOrigin(
+        {
+          lanHttpsHostname: cloudHost,
+          lanHttpsManualHostname: manualHost,
+          lanHttpsManualUpdatedAt: new Date(),
+        },
+        4443
+      )
+    ).toBeNull();
+
+    // Na primeira ativação Pro o fallback manual ativo continua utilizável
+    // até a primeira emissão Cloud trocar os metadados públicos.
+    expect(
+      lanHttpsTrustedOrigin(
+        {
+          cloudEntitlements: ["lan-https"],
+          cloudSyncedAt: new Date(),
+          lanHttpsHostname: manualHost,
+          lanHttpsManualHostname: manualHost,
+          lanHttpsManualUpdatedAt: new Date(),
+        },
+        4443
+      )
+    ).toBe(`https://${manualHost}:4443`);
   });
 
   it("aceita websocket same-origin no hostname HTTPS e recusa outro host", () => {

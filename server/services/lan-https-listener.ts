@@ -18,6 +18,7 @@ import { loadEnv } from "../config/env.js";
  */
 let tcpServer: net.Server | null = null;
 let parserServer: http.Server | null = null;
+let registeredApp: FastifyInstance | null = null;
 let listening = false;
 let certificateLoaded = false;
 let activeCertificateExpiresAt: Date | null = null;
@@ -100,12 +101,28 @@ function acceptTlsConnection(
   parser.emit("connection", tlsSocket);
 }
 
+export function registerLanHttpsApp(app: FastifyInstance): void {
+  registeredApp = app;
+}
+
+export async function ensureLanHttpsListener(): Promise<boolean> {
+  if (tcpServer) {
+    return listening;
+  }
+  if (!registeredApp) {
+    return false;
+  }
+  await startLanHttpsListener(registeredApp);
+  return listening;
+}
+
 export async function startLanHttpsListener(
   app: FastifyInstance
 ): Promise<void> {
   if (tcpServer) {
     return;
   }
+  registeredApp = app;
   const env = loadEnv();
   const parser = http.createServer((req, res) => {
     app.routing(req, res);
@@ -204,13 +221,18 @@ export function lanHttpsListenerState(): {
   };
 }
 
-export async function stopLanHttpsListener(): Promise<void> {
+export async function stopLanHttpsListener(options?: {
+  forgetApp?: boolean;
+}): Promise<void> {
   const currentTcp = tcpServer;
   const currentParser = parserServer;
   tcpServer = null;
   parserServer = null;
   listening = false;
   clearLanHttpsCertificate();
+  if (options?.forgetApp) {
+    registeredApp = null;
+  }
   if (!currentTcp) {
     return;
   }

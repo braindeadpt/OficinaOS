@@ -1,0 +1,14 @@
+# Overlay opt-in para HTTPS LAN. O ficheiro base é HTTP-only mesmo que já
+# exista certificado no volume; este overlay publica uma porta fixa, nunca 0.
+# Usar depois de configurar/emitir o certificado:
+#   docker compose -f docker-compose.yml -f docker-compose.lan-https.yml up -d
+# ou, na instalação com imagem GHCR:
+#   docker compose -f docker-compose.app.yml -f docker-compose.lan-https.yml up -d
+# Para outra porta, copiar este overlay e ajustar as três ocorrências de 4443.
+services:
+  app:
+    ports:
+      - "4443:4443"
+    environment:
+      HTTPS_PORT: "4443"
+      LAN_HTTPS_PUBLIC_PORT: "4443"

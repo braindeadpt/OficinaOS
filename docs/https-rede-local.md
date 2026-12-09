@@ -5,7 +5,7 @@ O OficinaOS passa a poder servir a interface em **HTTPS dentro da loja**, ao lad
 ## Princípio fundamental
 
 - O **HTTP continua sempre disponível na porta 4000** como reserva.
-- O **HTTPS corre ao lado, por omissão na porta 4443**.
+- O **HTTPS corre ao lado, por omissão na porta 4443**, mas o listener só abre quando existe um certificado válido/configurado para servir.
 - A app **nunca força redirect** de HTTP para HTTPS.
 - Se o certificado faltar, estiver expirado ou o DNS falhar, a loja continua a trabalhar pelo HTTP.
 - Nenhum cliente precisa de instalar certificados nem configurar a app manualmente no modo Pro.
@@ -85,12 +85,25 @@ http://192.168.1.20:4000
 
 ## Docker e IP anunciado
 
-Os `docker-compose` publicam agora:
+Os ficheiros Compose base publicam apenas:
 
 ```text
 4000:4000  HTTP permanente
-4443:4443  HTTPS opcional
 ```
+
+Não publicam `0` nem uma porta HTTPS aleatória. Em Docker o HTTPS LAN fica desligado por omissão (`LAN_HTTPS_PUBLIC_PORT=0` dentro do contentor), mesmo que já exista certificado no volume. Depois de configurar/emitir o certificado, a publicação é um opt-in explícito com porta fixa:
+
+```bash
+# build local
+docker compose -f docker-compose.yml -f docker-compose.lan-https.yml up -d
+
+# imagem GHCR da instalação normal
+docker compose -f docker-compose.app.yml -f docker-compose.lan-https.yml up -d
+```
+
+O overlay publica `4443:4443` e define `HTTPS_PORT=4443` + `LAN_HTTPS_PUBLIC_PORT=4443` de forma coerente. Para outra porta, copia o overlay e ajusta as três ocorrências de `4443` para uma porta livre; não uses `0` num mapping Docker, porque o Docker interpretaria esse valor como porta aleatória. Se a porta escolhida estiver ocupada, o Docker falha antes do contentor arrancar — não existe fallback automático possível dentro da app, por isso a porta tem de ser escolhida antes do `up`. O mapping Docker é estático depois do `up`, mas a app só abre o listener TLS enquanto houver certificado válido/configurado; se o certificado for removido/expirar ou `LAN_HTTPS_PUBLIC_PORT=0`, o servidor fecha esse listener e a porta publicada fica sem serviço.
+
+Fora de Docker, `LAN_HTTPS_PUBLIC_PORT=0` é igualmente uma contingência HTTP-only: não só esconde o URL como impede o bind TLS, mesmo existindo material de certificado válido em disco.
 
 A app tenta descobrir o IPv4 nesta ordem:
 
@@ -110,23 +123,6 @@ e recria o contentor para aplicar a variável (`docker compose restart` não rel
 docker compose up -d --force-recreate app
 ```
 
-Para mudar a porta HTTPS dentro do contentor e publicada no anfitrião (valor por omissão nos dois lados):
-
-```env
-HTTPS_PORT=5443
-```
-
-Os ficheiros Compose publicam `LAN_HTTPS_PUBLIC_PORT` no anfitrião para `HTTPS_PORT` no contentor. Só precisas da primeira quando quiseres uma porta externa diferente da interna:
-
-```env
-LAN_HTTPS_PUBLIC_PORT=5443
-HTTPS_PORT=4443
-```
-
-A app usa `LAN_HTTPS_PUBLIC_PORT` no URL copiado nas Definições e na origem HTTPS confiável, por isso o endereço apresentado é o mesmo que os clientes realmente ligam. Depois de mudar portas, recria o contentor com o comando acima.
-
-Se a porta 4443 já estiver ocupada por outro serviço, escolhe uma porta livre em `LAN_HTTPS_PUBLIC_PORT` (ou muda `HTTPS_PORT` quando quiseres os dois lados iguais). A publicação é resolvida pelo Docker antes do arranque do contentor, por isso não existe fallback automático possível dentro da app quando a porta fixa já está ocupada. Como opção HTTP-only de contingência, define `LAN_HTTPS_PUBLIC_PORT=0`: o Docker não reserva uma porta HTTPS fixa, o contentor arranca sem conflito e o HTTP permanente em 4000 continua disponível; nesse modo o HTTPS LAN fica indisponível até escolheres uma porta livre.
-
 ## Segurança em HTTPS
 
 Quando um pedido entra pelo listener HTTPS:
@@ -135,7 +131,7 @@ Quando um pedido entra pelo listener HTTPS:
 - cookies emitidos nessa resposta são reforçados com `Secure` e `SameSite=None`;
 - o hostname exato da loja é aceite para autenticação e WebSocket same-origin.
 
-Não é usado wildcard de origem para todo o `lan.oficinaos.app`.
+A confiança de autenticação é separada por origem de certificado: o nome Cloud `<id>.lan.oficinaos.app` só é confiável com o módulo Pro sincronizado/fresco; o nome manual só quando os metadados ativos já voltaram ao par manual. Se o Pro for revogado, um certificado manual guardado não mantém o nome Cloud antigo autorizado. Não é usado wildcard de origem para todo o `lan.oficinaos.app`.
 
 ## Piloto — o que verificar na loja do dono
 
@@ -144,6 +140,7 @@ Antes de alargar a 2 ou 3 lojas:
 1. **Ativação**
    - conceder `lan-https` à loja na Cloud;
    - sincronizar os módulos na app;
+   - em Docker, depois da primeira emissão/configuração, recriar com `docker-compose.lan-https.yml`;
    - confirmar que aparece o endereço `https://<id>.lan.oficinaos.app:4443`.
 
 2. **Certificado**

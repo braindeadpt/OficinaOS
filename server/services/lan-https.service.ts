@@ -25,9 +25,10 @@ import { lanIpv4Addresses } from "../lib/mdns.js";
 import { isModuleEnabled } from "../utils/modules.js";
 import { cloudFetch, errorMessage } from "./cloud.service.js";
 import {
-  clearLanHttpsCertificate,
+  ensureLanHttpsListener,
   lanHttpsListenerMaterialMode,
   lanHttpsListenerState,
+  stopLanHttpsListener,
   updateLanHttpsCertificate,
 } from "./lan-https-listener.js";
 
@@ -609,6 +610,24 @@ async function withLanHttpsLifecycleLock<T>(
   }
 }
 
+async function applyLanHttpsCertificate(input: {
+  cert: string;
+  expiresAt?: Date | null;
+  key: string;
+  materialMode: "cloud" | "manual";
+}): Promise<boolean> {
+  // `LAN_HTTPS_PUBLIC_PORT=0` é uma contingência HTTP-only: não é só esconder
+  // o URL — também impede o bind TLS mesmo que exista material válido em disco.
+  if (resolveLanHttpsPublicPort() === null) {
+    await stopLanHttpsListener();
+    return false;
+  }
+  if (!(await ensureLanHttpsListener())) {
+    return false;
+  }
+  return updateLanHttpsCertificate(input);
+}
+
 /** Recarrega o certificado atual no listener depois do arranque. O HTTPS é
  * best-effort; qualquer falha deixa o HTTP intacto. */
 async function reapplyLanHttpsCertificateLocked(
@@ -621,17 +640,17 @@ async function reapplyLanHttpsCertificateLocked(
     });
     const mode = await existingMaterialMode(row);
     if (!mode) {
-      clearLanHttpsCertificate();
+      await stopLanHttpsListener();
       return false;
     }
     const material = await readMaterial(mode);
     if (!certificateMatchesKey(material.certificatePem, material.keyPem)) {
-      clearLanHttpsCertificate();
+      await stopLanHttpsListener();
       return false;
     }
     const cert = parseLeafCertificate(material.certificatePem);
     if (cert.validToDate.getTime() <= Date.now()) {
-      clearLanHttpsCertificate();
+      await stopLanHttpsListener();
       return false;
     }
     const storedHostname =
@@ -640,10 +659,10 @@ async function reapplyLanHttpsCertificateLocked(
         : row?.lanHttpsHostname;
     const hostname = storedHostname ?? firstCertificateDnsName(cert);
     if (!(hostname && certificateCoversHostname(cert, hostname))) {
-      clearLanHttpsCertificate();
+      await stopLanHttpsListener();
       return false;
     }
-    return updateLanHttpsCertificate({
+    return applyLanHttpsCertificate({
       cert: material.certificatePem,
       expiresAt: cert.validToDate,
       key: material.keyPem,
@@ -651,7 +670,7 @@ async function reapplyLanHttpsCertificateLocked(
     });
   } catch (err) {
     log?.warn({ err }, "lan-https certificate reload failed");
-    clearLanHttpsCertificate();
+    await stopLanHttpsListener();
     return false;
   }
 }
@@ -826,7 +845,7 @@ async function saveCloudCertificate(
   }
 ): Promise<void> {
   await writePrivateFile(materialPaths("cloud").certPath, input.certificatePem);
-  updateLanHttpsCertificate({
+  await applyLanHttpsCertificate({
     cert: input.certificatePem,
     expiresAt: input.expiresAt,
     key: input.keyPem,
@@ -1114,7 +1133,7 @@ async function installManualLanHttpsCertificateLocked(
     },
     where: { id: "default" },
   });
-  updateLanHttpsCertificate({
+  await applyLanHttpsCertificate({
     cert: validated.certificatePem,
     expiresAt: validated.expiresAt,
     key: input.keyPem.trim(),
@@ -1146,7 +1165,7 @@ async function removeManualLanHttpsCertificateLocked(
     // Retirar primeiro a identidade ao listener evita continuar a servir a
     // chave se uma falha posterior de I/O ou de BD impedir a remoção limpa.
     // Com Pro isto só acontece quando o contexto ativo ainda é o fallback manual.
-    clearLanHttpsCertificate();
+    await stopLanHttpsListener();
   }
   if (proActive) {
     // Antes da primeira emissão Pro as colunas públicas ainda descrevem o

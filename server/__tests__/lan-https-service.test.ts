@@ -6,6 +6,7 @@ import {
 } from "node:crypto";
 import fs from "node:fs/promises";
 import http from "node:http";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -13,7 +14,7 @@ import {
   SubjectAlternativeNameExtension,
   X509CertificateGenerator,
 } from "@peculiar/x509";
-import type { FastifyBaseLogger } from "fastify";
+import Fastify, { type FastifyBaseLogger } from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetEnvForTests } from "../config/env.js";
 import { encryptSecret } from "../lib/crypto.js";
@@ -32,6 +33,11 @@ import {
   validateManualCertificateBundle,
   verifyLanHttpsDns,
 } from "../services/lan-https.service.js";
+import {
+  lanHttpsListenerState,
+  registerLanHttpsApp,
+  stopLanHttpsListener,
+} from "../services/lan-https-listener.js";
 
 const HOSTNAME = "localhost";
 const LAN_IP = "192.168.1.20";
@@ -163,6 +169,15 @@ function jsonResponse(body: unknown, status = 200): Response {
   return Response.json(body, { status });
 }
 
+async function freePort(): Promise<number> {
+  const server = net.createServer();
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  const port = typeof address === "object" && address ? address.port : 0;
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  return port;
+}
+
 beforeEach(async () => {
   previousEnv = {};
   tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "lan-https-test-"));
@@ -175,6 +190,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  await stopLanHttpsListener({ forgetApp: true });
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   for (const [key, value] of Object.entries(previousEnv)) {
@@ -387,6 +403,35 @@ describe("certificado manual da loja", () => {
     ).toThrowError(
       expect.objectContaining({ code: "LAN_HTTPS_HOSTNAME_MISMATCH" })
     );
+  });
+
+  it("só abre o listener com certificado configurado e fecha-o no modo HTTP-only", async () => {
+    const port = await freePort();
+    setEnv("HTTPS_PORT", String(port));
+    resetEnvForTests();
+    const app = Fastify({ logger: false });
+    registerLanHttpsApp(app);
+    const { prisma } = fakePrisma();
+
+    expect(await reapplyLanHttpsCertificate(prisma as never)).toBe(false);
+    expect(lanHttpsListenerState().listening).toBe(false);
+
+    const keyPem = newEcKeyPem();
+    const certificatePem = await makeCertificate({ keyPem });
+    await installManualLanHttpsCertificate(prisma as never, {
+      certificatePem,
+      hostname: HOSTNAME,
+      keyPem,
+    });
+    expect(lanHttpsListenerState().listening).toBe(true);
+    expect(lanHttpsListenerState().certificateLoaded).toBe(true);
+
+    setEnv("LAN_HTTPS_PUBLIC_PORT", "0");
+    resetEnvForTests();
+    expect(await reapplyLanHttpsCertificate(prisma as never)).toBe(false);
+    expect(lanHttpsListenerState().listening).toBe(false);
+    expect(lanHttpsListenerState().certificateLoaded).toBe(false);
+    await app.close();
   });
 
   it("apagar o manual remove também cópias de recuperação da chave", async () => {

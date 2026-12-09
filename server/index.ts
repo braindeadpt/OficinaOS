@@ -33,7 +33,7 @@ import { syncDeviceCatalogIfStale } from "./services/device-catalog.service.js";
 import { cleanupBotInboundReceipts } from "./services/inbox.service.js";
 import { reapplyLanHttpsCertificate } from "./services/lan-https.service.js";
 import {
-  startLanHttpsListener,
+  registerLanHttpsApp,
   stopLanHttpsListener,
 } from "./services/lan-https-listener.js";
 import { startLowStockScheduler } from "./services/low-stock.service.js";
@@ -360,11 +360,12 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
   });
 }
 
+// HTTPS LAN corre ao lado do HTTP permanente, mas o bind só é aberto quando
+// existe um certificado válido/configurado para servir. O registo é feito
+// antes do HTTP abrir para uma instalação/emissão posterior poder abrir o TLS.
+registerLanHttpsApp(app);
 try {
   await app.listen({ port: env.PORT, host: env.HOST });
-  // HTTPS LAN corre ao lado do HTTP permanente. Mesmo sem certificado o
-  // bind é best-effort; um certificado válido é aplicado por hot reload.
-  await startLanHttpsListener(app);
   await reapplyLanHttpsCertificate(app.prisma, app.log);
   // Servidor MCP só de leitura — EXCLUSIVO loopback (127.0.0.1), nunca na
   // LAN da loja. Quem liga o seu LLM na mesma máquina chega aqui; em Docker

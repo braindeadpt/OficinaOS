@@ -37,18 +37,16 @@ services:
       start_period: 30s
     ports:
       - "4000:4000"
-      # HTTPS LAN opcional ao lado do HTTP permanente (fallback).
-      - "${LAN_HTTPS_PUBLIC_PORT:-${HTTPS_PORT:-4443}}:${HTTPS_PORT:-4443}"
     env_file: .env
     environment:
       # A imagem é de produção; sem isto um .env de desenvolvimento copiado
       # do exemplo sobrepunha NODE_ENV e o contentor ficava saudável mas sem SPA.
       NODE_ENV: production
-      # Estas duas têm de acompanhar exatamente a interpolação usada no
-      # mapping acima; caso contrário um shell exportado mudava a publicação
-      # sem a app saber qual é a porta pública/interna real.
-      HTTPS_PORT: ${HTTPS_PORT:-4443}
-      LAN_HTTPS_PUBLIC_PORT: ${LAN_HTTPS_PUBLIC_PORT:-}
+      # HTTPS LAN fica desligado por omissão neste ficheiro: publicar uma
+      # porta exige opt-in com docker-compose.lan-https.yml, depois de haver
+      # certificado configurado. O overlay repõe a porta pública real.
+      HTTPS_PORT: "4443"
+      LAN_HTTPS_PUBLIC_PORT: "0"
       DATABASE_URL: postgresql://reparilo:reparilo@db:5432/reparilo
       BACKUP_DIR: /app/backups
       BACKUP_HEARTBEAT_DIR: /app/backups-status

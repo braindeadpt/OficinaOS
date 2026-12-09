@@ -19,23 +19,34 @@ interface LanHttpsTrustRow {
   cloudEntitlements?: unknown;
   cloudSyncedAt?: Date | null;
   lanHttpsHostname?: string | null;
+  lanHttpsManualHostname?: string | null;
   lanHttpsManualUpdatedAt?: Date | null;
 }
 
-/** A origem LAN só é confiável enquanto há uma configuração autorizada que a
- * possa servir: módulo Pro fresco ou fallback manual instalado. Isto evita
- * manter confiança num hostname antigo depois de unpair/revogação da Cloud. */
+const CLOUD_LAN_HOSTNAME_RE =
+  /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.lan\.oficinaos\.app$/i;
+
+/** As confianças Cloud e manual são independentes. O nome Pro só é confiável
+ * com entitlement fresco; o nome manual só quando os metadados públicos já
+ * voltaram a descrever esse par manual. Assim uma revogação Pro não deixa o
+ * nome Cloud autorizado só por existir um certificado manual guardado. */
 export function lanHttpsTrustedOrigin(
   row: LanHttpsTrustRow | null,
   publicPort: number | null
 ): string | null {
-  if (!(row?.lanHttpsHostname && publicPort)) {
+  const hostname = row?.lanHttpsHostname;
+  if (!(hostname && publicPort)) {
     return null;
   }
-  const authorized =
-    isModuleEnabled(row, "lan-https") || Boolean(row.lanHttpsManualUpdatedAt);
-  return authorized
-    ? new URL(`https://${row.lanHttpsHostname}:${publicPort}`).origin
+  const cloudTrusted =
+    isModuleEnabled(row, "lan-https") && CLOUD_LAN_HOSTNAME_RE.test(hostname);
+  const manualTrusted = Boolean(
+    row?.lanHttpsManualUpdatedAt &&
+      row.lanHttpsManualHostname &&
+      row.lanHttpsManualHostname === hostname
+  );
+  return cloudTrusted || manualTrusted
+    ? new URL(`https://${hostname}:${publicPort}`).origin
     : null;
 }
 
@@ -63,6 +74,7 @@ export function createAuth(prisma: PrismaClient) {
           cloudEntitlements: true,
           cloudSyncedAt: true,
           lanHttpsHostname: true,
+          lanHttpsManualHostname: true,
           lanHttpsManualUpdatedAt: true,
         },
         where: { id: "default" },
