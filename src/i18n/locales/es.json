@@ -700,7 +700,8 @@
     "lan_https_delete_failed": "El certificado se desactivó, pero no se pudo eliminar el archivo de la clave privada. Compruebe los permisos de la carpeta e inténtelo de nuevo.",
     "lan_https_tls_required": "La sustitución de un certificado activo debe hacerse a través de la dirección HTTPS",
     "trade_not_linked": "Conecte esta instalación a OficinaOS Trade en Configuración antes de vender.",
-    "trade_listing_failed": "OficinaOS Trade rechazó el anuncio. Compruebe los datos e inténtelo de nuevo."
+    "trade_listing_failed": "OficinaOS Trade rechazó el anuncio. Compruebe los datos e inténtelo de nuevo.",
+    "trade_in_not_sellable": "Solo las retomas compradas y aún no vendidas pueden anunciarse en Trade."
   },
   "failed_to_create_part": "No se pudo crear la pieza",
   "failed_to_delete_part": "No se pudo eliminar la parte",

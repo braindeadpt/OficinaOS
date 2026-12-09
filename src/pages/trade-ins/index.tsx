@@ -303,6 +303,7 @@ export default function TradeInsPage() {
                     <td className="px-5 py-4">
                       <div className="flex flex-wrap justify-end gap-1">
                         <TradeListingAction
+                          canCreate={item.status === "PURCHASED"}
                           source="tradein"
                           sourceId={item.id}
                         />

@@ -16,7 +16,7 @@ function jsonResponse(body: unknown, status = 200) {
   return Promise.resolve(Response.json(body, { status }));
 }
 
-function makePrisma() {
+function makePrisma({ tradeInStatus = "PURCHASED" } = {}) {
   const settings = {
     id: "default",
     shopLocality: "Lisboa",
@@ -67,6 +67,7 @@ function makePrisma() {
     notes: "notas privadas",
     sellerAddress: "Rua Privada 1",
     sellerIdNumber: "123456789",
+    status: tradeInStatus,
     storage: "256GB",
     customer: { name: "Maria Cliente", phone: "912345678" },
   };
@@ -380,6 +381,33 @@ describe("Trade listings — privacy and idempotency", () => {
       "photo-1"
     );
     expect(JSON.stringify(fetchMock.mock.calls)).not.toContain("back.jpg");
+  });
+
+  it("rejects a sold trade-in before creating a remote listing", async () => {
+    const prisma = makePrisma({ tradeInStatus: "SOLD" });
+    mockMe();
+
+    await expect(
+      createTradeListing(prisma, "tradein", "ti-1", writeInput)
+    ).rejects.toMatchObject({ code: "TRADE_IN_NOT_SELLABLE" });
+    expect(
+      fetchMock.mock.calls.some(([, init]) => init?.method === "POST")
+    ).toBe(false);
+  });
+
+  it("validates selected photos before creating the remote listing", async () => {
+    const prisma = makePrisma();
+    mockMe();
+
+    await expect(
+      createTradeListing(prisma, "job", "job-1", {
+        ...writeInput,
+        photoIds: ["missing-photo"],
+      })
+    ).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+    expect(
+      fetchMock.mock.calls.some(([, init]) => init?.method === "POST")
+    ).toBe(false);
   });
 
   it("refreshes the listing state from the simulated Trade", async () => {

@@ -193,6 +193,9 @@ async function loadTradeInSource(prisma: DbClient, tradeInId: string) {
   if (!tradeIn) {
     throw new AppError("TRADE_IN_NOT_FOUND");
   }
+  if (tradeIn.status !== "PURCHASED") {
+    throw new AppError("TRADE_IN_NOT_SELLABLE");
+  }
   return tradeIn;
 }
 
@@ -407,21 +410,32 @@ async function uploadJobPhoto(
   }
 }
 
-async function uploadSelectedJobPhotos(
+async function loadSelectedJobPhotos(
   prisma: DbClient,
-  token: string,
   jobId: string,
-  listingId: string,
   photoIds: string[]
-): Promise<number> {
+): Promise<Array<{ id: string; path: string }>> {
   if (photoIds.length === 0) {
-    return 0;
+    return [];
   }
   const photos = await prisma.jobPhoto.findMany({
+    select: { id: true, path: true },
     where: { id: { in: photoIds }, jobId },
   });
   if (photos.length !== new Set(photoIds).size) {
     throw new AppError("VALIDATION_ERROR");
+  }
+  return photos;
+}
+
+async function uploadSelectedJobPhotos(
+  token: string,
+  jobId: string,
+  listingId: string,
+  photos: Array<{ id: string; path: string }>
+): Promise<number> {
+  if (photos.length === 0) {
+    return 0;
   }
   const uploadBase = path.resolve(loadEnv().UPLOAD_DIR);
   let failures = 0;
@@ -450,9 +464,12 @@ export async function createTradeListing(
   input: TradeListingWriteInput
 ) {
   const { token } = await getTradeCredentials(prisma);
-  const [account, draft] = await Promise.all([
+  const [account, draft, selectedPhotos] = await Promise.all([
     readTradeMe(token),
     sourceDraft(prisma, source, sourceId),
+    source === "job"
+      ? loadSelectedJobPhotos(prisma, sourceId, input.photoIds)
+      : Promise.resolve([]),
   ]);
   const ref = externalRef(source, sourceId);
   const payload = {
@@ -505,11 +522,10 @@ export async function createTradeListing(
   let photoFailures = 0;
   if (source === "job") {
     photoFailures = await uploadSelectedJobPhotos(
-      prisma,
       token,
       sourceId,
       created.data.id,
-      input.photoIds
+      selectedPhotos
     );
   }
 

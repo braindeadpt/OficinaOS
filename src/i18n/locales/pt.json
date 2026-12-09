@@ -700,7 +700,8 @@
     "lan_https_delete_failed": "O certificado foi desativado, mas o ficheiro da chave privada não pôde ser eliminado. Verifique as permissões da pasta e tente novamente.",
     "lan_https_tls_required": "A substituição de um certificado ativo tem de ser feita através do endereço HTTPS",
     "trade_not_linked": "Ligue esta instalação ao OficinaOS Trade nas Definições antes de vender.",
-    "trade_listing_failed": "O OficinaOS Trade rejeitou o anúncio. Verifique os dados e tente novamente."
+    "trade_listing_failed": "O OficinaOS Trade rejeitou o anúncio. Verifique os dados e tente novamente.",
+    "trade_in_not_sellable": "Só retomas compradas e ainda não vendidas podem ser anunciadas no Trade."
   },
   "failed_to_create_part": "Falha ao criar peça",
   "failed_to_delete_part": "Falha ao eliminar peça",

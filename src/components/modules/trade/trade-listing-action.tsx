@@ -440,9 +440,11 @@ function TradeListingDialog({
 }
 
 export function TradeListingAction({
+  canCreate = true,
   source,
   sourceId,
 }: {
+  canCreate?: boolean;
   source: TradeListingSource;
   sourceId: string;
 }) {
@@ -482,7 +484,7 @@ export function TradeListingAction({
   return (
     <>
       {link && <StatusChip link={link} stale={stale} />}
-      {canEdit && (
+      {canEdit && canCreate && (
         <button
           className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-outline-variant/60 bg-surface-container-lowest px-4 font-medium text-on-surface-variant text-sm transition-colors hover:bg-surface-container hover:text-on-surface"
           onClick={() => setOpen(true)}

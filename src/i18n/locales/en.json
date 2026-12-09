@@ -700,7 +700,8 @@
     "lan_https_delete_failed": "The certificate was disabled, but the private key file could not be deleted. Check folder permissions and try again.",
     "lan_https_tls_required": "Replacing an active certificate must be done through the HTTPS address.",
     "trade_not_linked": "Connect this installation to OficinaOS Trade in Settings before selling.",
-    "trade_listing_failed": "OficinaOS Trade rejected the listing. Check the data and try again."
+    "trade_listing_failed": "OficinaOS Trade rejected the listing. Check the data and try again.",
+    "trade_in_not_sellable": "Only purchased trade-ins that have not been sold can be listed on Trade."
   },
   "failed_to_create_part": "Failed to create part",
   "failed_to_delete_part": "Failed to delete part",
