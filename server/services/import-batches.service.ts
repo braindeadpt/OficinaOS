@@ -342,6 +342,64 @@ async function anotherPartOwnsExternalRef(
   return [...(owners.get(normalized) ?? [])].some((id) => id !== partId);
 }
 
+function rollbackExternalRefOwnership(
+  owners: Map<string, Set<string>> | undefined,
+  journal: ExternalRefOwnershipJournalEntry[] | undefined
+): void {
+  if (!(owners && journal)) {
+    return;
+  }
+  for (const entry of [...journal].reverse()) {
+    if (entry.previous === null) {
+      owners.delete(entry.key);
+    } else {
+      owners.set(entry.key, new Set(entry.previous));
+    }
+  }
+}
+
+function normalizedOwnedRef(value: unknown): string | null {
+  if (typeof value !== "string" || !value.trim()) {
+    return null;
+  }
+  return normalizedExternalRef(value);
+}
+
+async function updateExternalRefOwnership(
+  db: DbClient,
+  context: SameBatchUndoContext | undefined,
+  partId: string,
+  fromRef: unknown,
+  toRef: unknown
+): Promise<void> {
+  if (!context) {
+    return;
+  }
+  const owners = await externalRefOwners(db, context);
+  const remember = (key: string): void => {
+    context.externalRefJournal?.push({
+      key,
+      previous: owners.has(key) ? new Set(owners.get(key)) : null,
+    });
+  };
+  const fromKey = normalizedOwnedRef(fromRef);
+  if (fromKey) {
+    remember(fromKey);
+    const ids = owners.get(fromKey);
+    ids?.delete(partId);
+    if (ids?.size === 0) {
+      owners.delete(fromKey);
+    }
+  }
+  const toKey = normalizedOwnedRef(toRef);
+  if (toKey) {
+    remember(toKey);
+    const ids = owners.get(toKey) ?? new Set<string>();
+    ids.add(partId);
+    owners.set(toKey, ids);
+  }
+}
+
 interface NonImportMovementCheck {
   baseline: unknown;
   count: number;
@@ -414,6 +472,15 @@ async function restorePartScalarFields(
         data: { [field]: previous[field] },
         where: { id: record.recordId, [field]: mutation[field] },
       });
+      if (field === "externalRef" && result.count > 0) {
+        await updateExternalRefOwnership(
+          db,
+          context,
+          record.recordId,
+          mutation[field],
+          previous[field]
+        );
+      }
       outcome.restored ||= result.count > 0;
       outcome.blocked ||= result.count === 0;
     } else if (!sameScalar(currentValue, previous[field])) {
@@ -586,7 +653,13 @@ function changedAfterImport(
   return Boolean(current.updatedAt && current.updatedAt > record.writtenAt);
 }
 
+interface ExternalRefOwnershipJournalEntry {
+  key: string;
+  previous: Set<string> | null;
+}
+
 interface SameBatchUndoContext {
+  externalRefJournal?: ExternalRefOwnershipJournalEntry[];
   externalRefOwners?: Map<string, Set<string>>;
   nonImportMovementCounts: Map<string, number>;
   reversedUpdates: Map<string, number>;
@@ -1112,6 +1185,13 @@ async function deleteCreatedPart(
   if (deleted.count === 0) {
     return false;
   }
+  await updateExternalRefOwnership(
+    db,
+    context,
+    record.recordId,
+    current.externalRef,
+    null
+  );
   if (current.stockQuantity !== 0) {
     // The part row is gone, so the inverse ledger entry intentionally keeps
     // the immutable name snapshot instead of a partId that SetNull would clear.
@@ -1397,6 +1477,20 @@ function isUndoPolicyError(error: unknown): boolean {
   );
 }
 
+function partRecordTouchesExternalRef(record: BatchRecordRow): boolean {
+  if (record.entity !== "part") {
+    return false;
+  }
+  const mutation = asObject(record.mutationValues);
+  const previous = asObject(record.previousValues);
+  const snapshot = asObject(record.snapshot);
+  return (
+    typeof mutation.externalRef === "string" ||
+    typeof previous.externalRef === "string" ||
+    (record.action === "create" && typeof snapshot.externalRef === "string")
+  );
+}
+
 async function undoBatchRecords(
   db: DbClient,
   records: BatchRecordRow[],
@@ -1412,14 +1506,8 @@ async function undoBatchRecords(
     await undoCreatedCustomersBatch(db, records, result);
     return;
   }
-  if (
-    records.some(
-      (record) =>
-        record.entity === "part" &&
-        record.action === "update" &&
-        typeof asObject(record.previousValues).externalRef === "string"
-    )
-  ) {
+  const touchesExternalRefs = records.some(partRecordTouchesExternalRef);
+  if (touchesExternalRefs) {
     // A row lock cannot protect an unclaimed reference (or its normalized
     // variants). Take the table lock before locking any individual parts.
     await db.$executeRaw`LOCK TABLE "parts_catalog" IN EXCLUSIVE MODE`;
@@ -1429,21 +1517,30 @@ async function undoBatchRecords(
     reversedUpdates: new Map<string, number>(),
     totalUpdates: countUpdatesByRecord(records),
   };
+  if (touchesExternalRefs) {
+    await externalRefOwners(db, context);
+  }
   for (const record of [...records].reverse()) {
     let outcome: UndoRecordOutcome;
+    let externalRefJournal: ExternalRefOwnershipJournalEntry[] | undefined;
     try {
       const rowContext: SameBatchUndoContext = {
         ...context,
+        externalRefJournal: [],
         nonImportMovementCounts: new Map(context.nonImportMovementCounts),
       };
+      externalRefJournal = rowContext.externalRefJournal;
       outcome = await withImportRowSavepoint(db, record.sequence, () =>
         undoOneRecord(db, record, userId, rowContext)
       );
       for (const [partId, count] of rowContext.nonImportMovementCounts) {
         context.nonImportMovementCounts.set(partId, count);
       }
-      context.externalRefOwners ??= rowContext.externalRefOwners;
     } catch (error) {
+      rollbackExternalRefOwnership(
+        context.externalRefOwners,
+        externalRefJournal
+      );
       if (!isUndoPolicyError(error)) {
         throw error;
       }

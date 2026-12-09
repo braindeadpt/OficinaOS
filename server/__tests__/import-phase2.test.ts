@@ -263,14 +263,19 @@ describe("contagem inicial de movimentos de stock", () => {
 function undoDb(options: {
   additionalRecords?: Record<string, unknown>[];
   current: Record<string, unknown>;
+  extraParts?: Record<string, Record<string, unknown>>;
   laterImportRecords?: Record<string, unknown>[];
-  otherParts?: { externalRef: string }[];
+  otherParts?: { externalRef: string; id: string }[];
   record: Record<string, unknown>;
 }) {
   const movements: Record<string, unknown>[] = [];
   const audit: Record<string, unknown>[] = [];
   let deleted = false;
   const part = { ...options.current };
+  const partsById: Record<string, Record<string, unknown>> = {
+    [String(part.id ?? "part-1")]: part,
+    ...(options.extraParts ?? {}),
+  };
   const batchRecord = {
     action: "create",
     batchId: "batch-1",
@@ -358,20 +363,57 @@ function undoDb(options: {
     supportTicket: { count: zeroCount },
     tradeIn: { count: zeroCount },
     partsCatalog: {
-      deleteMany: vi.fn(() => {
+      deleteMany: vi.fn((args: { where: Record<string, unknown> }) => {
+        const id = args.where.id as string;
+        if (!partsById[id]) {
+          return Promise.resolve({ count: 0 });
+        }
         deleted = true;
+        delete partsById[id];
         return Promise.resolve({ count: 1 });
       }),
-      findMany: vi.fn(async () => options.otherParts ?? []),
-      findUnique: vi.fn(async () => (deleted ? null : { ...part })),
-      update: vi.fn((args: { data: Record<string, unknown> }) => {
-        Object.assign(part, args.data);
-        return Promise.resolve({});
+      findMany: vi.fn(async () => [
+        ...Object.values(partsById).map((row) => ({
+          externalRef: row.externalRef as string,
+          id: row.id as string,
+        })),
+        ...(options.otherParts ?? []),
+      ]),
+      findUnique: vi.fn((args: { where: { id: string } }) => {
+        const target = partsById[args.where.id];
+        return Promise.resolve(target ? { ...target } : null);
       }),
-      updateMany: vi.fn((args: { data: Record<string, unknown> }) => {
-        Object.assign(part, { updatedAt: new Date() }, args.data);
-        return Promise.resolve({ count: 1 });
-      }),
+      update: vi.fn(
+        (args: { data: Record<string, unknown>; where: { id: string } }) => {
+          Object.assign(partsById[args.where.id], args.data);
+          return Promise.resolve({});
+        }
+      ),
+      updateMany: vi.fn(
+        (args: {
+          data: Record<string, unknown>;
+          where: Record<string, unknown>;
+        }) => {
+          const target = partsById[args.where.id as string];
+          if (!target) {
+            return Promise.resolve({ count: 0 });
+          }
+          const matches = Object.entries(args.where).every(([key, value]) => {
+            if (key === "id") {
+              return target.id === value;
+            }
+            if (value instanceof Date && target[key] instanceof Date) {
+              return target[key].getTime() === value.getTime();
+            }
+            return target[key] === value;
+          });
+          if (!matches) {
+            return Promise.resolve({ count: 0 });
+          }
+          Object.assign(target, args.data);
+          return Promise.resolve({ count: 1 });
+        }
+      ),
     },
     stockMovement: {
       count: vi.fn(async () => 0),
@@ -581,7 +623,7 @@ describe("desfazer lotes de importação", () => {
   ])("preserva uma referência já atribuída (%j) e restaura os restantes campos", async (externalRef) => {
     const fixture = undoDb({
       current: { ...createdPartSnapshot, defaultPrice: 20, id: "part-1" },
-      otherParts: [{ externalRef }],
+      otherParts: [{ externalRef, id: "other-part" }],
       record: {
         action: "update",
         mutationValues: { defaultPrice: 20, externalRef: "LEG-1" },
@@ -603,6 +645,55 @@ describe("desfazer lotes de importação", () => {
     expect(fixture.mocks.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(
       fixture.mocks.partsCatalog.findMany.mock.invocationCallOrder[0] ?? 0
     );
+  });
+
+  it("atualiza a titularidade das referências à medida que as reversões são aplicadas", async () => {
+    const fixture = undoDb({
+      additionalRecords: [
+        {
+          action: "update",
+          batchId: "batch-1",
+          createdAt: new Date("2026-01-02T00:00:02Z"),
+          entity: "part",
+          id: "line-2",
+          mutationValues: { externalRef: "R" },
+          previousValues: { externalRef: "X" },
+          recordId: "part-b",
+          rowNo: 3,
+          sequence: 2,
+          snapshot: null,
+          writtenAt: new Date("2026-01-02T00:00:02Z"),
+        },
+      ],
+      current: {
+        ...createdPartSnapshot,
+        externalRef: "S",
+        id: "part-a",
+        updatedAt: new Date("2026-01-02T00:00:00Z"),
+      },
+      extraParts: {
+        "part-b": {
+          ...createdPartSnapshot,
+          externalRef: "R",
+          id: "part-b",
+          updatedAt: new Date("2026-01-02T00:00:00Z"),
+        },
+      },
+      record: {
+        action: "update",
+        mutationValues: { externalRef: "S" },
+        previousValues: { externalRef: "R" },
+        recordId: "part-a",
+        sequence: 1,
+      },
+    });
+
+    const result = await undoImportBatch(fixture.db, "batch-1", "owner-1");
+
+    expect(result.status).toBe("UNDONE");
+    expect(result.restored).toBe(2);
+    expect(fixture.part.externalRef).toBe("R");
+    expect(fixture.mocks.partsCatalog.findMany).toHaveBeenCalledTimes(1);
   });
 
   it("lista o artigo quando um campo importado foi alterado depois, mesmo restaurando o stock", async () => {
@@ -1050,6 +1141,7 @@ function sameBatchCreateUpdateUndoDb() {
   let deleted = false;
   const zeroCount = vi.fn(async () => 0);
   const db = {
+    $executeRaw: vi.fn(async () => 0),
     $executeRawUnsafe: vi.fn(async () => 0),
     $queryRawUnsafe: vi.fn(async () => []),
     $transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn(db)),
@@ -1087,6 +1179,9 @@ function sameBatchCreateUpdateUndoDb() {
         deleted = true;
         return Promise.resolve({ count: 1 });
       }),
+      findMany: vi.fn(async () => [
+        { externalRef: part.externalRef, id: "part-1" },
+      ]),
       findUnique: vi.fn(async () => (deleted ? null : { ...part })),
       updateMany: vi.fn((args: { data: Record<string, unknown> }) => {
         Object.assign(part, args.data, {
