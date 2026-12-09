@@ -527,6 +527,7 @@
     "import_preview_stale": "Los datos cambiaron después de esta vista previa. Prepare una nueva vista previa antes de importar.",
     "import_write_failed": "No se pudo escribir la fila {{row}}, por lo que la importación se detuvo antes de cambiar decisiones no revisadas. Corrija la causa y prepare una nueva vista previa.",
     "import_undo_newer_first": "Un lote de importación más reciente todavía controla cambios en este registro. Deshaga primero el lote más reciente.",
+    "import_undo_expired": "Este lote de importación tiene más de 30 días y ya no se puede deshacer.",
     "merge_preview_stale": "Las notas cambiaron después de esta vista previa. Vuelva a previsualizar la fusión antes de confirmarla.",
     "internal_error": "Ocurrió un error inesperado",
     "invalid_claimed_line": "La reparación o pieza seleccionada no pertenece al trabajo original",
@@ -3243,6 +3244,7 @@
     "mapping_next": "Continuar a la asignación de estados",
     "mapping_back": "Volver a las columnas",
     "undo_changed_title": "Registros modificados después de la importación — se dejaron intactos",
+    "undo_reason_customer_lineage_purged": "trazabilidad del cliente eliminada",
     "undo_done_partial": "Lote deshecho: {{deleted}} eliminados, {{restored}} restaurados, {{partiallyRestored}} parcialmente restaurados, {{changed}} mantidos por haber sido modificados."
   },
   "tasks": {

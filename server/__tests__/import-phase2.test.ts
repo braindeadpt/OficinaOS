@@ -305,6 +305,7 @@ function undoDb(options: {
     },
     importBatch: {
       findUnique: vi.fn(async () => ({
+        createdAt: new Date(),
         entity: "parts",
         id: "batch-1",
         records: [batchRecord, ...(options.additionalRecords ?? [])],
@@ -453,18 +454,16 @@ const createdPartSnapshot = {
   supplierId: null,
 };
 
-function customerCreatesUndoDb(options: { active?: boolean } = {}) {
+function customerCreatesUndoDb(
+  options: { active?: boolean; purged?: boolean } = {}
+) {
   const snapshot = {
     address: null,
     email: null,
-    invoicingClientCode: null,
-    lastRemarketingAt: null,
     name: "Cliente sintético",
     notes: null,
     phone: "+351960000001",
     taxId: null,
-    whatsappConsent: false,
-    whatsappConsentAt: null,
   };
   const record = {
     action: "create",
@@ -478,7 +477,7 @@ function customerCreatesUndoDb(options: { active?: boolean } = {}) {
     rowNo: 2,
     sequence: 1,
     snapshot,
-    undoState: null,
+    undoState: options.purged ? "customer-lineage-purged" : null,
     writtenAt: new Date("2026-01-02T00:00:02Z"),
   };
   const activityModels = [
@@ -508,6 +507,7 @@ function customerCreatesUndoDb(options: { active?: boolean } = {}) {
     },
     importBatch: {
       findUnique: vi.fn(async () => ({
+        createdAt: new Date(),
         entity: "customers",
         id: "batch-customers",
         records: [record],
@@ -562,6 +562,184 @@ describe("desfazer lotes de importação", () => {
     expect(result.deleted).toBe(1);
     expect(fixture.customerDeleteMany).toHaveBeenCalledWith({
       where: { id: { in: ["customer-1"] } },
+    });
+  });
+
+  it("não desfaz um cliente cuja linhagem foi purgada e explica o motivo", async () => {
+    const fixture = customerCreatesUndoDb({ purged: true });
+    const result = await undoImportBatch(
+      fixture.db,
+      "batch-customers",
+      "owner-1"
+    );
+    expect(result.status).toBe("PARTIALLY_UNDONE");
+    expect(result.changed).toEqual([
+      {
+        entity: "customer",
+        recordId: "customer-1",
+        rowNo: 2,
+        reason: "customer-lineage-purged",
+      },
+    ]);
+    expect(fixture.customerDeleteMany).not.toHaveBeenCalled();
+  });
+
+  it("recusa desfazer um lote depois do prazo de 30 dias", async () => {
+    const fixture = customerCreatesUndoDb();
+    const db = fixture.db as never as {
+      importBatch: {
+        findUnique: {
+          (): Promise<Record<string, unknown>>;
+          mockResolvedValue: (value: unknown) => void;
+        };
+        updateMany: ReturnType<typeof vi.fn>;
+      };
+    };
+    const batch = (await db.importBatch.findUnique()) as Record<
+      string,
+      unknown
+    >;
+    batch.createdAt = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000);
+    db.importBatch.findUnique.mockResolvedValue(batch);
+    await expect(
+      undoImportBatch(fixture.db, "batch-customers", "owner-1")
+    ).rejects.toMatchObject({ code: "IMPORT_UNDO_EXPIRED" });
+    expect(db.importBatch.updateMany).not.toHaveBeenCalled();
+  });
+
+  function customerCreateUpdateUndoDb(options: {
+    externallyChanged?: boolean;
+  }) {
+    const snapshot = {
+      address: null,
+      email: null,
+      name: "Nome original fictício",
+      notes: null,
+      phone: "+351960000010",
+      taxId: null,
+    };
+    const state = {
+      ...snapshot,
+      id: "customer-1",
+      name: "Nome importado fictício",
+      updatedAt: new Date(
+        options.externallyChanged
+          ? "2026-01-02T00:00:03Z"
+          : "2026-01-02T00:00:02Z"
+      ),
+    };
+    const createRecord = {
+      action: "create",
+      batchId: "batch-jobs",
+      createdAt: new Date("2026-01-02T00:00:04Z"),
+      entity: "customer",
+      id: "line-customer-create",
+      mutationValues: null,
+      previousValues: null,
+      recordId: "customer-1",
+      rowNo: 2,
+      sequence: 1,
+      snapshot,
+      undoState: null,
+      writtenAt: new Date("2026-01-02T00:00:01Z"),
+    };
+    const updateRecord = {
+      action: "update",
+      batchId: "batch-jobs",
+      createdAt: new Date("2026-01-02T00:00:04Z"),
+      entity: "customer",
+      id: "line-customer-update",
+      mutationValues: { name: "Nome importado fictício" },
+      previousValues: { name: "Nome original fictício" },
+      recordId: "customer-1",
+      rowNo: 3,
+      sequence: 2,
+      snapshot: null,
+      undoState: null,
+      writtenAt: new Date("2026-01-02T00:00:02Z"),
+    };
+    const zeroCount = vi.fn(async () => 0);
+    const db = {
+      $executeRawUnsafe: vi.fn(async () => 0),
+      $queryRawUnsafe: vi.fn(async () => []),
+      $transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn(db)),
+      auditLog: { create: vi.fn(async () => ({})) },
+      businessMessage: { count: zeroCount },
+      commercialAgreement: { count: zeroCount },
+      customer: {
+        deleteMany: vi.fn(async () => ({ count: 1 })),
+        findMany: vi.fn(async () => [
+          { id: state.id, updatedAt: state.updatedAt },
+        ]),
+        findUnique: vi.fn(async () => ({ ...state })),
+        updateMany: vi.fn(
+          (args: {
+            data: Record<string, unknown>;
+            where: Record<string, unknown>;
+          }) => {
+            const matches = Object.entries(args.where).every(
+              ([key, value]) =>
+                key === "id" ||
+                (state as Record<string, unknown>)[key] === value
+            );
+            if (!matches) {
+              return Promise.resolve({ count: 0 });
+            }
+            Object.assign(state, args.data, {
+              updatedAt: new Date("2026-01-02T00:00:05Z"),
+            });
+            return Promise.resolve({ count: 1 });
+          }
+        ),
+      },
+      importBatch: {
+        findUnique: vi.fn(async () => ({
+          createdAt: new Date(),
+          entity: "jobs-open",
+          id: "batch-jobs",
+          records: [createRecord, updateRecord],
+          status: "COMPLETED",
+        })),
+        update: vi.fn(async () => ({})),
+        updateMany: vi.fn(async () => ({ count: 1 })),
+      },
+      importBatchRecord: {
+        update: vi.fn(async () => ({})),
+        updateMany: vi.fn(async () => ({ count: 1 })),
+      },
+      inboxConversation: { count: zeroCount },
+      job: { count: zeroCount },
+      purchaseOrder: { count: zeroCount },
+      sale: { count: zeroCount },
+      supplier: { count: zeroCount },
+      supportTicket: { count: zeroCount },
+      tradeIn: { count: zeroCount },
+    };
+    return {
+      db: db as never,
+      deleteMany: db.customer.deleteMany,
+    };
+  }
+
+  describe("linhagem mínima de clientes", () => {
+    it("desfaz create+update do mesmo lote sem copiar estado operacional", async () => {
+      const fixture = customerCreateUpdateUndoDb({});
+      const result = await undoImportBatch(fixture.db, "batch-jobs", "owner-1");
+      expect(result.status).toBe("UNDONE");
+      expect(result.restored).toBe(1);
+      expect(result.deleted).toBe(1);
+      expect(fixture.deleteMany).toHaveBeenCalled();
+    });
+
+    it("uma edição posterior fora dos campos importados continua a bloquear o apagar", async () => {
+      const fixture = customerCreateUpdateUndoDb({ externallyChanged: true });
+      const result = await undoImportBatch(fixture.db, "batch-jobs", "owner-1");
+      expect(result.status).toBe("PARTIALLY_UNDONE");
+      expect(result.restored).toBe(1);
+      expect(result.changed).toEqual([
+        { entity: "customer", recordId: "customer-1", rowNo: 2 },
+      ]);
+      expect(fixture.deleteMany).not.toHaveBeenCalled();
     });
   });
 
@@ -1175,6 +1353,7 @@ function sameBatchCreateUpdateUndoDb() {
     auditLog: { create: vi.fn(async () => ({})) },
     importBatch: {
       findUnique: vi.fn(async () => ({
+        createdAt: new Date(),
         entity: "parts",
         id: "batch-1",
         records: [createRecord, updateRecord],
@@ -1282,6 +1461,7 @@ function jobUndoDb(
     },
     importBatch: {
       findUnique: vi.fn(async () => ({
+        createdAt: new Date(),
         entity: "jobs-open",
         id: "batch-job",
         records: [batchRecord],

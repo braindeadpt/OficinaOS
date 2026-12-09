@@ -16,9 +16,11 @@ import {
   CustomerImportMatcher,
   customerDecisionTargetKey,
 } from "./import-customers.service.js";
-import type {
-  ImportLineageCollector,
-  ImportLineageRecordInput,
+import {
+  CUSTOMER_IMPORT_LINEAGE_FIELDS,
+  type ImportLineageCollector,
+  type ImportLineageRecordInput,
+  lineagePick,
 } from "./import-lineage.js";
 import {
   rethrowImportWriteFailure,
@@ -338,18 +340,10 @@ function recordJobCustomerLineage(
     collector?.customerCreated({
       recordId: customer.id,
       rowNo,
-      snapshot: {
-        address: customer.address,
-        email: customer.email,
-        invoicingClientCode: customer.invoicingClientCode ?? null,
-        lastRemarketingAt: customer.lastRemarketingAt ?? null,
-        name: customer.name,
-        notes: customer.notes,
-        phone: customer.phone,
-        taxId: customer.taxId,
-        whatsappConsent: customer.whatsappConsent ?? false,
-        whatsappConsentAt: customer.whatsappConsentAt ?? null,
-      },
+      snapshot: lineagePick(
+        customer as unknown as Record<string, unknown>,
+        CUSTOMER_IMPORT_LINEAGE_FIELDS
+      ),
     });
     return;
   }

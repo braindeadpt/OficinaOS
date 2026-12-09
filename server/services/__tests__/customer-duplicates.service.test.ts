@@ -1,4 +1,4 @@
-import type { PrismaClient } from "@generated/client";
+import { Prisma, type PrismaClient } from "@generated/client";
 import { CUSTOMER_NOTES_MAX } from "@shared/schemas/customer.schema";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -121,6 +121,9 @@ describe("mergeCustomers", () => {
         ),
         update: vi.fn().mockResolvedValue({}),
       },
+      importBatchRecord: {
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
       inboxConversation: { updateMany: vi.fn().mockResolvedValue({}) },
       job: { updateMany: vi.fn().mockResolvedValue({}) },
       notificationOutbox: { updateMany: vi.fn().mockResolvedValue({}) },
@@ -212,6 +215,15 @@ describe("mergeCustomers", () => {
     expect(tx.sale.updateMany).toHaveBeenCalled();
     expect(tx.tradeIn.updateMany).toHaveBeenCalled();
     expect(tx.customer.delete).toHaveBeenCalledWith({ where: { id: "gone" } });
+    expect(tx.importBatchRecord.updateMany).toHaveBeenCalledWith({
+      data: {
+        mutationValues: Prisma.DbNull,
+        previousValues: Prisma.DbNull,
+        snapshot: Prisma.DbNull,
+        undoState: "customer-lineage-purged",
+      },
+      where: { entity: "customer", recordId: "gone", undoState: null },
+    });
 
     // NIF veio do juntado; email ficou o do destino
     const updateArgs = tx.customer.update.mock.calls[0][0] as {

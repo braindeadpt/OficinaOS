@@ -4,6 +4,7 @@ import { effectiveDialCode } from "@shared/constants/countries.js";
 import { AppError } from "@shared/errors/app-error.js";
 import { CUSTOMER_NOTES_MAX } from "@shared/schemas/customer.schema";
 import { normalizePhoneE164 } from "@shared/utils/phone";
+import { purgeCustomerImportLineage } from "./import-lineage-privacy.service.js";
 
 /**
  * Possíveis duplicados por número de telefone (issue #77): clientes cujo
@@ -656,6 +657,7 @@ export function mergeCustomers(
     });
 
     await tx.customer.delete({ where: { id: mergedId } });
+    await purgeCustomerImportLineage(tx, mergedId);
 
     // A execução devolve a decisão real (com a confirmação do operador, se
     // veio no pedido) — não o resultado seguro da pré-visualização.

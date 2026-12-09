@@ -13,7 +13,11 @@ import { customerImportRowSchema } from "@shared/schemas/data-io.schema";
 import { normalizePhoneE164 } from "@shared/utils/phone";
 import { normalizeTaxId } from "@shared/utils/tax-id";
 import type { DbClient } from "../repositories/types.js";
-import type { ImportLineageCollector } from "./import-lineage.js";
+import {
+  CUSTOMER_IMPORT_LINEAGE_FIELDS,
+  type ImportLineageCollector,
+  lineagePick,
+} from "./import-lineage.js";
 import {
   rethrowImportWriteFailure,
   withImportRowSavepoint,
@@ -531,18 +535,10 @@ function recordCustomerWriteLineage(
     collector?.customerCreated({
       recordId: written.id,
       rowNo,
-      snapshot: {
-        address: written.address,
-        email: written.email,
-        invoicingClientCode: written.invoicingClientCode ?? null,
-        lastRemarketingAt: written.lastRemarketingAt ?? null,
-        name: written.name,
-        notes: written.notes,
-        phone: written.phone,
-        taxId: written.taxId,
-        whatsappConsent: written.whatsappConsent ?? false,
-        whatsappConsentAt: written.whatsappConsentAt ?? null,
-      },
+      snapshot: lineagePick(
+        written as unknown as Record<string, unknown>,
+        CUSTOMER_IMPORT_LINEAGE_FIELDS
+      ),
     });
     return;
   }

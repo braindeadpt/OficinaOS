@@ -119,9 +119,12 @@ A confirmed import creates an `ImportBatch` with the entity, file name, SHA-256
 file hash, user, counts and status (`RUNNING`, `COMPLETED`, `FAILED`,
 `UNDONE` or `PARTIALLY_UNDONE`). The file content is never stored in the
 batch. Every created or updated customer, job, part and service is linked to
-the batch with only the scalar before/after values needed for a safe undo;
-brands and device models created as a side effect of a job row are linked in
-the same way. Preview-confirmed and direct confirmed writes run with batch
+the batch with only the scalar before/after values needed for a safe undo.
+Customer lineage is limited to the six importable customer fields (name,
+phone, email, tax ID, address and notes); unrelated operational consent or
+invoicing state is never copied. Brands and device models created as a side
+effect of a job row are linked in the same way. Preview-confirmed and direct
+confirmed writes run with batch
 finalization in one serializable transaction. If the confirmed write fails
 before commit, the batch is kept as `FAILED` instead of disappearing silently.
 Imports execute inside the shop server process, so a restart also marks any
@@ -169,6 +172,16 @@ Undo works in reverse write order:
   prior date can still include that article until the inverse movement date
   without mixing a later catalogue row that reuses the same name or code;
 - the undo itself is audited as `DATA_IMPORT_UNDONE` with counts only;
+- undo is available for **30 days** from batch creation. After that deadline
+  the batch is refused with `IMPORT_UNDO_EXPIRED`, and the periodic cleanup
+  erases the copied before/after field values while keeping only record ids,
+  row outcomes, counts and audit metadata;
+- merging a customer purges the import-lineage copies of the merged-away
+  customer through the central customer-lineage purge hook. The affected
+  import rows can no longer be undone and, if the batch is undone, are listed
+  as changed with the explicit customer-lineage-erased reason; unrelated rows
+  in the same batch can still be undone. Future delete/anonymize operations
+  must use the same central hook;
 - once undo reaches a terminal state (`UNDONE` or `PARTIALLY_UNDONE`), the
   reversible before/after payloads are cleared from the batch records. The
   batch keeps only counts, row outcomes, audit metadata and a non-sensitive

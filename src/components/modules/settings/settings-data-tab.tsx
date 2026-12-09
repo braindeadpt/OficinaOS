@@ -1475,7 +1475,7 @@ function ImportBatchesCard() {
     null
   );
   const [lastUndoChanged, setLastUndoChanged] = useState<
-    { entity: string; rowNo: number }[]
+    { entity: string; rowNo: number; reason?: string }[]
   >([]);
   const [undoingId, setUndoingId] = useState<string | null>(null);
   const [nextOffset, setNextOffset] = useState<number | null>(null);
@@ -1551,7 +1551,7 @@ function ImportBatchesCard() {
     try {
       const res = await api.post(`/import/batches/${batch.id}/undo`);
       const result = res.data as {
-        changed: { entity: string; rowNo: number }[];
+        changed: { entity: string; rowNo: number; reason?: string }[];
         deleted: number;
         partiallyRestored?: number;
         restored: number;
@@ -1680,7 +1680,12 @@ function ImportBatchesCard() {
             <p className="mt-1 text-on-surface-variant text-xs">
               {lastUndoChanged
                 .map(
-                  (row) => `${row.entity} · ${t("data_io.row")} ${row.rowNo}`
+                  (row) =>
+                    `${row.entity} · ${t("data_io.row")} ${row.rowNo}${
+                      row.reason === "customer-lineage-purged"
+                        ? ` · ${t("data_io.undo_reason_customer_lineage_purged")}`
+                        : ""
+                    }`
                 )
                 .join(" · ")}
             </p>

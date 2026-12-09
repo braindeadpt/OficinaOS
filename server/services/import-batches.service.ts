@@ -3,7 +3,14 @@ import { AppError } from "@shared/errors/app-error.js";
 import type { DbClient } from "../repositories/types.js";
 import { createAuditLog } from "./audit.service.js";
 import { normalizedExternalRef } from "./import-catalog.service.js";
-import { lineageScalar } from "./import-lineage.js";
+import {
+  CUSTOMER_IMPORT_LINEAGE_FIELDS,
+  lineageScalar,
+} from "./import-lineage.js";
+import {
+  CUSTOMER_IMPORT_LINEAGE_PURGED_STATE,
+  importUndoExpired,
+} from "./import-lineage-privacy.service.js";
 import {
   IMPORT_STOCK_SOURCE,
   IMPORT_UNDO_STOCK_SOURCE,
@@ -13,18 +20,7 @@ import {
 import { withImportRowSavepoint } from "./import-transaction.js";
 
 const BRAND_FIELDS = ["name"] as const;
-const CUSTOMER_FIELDS = [
-  "address",
-  "email",
-  "invoicingClientCode",
-  "lastRemarketingAt",
-  "name",
-  "notes",
-  "phone",
-  "taxId",
-  "whatsappConsent",
-  "whatsappConsentAt",
-] as const;
+const CUSTOMER_FIELDS = CUSTOMER_IMPORT_LINEAGE_FIELDS;
 const DEVICE_FIELDS = ["brandId", "category", "model"] as const;
 const JOB_FIELDS = [
   "customerId",
@@ -72,12 +68,18 @@ interface BatchRecordRow {
   rowNo: number;
   sequence: number;
   snapshot: unknown;
+  undoState: string | null;
   writtenAt: Date;
 }
 
 export interface ImportUndoResult {
   batchId: string;
-  changed: Array<{ entity: string; recordId: string; rowNo: number }>;
+  changed: Array<{
+    entity: string;
+    recordId: string;
+    rowNo: number;
+    reason?: string;
+  }>;
   deleted: number;
   partiallyRestored: number;
   restored: number;
@@ -660,6 +662,7 @@ interface ExternalRefOwnershipJournalEntry {
 }
 
 interface SameBatchUndoContext {
+  customerCreateExternallyChanged: Map<string, boolean>;
   externalRefJournal?: ExternalRefOwnershipJournalEntry[];
   externalRefOwners?: Map<string, Set<string>>;
   nonImportMovementCounts: Map<string, number>;
@@ -830,15 +833,11 @@ const CUSTOMER_UNDO_SELECT = {
   id: true,
   address: true,
   email: true,
-  invoicingClientCode: true,
-  lastRemarketingAt: true,
   name: true,
   notes: true,
   phone: true,
   taxId: true,
   updatedAt: true,
-  whatsappConsent: true,
-  whatsappConsentAt: true,
 } as const;
 const UNDO_BATCH_CHUNK_SIZE = 5000;
 
@@ -906,6 +905,49 @@ async function customerActivityIds(
   return active;
 }
 
+async function prevalidateCreatedCustomers(
+  db: DbClient,
+  records: BatchRecordRow[],
+  context: SameBatchUndoContext
+): Promise<void> {
+  const creates = records.filter(
+    (record) => record.entity === "customer" && record.action === "create"
+  );
+  if (creates.length === 0) {
+    return;
+  }
+  const latestWriteByCustomer = new Map<string, Date>();
+  for (const record of records) {
+    if (record.entity === "customer") {
+      const current = latestWriteByCustomer.get(record.recordId);
+      if (!current || record.writtenAt > current) {
+        latestWriteByCustomer.set(record.recordId, record.writtenAt);
+      }
+    }
+  }
+  const ids = [...new Set(creates.map((record) => record.recordId))];
+  await lockUndoRows(db, "customers", ids);
+  const currentById = new Map<string, { id: string; updatedAt: Date }>();
+  for (const chunk of chunkValues(ids, UNDO_BATCH_CHUNK_SIZE)) {
+    const rows = await db.customer.findMany({
+      select: { id: true, updatedAt: true },
+      where: { id: { in: chunk } },
+    });
+    for (const row of rows) {
+      currentById.set(row.id, row);
+    }
+  }
+  for (const record of creates) {
+    const current = currentById.get(record.recordId);
+    const latestImportWrite =
+      latestWriteByCustomer.get(record.recordId) ?? record.writtenAt;
+    context.customerCreateExternallyChanged.set(
+      record.id,
+      !current || current.updatedAt > latestImportWrite
+    );
+  }
+}
+
 function customerCreateUndoBlocked(
   current: Record<string, unknown> | undefined,
   record: BatchRecordRow,
@@ -913,10 +955,24 @@ function customerCreateUndoBlocked(
 ): boolean {
   return (
     !current ||
+    record.undoState === CUSTOMER_IMPORT_LINEAGE_PURGED_STATE ||
     changedAfterImport(current, record) ||
     !unchangedSnapshot(current, record.snapshot, CUSTOMER_FIELDS) ||
     activeIds.has(record.recordId)
   );
+}
+
+function changedUndoEntry(record: BatchRecordRow) {
+  const reason =
+    record.undoState === CUSTOMER_IMPORT_LINEAGE_PURGED_STATE
+      ? CUSTOMER_IMPORT_LINEAGE_PURGED_STATE
+      : undefined;
+  return {
+    entity: record.entity,
+    recordId: record.recordId,
+    rowNo: record.rowNo,
+    ...(reason ? { reason } : {}),
+  };
 }
 
 async function undoCreatedCustomersBatch(
@@ -960,11 +1016,7 @@ async function undoCreatedCustomersBatch(
   }
   result.deleted += deleted;
   for (const record of blocked) {
-    result.changed.push({
-      entity: record.entity,
-      recordId: record.recordId,
-      rowNo: record.rowNo,
-    });
+    result.changed.push(changedUndoEntry(record));
     await markRecord(db, record.id, "changed-after-import");
   }
 }
@@ -976,24 +1028,16 @@ async function deleteCreatedCustomer(
 ) {
   await lockUndoRow(db, "customers", record.recordId);
   const current = await db.customer.findUnique({
-    select: {
-      address: true,
-      email: true,
-      invoicingClientCode: true,
-      lastRemarketingAt: true,
-      name: true,
-      notes: true,
-      phone: true,
-      taxId: true,
-      updatedAt: true,
-      whatsappConsent: true,
-      whatsappConsentAt: true,
-    },
+    select: CUSTOMER_UNDO_SELECT,
     where: { id: record.recordId },
   });
+  const externallyChanged =
+    context?.customerCreateExternallyChanged.get(record.id) ??
+    (current ? changedSinceImport(current, record, context) : true);
   if (
     !current ||
-    changedSinceImport(current, record, context) ||
+    record.undoState === CUSTOMER_IMPORT_LINEAGE_PURGED_STATE ||
+    externallyChanged ||
     !unchangedSnapshot(current, record.snapshot, CUSTOMER_FIELDS)
   ) {
     return false;
@@ -1304,6 +1348,9 @@ async function undoOneRecord(
   if (!isUndoEntity(record.entity)) {
     return "skipped";
   }
+  if (record.undoState === CUSTOMER_IMPORT_LINEAGE_PURGED_STATE) {
+    return "changed";
+  }
   if (record.action === "create") {
     const deleted = await deleteCreated(
       db,
@@ -1398,6 +1445,9 @@ function storedUndoResult(
                 entity: item.entity,
                 recordId: item.recordId,
                 rowNo: item.rowNo,
+                ...(typeof item.reason === "string"
+                  ? { reason: item.reason }
+                  : {}),
               },
             ]
           : [];
@@ -1471,11 +1521,7 @@ async function applyUndoOutcome(
   ) {
     return;
   }
-  result.changed.push({
-    entity: record.entity,
-    recordId: record.recordId,
-    rowNo: record.rowNo,
-  });
+  result.changed.push(changedUndoEntry(record));
   if (outcome === "changed-partial" || outcome === "changed-stock-restored") {
     result.partiallyRestored += 1;
   }
@@ -1548,6 +1594,7 @@ async function undoBatchRecords(
     await db.$executeRaw`LOCK TABLE "parts_catalog" IN EXCLUSIVE MODE`;
   }
   const context: SameBatchUndoContext = {
+    customerCreateExternallyChanged: new Map<string, boolean>(),
     nonImportMovementCounts: new Map<string, number>(),
     reversedUpdates: new Map<string, number>(),
     totalUpdates: countUpdatesByRecord(records),
@@ -1555,6 +1602,7 @@ async function undoBatchRecords(
   if (touchesExternalRefs) {
     await externalRefOwners(db, context);
   }
+  await prevalidateCreatedCustomers(db, records, context);
   for (const record of [...records].reverse()) {
     let outcome: UndoRecordOutcome;
     let externalRefJournal: ExternalRefOwnershipJournalEntry[] | undefined;
@@ -1620,6 +1668,9 @@ export async function undoImportBatch(
       }
       if (batch.status === "UNDONE" || batch.status === "PARTIALLY_UNDONE") {
         return storedUndoResult(batch.undoResult, batchId, batch.status);
+      }
+      if (importUndoExpired(batch.createdAt)) {
+        throw new AppError("IMPORT_UNDO_EXPIRED");
       }
       const claimed = await txDb.importBatch.updateMany({
         data: { status: "RUNNING" },

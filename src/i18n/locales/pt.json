@@ -527,6 +527,7 @@
     "import_preview_stale": "Os dados mudaram depois desta pré-visualização. Prepare uma nova pré-visualização antes de importar.",
     "import_write_failed": "Não foi possível gravar a linha {{row}}, por isso a importação parou antes de alterar decisões não revistas. Corrija a causa e prepare uma nova pré-visualização.",
     "import_undo_newer_first": "Um lote de importação mais recente ainda controla alterações neste registo. Desfaça primeiro o lote mais recente.",
+    "import_undo_expired": "Este lote de importação tem mais de 30 dias e já não pode ser desfeito.",
     "merge_preview_stale": "As notas mudaram depois desta pré-visualização. Faça uma nova pré-visualização da junção antes de confirmar.",
     "internal_error": "Ocorreu um erro inesperado",
     "invalid_claimed_line": "A reparação ou peça selecionada não pertence ao trabalho original",
@@ -3243,6 +3244,7 @@
     "mapping_next": "Continuar para o mapeamento dos estados",
     "mapping_back": "Voltar às colunas",
     "undo_changed_title": "Registos alterados depois da importação — mantidos sem alterações",
+    "undo_reason_customer_lineage_purged": "linhagem do cliente apagada",
     "undo_done_partial": "Lote desfeito: {{deleted}} eliminados, {{restored}} repostos, {{partiallyRestored}} parcialmente repostos, {{changed}} mantidos por terem sido alterados."
   },
   "tasks": {

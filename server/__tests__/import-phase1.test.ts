@@ -57,7 +57,7 @@ function importBatchDbMock() {
       updateMany: vi.fn(async () => ({ count: 1 })),
     },
     importBatchRecord: {
-      createMany: vi.fn(async () => ({ count: 0 })),
+      createMany: vi.fn(async (_args: { data: unknown[] }) => ({ count: 0 })),
     },
     partsCatalog: {
       aggregate: vi.fn(async () => ({
@@ -1631,6 +1631,21 @@ describe("two-phase preview API", () => {
     expect(txDb.customer.create).toHaveBeenCalledTimes(1);
     expect(db.customer.create).not.toHaveBeenCalled();
     expect(txDb.importBatchRecord.createMany).toHaveBeenCalled();
+    const lineageArgs = txDb.importBatchRecord.createMany.mock.calls[0]?.[0];
+    const lineageRows = (lineageArgs?.data ?? []) as Array<{
+      snapshot: Record<string, unknown>;
+    }>;
+    expect(Object.keys(lineageRows[0]?.snapshot ?? {}).sort()).toEqual([
+      "address",
+      "email",
+      "name",
+      "notes",
+      "phone",
+      "taxId",
+    ]);
+    expect(lineageRows[0]?.snapshot).not.toHaveProperty("whatsappConsent");
+    expect(lineageRows[0]?.snapshot).not.toHaveProperty("invoicingClientCode");
+    expect(lineageRows[0]?.snapshot).not.toHaveProperty("lastRemarketingAt");
     expect(db.importBatchRecord.createMany).not.toHaveBeenCalled();
     expect(txDb.importBatch.update).toHaveBeenCalledWith(
       expect.objectContaining({

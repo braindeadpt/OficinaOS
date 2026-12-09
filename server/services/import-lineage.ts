@@ -5,6 +5,18 @@ import type {
 } from "@shared/schemas/data-io.schema";
 import type { DbClient } from "../repositories/types.js";
 
+/** Only the customer fields the importer writes and the undo can reverse or
+ * verify. Operational consent/invoicing/remarketing state is never copied into
+ * import lineage. */
+export const CUSTOMER_IMPORT_LINEAGE_FIELDS = [
+  "name",
+  "phone",
+  "email",
+  "taxId",
+  "address",
+  "notes",
+] as const;
+
 export function lineageScalar(value: unknown): unknown {
   if (value instanceof Date) {
     return value.toISOString();

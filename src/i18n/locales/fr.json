@@ -527,6 +527,7 @@
     "import_preview_stale": "Les données ont changé après cet aperçu. Préparez un nouvel aperçu avant d'importer.",
     "import_write_failed": "Impossible d'écrire la ligne {{row}} ; l'importation a été arrêtée avant de modifier des décisions non vérifiées. Corrigez la cause et préparez un nouvel aperçu.",
     "import_undo_newer_first": "Un lot d’importation plus récent contrôle encore des modifications de cet enregistrement. Annulez d’abord le lot le plus récent.",
+    "import_undo_expired": "Ce lot d’importation a plus de 30 jours et ne peut plus être annulé.",
     "merge_preview_stale": "Les notes ont changé après cet aperçu. Prévisualisez à nouveau la fusion avant de la confirmer.",
     "internal_error": "Une erreur inattendue s'est produite",
     "invalid_claimed_line": "La réparation ou la pièce sélectionnée n'appartient pas à la tâche d'origine",
@@ -3243,6 +3244,7 @@
     "mapping_next": "Continuer vers le mappage des statuts",
     "mapping_back": "Retour aux colonnes",
     "undo_changed_title": "Enregistrements modifiés après l’importation — laissés intacts",
+    "undo_reason_customer_lineage_purged": "traçabilité du client effacée",
     "undo_done_partial": "Lot annulé : {{deleted}} supprimés, {{restored}} restaurés, {{partiallyRestored}} partiellement restaurés, {{changed}} conservés car modifiés."
   },
   "tasks": {
