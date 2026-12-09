@@ -455,10 +455,12 @@ function MappingActionButtons({
 function ImportCard({
   busy,
   entity,
+  onImportConfirmed,
   setBusy,
 }: {
   busy: boolean;
   entity: ImportEntity;
+  onImportConfirmed: () => void;
   setBusy: (busy: boolean) => void;
 }) {
   const { t } = useTranslation();
@@ -788,6 +790,7 @@ function ImportCard({
         previewToken: preview.previewToken,
       });
       handleConfirmedSummary(res.data as ImportSummary, preview);
+      onImportConfirmed();
     } catch (err) {
       handleConfirmError(err);
     } finally {
@@ -1625,6 +1628,7 @@ export default function SettingsDataTab() {
   const { t } = useTranslation();
   const [importEntity, setImportEntity] = useState<ImportEntity>("customers");
   const [importBusy, setImportBusy] = useState(false);
+  const [batchesRefreshKey, setBatchesRefreshKey] = useState(0);
 
   const entityLabel = (e: ImportEntity) => t(IMPORT_LABELS[e]);
 
@@ -1669,9 +1673,12 @@ export default function SettingsDataTab() {
           busy={importBusy}
           entity={importEntity}
           key={importEntity}
+          onImportConfirmed={() =>
+            setBatchesRefreshKey((current) => current + 1)
+          }
           setBusy={setImportBusy}
         />
-        <ImportBatchesCard />
+        <ImportBatchesCard key={batchesRefreshKey} />
       </section>
 
       <section>
