@@ -84,6 +84,20 @@ describe("scripts Windows do HTTPS LAN", () => {
     );
   });
 
+  it("a prova real Windows faz skip local e falha em CI sem elevação/privilégio", () => {
+    const probe = repoFile("scripts/lan-https-windows-security.test.ps1");
+    expect(probe).toContain("if (-not (Test-Administrator))");
+    expect(probe).toContain(
+      "if (-not (Test-ProcessPrivilege 'SeSecurityPrivilege'))"
+    );
+    expect(probe).toContain("SKIP firewall/ACL");
+    expect(probe).toContain("function Test-ContinuousIntegration");
+    expect(probe).toContain("$env:CI -eq 'true'");
+    expect(probe).toContain("$env:GITHUB_ACTIONS -eq 'true'");
+    expect(probe).toContain("em CI a prova real é obrigatória");
+    expect(probe).toContain("exit 1");
+  });
+
   it("o workflow Windows corre a prova real dos dois scripts", () => {
     const workflow = repoFile(".github/workflows/updater-check.yml");
     expect(workflow).toContain("scripts/lan-https-firewall.ps1");

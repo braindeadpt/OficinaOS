@@ -355,7 +355,7 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
     stopAiInboxLink();
     clearInterval(cleanupHandle);
     mdns?.close();
-    await stopLanHttpsListener();
+    await stopLanHttpsListener({ waitForFirewall: true });
     await app.close();
     process.exit(0);
   });
