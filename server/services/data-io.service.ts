@@ -478,7 +478,10 @@ async function createPartFromRow(
       rowNo,
       snapshot: lineagePick(part as unknown as Record<string, unknown>, [
         "code",
+        "costPrice",
         "externalRef",
+        "lastLowStockAlertAt",
+        "listedOnline",
         "name",
         "category",
         "defaultPrice",

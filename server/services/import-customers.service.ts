@@ -30,10 +30,14 @@ interface CustomerRecord {
   address: string | null;
   email: string | null;
   id: string;
+  invoicingClientCode?: string | null;
+  lastRemarketingAt?: Date | null;
   name: string;
   notes: string | null;
   phone: string;
   taxId: string | null;
+  whatsappConsent?: boolean;
+  whatsappConsentAt?: Date | null;
 }
 
 export type CustomerImportOptions = ImportOptions & {
@@ -370,10 +374,20 @@ export class CustomerImportMatcher {
         address: created.address,
         email: created.email,
         id: created.id,
+        invoicingClientCode: (created as unknown as Record<string, unknown>)
+          .invoicingClientCode as string | null | undefined,
+        lastRemarketingAt: (created as unknown as Record<string, unknown>)
+          .lastRemarketingAt as Date | null | undefined,
         name: created.name,
         notes: created.notes,
         phone: created.phone,
         taxId: created.taxId,
+        whatsappConsent:
+          ((created as unknown as Record<string, unknown>).whatsappConsent as
+            | boolean
+            | undefined) ?? false,
+        whatsappConsentAt: (created as unknown as Record<string, unknown>)
+          .whatsappConsentAt as Date | null | undefined,
       };
     }
     if (
@@ -520,10 +534,14 @@ function recordCustomerWriteLineage(
       snapshot: {
         address: written.address,
         email: written.email,
+        invoicingClientCode: written.invoicingClientCode ?? null,
+        lastRemarketingAt: written.lastRemarketingAt ?? null,
         name: written.name,
         notes: written.notes,
         phone: written.phone,
         taxId: written.taxId,
+        whatsappConsent: written.whatsappConsent ?? false,
+        whatsappConsentAt: written.whatsappConsentAt ?? null,
       },
     });
     return;

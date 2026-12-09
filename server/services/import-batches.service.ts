@@ -9,10 +9,14 @@ const BRAND_FIELDS = ["name"] as const;
 const CUSTOMER_FIELDS = [
   "address",
   "email",
+  "invoicingClientCode",
+  "lastRemarketingAt",
   "name",
   "notes",
   "phone",
   "taxId",
+  "whatsappConsent",
+  "whatsappConsentAt",
 ] as const;
 const DEVICE_FIELDS = ["brandId", "category", "model"] as const;
 const JOB_FIELDS = [
@@ -25,7 +29,10 @@ const JOB_FIELDS = [
 ] as const;
 const PART_FIELDS = [
   "code",
+  "costPrice",
   "externalRef",
+  "lastLowStockAlertAt",
+  "listedOnline",
   "name",
   "category",
   "defaultPrice",
@@ -124,10 +131,10 @@ function isLaterImportMutation(
   return true;
 }
 
-async function hasLaterImportedStockMutation(
+async function laterImportedStockMutation(
   db: DbClient,
   record: BatchRecordRow
-): Promise<boolean> {
+): Promise<{ batchId: string } | undefined> {
   const candidates = await db.importBatchRecord.findMany({
     select: {
       batchId: true,
@@ -153,7 +160,7 @@ async function hasLaterImportedStockMutation(
         mutationValues: unknown;
       }
     >
-  ).some(
+  ).find(
     (candidate) =>
       "stockQuantity" in asObject(candidate.mutationValues) &&
       isLaterImportMutation(candidate as BatchRecordRow, record)
@@ -307,14 +314,6 @@ async function restorePartStock(
   if (!("stockQuantity" in previous && "stockQuantity" in mutation)) {
     return;
   }
-  if (!sameScalar(current.stockQuantity, mutation.stockQuantity)) {
-    if (sameScalar(current.stockQuantity, previous.stockQuantity)) {
-      outcome.stockReleased = true;
-    } else {
-      outcome.blocked = true;
-    }
-    return;
-  }
   const laterNonImportMovement = await db.stockMovement.count({
     where: {
       createdAt: { gt: record.writtenAt },
@@ -322,11 +321,23 @@ async function restorePartStock(
       partId: record.recordId,
     },
   });
-  if (
-    laterNonImportMovement > 0 ||
-    (await hasLaterImportedStockMutation(db, record))
-  ) {
+  const laterImport = await laterImportedStockMutation(db, record);
+  // Undoing batches out of reverse order can make a coincidental balance look
+  // like a reversal and later resurrect stock. Refuse the whole undo so the
+  // owner can undo the newer batch first without this batch becoming terminal.
+  if (laterImport && laterImport.batchId !== record.batchId) {
+    throw new AppError("IMPORT_UNDO_NEWER_FIRST");
+  }
+  if (laterNonImportMovement > 0 || laterImport) {
     outcome.blocked = true;
+    return;
+  }
+  if (!sameScalar(current.stockQuantity, mutation.stockQuantity)) {
+    if (sameScalar(current.stockQuantity, previous.stockQuantity)) {
+      outcome.stockReleased = true;
+    } else {
+      outcome.blocked = true;
+    }
     return;
   }
   const target = Number(previous.stockQuantity ?? 0);
@@ -512,6 +523,67 @@ async function deleteCreatedDevice(
   return deleted.count > 0;
 }
 
+async function hasCustomerActivity(db: DbClient, customerId: string) {
+  const [
+    jobs,
+    sales,
+    tradeIns,
+    supplierLinks,
+    purchaseOrders,
+    supportTickets,
+    businessMessages,
+    inboxConversations,
+    commercialAgreements,
+  ] = await Promise.all([
+    db.job.count({ where: { customerId } }),
+    db.sale.count({ where: { customerId } }),
+    db.tradeIn.count({ where: { customerId } }),
+    db.supplier.count({ where: { customerId } }),
+    db.purchaseOrder.count({ where: { customerId } }),
+    db.supportTicket.count({ where: { customerId } }),
+    db.businessMessage.count({ where: { customerId } }),
+    db.inboxConversation.count({ where: { customerId } }),
+    db.commercialAgreement.count({ where: { customerId } }),
+  ]);
+  return [
+    jobs,
+    sales,
+    tradeIns,
+    supplierLinks,
+    purchaseOrders,
+    supportTickets,
+    businessMessages,
+    inboxConversations,
+    commercialAgreements,
+  ].some((count) => count > 0);
+}
+
+async function hasPartActivity(db: DbClient, partId: string) {
+  const [
+    jobParts,
+    saleItems,
+    supplierRmas,
+    supplierInvoiceLines,
+    supplierReferences,
+    purchaseOrders,
+  ] = await Promise.all([
+    db.jobPart.count({ where: { partId } }),
+    db.saleItem.count({ where: { partId } }),
+    db.supplierRma.count({ where: { partId } }),
+    db.supplierInvoiceLine.count({ where: { partId } }),
+    db.supplierPartReference.count({ where: { partId } }),
+    db.purchaseOrder.count({ where: { partId } }),
+  ]);
+  return [
+    jobParts,
+    saleItems,
+    supplierRmas,
+    supplierInvoiceLines,
+    supplierReferences,
+    purchaseOrders,
+  ].some((count) => count > 0);
+}
+
 async function deleteCreatedCustomer(
   db: DbClient,
   record: BatchRecordRow,
@@ -521,11 +593,15 @@ async function deleteCreatedCustomer(
     select: {
       address: true,
       email: true,
+      invoicingClientCode: true,
+      lastRemarketingAt: true,
       name: true,
       notes: true,
       phone: true,
       taxId: true,
       updatedAt: true,
+      whatsappConsent: true,
+      whatsappConsentAt: true,
     },
     where: { id: record.recordId },
   });
@@ -534,6 +610,9 @@ async function deleteCreatedCustomer(
     changedSinceImport(current, record, context) ||
     !unchangedSnapshot(current, record.snapshot, CUSTOMER_FIELDS)
   ) {
+    return false;
+  }
+  if (await hasCustomerActivity(db, record.recordId)) {
     return false;
   }
   const deleted = await db.customer.deleteMany({
@@ -646,9 +725,12 @@ async function deleteCreatedPart(
     select: {
       category: true,
       code: true,
+      costPrice: true,
       defaultPrice: true,
       externalRef: true,
       isActive: true,
+      lastLowStockAlertAt: true,
+      listedOnline: true,
       name: true,
       reorderLevel: true,
       stockQuantity: true,
@@ -665,9 +747,12 @@ async function deleteCreatedPart(
   ) {
     return false;
   }
+  if (await hasPartActivity(db, record.recordId)) {
+    return false;
+  }
   const laterMovement = await db.stockMovement.count({
     where: {
-      createdAt: { gt: record.createdAt },
+      createdAt: { gt: record.writtenAt },
       OR: [{ note: null }, { note: { not: "import undo" } }],
       partId: record.recordId,
     },
@@ -721,6 +806,12 @@ async function deleteCreatedRepair(
     changedSinceImport(current, record, context) ||
     !unchangedSnapshot(current, record.snapshot, REPAIR_FIELDS)
   ) {
+    return false;
+  }
+  const usedInJobs = await db.jobRepair.count({
+    where: { repairId: record.recordId },
+  });
+  if (usedInJobs > 0) {
     return false;
   }
   const deleted = await db.repairCatalog.deleteMany({
@@ -780,33 +871,29 @@ async function undoOneRecord(
   if (!isUndoEntity(record.entity)) {
     return "skipped";
   }
-  try {
-    if (record.action === "create") {
-      const deleted = await deleteCreated(
-        db,
-        record.entity,
-        record,
-        userId,
-        context
-      );
-      if (!deleted) {
-        return "changed";
-      }
-      await markRecord(db, record.id, "undone");
-      return "deleted";
-    }
-    const restoration = await restoreUpdated(db, record.entity, record, userId);
-    if (restoration.blocked) {
-      if (restoration.stockReleased) {
-        return "changed-stock-restored";
-      }
-      return restoration.restored ? "changed-partial" : "changed";
+  if (record.action === "create") {
+    const deleted = await deleteCreated(
+      db,
+      record.entity,
+      record,
+      userId,
+      context
+    );
+    if (!deleted) {
+      return "changed";
     }
     await markRecord(db, record.id, "undone");
-    return "restored";
-  } catch {
-    return "changed";
+    return "deleted";
   }
+  const restoration = await restoreUpdated(db, record.entity, record, userId);
+  if (restoration.blocked) {
+    if (restoration.stockReleased) {
+      return "changed-stock-restored";
+    }
+    return restoration.restored ? "changed-partial" : "changed";
+  }
+  await markRecord(db, record.id, "undone");
+  return "restored";
 }
 
 async function finalizeUndoBatch(
@@ -946,6 +1033,16 @@ async function applyUndoOutcome(
   await markRecord(db, record.id, undoStateForOutcome(outcome));
 }
 
+function isUndoPolicyError(error: unknown): boolean {
+  const candidate = error as { code?: unknown; meta?: { code?: unknown } };
+  return (
+    candidate.code === "P2003" ||
+    candidate.code === "P2014" ||
+    candidate.code === "P2025" ||
+    candidate.meta?.code === "23503"
+  );
+}
+
 async function undoBatchRecords(
   db: DbClient,
   records: BatchRecordRow[],
@@ -962,7 +1059,10 @@ async function undoBatchRecords(
       outcome = await withImportRowSavepoint(db, record.sequence, () =>
         undoOneRecord(db, record, userId, context)
       );
-    } catch {
+    } catch (error) {
+      if (!isUndoPolicyError(error)) {
+        throw error;
+      }
       outcome = "changed";
     }
     await applyUndoOutcome(db, result, record, outcome, context);

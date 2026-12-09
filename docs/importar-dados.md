@@ -140,17 +140,22 @@ Undo works in reverse write order:
 - created records are deleted only when they are still unchanged (the checks
   use the original values and conditional writes/deletes, so a concurrent edit
   is not overwritten);
-- records changed or removed after the import are listed and left untouched —
-  for an imported job this includes later notes, photos, quotes, parts,
-  payments, referrals or return claims;
+- records changed, used or removed after the import are listed and left
+  untouched — for an imported job this includes later notes, photos, quotes,
+  parts, payments, referrals or return claims; imported customers, articles and
+  services are likewise kept when later sales, repairs, purchases, support or
+  invoicing records reference them;
 - customer updates restore only fields that still hold the imported value;
 - a stock update is not reclaimed by an older batch when a later import batch
-  still owns that stock mutation, even if the numeric balance happens to match;
-  once the later stock reversal succeeds, that ownership is released even if
-  another field in the same row stayed blocked;
+  still owns that stock mutation, even if the numeric balance happens to match.
+  The older undo is refused with a clear conflict so the owner can undo the
+  newer batch first; once the later stock reversal succeeds, that ownership is
+  released even if another field in the same row stayed blocked;
 - rows can be partially restored (for example stock restored while a manually
   edited price is left alone); the undo result is stored in the batch so an
-  idempotent retry returns the same counts instead of empty zeros;
+  idempotent retry returns the same counts instead of empty zeros. An
+  unexpected database error instead aborts the undo without a terminal result,
+  so it can be retried after the cause is fixed;
 - stock is restored with inverse `ADJUSTMENT` movements — stock ledger rows are
   never deleted. When the imported article itself is deleted, the movement keeps
   the immutable `partName` snapshot and the nullable FK becomes `NULL`;

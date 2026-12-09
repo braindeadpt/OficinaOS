@@ -341,10 +341,14 @@ function recordJobCustomerLineage(
       snapshot: {
         address: customer.address,
         email: customer.email,
+        invoicingClientCode: customer.invoicingClientCode ?? null,
+        lastRemarketingAt: customer.lastRemarketingAt ?? null,
         name: customer.name,
         notes: customer.notes,
         phone: customer.phone,
         taxId: customer.taxId,
+        whatsappConsent: customer.whatsappConsent ?? false,
+        whatsappConsentAt: customer.whatsappConsentAt ?? null,
       },
     });
     return;

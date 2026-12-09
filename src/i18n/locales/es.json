@@ -526,6 +526,7 @@
     "insufficient_stock": "No hay suficientes existencias para esta pieza",
     "import_preview_stale": "Los datos cambiaron después de esta vista previa. Prepare una nueva vista previa antes de importar.",
     "import_write_failed": "No se pudo escribir la fila {{row}}, por lo que la importación se detuvo antes de cambiar decisiones no revisadas. Corrija la causa y prepare una nueva vista previa.",
+    "import_undo_newer_first": "Un lote de importación más reciente todavía controla cambios en este registro. Deshaga primero el lote más reciente.",
     "internal_error": "Ocurrió un error inesperado",
     "invalid_claimed_line": "La reparación o pieza seleccionada no pertenece al trabajo original",
     "invalid_cursor": "Cursor no válido",
