@@ -544,23 +544,29 @@ async function sendWhatsAppAndSettle(
   }
   try {
     const inboxMessageId = randomUUID();
-    const terminal = await handleRetry(
-      prisma,
-      entry.id,
-      entry.retryCount ?? 0,
-      result.error ?? "Unknown error",
-      terminalFailureMetadata(channel, result, inboxMessageId)
-    );
-    if (terminal) {
-      await recordSystemSendFailure(
-        prisma,
+    await prisma.$transaction(async (tx) => {
+      const terminal = await handleRetry(
+        tx,
+        entry.id,
+        entry.retryCount ?? 0,
+        result.error ?? "Unknown error",
+        terminalFailureMetadata(channel, result, inboxMessageId)
+      );
+      if (!terminal) {
+        return;
+      }
+      const recorded = await recordSystemSendFailure(
+        tx,
         settings,
         channel,
         entry,
         result,
         inboxMessageId
       );
-    }
+      if (!recorded) {
+        throw new Error("inbox terminal failure record failed");
+      }
+    });
   } catch (retryDbErr) {
     logger.error(
       { err: retryDbErr, entryId: entry.id },
@@ -591,7 +597,9 @@ async function recordSystemSend(
 }
 
 /** O outbox só chega à conversa no fim das retries: falhas transitórias
- * continuam no painel operacional sem encher a conversa com duplicados. */
+ * continuam no painel operacional sem encher a conversa com duplicados.
+ * A gravação terminal é atómica com a transição para FAILED — se uma das
+ * escritas falhar, ambas revertem e a entrada pode ser liquidada novamente. */
 async function recordSystemSendFailure(
   prisma: DbClient,
   settings: ShopSettingsRow | null,
@@ -599,15 +607,15 @@ async function recordSystemSendFailure(
   entry: OutboxEntry,
   result: WhatsAppFailureResult,
   inboxMessageId: string
-): Promise<void> {
+): Promise<boolean> {
   if (!isModuleEnabled(settings, "ai-inbox")) {
-    return;
+    return true;
   }
   const inboxChannel =
     channel.mode === "evolution"
       ? INBOX_CHANNEL_EVOLUTION
       : INBOX_CHANNEL_WHATSAPP;
-  await recordOutboundMessage(prisma, logger, {
+  const recorded = await recordOutboundMessage(prisma, logger, {
     businessMessageId: inboxMessageId,
     channel: inboxChannel,
     deliveryStatus: "FAILED",
@@ -624,9 +632,8 @@ async function recordSystemSendFailure(
           waErrorSubcode: result.metaError.subcode ?? null,
         }
       : {}),
-  }).catch((err) =>
-    logger.warn({ err }, "inbox: system failure record falhou")
-  );
+  });
+  return recorded !== null;
 }
 
 async function processSmsEntry(

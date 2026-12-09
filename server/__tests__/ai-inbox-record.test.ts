@@ -597,7 +597,7 @@ describe("recordInboundMessage", () => {
       phone: "+351912345678",
       text: "texto original da notificação",
     });
-    const original = messages[0];
+    const originalBody = messages[0]?.body;
 
     const updated = await updateExistingOutboundFailure(tx, {
       businessMessageId: "msg-crash",
@@ -608,7 +608,7 @@ describe("recordInboundMessage", () => {
     expect(updated).toBe(1);
     expect(messages).toHaveLength(1);
     expect(messages[0]).toMatchObject({
-      body: original.body,
+      body: originalBody,
       deliveryStatus: "FAILED",
       id: "msg-crash",
       waErrorCategory: "recipient_not_on_whatsapp",

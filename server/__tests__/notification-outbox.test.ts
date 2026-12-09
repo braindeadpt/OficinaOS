@@ -80,6 +80,8 @@ vi.mock("../repositories/customer.repository.js", () => ({
 }));
 
 const prisma = {} as any;
+prisma.$transaction = async (fn: (tx: unknown) => Promise<unknown>) =>
+  fn(prisma);
 
 // Decisao 2026-11-23: todo o envio e Pro — os fixtures de envio
 // precisam do entitlement "whatsapp-bot" com cache de sync fresco.
@@ -206,7 +208,11 @@ describe("queueNotification", () => {
 describe("processOutbox", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.recordOutboundMessage.mockResolvedValue(null);
+    mocks.recordOutboundMessage.mockResolvedValue({
+      conversationId: "conv-1",
+      created: true,
+      messageId: "msg-1",
+    });
   });
 
   it("sends pending WHATSAPP entries and updates to SENT", async () => {
@@ -376,7 +382,11 @@ describe("processOutbox", () => {
     expect(mocks.recordOutboundMessage).not.toHaveBeenCalled();
   });
 
-  it("falha terminal ganha pelo worker publica a falha na inbox", async () => {
+  it("falha terminal ganha pelo worker grava outbox e inbox na mesma transação", async () => {
+    const tx = { transaction: true } as any;
+    const originalTransaction = prisma.$transaction;
+    prisma.$transaction = async (fn: (txArg: unknown) => Promise<unknown>) =>
+      fn(tx);
     mocks.findManyOutboxEntries.mockResolvedValue([
       {
         id: "out-terminal-failed",
@@ -411,10 +421,14 @@ describe("processOutbox", () => {
     });
     mocks.transitionOutboxEntry.mockResolvedValue(1);
 
-    await processOutbox(prisma);
+    try {
+      await processOutbox(prisma);
+    } finally {
+      prisma.$transaction = originalTransaction;
+    }
 
     expect(mocks.recordOutboundMessage).toHaveBeenCalledWith(
-      prisma,
+      tx,
       expect.anything(),
       expect.objectContaining({
         deliveryStatus: "FAILED",
@@ -426,6 +440,7 @@ describe("processOutbox", () => {
     const terminalTransition = mocks.transitionOutboxEntry.mock.calls.find(
       (call) => call[1] === "out-terminal-failed"
     );
+    expect(terminalTransition?.[0]).toBe(tx);
     expect(terminalTransition?.[3]).toEqual(
       expect.objectContaining({
         failureCategory: "meta_unavailable",
