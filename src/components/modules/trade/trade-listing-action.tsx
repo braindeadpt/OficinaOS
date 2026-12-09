@@ -157,6 +157,9 @@ function TradeListingDialog({
   };
 
   const submit = async () => {
+    if (!prefill) {
+      return;
+    }
     const priceNumber = Number(price.replace(",", "."));
     const priceCents = Math.round(priceNumber * 100);
     setSaving(true);
@@ -171,6 +174,7 @@ function TradeListingDialog({
         photoIds: Array.from(selectedPhotos),
         priceCents,
         region: region.trim(),
+        tradeSellerId: prefill.account.sellerId,
       });
       setLink(result.link);
       onCreated(result.link);
@@ -274,6 +278,15 @@ function TradeListingDialog({
 
         {!(loading || error) && prefill && (
           <div className="mt-5 space-y-4">
+            <div className="rounded-xl bg-surface-container-low p-4">
+              <p className="font-label text-on-surface-variant text-xs uppercase tracking-wider">
+                {t("tradeSell.accountShown")}
+              </p>
+              <p className="mt-1 break-all text-on-surface text-sm">
+                {prefill.account.sellerName ?? "—"} · {prefill.account.sellerId}
+              </p>
+            </div>
+
             <div className="rounded-xl border border-outline-variant/60 bg-surface-container-low p-4">
               <div className="flex items-start gap-2">
                 <Icon

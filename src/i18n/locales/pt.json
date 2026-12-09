@@ -701,7 +701,8 @@
     "lan_https_tls_required": "A substituição de um certificado ativo tem de ser feita através do endereço HTTPS",
     "trade_not_linked": "Ligue esta instalação ao OficinaOS Trade nas Definições antes de vender.",
     "trade_listing_failed": "O OficinaOS Trade rejeitou o anúncio. Verifique os dados e tente novamente.",
-    "trade_in_not_sellable": "Só retomas compradas e ainda não vendidas podem ser anunciadas no Trade."
+    "trade_in_not_sellable": "Só retomas compradas e ainda não vendidas podem ser anunciadas no Trade.",
+    "trade_account_changed": "A conta do Trade mudou desde que esta janela foi aberta. Fecha-a, abre-a novamente e confirma a conta antes de vender."
   },
   "failed_to_create_part": "Falha ao criar peça",
   "failed_to_delete_part": "Falha ao eliminar peça",
@@ -3783,6 +3784,7 @@
     "status_EXPIRED": "Expirado",
     "status_SUSPENDED": "Suspenso",
     "status_SUSPENDED_PENDING_REVIEW": "Em revisão",
-    "conditionLabel": "Estado"
+    "conditionLabel": "Estado",
+    "accountShown": "Conta do Trade mostrada nesta janela"
   }
 }

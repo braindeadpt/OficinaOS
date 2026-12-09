@@ -5,7 +5,7 @@ import { z } from "zod";
 import { loadEnv } from "../config/env.js";
 import { getOrCreateShopSettings } from "../repositories/settings.repository.js";
 import type { DbClient } from "../repositories/types.js";
-import { stripImageMetadata } from "../utils/image-metadata.js";
+import { renderTradePhoto } from "../utils/trade-image.js";
 import { getTradeCredentials, tradeFetch } from "./trade.service.js";
 
 const TRAILING_SLASHES = /\/+$/;
@@ -26,6 +26,7 @@ const STORAGE_TOKEN = /\s*\b(\d+(?:\.\d+)?\s?(?:gb|tb))\b\s*$/i;
 const meSchema = z.object({
   autoPublish: z.boolean().optional(),
   city: z.string().nullable().optional(),
+  id: z.string().min(1),
   name: z.string().optional(),
 });
 
@@ -66,6 +67,7 @@ export const tradeListingWriteSchema = z.strictObject({
   priceCents: z.number().int().min(1).max(100_000_000),
   region: z.string().trim().min(1).max(40),
   photoIds: z.array(z.string().min(1)).max(MAX_TRADE_PHOTOS).default([]),
+  tradeSellerId: z.string().trim().min(1).max(120),
 });
 
 export type TradeListingSource = "job" | "tradein";
@@ -299,6 +301,7 @@ export async function getTradeListingPrefill(
   return {
     account: {
       autoPublish: account.autoPublish === true,
+      sellerId: account.id,
       sellerName: account.name ?? null,
     },
     draft: {
@@ -314,17 +317,6 @@ export async function getTradeListingPrefill(
     photos: draft.photos,
     reference,
   };
-}
-
-function uploadContentType(filePath: string): string {
-  const ext = path.extname(filePath).toLowerCase();
-  if (ext === ".png") {
-    return "image/png";
-  }
-  if (ext === ".webp") {
-    return "image/webp";
-  }
-  return "image/jpeg";
 }
 
 function resolveUploadUrl(raw: string): string | null {
@@ -351,12 +343,12 @@ async function uploadJobPhoto(
   filePath: string
 ): Promise<void> {
   const original = await fs.readFile(filePath);
-  const stripped = stripImageMetadata(original);
-  if (!stripped) {
+  const rendered = await renderTradePhoto(original);
+  if (!rendered) {
     throw new AppError("TRADE_LISTING_FAILED");
   }
-  const buffer = new Uint8Array(stripped);
-  const contentType = uploadContentType(filePath);
+  const buffer = new Uint8Array(rendered);
+  const contentType = "image/webp";
   const sign = await tradeFetch(`/listings/${listingId}/photos/sign`, {
     method: "POST",
     token,
@@ -477,6 +469,9 @@ export async function createTradeListing(
       ? loadSelectedJobPhotos(prisma, sourceId, input.photoIds)
       : Promise.resolve([]),
   ]);
+  if (!account.id || account.id !== input.tradeSellerId) {
+    throw new AppError("TRADE_ACCOUNT_CHANGED");
+  }
   const ref = externalRef(source, sourceId);
   const payload = {
     brand: input.brand,

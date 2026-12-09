@@ -701,7 +701,8 @@
     "lan_https_tls_required": "La sustitución de un certificado activo debe hacerse a través de la dirección HTTPS",
     "trade_not_linked": "Conecte esta instalación a OficinaOS Trade en Configuración antes de vender.",
     "trade_listing_failed": "OficinaOS Trade rechazó el anuncio. Compruebe los datos e inténtelo de nuevo.",
-    "trade_in_not_sellable": "Solo las retomas compradas y aún no vendidas pueden anunciarse en Trade."
+    "trade_in_not_sellable": "Solo las retomas compradas y aún no vendidas pueden anunciarse en Trade.",
+    "trade_account_changed": "La cuenta de Trade ha cambiado desde que se abrió esta ventana. Ciérrala, ábrela de nuevo y confirma la cuenta antes de vender."
   },
   "failed_to_create_part": "No se pudo crear la pieza",
   "failed_to_delete_part": "No se pudo eliminar la parte",
@@ -3783,6 +3784,7 @@
     "status_EXPIRED": "Caducado",
     "status_SUSPENDED": "Suspendido",
     "status_SUSPENDED_PENDING_REVIEW": "En revisión",
-    "conditionLabel": "Estado"
+    "conditionLabel": "Estado",
+    "accountShown": "Cuenta de Trade mostrada en esta ventana"
   }
 }

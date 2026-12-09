@@ -292,6 +292,10 @@ export const ERRORS = {
     status: 502,
     message: "errors.trade_listing_failed",
   },
+  TRADE_ACCOUNT_CHANGED: {
+    status: 409,
+    message: "errors.trade_account_changed",
+  },
   TRADE_IN_NOT_SELLABLE: {
     status: 409,
     message: "errors.trade_in_not_sellable",

@@ -24,7 +24,11 @@ export interface TradeReferencePrice {
 }
 
 export interface TradeListingPrefill {
-  account: { autoPublish: boolean; sellerName: string | null };
+  account: {
+    autoPublish: boolean;
+    sellerId: string;
+    sellerName: string | null;
+  };
   draft: {
     brand: string;
     capacity?: string;
@@ -48,6 +52,7 @@ export interface CreateTradeListingInput {
   photoIds: string[];
   priceCents: number;
   region: string;
+  tradeSellerId: string;
 }
 
 export interface CreateTradeListingResult {

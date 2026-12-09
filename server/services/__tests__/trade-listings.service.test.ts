@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import sharp from "sharp";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadEnv } from "../../config/env.js";
 import { encryptSecret } from "../../lib/crypto.js";
@@ -12,25 +13,14 @@ import {
 const fetchMock = vi.fn();
 vi.stubGlobal("fetch", fetchMock);
 
-function jpegSegment(marker: number, data: Buffer): Buffer {
-  const segment = Buffer.alloc(4 + data.length);
-  segment[0] = 0xff;
-  segment[1] = marker;
-  segment.writeUInt16BE(2 + data.length, 2);
-  data.copy(segment, 4);
-  return segment;
+async function jpegWithMetadata(text: string): Promise<Buffer> {
+  return await sharp({
+    create: { width: 2, height: 2, channels: 3, background: "#334455" },
+  })
+    .jpeg()
+    .withExif({ IFD0: { ImageDescription: text } })
+    .toBuffer();
 }
-
-function jpegWithMetadata(text: string): Buffer {
-  return Buffer.concat([
-    Buffer.from([0xff, 0xd8]),
-    jpegSegment(0xe1, Buffer.from(text)),
-    jpegSegment(0xdb, Buffer.from([1, 2, 3])),
-    jpegSegment(0xda, Buffer.from([1])),
-    Buffer.from([9, 9, 0xff, 0xd9]),
-  ]);
-}
-
 function jsonResponse(body: unknown, status = 200) {
   return Promise.resolve(Response.json(body, { status }));
 }
@@ -169,7 +159,12 @@ function makePrisma({ tradeInStatus = "PURCHASED" } = {}) {
 
 function mockMe(autoPublish = false) {
   fetchMock.mockImplementationOnce(() =>
-    jsonResponse({ autoPublish, city: "Lisboa", name: "Loja Trade" })
+    jsonResponse({
+      autoPublish,
+      city: "Lisboa",
+      id: "seller-1",
+      name: "Loja Trade",
+    })
   );
 }
 
@@ -202,6 +197,7 @@ const writeInput = {
   photoIds: [],
   priceCents: 19_000,
   region: "Lisboa",
+  tradeSellerId: "seller-1",
 };
 
 beforeEach(() => {
@@ -223,6 +219,7 @@ describe("Trade listings — privacy and idempotency", () => {
 
     const prefill = await getTradeListingPrefill(prisma, "job", "job-1");
 
+    expect(prefill.account.sellerId).toBe("seller-1");
     expect(prefill.draft).toMatchObject({
       brand: "Apple",
       capacity: "128GB",
@@ -362,7 +359,7 @@ describe("Trade listings — privacy and idempotency", () => {
     await fs.mkdir(photoPath, { recursive: true });
     await fs.writeFile(
       path.join(photoPath, "front.jpg"),
-      jpegWithMetadata("GPS Rua Privada 1")
+      await jpegWithMetadata("GPS Rua Privada 1")
     );
 
     mockMe();
@@ -370,7 +367,7 @@ describe("Trade listings — privacy and idempotency", () => {
     fetchMock.mockImplementationOnce((url) => {
       expect(String(url)).toContain("/photos/sign");
       return jsonResponse({
-        headers: { "content-type": "image/jpeg" },
+        headers: { "content-type": "image/webp" },
         photoKey: "pending/lst-1/instance1",
         uploadUrl: "/api/v1/dev-upload/instance1",
       });
@@ -382,7 +379,8 @@ describe("Trade listings — privacy and idempotency", () => {
       expect(init?.method).toBe("PUT");
       const uploaded = Buffer.from(init?.body as Uint8Array);
       expect(uploaded.includes(Buffer.from("GPS Rua Privada 1"))).toBe(false);
-      expect(uploaded.includes(Buffer.from([0xff, 0xda]))).toBe(true);
+      expect(uploaded.subarray(0, 4).toString("ascii")).toBe("RIFF");
+      expect(uploaded.subarray(8, 12).toString("ascii")).toBe("WEBP");
       return Promise.resolve(new Response(null, { status: 200 }));
     });
     fetchMock.mockImplementationOnce((url) => {
@@ -399,10 +397,31 @@ describe("Trade listings — privacy and idempotency", () => {
       String(url).includes("/photos/sign")
     );
     expect(signCalls).toHaveLength(1);
-    expect(JSON.parse(String(signCalls[0][1]?.body)).uploadKey).toContain(
-      "photo-1"
-    );
+    const signBody = JSON.parse(String(signCalls[0][1]?.body));
+    expect(signBody.contentType).toBe("image/webp");
+    expect(signBody.uploadKey).toContain("photo-1");
     expect(JSON.stringify(fetchMock.mock.calls)).not.toContain("back.jpg");
+  });
+
+  it("refuses the write when the linked Trade seller account changed", async () => {
+    const prisma = makePrisma();
+    fetchMock.mockImplementationOnce(() =>
+      jsonResponse({
+        autoPublish: false,
+        city: "Lisboa",
+        id: "seller-2",
+        name: "Outra Loja",
+      })
+    );
+
+    await expect(
+      createTradeListing(prisma, "job", "job-1", writeInput)
+    ).rejects.toMatchObject({ code: "TRADE_ACCOUNT_CHANGED" });
+    expect(
+      fetchMock.mock.calls.some(([url]) =>
+        String(url).endsWith("/api/v1/listings")
+      )
+    ).toBe(false);
   });
 
   it("rejects a sold trade-in before creating a remote listing", async () => {

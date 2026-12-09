@@ -701,7 +701,8 @@
     "lan_https_tls_required": "Replacing an active certificate must be done through the HTTPS address.",
     "trade_not_linked": "Connect this installation to OficinaOS Trade in Settings before selling.",
     "trade_listing_failed": "OficinaOS Trade rejected the listing. Check the data and try again.",
-    "trade_in_not_sellable": "Only purchased trade-ins that have not been sold can be listed on Trade."
+    "trade_in_not_sellable": "Only purchased trade-ins that have not been sold can be listed on Trade.",
+    "trade_account_changed": "The Trade account changed since this window was opened. Close it, open it again and confirm the account before selling."
   },
   "failed_to_create_part": "Failed to create part",
   "failed_to_delete_part": "Failed to delete part",
@@ -3783,6 +3784,7 @@
     "status_EXPIRED": "Expired",
     "status_SUSPENDED": "Suspended",
     "status_SUSPENDED_PENDING_REVIEW": "Under review",
-    "conditionLabel": "Condition"
+    "conditionLabel": "Condition",
+    "accountShown": "Trade account shown in this window"
   }
 }
