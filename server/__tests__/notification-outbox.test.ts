@@ -11,6 +11,8 @@ const mocks = vi.hoisted(() => ({
   updateOutboxEntry: vi.fn(),
   recordOutboundMessage: vi.fn(),
   updateExistingOutboundFailure: vi.fn(),
+  findConversationIdForOutboundFailure: vi.fn(),
+  recordDeferredOutboundFailure: vi.fn(),
   sendWhatsApp: vi.fn(),
   sendWhatsAppTemplate: vi.fn(),
   decryptWhatsAppConfig: vi.fn(),
@@ -73,6 +75,9 @@ vi.mock("../services/inbox.service.js", () => ({
   INBOX_CHANNEL_SMS: "sms",
   INBOX_CHANNEL_WHATSAPP: "whatsapp",
   INBOX_HANDLED_SYSTEM: "SYSTEM",
+  findConversationIdForOutboundFailure:
+    mocks.findConversationIdForOutboundFailure,
+  recordDeferredOutboundFailure: mocks.recordDeferredOutboundFailure,
   recordOutboundMessage: mocks.recordOutboundMessage,
   updateExistingOutboundFailure: mocks.updateExistingOutboundFailure,
 }));
@@ -101,6 +106,7 @@ import {
   processOutbox,
   queueNotification,
   reconcileFailedOutboxEntries,
+  settlePendingInboxRecords,
 } from "../services/notification-outbox.service.js";
 
 describe("queueNotification", () => {
@@ -219,6 +225,7 @@ describe("processOutbox", () => {
       created: true,
       messageId: "actual-message",
     });
+    mocks.findConversationIdForOutboundFailure.mockResolvedValue(null);
   });
 
   it("sends pending WHATSAPP entries and updates to SENT", async () => {
@@ -284,12 +291,15 @@ describe("processOutbox", () => {
         error: null,
         failureCategory: null,
         failureCode: null,
+        failureConversationId: null,
         failureFbtraceId: null,
         failureInboxChannel: null,
         failureRetryable: null,
         failureSubcode: null,
         inboxFailureRecordedAt: null,
         inboxMessageId: null,
+        inboxRecordNextAttemptAt: null,
+        inboxRecordPendingAt: null,
         sentAt: expect.any(Date),
         status: OutboxStatus.SENT,
       }
@@ -430,43 +440,58 @@ describe("processOutbox", () => {
       whatsappConsent: true,
     });
     mocks.transitionOutboxEntry.mockResolvedValue(1);
+    mocks.findConversationIdForOutboundFailure.mockResolvedValue("conv-frozen");
+    mocks.recordOutboundMessage.mockResolvedValue({
+      messageId: "actual-message",
+    });
 
     if (inboxResult === "no message") {
-      mocks.recordOutboundMessage.mockResolvedValueOnce(null);
+      mocks.recordOutboundMessage.mockReset();
+      mocks.recordOutboundMessage.mockResolvedValue(null);
     } else if (inboxResult === "write rejected") {
-      mocks.recordOutboundMessage.mockRejectedValueOnce(
+      mocks.recordOutboundMessage.mockReset();
+      mocks.recordOutboundMessage.mockRejectedValue(
         new Error("inbox write failed")
       );
     }
 
     await processOutbox(prisma);
 
-    expect(mocks.transitionOutboxEntry).toHaveBeenCalledExactlyOnceWith(
-      inboxResult === "inbox disabled" ? prisma : tx,
-      "out-terminal-failed",
-      OutboxStatus.QUEUED,
-      expect.objectContaining({
-        failureCategory: "meta_unavailable",
-        failureFbtraceId: "trace-fake",
-        failureInboxChannel: "whatsapp",
-        status: OutboxStatus.FAILED,
-      })
-    );
     if (inboxResult === "inbox disabled") {
+      expect(mocks.transitionOutboxEntry).toHaveBeenCalledExactlyOnceWith(
+        prisma,
+        "out-terminal-failed",
+        OutboxStatus.QUEUED,
+        expect.objectContaining({
+          failureCategory: "meta_unavailable",
+          failureFbtraceId: "trace-fake",
+          failureInboxChannel: "whatsapp",
+          status: OutboxStatus.FAILED,
+        })
+      );
       expect(transaction).not.toHaveBeenCalled();
       expect(mocks.recordOutboundMessage).not.toHaveBeenCalled();
       expect(mocks.updateOutboxEntry).not.toHaveBeenCalled();
       expect(mocks.transitionOutboxEntry.mock.calls[0]?.[3]).not.toHaveProperty(
         "inboxMessageId"
       );
+      expect(mocks.findConversationIdForOutboundFailure).not.toHaveBeenCalled();
       return;
     }
 
+    // A identidade da conversa é congelada com o telefone/canal do momento
+    // da falha — nunca rederivada mais tarde (#330).
+    expect(mocks.findConversationIdForOutboundFailure).toHaveBeenCalledWith(
+      prisma,
+      "whatsapp",
+      "05551234567"
+    );
     expect(transaction).toHaveBeenCalledTimes(1);
     expect(mocks.recordOutboundMessage).toHaveBeenCalledWith(
       tx,
       expect.anything(),
       expect.objectContaining({
+        businessMessageId: expect.any(String),
         deliveryStatus: "FAILED",
         externalId: "outbox:out-terminal-failed",
         inTransaction: true,
@@ -474,18 +499,100 @@ describe("processOutbox", () => {
         waErrorFbtraceId: "trace-fake",
       })
     );
-    const settlement = transaction.mock.results[0]?.value;
     if (inboxResult === "recorded") {
-      await expect(settlement).resolves.toBeUndefined();
+      expect(mocks.transitionOutboxEntry).toHaveBeenCalledTimes(1);
+      expect(mocks.transitionOutboxEntry).toHaveBeenCalledWith(
+        tx,
+        "out-terminal-failed",
+        OutboxStatus.QUEUED,
+        expect.objectContaining({
+          failureCategory: "meta_unavailable",
+          failureFbtraceId: "trace-fake",
+          failureInboxChannel: "whatsapp",
+          status: OutboxStatus.FAILED,
+        })
+      );
       expect(mocks.updateOutboxEntry).toHaveBeenCalledWith(
         tx,
         { id: "out-terminal-failed" },
         { inboxMessageId: "actual-message" }
       );
-    } else {
-      await expect(settlement).rejects.toThrow();
-      expect(mocks.updateOutboxEntry).not.toHaveBeenCalled();
+      return;
     }
+
+    // Inbox em baixo na recusa terminal (#335): a entrada passa MESMO a
+    // FAILED numa escrita independente — nunca volta a QUEUED, nunca é
+    // reenviada — e fica marcada para a via de liquidação adiada com a
+    // conversa congelada e o id de mensagem pré-atribuído.
+    expect(mocks.transitionOutboxEntry).toHaveBeenCalledTimes(2);
+    const independent = mocks.transitionOutboxEntry.mock.calls[1];
+    expect(independent?.[0]).toBe(prisma);
+    expect(independent?.[1]).toBe("out-terminal-failed");
+    expect(independent?.[2]).toBe(OutboxStatus.QUEUED);
+    expect(independent?.[3]).toMatchObject({
+      failureCategory: "meta_unavailable",
+      failureConversationId: "conv-frozen",
+      failureFbtraceId: "trace-fake",
+      inboxMessageId: expect.any(String),
+      inboxRecordNextAttemptAt: expect.any(Date),
+      inboxRecordPendingAt: expect.any(Date),
+      nextRetryAt: null,
+      status: OutboxStatus.FAILED,
+    });
+    // A escrita inicial revertida não grava nada — updateOutboxEntry nunca
+    // correu dentro da transação abortada.
+    expect(mocks.updateOutboxEntry).not.toHaveBeenCalled();
+  });
+
+  it("recusa terminal sem conversa existente fica FAILED sem liquidação adiada", async () => {
+    mocks.findManyOutboxEntries.mockResolvedValue([
+      {
+        id: "out-terminal-noconv",
+        channel: "WHATSAPP",
+        recipientPhone: "05551234567",
+        renderedBody: "Hello",
+        retryCount: 3,
+      },
+    ]);
+    mocks.findShopSettingsUnique.mockResolvedValue({
+      ...WA_PRO,
+      cloudEntitlements: ["whatsapp-bot", "ai-inbox"],
+      countryCode: "PT",
+      whatsappApiTokenEncrypted: "enc-token",
+      whatsappBusinessId: "biz-1",
+      whatsappEnabled: true,
+      whatsappPhoneNumberId: "phone-1",
+    });
+    mocks.decryptWhatsAppConfig.mockReturnValue({
+      apiToken: "decrypted-token",
+      businessId: "biz-1",
+      phoneNumberId: "phone-1",
+    });
+    mocks.sendWhatsApp.mockResolvedValue({
+      error: "meta down",
+      metaError: { category: "meta_unavailable", fbtraceId: "trace-fake" },
+      success: false,
+    });
+    mocks.findCustomerByPhone.mockResolvedValue({
+      phone: "05551234567",
+      whatsappConsent: true,
+    });
+    mocks.transitionOutboxEntry.mockResolvedValue(1);
+    mocks.findConversationIdForOutboundFailure.mockResolvedValue(null);
+    mocks.recordOutboundMessage.mockRejectedValue(
+      new Error("inbox write failed")
+    );
+
+    await processOutbox(prisma);
+
+    const independent = mocks.transitionOutboxEntry.mock.calls[1];
+    expect(independent?.[0]).toBe(prisma);
+    expect(independent?.[3]).toMatchObject({
+      nextRetryAt: null,
+      status: OutboxStatus.FAILED,
+    });
+    expect(independent?.[3]).not.toHaveProperty("inboxRecordPendingAt");
+    expect(independent?.[3]).not.toHaveProperty("failureConversationId");
   });
 
   it("does nothing when no pending entries exist", async () => {
@@ -1151,6 +1258,7 @@ describe("reconcileFailedOutboxEntries", () => {
         channel: "WHATSAPP",
         inboxFailureRecordedAt: null,
         inboxMessageId: { not: null },
+        inboxRecordPendingAt: null,
         status: OutboxStatus.FAILED,
       },
       { createdAt: "asc" },
@@ -1227,6 +1335,164 @@ describe("reconcileFailedOutboxEntries", () => {
       "msg-crash",
       expect.any(Date)
     );
+  });
+});
+
+describe("settlePendingInboxRecords", () => {
+  const pendingAt = new Date(Date.now() - 30 * 60 * 1000);
+  const pendingEntry = {
+    channel: "WHATSAPP",
+    createdAt: new Date(Date.now() - 40 * 60 * 1000),
+    failureCategory: "recipient_not_on_whatsapp",
+    failureCode: 131_030,
+    failureConversationId: "conv-frozen",
+    failureFbtraceId: "trace-fake",
+    failureInboxChannel: "whatsapp",
+    failureRetryable: false,
+    failureSubcode: null,
+    id: "out-pending",
+    inboxFailureRecordedAt: null,
+    inboxMessageId: "msg-preassigned",
+    inboxRecordNextAttemptAt: new Date(Date.now() - 60 * 1000),
+    inboxRecordPendingAt: pendingAt,
+    recipientPhone: "05551234567",
+    renderedBody: "Hello",
+    retryCount: 3,
+    status: OutboxStatus.FAILED,
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.findShopSettingsUnique.mockResolvedValue({
+      cloudEntitlements: ["ai-inbox"],
+      cloudSyncedAt: new Date(),
+      whatsappTransport: "meta",
+    });
+    mocks.recordDeferredOutboundFailure.mockResolvedValue("inserted");
+    mocks.updateOutboxEntry.mockResolvedValue({});
+  });
+
+  it("inbox recuperada: insere na conversa congelada com o id pré-atribuído e liberta a entrada", async () => {
+    mocks.findManyOutboxEntries.mockResolvedValue([pendingEntry]);
+
+    await settlePendingInboxRecords(prisma);
+
+    expect(mocks.findManyOutboxEntries).toHaveBeenCalledWith(
+      prisma,
+      {
+        channel: "WHATSAPP",
+        inboxRecordNextAttemptAt: { lte: expect.any(Date) },
+        inboxRecordPendingAt: { not: null },
+        status: OutboxStatus.FAILED,
+      },
+      { createdAt: "asc" },
+      10
+    );
+    // A liquidação usa a identidade congelada no momento da falha (#330):
+    // conversa por id, mensagem pelo id pré-atribuído, data da falha —
+    // nunca o telefone/configuração atuais.
+    expect(mocks.recordDeferredOutboundFailure).toHaveBeenCalledWith(prisma, {
+      at: pendingAt,
+      businessMessageId: "msg-preassigned",
+      channel: "whatsapp",
+      conversationId: "conv-frozen",
+      externalId: "outbox:out-pending",
+      text: "Hello",
+      waErrorCategory: "recipient_not_on_whatsapp",
+      waErrorCode: 131_030,
+      waErrorFbtraceId: "trace-fake",
+      waErrorRetryable: false,
+      waErrorSubcode: null,
+    });
+    expect(mocks.updateOutboxEntry).toHaveBeenCalledWith(
+      prisma,
+      { id: "out-pending" },
+      { inboxRecordNextAttemptAt: null, inboxRecordPendingAt: null }
+    );
+  });
+
+  it("conversa apagada entretanto: desiste sem criar nada", async () => {
+    mocks.findManyOutboxEntries.mockResolvedValue([pendingEntry]);
+    mocks.recordDeferredOutboundFailure.mockResolvedValue(
+      "missing-conversation"
+    );
+
+    await settlePendingInboxRecords(prisma);
+
+    expect(mocks.recordDeferredOutboundFailure).toHaveBeenCalledTimes(1);
+    expect(mocks.updateOutboxEntry).toHaveBeenCalledWith(
+      prisma,
+      { id: "out-pending" },
+      { inboxRecordNextAttemptAt: null, inboxRecordPendingAt: null }
+    );
+  });
+
+  it("mensagem já registada numa passagem anterior: não duplica e liberta", async () => {
+    mocks.findManyOutboxEntries.mockResolvedValue([pendingEntry]);
+    mocks.recordDeferredOutboundFailure.mockResolvedValue("already-recorded");
+
+    await settlePendingInboxRecords(prisma);
+
+    expect(mocks.recordDeferredOutboundFailure).toHaveBeenCalledTimes(1);
+    expect(mocks.updateOutboxEntry).toHaveBeenCalledWith(
+      prisma,
+      { id: "out-pending" },
+      { inboxRecordNextAttemptAt: null, inboxRecordPendingAt: null }
+    );
+  });
+
+  it("24h decorridas: a entrada fica tratada sem tentar inserir", async () => {
+    mocks.findManyOutboxEntries.mockResolvedValue([
+      {
+        ...pendingEntry,
+        inboxRecordPendingAt: new Date(Date.now() - 25 * 60 * 60 * 1000),
+      },
+    ]);
+
+    await settlePendingInboxRecords(prisma);
+
+    expect(mocks.recordDeferredOutboundFailure).not.toHaveBeenCalled();
+    expect(mocks.updateOutboxEntry).toHaveBeenCalledWith(
+      prisma,
+      { id: "out-pending" },
+      { inboxRecordNextAttemptAt: null, inboxRecordPendingAt: null }
+    );
+  });
+
+  it("falha na liquidação: reagenda com backoff crescente sem libertar", async () => {
+    mocks.findManyOutboxEntries.mockResolvedValue([pendingEntry]);
+    mocks.recordDeferredOutboundFailure.mockRejectedValue(
+      new Error("inbox still down")
+    );
+
+    await settlePendingInboxRecords(prisma);
+
+    const reschedule = mocks.updateOutboxEntry.mock.calls.find(
+      (call) =>
+        call[2] &&
+        typeof call[2] === "object" &&
+        (call[2] as { inboxRecordNextAttemptAt?: unknown })
+          .inboxRecordNextAttemptAt instanceof Date
+    );
+    expect(reschedule).toBeDefined();
+    const nextAttempt = (reschedule?.[2] as { inboxRecordNextAttemptAt: Date })
+      .inboxRecordNextAttemptAt;
+    // 30min decorridos → backoff de 30min (cresce geometricamente até 4h).
+    expect(nextAttempt.getTime()).toBeGreaterThan(Date.now() + 25 * 60 * 1000);
+    expect(nextAttempt.getTime()).toBeLessThan(Date.now() + 35 * 60 * 1000);
+    expect(reschedule?.[2]).not.toHaveProperty("inboxRecordPendingAt");
+  });
+
+  it("módulo ai-inbox desligado: não liquida nada", async () => {
+    mocks.findShopSettingsUnique.mockResolvedValue({
+      cloudEntitlements: [],
+      cloudSyncedAt: new Date(),
+    });
+
+    await settlePendingInboxRecords(prisma);
+
+    expect(mocks.findManyOutboxEntries).not.toHaveBeenCalled();
+    expect(mocks.recordDeferredOutboundFailure).not.toHaveBeenCalled();
   });
 });
 

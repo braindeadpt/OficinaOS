@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { NotifyChannel, OutboxStatus } from "@generated/client";
 import { AppError } from "@shared/errors/app-error.js";
 import { resolveShopTimezone } from "../../shared/timezones";
@@ -17,11 +18,13 @@ import type { DbClient } from "../repositories/types.js";
 import { logger } from "../utils/logger.js";
 import { isModuleEnabled } from "../utils/modules.js";
 import {
+  findConversationIdForOutboundFailure,
   INBOX_CHANNEL_EVOLUTION,
   INBOX_CHANNEL_SMS,
   INBOX_CHANNEL_WHATSAPP,
   INBOX_HANDLED_SYSTEM,
   type RecordedMessage,
+  recordDeferredOutboundFailure,
   recordOutboundMessage,
   updateExistingOutboundFailure,
 } from "./inbox.service.js";
@@ -246,7 +249,11 @@ async function handleRetry(
   currentRetries: number,
   errorMessage: string,
   terminalMetadata?: TerminalFailureMetadata,
-  recordFailure?: (tx: DbClient) => Promise<RecordedMessage | null>
+  recordFailure?: (tx: DbClient) => Promise<RecordedMessage | null>,
+  settlement?: {
+    businessMessageId: string;
+    freezeConversation: () => Promise<string | null>;
+  }
 ): Promise<void> {
   if (currentRetries < MAX_RETRIES) {
     const nextRetry = new Date(
@@ -274,24 +281,57 @@ async function handleRetry(
     return;
   }
 
-  await prisma.$transaction(async (tx) => {
-    // Win the guarded transition before creating a message. Both writes
-    // commit together, so reconciliation cannot see a half-written failure.
-    if ((await fail(tx)) === 0) {
-      return;
-    }
-    const recorded = await recordFailure(tx);
-    if (!recorded) {
-      throw new AppError("INTERNAL_ERROR", { entryId });
-    }
-    await updateOutboxEntry(
-      tx,
-      { id: entryId },
-      {
-        inboxMessageId: recorded.messageId,
+  // A identidade da conversa é congelada ANTES da tentativa atómica: se
+  // ela falhar, a liquidação adiada usa este id e nunca rederiva o
+  // destinatário a partir do telefone/configuração atuais (#330).
+  const frozenConversationId = settlement
+    ? await settlement.freezeConversation().catch(() => null)
+    : null;
+  try {
+    await prisma.$transaction(async (tx) => {
+      // Win the guarded transition before creating a message. Both writes
+      // commit together, so reconciliation cannot see a half-written failure.
+      if ((await fail(tx)) === 0) {
+        return;
       }
+      const recorded = await recordFailure(tx);
+      if (!recorded) {
+        throw new AppError("INTERNAL_ERROR", { entryId });
+      }
+      await updateOutboxEntry(
+        tx,
+        { id: entryId },
+        {
+          inboxMessageId: recorded.messageId,
+        }
+      );
+    });
+  } catch (bundleErr) {
+    // A gravação na inbox falhou — a recusa do provider é definitiva e a
+    // entrada passa MESMO a FAILED aqui: nunca volta a QUEUED, nunca é
+    // reenviada (#335). Com conversa congelada, fica marcada para a via de
+    // liquidação adiada (backoff, máx. 24h) com o id de mensagem
+    // pré-atribuído; sem conversa, não há liquidação possível.
+    logger.warn(
+      { err: bundleErr, entryId },
+      "Outbox: gravação terminal na inbox falhou — entrada liquidada como FAILED sem reenvio"
     );
-  });
+    const now = new Date();
+    await transitionOutboxEntry(prisma, entryId, OutboxStatus.QUEUED, {
+      ...terminalMetadata,
+      error: errorMessage,
+      ...(settlement && frozenConversationId
+        ? {
+            failureConversationId: frozenConversationId,
+            inboxMessageId: settlement.businessMessageId,
+            inboxRecordNextAttemptAt: now,
+            inboxRecordPendingAt: now,
+          }
+        : {}),
+      nextRetryAt: null,
+      status: OutboxStatus.FAILED,
+    });
+  }
 }
 
 async function markSent(prisma: DbClient, entryId: string): Promise<void> {
@@ -302,12 +342,15 @@ async function markSent(prisma: DbClient, entryId: string): Promise<void> {
       error: null,
       failureCategory: null,
       failureCode: null,
+      failureConversationId: null,
       failureFbtraceId: null,
       failureInboxChannel: null,
       failureRetryable: null,
       failureSubcode: null,
       inboxFailureRecordedAt: null,
       inboxMessageId: null,
+      inboxRecordNextAttemptAt: null,
+      inboxRecordPendingAt: null,
       sentAt: new Date(),
       status: OutboxStatus.SENT,
     });
@@ -561,14 +604,34 @@ async function sendWhatsAppAndSettle(
     return;
   }
   try {
+    const inboxEnabled = isModuleEnabled(settings, "ai-inbox");
+    const businessMessageId = randomUUID();
     await handleRetry(
       prisma,
       entry.id,
       entry.retryCount ?? 0,
       result.error ?? "Unknown error",
       terminalFailureMetadata(channel, result),
-      isModuleEnabled(settings, "ai-inbox")
-        ? (tx) => recordSystemSendFailure(tx, channel, entry, result)
+      inboxEnabled
+        ? (tx) =>
+            recordSystemSendFailure(
+              tx,
+              channel,
+              entry,
+              result,
+              businessMessageId
+            )
+        : undefined,
+      inboxEnabled
+        ? {
+            businessMessageId,
+            freezeConversation: () =>
+              findConversationIdForOutboundFailure(
+                prisma,
+                whatsappInboxChannel(channel),
+                entry.recipientPhone
+              ),
+          }
         : undefined
     );
   } catch (retryDbErr) {
@@ -608,10 +671,12 @@ function recordSystemSendFailure(
   prisma: DbClient,
   channel: WhatsAppChannel,
   entry: OutboxEntry,
-  result: WhatsAppFailureResult
+  result: WhatsAppFailureResult,
+  businessMessageId: string
 ): Promise<RecordedMessage | null> {
   const inboxChannel = whatsappInboxChannel(channel);
   return recordOutboundMessage(prisma, logger, {
+    businessMessageId,
     channel: inboxChannel,
     deliveryStatus: "FAILED",
     externalId: `outbox:${entry.id}`,
@@ -856,6 +921,9 @@ export async function reconcileFailedOutboxEntries(
         channel: NotifyChannel.WHATSAPP,
         inboxFailureRecordedAt: null,
         inboxMessageId: { not: null },
+        // Entradas com liquidação adiada pendente são da via dedicada —
+        // o reconciliador só as vê depois de ela as libertar.
+        inboxRecordPendingAt: null,
         status: OutboxStatus.FAILED,
       },
       { createdAt: "asc" },
@@ -866,6 +934,146 @@ export async function reconcileFailedOutboxEntries(
     }
   } finally {
     isReconcilingFailures = false;
+  }
+}
+
+// Via de liquidação adiada (#335): janela máxima de 24h após a recusa
+// terminal; o backoff cresce com o tempo decorrido (5min, 10, 20, 40…
+// até ao teto de 4h) sem precisar de contador de tentativas.
+const PENDING_RECORD_WINDOW_MS = 24 * 60 * 60 * 1000;
+const PENDING_RECORD_MIN_BACKOFF_MS = 5 * 60 * 1000;
+const PENDING_RECORD_MAX_BACKOFF_MS = 4 * 60 * 60 * 1000;
+const PENDING_RECORD_BATCH_SIZE = 10;
+let isSettlingPendingRecords = false;
+
+/** Liberta a entrada da via de liquidação: limpa os marcadores de pendência
+ * e o reconciliador (estritamente update-only) trata do resto — se a
+ * mensagem existir atualiza-a, se não existir marca a entrada como tratada
+ * sem recriar nada. */
+async function releasePendingInboxRecord(
+  prisma: DbClient,
+  entryId: string
+): Promise<void> {
+  await updateOutboxEntry(
+    prisma,
+    { id: entryId },
+    { inboxRecordNextAttemptAt: null, inboxRecordPendingAt: null }
+  );
+}
+
+async function settlePendingInboxRecord(
+  prisma: DbClient,
+  entry: {
+    failureCategory: string | null;
+    failureCode: number | null;
+    failureConversationId: string | null;
+    failureFbtraceId: string | null;
+    failureInboxChannel: string | null;
+    failureRetryable: boolean | null;
+    failureSubcode: number | null;
+    id: string;
+    inboxMessageId: string | null;
+    inboxRecordPendingAt: Date | null;
+    renderedBody: string;
+  }
+): Promise<void> {
+  const now = new Date();
+  const pendingAt = entry.inboxRecordPendingAt;
+  const conversationId = entry.failureConversationId;
+  const messageId = entry.inboxMessageId;
+  if (
+    !(pendingAt && conversationId && messageId && entry.failureInboxChannel)
+  ) {
+    // Estado inconsistente — liberta para o reconciliador a tratar.
+    await releasePendingInboxRecord(prisma, entry.id);
+    return;
+  }
+  const elapsed = now.getTime() - pendingAt.getTime();
+  if (elapsed >= PENDING_RECORD_WINDOW_MS) {
+    // 24h decorridas — desiste: a entrada fica tratada sem recriar nada.
+    await releasePendingInboxRecord(prisma, entry.id);
+    logger.warn(
+      { entryId: entry.id },
+      "outbox: liquidação adiada desistiu após 24h"
+    );
+    return;
+  }
+  try {
+    const result = await recordDeferredOutboundFailure(prisma, {
+      at: pendingAt,
+      businessMessageId: messageId,
+      channel: entry.failureInboxChannel,
+      conversationId,
+      externalId: `outbox:${entry.id}`,
+      text: entry.renderedBody,
+      waErrorCategory: entry.failureCategory,
+      waErrorCode: entry.failureCode,
+      waErrorFbtraceId: entry.failureFbtraceId,
+      waErrorRetryable: entry.failureRetryable,
+      waErrorSubcode: entry.failureSubcode,
+    });
+    if (result === "missing-conversation") {
+      // A conversa foi eliminada entretanto — nunca é recriada.
+      await releasePendingInboxRecord(prisma, entry.id);
+      return;
+    }
+    // inserted | already-recorded — a liquidação está garantida; o
+    // reconciliador fecha a entrada (idempotente, update-only).
+    await releasePendingInboxRecord(prisma, entry.id);
+  } catch (err) {
+    const backoff = Math.min(
+      Math.max(elapsed, PENDING_RECORD_MIN_BACKOFF_MS),
+      PENDING_RECORD_MAX_BACKOFF_MS
+    );
+    logger.warn(
+      { err, entryId: entry.id },
+      "outbox: liquidação adiada falhou — nova tentativa com backoff"
+    );
+    await updateOutboxEntry(
+      prisma,
+      { id: entry.id },
+      { inboxRecordNextAttemptAt: new Date(now.getTime() + backoff) }
+    ).catch((updateErr) =>
+      logger.warn(
+        { err: updateErr, entryId: entry.id },
+        "outbox: falhou o agendamento da próxima liquidação"
+      )
+    );
+  }
+}
+
+/** Liquida registos de falha terminal cuja escrita inicial na inbox falhou
+ * (#335). Insere apenas em conversas que ainda existem (id congelado no
+ * momento da falha), com o inboxMessageId/externalId pré-atribuídos, de
+ * forma idempotente; desiste aos 24h ou quando a conversa desaparece. */
+export async function settlePendingInboxRecords(
+  prisma: DbClient
+): Promise<void> {
+  if (isSettlingPendingRecords) {
+    return;
+  }
+  isSettlingPendingRecords = true;
+  try {
+    const settings = await findShopSettingsUnique(prisma);
+    if (!isModuleEnabled(settings, "ai-inbox")) {
+      return;
+    }
+    const entries = await findManyOutboxEntries(
+      prisma,
+      {
+        channel: NotifyChannel.WHATSAPP,
+        inboxRecordNextAttemptAt: { lte: new Date() },
+        inboxRecordPendingAt: { not: null },
+        status: OutboxStatus.FAILED,
+      },
+      { createdAt: "asc" },
+      PENDING_RECORD_BATCH_SIZE
+    );
+    for (const entry of entries) {
+      await settlePendingInboxRecord(prisma, entry);
+    }
+  } finally {
+    isSettlingPendingRecords = false;
   }
 }
 
@@ -922,6 +1130,9 @@ export function startOutboxWorker(prisma: DbClient): () => void {
     });
     reconcileFailedOutboxEntries(prisma).catch((err) => {
       logger.error({ err }, "Outbox failure reconciler error");
+    });
+    settlePendingInboxRecords(prisma).catch((err) => {
+      logger.error({ err }, "Outbox pending inbox record settlement error");
     });
   }, POLL_INTERVAL_MS);
   if (intervalRef.unref) {
