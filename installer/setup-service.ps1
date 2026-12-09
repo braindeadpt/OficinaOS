@@ -186,15 +186,15 @@ foreach ($d in @("$dataRoot\uploads", $logDir)) {
 # Postgres sem a password do .env.
 if (-not (Test-Path "$pgData\PG_VERSION")) {
     Write-Output "A inicializar a base de dados (primeira vez)..."
-    $pwFile = New-TemporaryFile
+    $pwFile = [IO.Path]::GetTempFileName()
     try {
-        [IO.File]::WriteAllText($pwFile.FullName, "$pgPass`n",
+        [IO.File]::WriteAllText($pwFile, "$pgPass`n",
             (New-Object System.Text.UTF8Encoding($false)))
         & "$pgBin\initdb.exe" -D $pgData -U postgres -E UTF8 --locale=C `
-            --auth=scram-sha-256 "--pwfile=$($pwFile.FullName)" |
+            --auth=scram-sha-256 "--pwfile=$pwFile" |
             Out-File (Join-Path $logDir "initdb.log") -Encoding utf8
     } finally {
-        Remove-Item $pwFile.FullName -Force -ErrorAction SilentlyContinue
+        Remove-Item $pwFile -Force -ErrorAction SilentlyContinue
     }
     if (-not (Test-Path "$pgData\PG_VERSION")) {
         Write-Error "initdb falhou — ver $logDir\initdb.log"

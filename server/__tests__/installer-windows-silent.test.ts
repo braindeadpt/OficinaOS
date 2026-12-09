@@ -14,6 +14,7 @@ describe("instalador Windows silencioso", () => {
     expect(setup).not.toContain(
       "[System.Security.Cryptography.RandomNumberGenerator]::new()"
     );
+    expect(setup).not.toContain("New-TemporaryFile");
   });
 
   it("não lança o tray nem o browser numa instalação silenciosa", () => {
