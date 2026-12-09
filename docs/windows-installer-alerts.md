@@ -5,6 +5,17 @@ dados pessoais, do fluxo SmartScreen em português.
 
 ## Português (PT-PT)
 
+### Confirmar que o ficheiro não foi alterado
+
+Na página da release, descarregue também `OficinaOS-Setup.exe.sha256`. Abra o
+PowerShell na pasta do download e compare o resultado com a soma publicada:
+
+```powershell
+(Get-FileHash .\OficinaOS-Setup.exe -Algorithm SHA256).Hash.ToLower()
+```
+
+Só continue se for exatamente igual.
+
 ### O Windows mostrou um aviso azul?
 
 Enquanto o instalador não tiver assinatura de código, o Windows pode mostrar
@@ -26,17 +37,6 @@ Se descarregou `OficinaOS-Setup.exe` da página oficial de releases do OficinaOS
 Se o nome do ficheiro ou a origem não forem estes, cancele e descarregue outra
 vez a partir da release oficial. Não desative o SmartScreen nem o Defender.
 
-### Confirmar que o ficheiro não foi alterado
-
-Na página da release, descarregue também `OficinaOS-Setup.exe.sha256`. Abra o
-PowerShell na pasta do download e compare o resultado com a soma publicada:
-
-```powershell
-(Get-FileHash .\OficinaOS-Setup.exe -Algorithm SHA256).Hash.ToLower()
-```
-
-Só continue se for exatamente igual.
-
 ### Instalar com winget
 
 Depois de o pacote ser aceite no catálogo público, a alternativa é:
@@ -51,6 +51,17 @@ necessário. Se o pacote ainda não aparecer, use o instalador `.exe` — a
 submissão pode estar em revisão.
 
 ## English
+
+### Verify the file hash
+
+Download `OficinaOS-Setup.exe.sha256` from the same release. In PowerShell, in
+the download folder, compare the output with the published checksum:
+
+```powershell
+(Get-FileHash .\OficinaOS-Setup.exe -Algorithm SHA256).Hash.ToLower()
+```
+
+Continue only if it matches exactly.
 
 ### Windows showed a blue warning?
 
@@ -69,17 +80,6 @@ page:
 If the file name or source is different, cancel and download it again from the
 official release. Do not disable SmartScreen or Defender.
 
-### Verify the file hash
-
-Download `OficinaOS-Setup.exe.sha256` from the same release. In PowerShell, in
-the download folder, compare the output with the published checksum:
-
-```powershell
-(Get-FileHash .\OficinaOS-Setup.exe -Algorithm SHA256).Hash.ToLower()
-```
-
-Continue only if it matches exactly.
-
 ### Install with winget
 
 Once the package is accepted in the public catalog, the alternative is:
@@ -94,6 +94,18 @@ package is not available yet, use the `.exe` installer — the submission may be
 under review.
 
 ## Español
+
+### Comprobar que el archivo no fue modificado
+
+Descargue también `OficinaOS-Setup.exe.sha256` desde la misma release. En
+PowerShell, en la carpeta de descargas, compare el resultado con la suma
+publicada:
+
+```powershell
+(Get-FileHash .\OficinaOS-Setup.exe -Algorithm SHA256).Hash.ToLower()
+```
+
+Continúe solo si coincide exactamente.
 
 ### ¿Windows mostró un aviso azul?
 
@@ -112,18 +124,6 @@ OficinaOS:
 
 Si el nombre del archivo o el origen no coinciden, cancele y descárguelo otra
 vez desde la release oficial. No desactive SmartScreen ni Defender.
-
-### Comprobar que el archivo no fue modificado
-
-Descargue también `OficinaOS-Setup.exe.sha256` desde la misma release. En
-PowerShell, en la carpeta de descargas, compare el resultado con la suma
-publicada:
-
-```powershell
-(Get-FileHash .\OficinaOS-Setup.exe -Algorithm SHA256).Hash.ToLower()
-```
-
-Continúe solo si coincide exactamente.
 
 ### Instalar con winget
 

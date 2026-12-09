@@ -209,6 +209,13 @@ function Test-VtFile {
             return $result
         }
         $uploadUri = [string]$urlJson.data
+        $parsedUploadUri = $null
+        if (-not [Uri]::TryCreate($uploadUri, [UriKind]::Absolute, [ref]$parsedUploadUri) -or
+            $parsedUploadUri.Scheme -ne [Uri]::UriSchemeHttps) {
+            $result.State = "Erro API"
+            $result.Note = "upload_url: esperado um URL HTTPS absoluto"
+            return $result
+        }
     }
 
     Write-Host "[VT] a enviar $display ($sizeMb MB) para análise..."

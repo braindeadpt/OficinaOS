@@ -28,6 +28,11 @@ $installerUrl = "https://github.com/$Repository/releases/download/v$v/OficinaOS-
 $releaseUrl = "https://github.com/$Repository/releases/tag/v$v"
 $licenseUrl = "https://github.com/$Repository/blob/main/LICENSE"
 New-Item -ItemType Directory -Force $OutputDir | Out-Null
+$outputPath = Resolve-Path -LiteralPath $OutputDir
+if ($outputPath.Provider.Name -ne "FileSystem") {
+    throw "OutputDir tem de ser uma pasta do sistema de ficheiros."
+}
+$resolvedOutputDir = $outputPath.ProviderPath
 
 $files = @{}
 $files["OficinaOS.OficinaOS.yaml"] = @"
@@ -121,6 +126,6 @@ ManifestVersion: 1.12.0
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 foreach ($name in $files.Keys) {
     $content = $files[$name] -replace "`r`n", "`n"
-    [System.IO.File]::WriteAllText((Join-Path $OutputDir $name), $content + "`n", $utf8NoBom)
+    [System.IO.File]::WriteAllText((Join-Path $resolvedOutputDir $name), $content + "`n", $utf8NoBom)
 }
-Write-Host "Manifesto winget escrito em $OutputDir para v$v (sha256 $InstallerSha256)"
+Write-Host "Manifesto winget escrito em $resolvedOutputDir para v$v (sha256 $InstallerSha256)"

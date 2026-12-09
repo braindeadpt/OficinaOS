@@ -13,9 +13,30 @@ dono, depois de aprovar este manifesto e a release correspondente.
 
 ## Gerar o manifesto de uma versão nova
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:ea0b1f9563a295c4468afd46a8880a49fade81caa74a0cb807d72d840ac604d1 -->
+
 O workflow de release gera automaticamente o manifesto da versão em
 `dist\winget` e guarda-o como artifact `winget-manifest-<tag>` do job
-`setup`. Também pode ser gerado à mão numa máquina Windows:
+`setup`. Também pode ser gerado à mão numa máquina Windows.
+
+No Windows PowerShell, a política predefinida `Restricted` nos computadores
+cliente impede a execução do script nos dois exemplos abaixo. Depois de confirmar
+que o script vem de uma fonte de confiança, abra o PowerShell na raiz do
+repositório e execute:
+
+```powershell
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned
+```
+
+A alteração aplica-se só a esta sessão e não substitui uma política de grupo.
+Se o Windows tiver marcado o script como descarregado da Internet, confirme a
+origem e reveja o conteúdo antes de o desbloquear com
+`Unblock-File -LiteralPath .\installer\New-WingetManifest.ps1`.
+Execute um dos exemplos abaixo na mesma sessão.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ```powershell
 .\installer\New-WingetManifest.ps1 -Version vX.Y.Z `
