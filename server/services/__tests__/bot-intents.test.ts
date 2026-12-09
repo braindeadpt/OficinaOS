@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   askBotAi: vi.fn(),
+  probeBotRules: vi.fn(async () => "failure" as const),
   createManyAndReturnInAppNotifications: vi.fn(
     async (): Promise<unknown[]> => []
   ),
@@ -29,7 +30,10 @@ const mocks = vi.hoisted(() => ({
   ),
 }));
 
-vi.mock("../bot-ai.js", () => ({ askBotAi: mocks.askBotAi }));
+vi.mock("../bot-ai.js", () => ({
+  askBotAi: mocks.askBotAi,
+  probeBotRules: mocks.probeBotRules,
+}));
 vi.mock("../../repositories/notification.repository.js", () => ({
   createManyAndReturnInAppNotifications:
     mocks.createManyAndReturnInAppNotifications,

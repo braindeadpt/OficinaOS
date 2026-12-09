@@ -1476,6 +1476,9 @@ model ShopSettings {
   botInfoText                 String?  @db.Text
   botAvgRepairDaysAfterPart   Int      @default(1)
   botAiMaxRepliesPerConv      Int      @default(15)
+  // Segundos sem mensagens novas antes de a IA responder a uma sequência;
+  // 0 desliga a espera (comportamento imediato anterior).
+  botAiReplyDebounceSeconds   Int      @default(8)
   botClosedFallbackText       String?  @db.Text
   // Indicador «a escrever…» no WhatsApp oficial enquanto a IA prepara a
   // resposta. Desligado por omissão; só a app pede à Cloud quando ligado.
@@ -2266,6 +2269,48 @@ model BotInboundReceipt {
 
   @@unique([channel, externalId])
   @@map("bot_inbound_receipts")
+}
+
+// Sequência de mensagens consecutivas do mesmo cliente aguardando uma
+// resposta única da IA. O estado fica na BD para sobreviver a reinícios;
+// o texto transitório é apagado quando a sequência termina.
+model BotAiReplySequence {
+  id                  String    @id @default(cuid())
+  channel             String
+  conversationKey     String    @unique
+  phone               String
+  status              String    @default("PENDING")
+  generation          Int       @default(1)
+  attemptCount        Int       @default(0)
+  firstMessageAt      DateTime  @db.Timestamptz
+  lastMessageAt       DateTime  @db.Timestamptz
+  dueAt               DateTime  @db.Timestamptz
+  maxWaitUntil        DateTime  @db.Timestamptz
+  processingStartedAt DateTime? @db.Timestamptz
+  processedAt         DateTime? @db.Timestamptz
+  createdAt           DateTime  @default(now()) @db.Timestamptz
+  updatedAt           DateTime  @updatedAt @db.Timestamptz
+
+  messages BotAiReplySequenceMessage[]
+
+  @@index([status, dueAt])
+  @@map("bot_ai_reply_sequences")
+}
+
+model BotAiReplySequenceMessage {
+  id               String    @id @default(cuid())
+  sequenceId       String
+  sequence         BotAiReplySequence @relation(fields: [sequenceId], references: [id], onDelete: Cascade)
+  channel          String
+  externalId       String
+  inboxMessageId   String?
+  text             String    @db.Text
+  messageCreatedAt DateTime  @db.Timestamptz
+  createdAt        DateTime  @default(now()) @db.Timestamptz
+
+  @@unique([channel, externalId])
+  @@index([sequenceId, createdAt])
+  @@map("bot_ai_reply_sequence_messages")
 }
 
 model BusinessMessage {

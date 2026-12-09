@@ -9,6 +9,7 @@ import Fastify, { LogController } from "fastify";
 import { loadEnv } from "./config/env.js";
 import { startAiInboxLink } from "./jobs/ai-inbox-link.js";
 import { setAppInstance } from "./jobs/app-registry.js";
+import { startBotAiSequenceWorker } from "./jobs/bot-ai-sequence-worker.js";
 import { startCloudPoller } from "./jobs/cloud-poller.js";
 import { startMessagingPoller } from "./jobs/messaging-poller.js";
 import { startOverdueScheduler } from "./jobs/overdue-scheduler.js";
@@ -180,6 +181,9 @@ const stopOverdue = startOverdueScheduler(app);
 const stopPickupReminder = startPickupReminderScheduler(app);
 const stopCloudPoller = env.DEMO_MODE ? noop : startCloudPoller(app);
 const stopMessagingPoller = env.DEMO_MODE ? noop : startMessagingPoller(app);
+const stopBotAiSequenceWorker = env.DEMO_MODE
+  ? noop
+  : startBotAiSequenceWorker(app);
 const stopLowStock = startLowStockScheduler(app);
 const stopRemarketing = env.DEMO_MODE ? noop : startRemarketingScheduler(app);
 // Livro de ponto — lembretes de saída/pausa enviam WhatsApp/SMS
@@ -338,6 +342,7 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
     stopPickupReminder();
     stopCloudPoller();
     stopMessagingPoller();
+    stopBotAiSequenceWorker();
     stopLowStock();
     stopRemarketing();
     stopPontoReminder();

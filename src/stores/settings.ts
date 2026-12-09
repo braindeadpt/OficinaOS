@@ -191,6 +191,7 @@ interface SettingsState {
     embedAllowedOrigins?: string | null;
     botAiEnabled?: boolean;
     botAiMaxRepliesPerConv?: number;
+    botAiReplyDebounceSeconds?: number;
     botInfoText?: string | null;
     botAvgRepairDaysAfterPart?: number;
     botClosedFallbackText?: string | null;

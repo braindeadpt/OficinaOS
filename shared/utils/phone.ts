@@ -1,3 +1,8 @@
+import {
+  COUNTRY_DIAL_CODES,
+  NATIONAL_NUMBER_LENGTHS,
+} from "../constants/countries.js";
+
 /** Longest phone string accepted by the forms and API (E.164 + separators). */
 export const PHONE_MAX_LENGTH = 32;
 
@@ -110,3 +115,39 @@ export function phoneSearchDigits(
 
 /** Fewer digits than this match too many numbers to be a phone search. */
 export const MIN_PHONE_SEARCH_DIGITS = 3;
+
+/**
+ * Dígitos no formato internacional (sem "+" nem "00"), com o indicativo
+ * do país da loja quando o número chega local. Regra única partilhada
+ * pela chave de conversa, pelo phone guardado e pela espera da IA.
+ */
+export function internationalPhoneDigits(
+  phone: string,
+  countryCode = "PT"
+): string {
+  const trimmed = phone.trim();
+  let digits = trimmed.replace(/\D/g, "");
+  const international = trimmed.startsWith("+") || digits.startsWith("00");
+  if (digits.startsWith("00")) {
+    digits = digits.slice(2);
+  }
+  if (!international) {
+    const nationalLen = NATIONAL_NUMBER_LENGTHS[countryCode] ?? 15;
+    if (digits.length <= nationalLen) {
+      digits = `${COUNTRY_DIAL_CODES[countryCode] ?? COUNTRY_DIAL_CODES.PT}${digits}`;
+    }
+  }
+  return digits;
+}
+
+/** Chave única de uma conversa inbound: canal + telefone internacional. */
+export function inboxConversationKey(
+  channel: string,
+  phone: string,
+  countryCode = "PT"
+): string {
+  // Canais entregam o remetente em formatos mistos ("912345678" local,
+  // "351912…", "+351912…", "00351…", JID Evolution): formatos equivalentes
+  // do mesmo número físico convergem na mesma conversa.
+  return `${channel}:${internationalPhoneDigits(phone, countryCode)}`;
+}

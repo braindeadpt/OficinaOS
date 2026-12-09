@@ -3663,5 +3663,7 @@
     "other": "Le service de facturation a refusé un des champs du document."
   },
   "customer_edit_address": "Adresse",
-  "customer_edit_notes": "Remarques"
+  "customer_edit_notes": "Remarques",
+  "bot_reply_debounce_label": "Attendez que le client ait fini d'écrire (secondes)",
+  "bot_reply_debounce_help": "L'IA attend aussi longtemps sans nouveaux messages, puis envoie une réponse pour toute la séquence (0 à 30 ; 0 réponse immédiatement, comme auparavant)."
 }

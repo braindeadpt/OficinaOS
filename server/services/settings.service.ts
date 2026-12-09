@@ -186,6 +186,7 @@ function normalizeOriginList(value: string | null | undefined): string | null {
 const botCreate = (input: UpdateShopSettingsInput) => ({
   botAiEnabled: input.botAiEnabled ?? false,
   botAiMaxRepliesPerConv: input.botAiMaxRepliesPerConv ?? 15,
+  botAiReplyDebounceSeconds: input.botAiReplyDebounceSeconds ?? 8,
   botAvgRepairDaysAfterPart: input.botAvgRepairDaysAfterPart ?? 1,
   botClosedFallbackText: input.botClosedFallbackText?.trim() || null,
   botInfoText: input.botInfoText?.trim() || null,
@@ -195,6 +196,7 @@ const botCreate = (input: UpdateShopSettingsInput) => ({
 const botUpdate = (input: UpdateShopSettingsInput) => ({
   botAiEnabled: input.botAiEnabled,
   botAiMaxRepliesPerConv: input.botAiMaxRepliesPerConv,
+  botAiReplyDebounceSeconds: input.botAiReplyDebounceSeconds,
   botAvgRepairDaysAfterPart: input.botAvgRepairDaysAfterPart,
   botWhatsAppTypingEnabled: input.botWhatsAppTypingEnabled,
   botClosedFallbackText:

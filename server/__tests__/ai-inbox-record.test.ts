@@ -1,6 +1,6 @@
+import { inboxConversationKey } from "@shared/utils/phone.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  inboxConversationKey,
   markConversationRead,
   recordInboundMessage,
   recordOutboundMessage,

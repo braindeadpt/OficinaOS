@@ -1,7 +1,7 @@
 import {
-  COUNTRY_DIAL_CODES,
-  NATIONAL_NUMBER_LENGTHS,
-} from "@shared/constants/countries.js";
+  inboxConversationKey,
+  internationalPhoneDigits,
+} from "@shared/utils/phone.js";
 import type { DbClient } from "../repositories/types.js";
 import { findCustomersByPhone } from "./bot-intents.js";
 
@@ -45,42 +45,8 @@ const CHANNEL_SUBJECT: Record<string, string> = {
   whatsapp: "WhatsApp",
 };
 
-/**
- * Dígitos no formato internacional (sem "+" nem "00"), com o indicativo
- * do país da loja quando o número chega local. Regra única partilhada
- * pela chave de conversa e pelo phone guardado — assim o reply staff
- * pode fazer prepend de "+" sem partir números locais.
- */
-export function internationalPhoneDigits(
-  phone: string,
-  countryCode = "PT"
-): string {
-  const trimmed = phone.trim();
-  let digits = trimmed.replace(/\D/g, "");
-  const international = trimmed.startsWith("+") || digits.startsWith("00");
-  if (digits.startsWith("00")) {
-    digits = digits.slice(2);
-  }
-  if (!international) {
-    const nationalLen = NATIONAL_NUMBER_LENGTHS[countryCode] ?? 15;
-    if (digits.length <= nationalLen) {
-      digits = `${COUNTRY_DIAL_CODES[countryCode] ?? COUNTRY_DIAL_CODES.PT}${digits}`;
-    }
-  }
-  return digits;
-}
-
-export function inboxConversationKey(
-  channel: string,
-  phone: string,
-  countryCode = "PT"
-): string {
-  // Canais entregam o remetente em formatos mistos ("912345678" local,
-  // "351912…", "+351912…", "00351…", JID Evolution): a key vai para o
-  // formato internacional com o indicativo do país da loja — formatos
-  // equivalentes do mesmo número físico convergem na mesma conversa.
-  return `${channel}:${internationalPhoneDigits(phone, countryCode)}`;
-}
+// A normalização telefónica vive em shared/utils/phone.js para ser
+// partilhada pela inbox e pela espera da IA sem dependências circulares.
 
 /** Indicativo do país da loja para a chave de conversa (uma query). */
 async function shopCountryCode(prisma: DbClient): Promise<string> {
@@ -801,8 +767,14 @@ export async function getConversationHistory(
   prisma: DbClient,
   conversationId: string,
   limit = 6,
-  excludeMessageId?: string
+  excludeMessageId?: string | string[]
 ): Promise<{ role: "assistant" | "user"; content: string }[]> {
+  let excludeIds: string[] = [];
+  if (Array.isArray(excludeMessageId)) {
+    excludeIds = excludeMessageId;
+  } else if (excludeMessageId) {
+    excludeIds = [excludeMessageId];
+  }
   const rows = await prisma.businessMessage.findMany({
     orderBy: { receivedAt: "desc" },
     select: { body: true, direction: true },
@@ -814,7 +786,7 @@ export async function getConversationHistory(
       // decisão de orçamento do AT2b) ficam na inbox para a equipa mas
       // NUNCA saem para o fornecedor de IA como contexto.
       direction: { in: ["INBOUND", "OUTBOUND"] },
-      ...(excludeMessageId ? { id: { not: excludeMessageId } } : {}),
+      ...(excludeIds.length > 0 ? { id: { notIn: excludeIds } } : {}),
     },
   });
   return rows.reverse().map((r) => ({
@@ -843,6 +815,17 @@ export async function cleanupBotInboundReceipts(
   const removed = await prisma.botInboundReceipt.deleteMany({
     where: { createdAt: { lt: cutoff } },
   });
+  // Sequências terminadas já não têm texto (apagado no fecho); o telefone
+  // e a chave também envelhecem com a mesma retenção da inbox.
+  const removedSequences = await prisma.botAiReplySequence.deleteMany({
+    where: { processedAt: { lt: cutoff }, status: "DONE" },
+  });
+  if (removedSequences.count > 0) {
+    log.info(
+      { days, removed: removedSequences.count },
+      "bot: retenção de sequências da IA aplicada"
+    );
+  }
   if (removed.count > 0) {
     log.info(
       { days, removed: removed.count },

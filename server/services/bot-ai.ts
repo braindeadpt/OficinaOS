@@ -300,6 +300,39 @@ async function postBotReplyRound(
   return res.body as BotAiBody;
 }
 
+/**
+ * Classificação só-regras para a espera da IA: devolve "none" quando a
+ * mensagem não tem regra determinística ({} da Cloud), "failure" quando a
+ * Cloud/rede falhou, ou a resposta da regra. Nunca chama IA nem conta quota.
+ */
+export async function probeBotRules(
+  ctx: BotToolCtx,
+  cloud: { apiUrl: string; token: string },
+  input: Omit<BotAiInput, "rulesOnly">
+): Promise<BotAiResult | "failure" | "none"> {
+  const messages: BotAiMessage[] = [
+    ...(input.history ?? []),
+    { content: input.userText, role: "user" },
+  ];
+  const body = await postBotReplyRound(
+    cloud,
+    { ...input, rulesOnly: true },
+    conversationKey(input.phone),
+    undefined,
+    messages,
+    0,
+    TOTAL_BUDGET_MS,
+    ctx.shopCard
+  );
+  if (!body) {
+    return "failure";
+  }
+  if (Object.keys(body).length === 0) {
+    return "none";
+  }
+  return parseReply(body, false) ?? "failure";
+}
+
 export async function askBotAi(
   ctx: BotToolCtx,
   cloud: { apiUrl: string; token: string },

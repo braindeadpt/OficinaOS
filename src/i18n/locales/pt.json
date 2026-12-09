@@ -3663,5 +3663,7 @@
     "other": "O serviço de faturação recusou um dos campos do documento."
   },
   "customer_edit_address": "Morada",
-  "customer_edit_notes": "Notas"
+  "customer_edit_notes": "Notas",
+  "bot_reply_debounce_label": "Aguarde que o cliente termine de escrever (segundos)",
+  "bot_reply_debounce_help": "A IA espera este número de segundos sem mensagens novas e depois envia uma única resposta para toda a sequência (0–30; 0 responde de imediato, como antes)."
 }

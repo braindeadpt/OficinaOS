@@ -9,7 +9,15 @@ import {
   findManyUsers,
 } from "../repositories/notification.repository.js";
 import type { DbClient } from "../repositories/types.js";
-import { askBotAi, type BotAiRulesContext } from "./bot-ai.js";
+import { askBotAi, type BotAiRulesContext, probeBotRules } from "./bot-ai.js";
+import {
+  type ClaimedBotAiSequence,
+  cancelBotAiSequence,
+  enqueueBotAiSequenceMessage,
+  finishBotAiSequenceSuccess,
+  requeueBotAiSequence,
+  requeueInterruptedBotAiSequence,
+} from "./bot-ai-sequences.js";
 import type { BotToolCtx } from "./bot-tools.js";
 import {
   CUSTOMER_JOB_VIEW_SELECT,
@@ -107,6 +115,8 @@ export interface BotAiChannelConfig {
   module: string;
   /** Módulos ativos conforme último sync de entitlements. */
   modules: string[];
+  /** Espera (0–30 s) sem mensagens novas antes de uma resposta de IA. */
+  replyDebounceSeconds?: number;
   /** Token da loja na Cloud (bearer do /ai/bot-reply). */
   token: string;
 }
@@ -725,10 +735,17 @@ export async function composeReply(
   msg: InboundMessage,
   plainText = false,
   opts: {
+    /** Mensagens anteriores da mesma sequência — entram como user messages
+     *  antes da atual sem dependerem de a inbox estar ativa. */
+    additionalUserMessages?: string[];
     allowQuoteDecision?: boolean;
     /** Mensagem inbound já gravada na inbox — a IA lê o histórico da
      *  conversa excluindo-a (o userText vai à parte, §G.4). */
-    inboxRecord?: { conversationId: string; messageId: string };
+    inboxRecord?: {
+      conversationId: string;
+      excludeMessageIds?: string[];
+      messageId: string;
+    };
     /** Chamado imediatamente antes de pedir a resposta à IA. */
     onAiStart?: () => void;
   } = {}
@@ -778,14 +795,24 @@ export async function composeReply(
   const toolCtx = buildToolCtx(ctx, ai, customers);
   // §G.4 — com a inbox ativa, o contexto vem das últimas 6 mensagens
   // gravadas (a atual excluída: vai como userText à parte).
-  const history = opts.inboxRecord
+  const persistedHistory = opts.inboxRecord
     ? await getConversationHistory(
         ctx.prisma,
         opts.inboxRecord.conversationId,
         6,
-        opts.inboxRecord.messageId
+        opts.inboxRecord.excludeMessageIds ?? opts.inboxRecord.messageId
       ).catch(() => undefined)
     : undefined;
+  const sequenceHistory = (opts.additionalUserMessages ?? []).map(
+    (content) => ({
+      content,
+      role: "user" as const,
+    })
+  );
+  const history =
+    persistedHistory || sequenceHistory.length > 0
+      ? [...(persistedHistory ?? []), ...sequenceHistory]
+      : undefined;
 
   if (ai.enabled) {
     opts.onAiStart?.();
@@ -811,12 +838,46 @@ export async function composeReply(
     return escalateFallback();
   }
 
+  return replyFromCloudResult({
+    allowQuoteDecision: opts.allowQuoteDecision,
+    ctx,
+    customerName,
+    customers,
+    jobs,
+    msg,
+    plainText,
+    res,
+  });
+}
+
+/** Aplica a ação da Cloud e compõe o BotReply final — partilhado pelo
+ *  pipeline normal e por uma regra classificada antes da espera da IA. */
+async function replyFromCloudResult(args: {
+  allowQuoteDecision?: boolean;
+  ctx: BotReplyCtx;
+  customerName: string | null;
+  customers: { id: string; name: string }[];
+  jobs: ActiveJob[];
+  msg: InboundMessage;
+  plainText: boolean;
+  res: NonNullable<Awaited<ReturnType<typeof askBotAi>>>;
+}): Promise<BotReply> {
+  const {
+    allowQuoteDecision,
+    ctx,
+    customerName,
+    customers,
+    jobs,
+    msg,
+    plainText,
+    res,
+  } = args;
   const executed = await executeCloudAction(
     ctx,
     res,
     msg,
     jobs,
-    opts.allowQuoteDecision !== false,
+    allowQuoteDecision !== false,
     customers,
     res.reply
   );
@@ -1089,6 +1150,12 @@ async function applyConversationAiLimit(
 }
 
 function botReplyExternalId(msg: InboundMessage, text: string): string {
+  // Uma geração da sequência é por si só a chave idempotente: o texto pode
+  // ser regenerado depois de um crash e a reentrega tem de bater na mesma
+  // mensagem outbound. Mensagens imediatas mantêm o digest do texto.
+  if (msg.id.startsWith("bot-ai-sequence:")) {
+    return `bot-reply:${msg.id}`;
+  }
   const digest = createHash("sha256").update(text).digest("hex").slice(0, 16);
   return `bot-reply:${msg.id}:${digest}`;
 }
@@ -1707,6 +1774,383 @@ async function recoverCommittedQuoteDecision(args: {
   });
 }
 
+/**
+ * Processa uma sequência já reclamada pelo worker. A resposta conta UMA
+ * vez no limite AT2 e passa pelo mesmo finalize/recibos das respostas
+ * imediatas; o id sintético por geração é a chave idempotente da sequência.
+ */
+export async function processClaimedBotAiSequence(
+  ctx: BotReplyCtx,
+  sequence: ClaimedBotAiSequence,
+  t: InboundTransport
+): Promise<void> {
+  const finishWithoutReply = async () => {
+    await finishBotAiSequenceSuccess(ctx.prisma, {
+      generation: sequence.generation,
+      processedMessageIds: sequence.messages.map((m) => m.id),
+      sequenceId: sequence.id,
+    });
+  };
+
+  const latest = sequence.messages.at(-1);
+  if (!latest) {
+    await finishWithoutReply();
+    return;
+  }
+
+  const conversation = await ctx.prisma.inboxConversation
+    .findUnique({
+      select: { aiPausedAt: true, aiReplyCount: true, id: true },
+      where: { conversationKey: sequence.conversationKey },
+    })
+    .catch(() => null);
+  if (
+    conversation?.aiPausedAt ||
+    !ctx.ai?.enabled ||
+    !ctx.ai.modules.includes(ctx.ai.module)
+  ) {
+    await cancelBotAiSequence(ctx.prisma, {
+      channel: sequence.channel,
+      phone: sequence.phone,
+    });
+    return;
+  }
+
+  const synthetic: InboundMessage = {
+    createdAt: latest.messageCreatedAt.toISOString(),
+    fromPhone: sequence.phone,
+    id: `bot-ai-sequence:${sequence.id}:${sequence.generation}`,
+    messageType: "text",
+    text: latest.text,
+  };
+  const sequenceMessageIds = sequence.messages
+    .map((m) => m.inboxMessageId)
+    .filter((id): id is string => typeof id === "string" && id.length > 0);
+  const latestInboxId = latest.inboxMessageId ?? synthetic.id;
+  const inboxRecord =
+    ctx.inbox?.enabled && conversation
+      ? {
+          conversationId: conversation.id,
+          excludeMessageIds: sequenceMessageIds,
+          messageId: latestInboxId,
+        }
+      : null;
+
+  const out = await composeReply(ctx, synthetic, t.plainText, {
+    additionalUserMessages: sequence.messages.slice(0, -1).map((m) => m.text),
+    allowQuoteDecision: t.allowQuoteDecision,
+    inboxRecord: inboxRecord ?? undefined,
+  });
+
+  // Texto novo ou cancelamento durante a chamada à IA invalida esta geração —
+  // verificação imediatamente antes do envio.
+  const fresh = await ctx.prisma.botAiReplySequence
+    .findUnique({
+      select: { generation: true, status: true },
+      where: { id: sequence.id },
+    })
+    .catch(() => null);
+  const freshConversation = conversation
+    ? await ctx.prisma.inboxConversation
+        .findUnique({
+          select: { aiPausedAt: true },
+          where: { id: conversation.id },
+        })
+        .catch(() => null)
+    : null;
+  if (freshConversation?.aiPausedAt) {
+    await cancelBotAiSequence(ctx.prisma, {
+      channel: sequence.channel,
+      phone: sequence.phone,
+    });
+    return;
+  }
+  if (
+    !fresh ||
+    fresh.generation !== sequence.generation ||
+    fresh.status !== "PROCESSING"
+  ) {
+    await requeueInterruptedBotAiSequence(ctx.prisma, sequence.id);
+    return;
+  }
+
+  let limitHandled = false;
+  let limitPausedAt: Date | undefined;
+  let aiRepliesForSummary = conversation?.aiReplyCount ?? 0;
+  const isAiReply = out.via !== "regra" && out.text.length > 0 && !t.silentSend;
+  if (inboxRecord && isAiReply) {
+    const res = await applyConversationAiLimit(
+      ctx,
+      synthetic,
+      out,
+      inboxRecord.conversationId,
+      aiRepliesForSummary
+    );
+    aiRepliesForSummary = res.aiReplies;
+    limitHandled = res.limitHandled;
+    limitPausedAt = res.limitPausedAt;
+  }
+
+  const handoffRetry: HandoffRetryState = {
+    completed: false,
+    pending: false,
+    replyFailed: false,
+    suppressReply: false,
+  };
+  const result = await finalizeInboundReply({
+    aiRepliesForSummary,
+    ctx,
+    handoffRetry,
+    inboxRecord,
+    limitHandled,
+    limitPausedAt,
+    msg: synthetic,
+    out,
+    t,
+  });
+
+  if (result.sent && !result.receiptIncomplete && !result.handoffIncomplete) {
+    await finishBotAiSequenceSuccess(ctx.prisma, {
+      generation: sequence.generation,
+      processedMessageIds: sequence.messages.map((m) => m.id),
+      sequenceId: sequence.id,
+    });
+    return;
+  }
+
+  if (sequence.attemptCount >= 5) {
+    ctx.log.warn(
+      { sequenceId: sequence.id },
+      "bot-ai-sequence: máximo de tentativas atingido"
+    );
+    await finishWithoutReply();
+    return;
+  }
+  const retryMs = Math.min(60_000, 10_000 * sequence.attemptCount);
+  await requeueBotAiSequence(ctx.prisma, {
+    generation: sequence.generation,
+    retryAt: new Date(Date.now() + retryMs),
+    sequenceId: sequence.id,
+  });
+}
+
+type AiSequenceClassification =
+  | { kind: "deferred"; result: InboundResult }
+  | { kind: "immediate"; out: BotReply }
+  | { kind: "normal" };
+
+/**
+ * Decide se uma mensagem entra na espera da IA. A classificação usa uma
+ * ronda rulesOnly da Cloud — nunca chama IA nem consome quota. Regras
+ * determinísticas continuam imediatas; falha da Cloud cai no comportamento
+ * anterior (resposta imediata) em vez de prender a mensagem numa fila.
+ */
+async function classifyMessageForAiSequence(args: {
+  convState: { aiPausedAt: Date | null; aiReplyCount: number } | null;
+  ctx: BotReplyCtx;
+  handoffRetry: HandoffRetryState;
+  inboxRecord: { conversationId: string; messageId: string } | null;
+  isStop: boolean;
+  msg: InboundMessage;
+  t: InboundTransport;
+}): Promise<AiSequenceClassification> {
+  const { convState, ctx, handoffRetry, inboxRecord, isStop, msg, t } = args;
+  const ai = ctx.ai;
+  const waitSeconds = ai?.replyDebounceSeconds ?? 0;
+  const aiOpen = Boolean(ai?.enabled && ai.modules.includes(ai.module));
+  const text = (msg.text ?? "").trim();
+  if (
+    !(ai && aiOpen) ||
+    waitSeconds <= 0 ||
+    waitSeconds > 30 ||
+    isStop ||
+    convState?.aiPausedAt ||
+    handoffRetry.pending ||
+    handoffRetry.replyFailed ||
+    t.silentSend ||
+    msg.messageType !== "text" ||
+    text.length === 0
+  ) {
+    return { kind: "normal" };
+  }
+
+  const { customers, jobs } = await findCustomerJobs(ctx, msg.fromPhone);
+  const customerName = customers[0]?.name ?? null;
+  const toolCtx = buildToolCtx(ctx, ai, customers);
+  const probe = await probeBotRules(toolCtx, ai, {
+    channel: ai.channel,
+    context: rulesContextInput(
+      ctx,
+      ai,
+      msg,
+      customerName,
+      jobs,
+      t.allowQuoteDecision
+    ),
+    phone: msg.fromPhone,
+    userText: text,
+  }).catch((err) => {
+    ctx.log.warn({ err }, `${t.channelLabel}: classificação rulesOnly falhou`);
+    return "failure" as const;
+  });
+
+  if (probe === "failure") {
+    return { kind: "normal" };
+  }
+  if (probe !== "none") {
+    const out = await replyFromCloudResult({
+      allowQuoteDecision: t.allowQuoteDecision,
+      ctx,
+      customerName,
+      customers,
+      jobs,
+      msg,
+      plainText: t.plainText === true,
+      res: probe,
+    });
+    return { kind: "immediate", out };
+  }
+
+  const settings = await ctx.prisma.shopSettings.findUnique({
+    select: { countryCode: true },
+    where: { id: "default" },
+  });
+  const createdAt = new Date(msg.createdAt);
+  try {
+    await enqueueBotAiSequenceMessage(ctx.prisma, {
+      channel: ai.channel,
+      countryCode: settings?.countryCode ?? "PT",
+      debounceSeconds: waitSeconds,
+      externalId: msg.id,
+      inboxMessageId: inboxRecord?.messageId,
+      messageCreatedAt: Number.isNaN(createdAt.getTime())
+        ? new Date()
+        : createdAt,
+      phone: msg.fromPhone,
+      text,
+    });
+  } catch (err) {
+    ctx.log.warn({ err }, `${t.channelLabel}: sequência da IA falhou`);
+    return { kind: "normal" };
+  }
+
+  const silent: BotReply = {
+    customerName,
+    escalate: false,
+    jobId: null,
+    text: "",
+    via: "regra",
+  };
+  const receiptPersisted = await upsertBotReceipt(ctx, msg, t, {
+    replyDoneAt: new Date(),
+    silentReply: true,
+  });
+  return {
+    kind: "deferred",
+    result: {
+      receiptIncomplete: !receiptPersisted,
+      reply: silent,
+      sent: receiptPersisted,
+    },
+  };
+}
+
+async function cancelPendingAiSequenceForStop(
+  ctx: BotReplyCtx,
+  msg: InboundMessage,
+  t: InboundTransport
+): Promise<void> {
+  try {
+    const settings = await ctx.prisma.shopSettings.findUnique({
+      select: { countryCode: true },
+      where: { id: "default" },
+    });
+    await cancelBotAiSequence(ctx.prisma, {
+      channel: ctx.ai?.channel ?? ctx.inbox?.channel ?? "whatsapp",
+      countryCode: settings?.countryCode ?? "PT",
+      phone: msg.fromPhone,
+    });
+  } catch (err) {
+    ctx.log.warn(
+      { err },
+      `${t.channelLabel}: cancelamento da sequência falhou`
+    );
+  }
+}
+
+async function composeAndFinalizeInbound(args: {
+  convState: { aiPausedAt: Date | null; aiReplyCount: number } | null;
+  ctx: BotReplyCtx;
+  handoffRetry: HandoffRetryState;
+  inboxRecord: { conversationId: string; messageId: string } | null;
+  isStop: boolean;
+  msg: InboundMessage;
+  t: InboundTransport;
+  withinLimit: boolean;
+}): Promise<InboundResult> {
+  const {
+    convState,
+    ctx,
+    handoffRetry,
+    inboxRecord,
+    isStop,
+    msg,
+    t,
+    withinLimit,
+  } = args;
+  const classified = await classifyMessageForAiSequence({
+    convState,
+    ctx,
+    handoffRetry,
+    inboxRecord,
+    isStop,
+    msg,
+    t,
+  });
+  if (classified.kind === "deferred") {
+    return classified.result;
+  }
+  const out =
+    classified.kind === "immediate"
+      ? classified.out
+      : await composeReply(ctx, msg, t.plainText, {
+          allowQuoteDecision: t.allowQuoteDecision,
+          inboxRecord: inboxRecord ?? undefined,
+          onAiStart: t.onAiStart,
+        });
+  if (isStop && !withinLimit) {
+    out.text = "";
+  }
+  let limitHandled = false;
+  let limitPausedAt: Date | undefined;
+  let aiRepliesForSummary = convState?.aiReplyCount ?? 0;
+  const isAiReply =
+    out.via !== "regra" && out.text.length > 0 && !isStop && !t.silentSend;
+  if (inboxRecord && isAiReply) {
+    const res = await applyConversationAiLimit(
+      ctx,
+      msg,
+      out,
+      inboxRecord.conversationId,
+      aiRepliesForSummary
+    );
+    aiRepliesForSummary = res.aiReplies;
+    limitHandled = res.limitHandled;
+    limitPausedAt = res.limitPausedAt;
+  }
+  return finalizeInboundReply({
+    aiRepliesForSummary,
+    ctx,
+    handoffRetry,
+    inboxRecord,
+    limitHandled,
+    limitPausedAt,
+    msg,
+    out,
+    t,
+  });
+}
+
 export async function handleInboundMessage(
   ctx: BotReplyCtx,
   msg: InboundMessage,
@@ -1728,6 +2172,9 @@ export async function handleInboundMessage(
     return stop.failure;
   }
   const isStop = stop.isStop;
+  if (isStop) {
+    await cancelPendingAiSequenceForStop(ctx, msg, t);
+  }
   // §G — caixa de entrada: grava TODAS as mensagens inbound antes de
   // qualquer decisão. A mensagem floodada por rate-limit também fica
   // registada — o limite é sobre respostas, não sobre o que a loja vê.
@@ -1782,40 +2229,14 @@ export async function handleInboundMessage(
   if (!(isStop || withinLimit)) {
     return null;
   }
-  const out = await composeReply(ctx, msg, t.plainText, {
-    allowQuoteDecision: t.allowQuoteDecision,
-    inboxRecord: inboxRecord ?? undefined,
-    onAiStart: t.onAiStart,
-  });
-  if (isStop && !withinLimit) {
-    out.text = "";
-  }
-  let limitHandled = false;
-  let limitPausedAt: Date | undefined;
-  let aiRepliesForSummary = convState?.aiReplyCount ?? 0;
-  const isAiReply =
-    out.via !== "regra" && out.text.length > 0 && !isStop && !t.silentSend;
-  if (inboxRecord && isAiReply) {
-    const res = await applyConversationAiLimit(
-      ctx,
-      msg,
-      out,
-      inboxRecord.conversationId,
-      aiRepliesForSummary
-    );
-    aiRepliesForSummary = res.aiReplies;
-    limitHandled = res.limitHandled;
-    limitPausedAt = res.limitPausedAt;
-  }
-  return finalizeInboundReply({
-    aiRepliesForSummary,
+  return composeAndFinalizeInbound({
+    convState,
     ctx,
     handoffRetry,
     inboxRecord,
-    limitHandled,
-    limitPausedAt,
+    isStop,
     msg,
-    out,
     t,
+    withinLimit,
   });
 }

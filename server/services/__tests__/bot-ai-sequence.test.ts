@@ -1,0 +1,305 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => ({
+  askBotAi: vi.fn(),
+  cancelBotAiSequence: vi.fn(async () => undefined),
+  claimDueBotAiSequences: vi.fn(),
+  enqueueBotAiSequenceMessage: vi.fn(async () => "enqueued" as const),
+  finishBotAiSequenceSuccess: vi.fn(async () => undefined),
+  probeBotRules: vi.fn(),
+  recordInboundMessage: vi.fn(async () => ({
+    conversationId: "conv-1",
+    created: true,
+    messageId: "inbox-m1",
+  })),
+  recordOutboundMessage: vi.fn(async () => ({
+    conversationId: "conv-1",
+    created: true,
+    messageId: "out-1",
+  })),
+  requeueBotAiSequence: vi.fn(async () => undefined),
+  requeueInterruptedBotAiSequence: vi.fn(async () => undefined),
+}));
+
+vi.mock("../bot-ai.js", () => ({
+  askBotAi: mocks.askBotAi,
+  probeBotRules: mocks.probeBotRules,
+}));
+vi.mock("../bot-ai-sequences.js", () => ({
+  cancelBotAiSequence: mocks.cancelBotAiSequence,
+  claimDueBotAiSequences: mocks.claimDueBotAiSequences,
+  enqueueBotAiSequenceMessage: mocks.enqueueBotAiSequenceMessage,
+  finishBotAiSequenceSuccess: mocks.finishBotAiSequenceSuccess,
+  requeueBotAiSequence: mocks.requeueBotAiSequence,
+  requeueInterruptedBotAiSequence: mocks.requeueInterruptedBotAiSequence,
+}));
+vi.mock("../inbox.service.js", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../inbox.service.js")>();
+  return {
+    ...original,
+    recordInboundMessage: mocks.recordInboundMessage,
+    recordOutboundMessage: mocks.recordOutboundMessage,
+  };
+});
+
+import type { BotReplyCtx, InboundMessage } from "../bot-intents.js";
+import {
+  handleInboundMessage,
+  processClaimedBotAiSequence,
+} from "../bot-intents.js";
+
+const PHONE = "351900000000";
+
+interface ReceiptWhere {
+  channel_externalId: { channel: string; externalId: string };
+}
+
+function makePrisma() {
+  const receipts = new Map<string, Record<string, unknown>>();
+  return {
+    $executeRaw: vi.fn(async () => 1),
+    $queryRaw: vi.fn(async () => []),
+    $transaction: vi.fn(),
+    auditLog: { findFirst: vi.fn(async () => null) },
+    botAiReplySequence: {
+      findUnique: vi.fn(async () => ({ generation: 1, status: "PROCESSING" })),
+    },
+    botInboundReceipt: {
+      findUnique: vi.fn(({ where }: { where: ReceiptWhere }) => {
+        const key = `${where.channel_externalId.channel}:${where.channel_externalId.externalId}`;
+        return Promise.resolve(receipts.get(key) ?? null);
+      }),
+      upsert: vi.fn(
+        ({
+          create,
+          update,
+          where,
+        }: {
+          create: Record<string, unknown>;
+          update: Record<string, unknown>;
+          where: ReceiptWhere;
+        }) => {
+          const key = `${where.channel_externalId.channel}:${where.channel_externalId.externalId}`;
+          const next = { ...(receipts.get(key) ?? create), ...update };
+          receipts.set(key, next);
+          return Promise.resolve(next);
+        }
+      ),
+    },
+    businessMessage: {
+      findFirst: vi.fn(async () => null),
+      findMany: vi.fn(async () => []),
+    },
+    customer: { update: vi.fn(async () => ({})) },
+    inboxConversation: {
+      findUnique: vi.fn(
+        async (): Promise<{
+          aiPausedAt: Date | null;
+          aiReplyCount: number;
+          id: string;
+        } | null> => ({
+          aiPausedAt: null,
+          aiReplyCount: 0,
+          id: "conv-1",
+        })
+      ),
+      updateMany: vi.fn(async () => ({ count: 1 })),
+    },
+    job: { findMany: vi.fn(async () => []) },
+    jobQuote: { findUnique: vi.fn(async () => null) },
+    shopSettings: { findUnique: vi.fn(async () => ({ countryCode: "PT" })) },
+  };
+}
+
+function makeCtx(prisma: ReturnType<typeof makePrisma>, debounce = 8) {
+  const ctx: BotReplyCtx = {
+    ai: {
+      apiUrl: "http://cloud",
+      avgRepairDaysAfterPart: 1,
+      botInfoText: null,
+      channel: "whatsapp",
+      enabled: true,
+      maxRepliesPerConv: 15,
+      module: "whatsapp-bot",
+      modules: ["whatsapp-bot", "ai-inbox"],
+      replyDebounceSeconds: debounce,
+      token: "tok",
+    },
+    currency: "EUR",
+    inbox: { channel: "whatsapp", enabled: true },
+    log: { error: vi.fn(), info: vi.fn(), warn: vi.fn() } as never,
+    notifyCtx: undefined,
+    prisma: prisma as never,
+    shopLabel: "Loja de teste",
+  };
+  return ctx;
+}
+
+function inbound(text: string, id: string): InboundMessage {
+  return {
+    createdAt: "2026-01-01T10:00:00.000Z",
+    fromPhone: PHONE,
+    id,
+    messageType: "text",
+    text,
+  };
+}
+
+const transport = () => ({
+  channelLabel: "WhatsApp",
+  send: vi.fn(async () => true),
+});
+
+function claimedSequence(texts: string[]) {
+  return {
+    attemptCount: 1,
+    channel: "whatsapp",
+    conversationKey: `whatsapp:${PHONE}`,
+    createdAt: new Date("2026-01-01T10:00:00.000Z"),
+    dueAt: new Date("2026-01-01T10:00:08.000Z"),
+    firstMessageAt: new Date("2026-01-01T10:00:00.000Z"),
+    generation: 1,
+    id: "seq-1",
+    lastMessageAt: new Date("2026-01-01T10:00:02.000Z"),
+    maxWaitUntil: new Date("2026-01-01T10:01:00.000Z"),
+    messages: texts.map((text, index) => ({
+      channel: "whatsapp",
+      createdAt: new Date(`2026-01-01T10:00:0${index}.000Z`),
+      externalId: `m${index + 1}`,
+      id: `row-${index + 1}`,
+      inboxMessageId: `inbox-m${index + 1}`,
+      messageCreatedAt: new Date(`2026-01-01T10:00:0${index}.000Z`),
+      sequenceId: "seq-1",
+      text,
+    })),
+    phone: PHONE,
+    processedAt: null,
+    processingStartedAt: new Date("2026-01-01T10:00:08.000Z"),
+    status: "PROCESSING",
+    updatedAt: new Date("2026-01-01T10:00:08.000Z"),
+  };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.probeBotRules.mockResolvedValue("none");
+  mocks.enqueueBotAiSequenceMessage.mockResolvedValue("enqueued");
+});
+
+describe("espera da IA por sequências", () => {
+  it("três mensagens seguidas ficam na sequência sem resposta imediata da IA", async () => {
+    const prisma = makePrisma();
+    const ctx = makeCtx(prisma);
+    for (const [index, text] of ["m-a", "m-b", "m-c"].entries()) {
+      const result = await handleInboundMessage(
+        ctx,
+        inbound(text, `m${index + 1}`),
+        transport()
+      );
+      expect(result?.sent).toBe(true);
+      expect(result?.reply.text).toBe("");
+    }
+    expect(mocks.enqueueBotAiSequenceMessage).toHaveBeenCalledTimes(3);
+    expect(mocks.askBotAi).not.toHaveBeenCalled();
+  });
+
+  it("o worker agrega a sequência numa única resposta e conta uma só vez no AT2", async () => {
+    const prisma = makePrisma();
+    const ctx = makeCtx(prisma);
+    mocks.askBotAi.mockResolvedValueOnce({
+      escalate: false,
+      reply: "resposta única",
+      via: "ia",
+    });
+    const send = vi.fn(async () => true);
+    await processClaimedBotAiSequence(
+      ctx,
+      claimedSequence(["m-a", "m-b", "m-c"]),
+      {
+        channelLabel: "WhatsApp",
+        send,
+      }
+    );
+    expect(mocks.askBotAi).toHaveBeenCalledTimes(1);
+    const input = mocks.askBotAi.mock.calls[0][2];
+    expect(input.userText).toBe("m-c");
+    expect(input.history).toEqual([
+      { content: "m-a", role: "user" },
+      { content: "m-b", role: "user" },
+    ]);
+    expect(send).toHaveBeenCalledTimes(1);
+    // Único UPDATE atomico da conversa: uma reserva AT2 para a sequência inteira.
+    expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
+    expect(mocks.finishBotAiSequenceSuccess).toHaveBeenCalledTimes(1);
+  });
+
+  it("uma regra determinística responde logo e não entra na sequência", async () => {
+    const prisma = makePrisma();
+    const ctx = makeCtx(prisma);
+    mocks.probeBotRules.mockResolvedValueOnce({
+      escalate: false,
+      reply: "resposta da regra",
+      via: "regra",
+    });
+    const send = vi.fn(async () => true);
+    const result = await handleInboundMessage(ctx, inbound("estado", "m1"), {
+      channelLabel: "WhatsApp",
+      send,
+    });
+    expect(result?.reply.text).toBe("resposta da regra");
+    expect(send).toHaveBeenCalledWith("resposta da regra");
+    expect(mocks.enqueueBotAiSequenceMessage).not.toHaveBeenCalled();
+    expect(mocks.askBotAi).not.toHaveBeenCalled();
+  });
+
+  it("PARAR a meio cancela a sequência e não chama a IA", async () => {
+    const prisma = makePrisma();
+    const ctx = makeCtx(prisma);
+    const result = await handleInboundMessage(
+      ctx,
+      inbound("PARAR", "m-stop"),
+      transport()
+    );
+    expect(result?.reply.text).toContain("deixas de receber");
+    expect(mocks.cancelBotAiSequence).toHaveBeenCalledTimes(1);
+    expect(mocks.enqueueBotAiSequenceMessage).not.toHaveBeenCalled();
+    expect(mocks.askBotAi).not.toHaveBeenCalled();
+  });
+
+  it("conversa assumida a meio da espera cancela sem resposta", async () => {
+    const prisma = makePrisma();
+    prisma.inboxConversation.findUnique.mockResolvedValueOnce({
+      aiPausedAt: new Date(),
+      aiReplyCount: 0,
+      id: "conv-1",
+    });
+    const ctx = makeCtx(prisma);
+    const send = vi.fn(async () => true);
+    await processClaimedBotAiSequence(ctx, claimedSequence(["m-a"]), {
+      channelLabel: "WhatsApp",
+      send,
+    });
+    expect(send).not.toHaveBeenCalled();
+    expect(mocks.askBotAi).not.toHaveBeenCalled();
+    expect(mocks.cancelBotAiSequence).toHaveBeenCalledTimes(1);
+  });
+
+  it("N = 0 mantém o comportamento imediato anterior", async () => {
+    const prisma = makePrisma();
+    const ctx = makeCtx(prisma, 0);
+    mocks.askBotAi.mockResolvedValueOnce({
+      escalate: false,
+      reply: "resposta imediata",
+      via: "ia",
+    });
+    const send = vi.fn(async () => true);
+    const result = await handleInboundMessage(ctx, inbound("pergunta", "m1"), {
+      channelLabel: "WhatsApp",
+      send,
+    });
+    expect(result?.reply.text).toBe("resposta imediata");
+    expect(mocks.probeBotRules).not.toHaveBeenCalled();
+    expect(mocks.enqueueBotAiSequenceMessage).not.toHaveBeenCalled();
+    expect(mocks.askBotAi).toHaveBeenCalledTimes(1);
+  });
+});

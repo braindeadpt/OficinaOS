@@ -976,7 +976,7 @@ export async function sendApprovedDraft(
 }
 
 /** Escolhe o transporte da conversa com as regras do canal (§G.5). */
-async function sendConversationText(
+export async function sendConversationText(
   prisma: PrismaClient,
   log: FastifyBaseLogger,
   settings: Awaited<ReturnType<typeof getOrCreateShopSettings>>,
