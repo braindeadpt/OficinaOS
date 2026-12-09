@@ -27,6 +27,7 @@ import { undoImportBatch } from "../services/import-batches.service.js";
 import {
   createImportBatch,
   failImportBatch,
+  failInterruptedImportBatches,
   finalizeImportBatch,
   ImportLineageCollector,
 } from "../services/import-lineage.js";
@@ -250,8 +251,11 @@ async function auditImport(
 
 // Import/export em massa — CSV/XLSX (o XLSX é convertido no cliente para
 // JSON antes do POST; o servidor só aceita o payload validado).
-// biome-ignore lint/suspicious/useAwait: FastifyPluginAsync requires async
 export const dataIoRoutes: FastifyPluginAsync = async (app) => {
+  await failInterruptedImportBatches(app.prisma).catch((error: unknown) => {
+    app.log.warn({ err: error }, "import batches: interrupted cleanup failed");
+  });
+
   app.get(
     "/export/jobs.csv",
     { preHandler: dataIoPermission },

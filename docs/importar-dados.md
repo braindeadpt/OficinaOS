@@ -122,7 +122,9 @@ batch. Every created or updated customer, job, part and service is linked to
 the batch with only the scalar before/after values needed for a safe undo;
 brands and device models created as a side effect of a job row are linked in
 the same way. If the confirmed write fails before commit, the batch is kept as
-`FAILED` instead of disappearing silently.
+`FAILED` instead of disappearing silently. Imports execute inside the shop
+server process, so a restart also marks any interrupted `RUNNING` batch as
+`FAILED` instead of leaving it permanently locked.
 
 When the batch finishes, the reconciliation shows:
 
@@ -138,8 +140,12 @@ Undo works in reverse write order:
 - created records are deleted only when they are still unchanged (the checks
   use the original values and conditional writes/deletes, so a concurrent edit
   is not overwritten);
-- records changed or removed after the import are listed and left untouched;
+- records changed or removed after the import are listed and left untouched —
+  for an imported job this includes later notes, photos, quotes, parts,
+  payments, referrals or return claims;
 - customer updates restore only fields that still hold the imported value;
+- a stock update is not reclaimed by an older batch when a later import batch
+  still owns that stock mutation, even if the numeric balance happens to match;
 - stock is restored with inverse `ADJUSTMENT` movements — stock ledger rows are
   never deleted. When the imported article itself is deleted, the movement keeps
   the immutable `partName` snapshot and the nullable FK becomes `NULL`;

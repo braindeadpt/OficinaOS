@@ -47,6 +47,7 @@ type UndoEntity = "brand" | "customer" | "device" | "job" | "part" | "repair";
 
 interface BatchRecordRow {
   action: string;
+  batchId: string;
   createdAt: Date;
   entity: string;
   id: string;
@@ -54,6 +55,7 @@ interface BatchRecordRow {
   previousValues: unknown;
   recordId: string;
   rowNo: number;
+  sequence: number;
   snapshot: unknown;
   writtenAt: Date;
 }
@@ -98,6 +100,59 @@ function unchangedSnapshot(
 ): boolean {
   const expected = asObject(snapshot);
   return fields.every((field) => sameScalar(current[field], expected[field]));
+}
+
+function isLaterImportMutation(
+  candidate: BatchRecordRow,
+  record: BatchRecordRow
+) {
+  const candidateTime = candidate.writtenAt.getTime();
+  const recordTime = record.writtenAt.getTime();
+  if (candidateTime > recordTime) {
+    return true;
+  }
+  if (candidateTime !== recordTime) {
+    return false;
+  }
+  if (candidate.batchId === record.batchId) {
+    return candidate.sequence > record.sequence;
+  }
+  // Wall-clock ties across batches are rare but ambiguous; blocking is safer
+  // than letting the older batch reclaim a balance owned by the newer one.
+  return true;
+}
+
+async function hasLaterImportedStockMutation(
+  db: DbClient,
+  record: BatchRecordRow
+): Promise<boolean> {
+  const candidates = await db.importBatchRecord.findMany({
+    select: {
+      batchId: true,
+      id: true,
+      mutationValues: true,
+      sequence: true,
+      writtenAt: true,
+    },
+    where: {
+      action: "update",
+      entity: "part",
+      id: { not: record.id },
+      recordId: record.recordId,
+      OR: [{ undoState: null }, { undoState: { not: "undone" } }],
+    },
+  });
+  return (
+    candidates as Array<
+      Pick<BatchRecordRow, "batchId" | "id" | "sequence" | "writtenAt"> & {
+        mutationValues: unknown;
+      }
+    >
+  ).some(
+    (candidate) =>
+      "stockQuantity" in asObject(candidate.mutationValues) &&
+      isLaterImportMutation(candidate as BatchRecordRow, record)
+  );
 }
 
 async function markRecord(
@@ -251,7 +306,10 @@ async function restorePartStock(
       partId: record.recordId,
     },
   });
-  if (laterNonImportMovement > 0) {
+  if (
+    laterNonImportMovement > 0 ||
+    (await hasLaterImportedStockMutation(db, record))
+  ) {
     outcome.blocked = true;
     return;
   }
@@ -419,6 +477,48 @@ async function deleteCreatedCustomer(db: DbClient, record: BatchRecordRow) {
   return deleted.count > 0;
 }
 
+async function hasPostImportJobActivity(
+  db: DbClient,
+  jobId: string,
+  writtenAt: Date
+): Promise<boolean> {
+  const createdAfter = { gt: writtenAt };
+  const [
+    notes,
+    photos,
+    quotes,
+    partsUsed,
+    partsWaiting,
+    repairs,
+    payments,
+    referrals,
+    returnClaims,
+  ] = await Promise.all([
+    db.jobNote.count({ where: { createdAt: createdAfter, jobId } }),
+    db.jobPhoto.count({ where: { createdAt: createdAfter, jobId } }),
+    db.jobQuote.count({ where: { jobId, sentAt: createdAfter } }),
+    db.jobPart.count({ where: { createdAt: createdAfter, jobId } }),
+    db.jobPartsWaiting.count({ where: { createdAt: createdAfter, jobId } }),
+    db.jobRepair.count({ where: { createdAt: createdAfter, jobId } }),
+    db.payment.count({ where: { createdAt: createdAfter, jobId } }),
+    db.jobReferral.count({ where: { createdAt: createdAfter, jobId } }),
+    db.returnClaim.count({
+      where: { createdAt: createdAfter, originalJobId: jobId },
+    }),
+  ]);
+  return [
+    notes,
+    photos,
+    quotes,
+    partsUsed,
+    partsWaiting,
+    repairs,
+    payments,
+    referrals,
+    returnClaims,
+  ].some((count) => count > 0);
+}
+
 async function deleteCreatedJob(db: DbClient, record: BatchRecordRow) {
   const current = await db.job.findUnique({
     select: {
@@ -437,6 +537,9 @@ async function deleteCreatedJob(db: DbClient, record: BatchRecordRow) {
     changedAfterImport(current, record) ||
     !unchangedSnapshot(current, record.snapshot, JOB_FIELDS)
   ) {
+    return false;
+  }
+  if (await hasPostImportJobActivity(db, record.recordId, record.writtenAt)) {
     return false;
   }
   // Audit entries are evidence and stay behind; only their FK is detached so

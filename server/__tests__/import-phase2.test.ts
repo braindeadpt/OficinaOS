@@ -2,6 +2,7 @@ import { AuditAction } from "@generated/client";
 import { describe, expect, it, vi } from "vitest";
 import { undoImportBatch } from "../services/import-batches.service.js";
 import { previewParts } from "../services/import-catalog.service.js";
+import { failInterruptedImportBatches } from "../services/import-lineage.js";
 
 function catalogDb(existing: Record<string, unknown>[]) {
   return {
@@ -70,6 +71,7 @@ describe("externalRef no catálogo de artigos", () => {
 
 function undoDb(options: {
   current: Record<string, unknown>;
+  laterImportRecords?: Record<string, unknown>[];
   record: Record<string, unknown>;
 }) {
   const movements: Record<string, unknown>[] = [];
@@ -78,6 +80,7 @@ function undoDb(options: {
   const part = { ...options.current };
   const batchRecord = {
     action: "create",
+    batchId: "batch-1",
     createdAt: new Date("2026-01-02T00:00:00Z"),
     entity: "part",
     id: "line-1",
@@ -85,6 +88,7 @@ function undoDb(options: {
     previousValues: null,
     recordId: "part-1",
     rowNo: 2,
+    sequence: 1,
     snapshot: null,
     writtenAt: new Date("2026-01-02T00:00:01Z"),
     ...options.record,
@@ -107,6 +111,7 @@ function undoDb(options: {
       update: vi.fn(async () => ({})),
     },
     importBatchRecord: {
+      findMany: vi.fn(async () => options.laterImportRecords ?? []),
       update: vi.fn(async () => ({})),
     },
     partsCatalog: {
@@ -259,6 +264,134 @@ describe("desfazer lotes de importação", () => {
     expect(fixture.movements[0]).toMatchObject({
       balanceAfter: 4,
       quantity: -6,
+    });
+  });
+
+  it("não deixa um lote antigo reclamar stock importado depois, mesmo com o mesmo saldo", async () => {
+    const fixture = undoDb({
+      current: {
+        ...createdPartSnapshot,
+        id: "part-1",
+        stockQuantity: 10,
+        updatedAt: new Date("2026-01-02T00:00:00Z"),
+      },
+      laterImportRecords: [
+        {
+          batchId: "batch-2",
+          id: "line-2",
+          mutationValues: { stockQuantity: 10 },
+          sequence: 1,
+          writtenAt: new Date("2026-01-02T00:00:02Z"),
+        },
+      ],
+      record: {
+        action: "update",
+        mutationValues: { stockQuantity: 10 },
+        previousValues: { stockQuantity: 4 },
+        snapshot: null,
+      },
+    });
+    const result = await undoImportBatch(fixture.db, "batch-1", "owner-1");
+    expect(result.status).toBe("PARTIALLY_UNDONE");
+    expect(result.changed).toEqual([
+      { entity: "part", recordId: "part-1", rowNo: 2 },
+    ]);
+    expect(fixture.part.stockQuantity).toBe(10);
+    expect(fixture.movements).toHaveLength(0);
+  });
+});
+
+function jobUndoDb(noteCount: number) {
+  const job = {
+    customerId: "customer-1",
+    deviceId: "device-1",
+    externalRef: null,
+    jobCode: "J000001",
+    reportedProblem: "Ecrã partido fictício",
+    status: "INTAKE",
+    updatedAt: new Date("2026-01-02T00:00:01Z"),
+  };
+  const batchRecord = {
+    action: "create",
+    batchId: "batch-job",
+    createdAt: new Date("2026-01-02T00:00:02Z"),
+    entity: "job",
+    id: "line-job",
+    mutationValues: null,
+    previousValues: null,
+    recordId: "job-1",
+    rowNo: 2,
+    sequence: 1,
+    snapshot: {
+      customerId: "customer-1",
+      deviceId: "device-1",
+      externalRef: null,
+      jobCode: "J000001",
+      reportedProblem: "Ecrã partido fictício",
+      status: "INTAKE",
+    },
+    writtenAt: new Date("2026-01-02T00:00:01Z"),
+  };
+  const zeroCount = vi.fn(async () => 0);
+  const db = {
+    $transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn(db)),
+    auditLog: {
+      create: vi.fn(async () => ({})),
+      updateMany: vi.fn(async () => ({ count: 1 })),
+    },
+    importBatch: {
+      findUnique: vi.fn(async () => ({
+        entity: "jobs-open",
+        id: "batch-job",
+        records: [batchRecord],
+        status: "COMPLETED",
+      })),
+      update: vi.fn(async () => ({})),
+    },
+    importBatchRecord: {
+      update: vi.fn(async () => ({})),
+    },
+    job: {
+      deleteMany: vi.fn(async () => ({ count: 1 })),
+      findUnique: vi.fn(async () => job),
+    },
+    jobNote: { count: vi.fn(async () => noteCount) },
+    jobPart: { count: zeroCount },
+    jobPartsWaiting: { count: zeroCount },
+    jobPhoto: { count: zeroCount },
+    jobQuote: { count: zeroCount },
+    jobReferral: { count: zeroCount },
+    jobRepair: { count: zeroCount },
+    payment: { count: zeroCount },
+    returnClaim: { count: zeroCount },
+  };
+  return { db: db as never };
+}
+
+describe("proteção de dados posteriores ao lote", () => {
+  it("não apaga uma reparação importada que recebeu uma nota depois", async () => {
+    const fixture = jobUndoDb(1);
+    const db = fixture.db as {
+      auditLog: { updateMany: ReturnType<typeof vi.fn> };
+      job: { deleteMany: ReturnType<typeof vi.fn> };
+    };
+    const result = await undoImportBatch(fixture.db, "batch-job", "owner-1");
+    expect(result.status).toBe("PARTIALLY_UNDONE");
+    expect(result.changed).toEqual([
+      { entity: "job", recordId: "job-1", rowNo: 2 },
+    ]);
+    expect(db.job.deleteMany).not.toHaveBeenCalled();
+    expect(db.auditLog.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("marca lotes RUNNING interrompidos como FAILED ao reiniciar", async () => {
+    const updateMany = vi.fn(async () => ({ count: 1 }));
+    await failInterruptedImportBatches({
+      importBatch: { updateMany },
+    } as never);
+    expect(updateMany).toHaveBeenCalledWith({
+      data: { status: "FAILED" },
+      where: { status: "RUNNING" },
     });
   });
 });

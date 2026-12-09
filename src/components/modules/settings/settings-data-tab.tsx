@@ -455,12 +455,10 @@ function MappingActionButtons({
 function ImportCard({
   busy,
   entity,
-  onImportConfirmed,
   setBusy,
 }: {
   busy: boolean;
   entity: ImportEntity;
-  onImportConfirmed: () => void;
   setBusy: (busy: boolean) => void;
 }) {
   const { t } = useTranslation();
@@ -790,7 +788,7 @@ function ImportCard({
         previewToken: preview.previewToken,
       });
       handleConfirmedSummary(res.data as ImportSummary, preview);
-      onImportConfirmed();
+      window.dispatchEvent(new Event(IMPORT_BATCHES_REFRESH_EVENT));
     } catch (err) {
       handleConfirmError(err);
     } finally {
@@ -1459,6 +1457,13 @@ function ImportBatchesCard() {
 
   useEffect(() => {
     loadBatches();
+    const refresh = () => {
+      loadBatches();
+    };
+    window.addEventListener(IMPORT_BATCHES_REFRESH_EVENT, refresh);
+    return () => {
+      window.removeEventListener(IMPORT_BATCHES_REFRESH_EVENT, refresh);
+    };
   }, [loadBatches]);
 
   const undoBatch = async (batch: ImportBatchListItem) => {
@@ -1615,6 +1620,8 @@ function ImportBatchesCard() {
   );
 }
 
+const IMPORT_BATCHES_REFRESH_EVENT = "oficinaos:import-batches-refresh";
+
 const EXPORT_ENTITIES: ExportEntity[] = ["parts", "repairs", "jobs"];
 const IMPORT_ENTITIES_ORDER: ImportEntity[] = [
   "customers",
@@ -1628,7 +1635,6 @@ export default function SettingsDataTab() {
   const { t } = useTranslation();
   const [importEntity, setImportEntity] = useState<ImportEntity>("customers");
   const [importBusy, setImportBusy] = useState(false);
-  const [batchesRefreshKey, setBatchesRefreshKey] = useState(0);
 
   const entityLabel = (e: ImportEntity) => t(IMPORT_LABELS[e]);
 
@@ -1673,12 +1679,9 @@ export default function SettingsDataTab() {
           busy={importBusy}
           entity={importEntity}
           key={importEntity}
-          onImportConfirmed={() =>
-            setBatchesRefreshKey((current) => current + 1)
-          }
           setBusy={setImportBusy}
         />
-        <ImportBatchesCard key={batchesRefreshKey} />
+        <ImportBatchesCard />
       </section>
 
       <section>

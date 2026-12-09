@@ -148,6 +148,17 @@ export async function failImportBatch(
   });
 }
 
+/** Imports execute in this server process. After a restart, any RUNNING batch
+ * is therefore interrupted rather than active and must not stay immutable. */
+export async function failInterruptedImportBatches(
+  db: DbClient
+): Promise<void> {
+  await db.importBatch.updateMany({
+    data: { status: "FAILED" },
+    where: { status: "RUNNING" },
+  });
+}
+
 function sampleRowNumbers(rows: unknown[]): number[] {
   const rowNumbers = rows.map((_, index) => index + 2);
   for (let i = rowNumbers.length - 1; i > 0; i--) {
