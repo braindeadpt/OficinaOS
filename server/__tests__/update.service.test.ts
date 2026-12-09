@@ -9,6 +9,7 @@ import {
   detectInstallMode,
   isUpdateInProgress,
   readUpdateStatus,
+  releaseDownloadBase,
   verifySha256,
 } from "../services/update.service.js";
 
@@ -142,6 +143,14 @@ describe("isUpdateInProgress", () => {
         isUpdateInProgress({ state, detail: "", updatedAt: "" } as never)
       ).toBe(false);
     }
+  });
+});
+
+describe("releaseDownloadBase", () => {
+  it("pins asset downloads to the release tag shown to the operator", () => {
+    expect(releaseDownloadBase("1.2.3")).toBe(
+      "https://github.com/braindeadpt/OficinaOS/releases/download/v1.2.3"
+    );
   });
 });
 

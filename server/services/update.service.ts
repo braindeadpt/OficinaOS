@@ -15,6 +15,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { AppError } from "@shared/errors/app-error.js";
 import { assertNotDemoMode } from "../lib/demo.js";
+import type { DbClient } from "../repositories/types.js";
 import { logger } from "../utils/logger.js";
 import { getAppVersionInfo } from "./app-version.service.js";
 
@@ -65,8 +66,8 @@ const UPDATE_SHA = "oficinaos-app-update.zip.sha256";
 // restoring app.prev when a file was locked).
 const APPLY_SCRIPT = "update-apply.ps1";
 const APPLY_SCRIPT_SHA = `${APPLY_SCRIPT}.sha256`;
-const RELEASES_LATEST_DOWNLOAD =
-  "https://github.com/braindeadpt/OficinaOS/releases/latest/download";
+const RELEASES_DOWNLOAD =
+  "https://github.com/braindeadpt/OficinaOS/releases/download";
 const IN_PROGRESS: ReadonlySet<UpdatePhase> = new Set([
   "downloading",
   "starting",
@@ -187,8 +188,14 @@ export function verifySha256(file: string, expected: string): boolean {
   return actual === hex;
 }
 
-export async function getUpdateState(): Promise<UpdateState> {
-  const info = await getAppVersionInfo();
+// release.yml only publishes v<package.json version> tags. Pin the exact
+// version shown to the operator instead of following releases/latest/download.
+export function releaseDownloadBase(version: string): string {
+  return `${RELEASES_DOWNLOAD}/v${encodeURIComponent(version)}`;
+}
+
+export async function getUpdateState(prisma: DbClient): Promise<UpdateState> {
+  const info = await getAppVersionInfo(prisma);
   const installMode = detectInstallMode();
   const appDir = process.cwd();
   const paths = buildPaths(installMode, appDir, process.env.ProgramData ?? "");
@@ -257,24 +264,18 @@ function secureStagingDir(dir: string, strict: boolean): void {
 
 async function applyUpdate(
   state: UpdateState,
+  targetVersion: string,
   paths: Paths,
   setStatus: (s: UpdateStatus) => void,
   fetchImpl: typeof fetch
 ): Promise<void> {
   const now = () => new Date().toISOString();
+  const downloadBase = releaseDownloadBase(targetVersion);
   try {
     const shaFile = path.join(paths.stagingDir, UPDATE_SHA);
     await Promise.all([
-      downloadFile(
-        `${RELEASES_LATEST_DOWNLOAD}/${UPDATE_ZIP}`,
-        paths.zipFile,
-        fetchImpl
-      ),
-      downloadFile(
-        `${RELEASES_LATEST_DOWNLOAD}/${UPDATE_SHA}`,
-        shaFile,
-        fetchImpl
-      ),
+      downloadFile(`${downloadBase}/${UPDATE_ZIP}`, paths.zipFile, fetchImpl),
+      downloadFile(`${downloadBase}/${UPDATE_SHA}`, shaFile, fetchImpl),
     ]);
     const sha = await readFile(shaFile, "utf-8");
     if (!verifySha256(paths.zipFile, sha)) {
@@ -300,12 +301,12 @@ async function applyUpdate(
   try {
     await Promise.all([
       downloadFile(
-        `${RELEASES_LATEST_DOWNLOAD}/${APPLY_SCRIPT}`,
+        `${downloadBase}/${APPLY_SCRIPT}`,
         paths.applyScript,
         fetchImpl
       ),
       downloadFile(
-        `${RELEASES_LATEST_DOWNLOAD}/${APPLY_SCRIPT_SHA}`,
+        `${downloadBase}/${APPLY_SCRIPT_SHA}`,
         applyShaFile,
         fetchImpl
       ),
@@ -376,13 +377,15 @@ async function applyUpdate(
 }
 
 export async function startUpdate(
+  prisma: DbClient,
   fetchImpl: typeof fetch = fetch
 ): Promise<UpdateState> {
   // Self-update spawns a PowerShell that swaps the install — never on a
   // shared public demo.
   assertNotDemoMode();
-  const state = await getUpdateState();
-  if (!(state.updateAvailable && state.latest)) {
+  const state = await getUpdateState(prisma);
+  const targetVersion = state.latest;
+  if (!(state.updateAvailable && targetVersion)) {
     throw new AppError("VALIDATION_ERROR", { reason: "no update available" });
   }
   if (!state.canSelfUpdate) {
@@ -409,13 +412,13 @@ export async function startUpdate(
     writeFileSync(paths.statusFile, JSON.stringify(s));
   const now = () => new Date().toISOString();
 
-  setStatus({ state: "downloading", detail: state.latest, updatedAt: now() });
+  setStatus({ state: "downloading", detail: targetVersion, updatedAt: now() });
 
   // O download (~90 MB) corre em background — a rota responde logo e o
   // cliente acompanha via GET /settings/update/status (o timeout de 15 s
   // do axios cortava o POST a meio do download). Erros vão para o status
   // file; o catch aqui só impede um unhandled rejection.
-  applyUpdate(state, paths, setStatus, fetchImpl).catch((err) =>
+  applyUpdate(state, targetVersion, paths, setStatus, fetchImpl).catch((err) =>
     logger.error({ err }, "update apply failed")
   );
 
