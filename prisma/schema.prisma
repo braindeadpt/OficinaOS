@@ -1024,9 +1024,13 @@ model StockMovement {
   // article identity after the FK is set null.
   partId       String?
   part         PartsCatalog? @relation(fields: [partId], references: [id], onDelete: SetNull)
-  partName     String?       @db.VarChar(120)
-  partCode     String?       @db.VarChar(80)
-  partCategory String?       @db.VarChar(40)
+  // Immutable copy of the catalogue-row id as it was when the movement was
+  // written. Unlike partId, this survives SetNull and cannot be reused by a
+  // later catalogue row, so detached ledger history never mixes lifetimes.
+  partLifetimeId String?       @db.VarChar(80)
+  partName       String?       @db.VarChar(120)
+  partCode       String?       @db.VarChar(80)
+  partCategory   String?       @db.VarChar(40)
 
   type         MovementType
   quantity     Int // signed delta: positive in, negative out

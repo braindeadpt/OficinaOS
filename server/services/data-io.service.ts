@@ -350,6 +350,7 @@ async function adjustImportedPartStock(
       ...stockMovementIdentity({
         category: lockedRow.category,
         code: lockedRow.code,
+        id: existing.id,
         name: String(lockedRow.name ?? existing.name),
       }),
       type: "ADJUSTMENT",

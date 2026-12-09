@@ -11,15 +11,18 @@ function nullableIdentityText(value: unknown): string | null {
 export function stockMovementIdentity(part: {
   category?: unknown;
   code?: unknown;
+  id?: unknown;
   name: string;
 }): {
   partCategory: string | null;
   partCode: string | null;
+  partLifetimeId: string | null;
   partName: string;
 } {
   return {
     partCategory: nullableIdentityText(part.category),
     partCode: nullableIdentityText(part.code),
+    partLifetimeId: nullableIdentityText(part.id),
     partName: part.name,
   };
 }

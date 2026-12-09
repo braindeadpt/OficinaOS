@@ -74,6 +74,7 @@ interface InventoryMovement {
   partCategory: string | null;
   partCode: string | null;
   partId: string | null;
+  partLifetimeId: string | null;
   partName: string | null;
   quantity: number;
   unitCost: unknown;
@@ -111,7 +112,9 @@ function groupInventoryMovements(movements: InventoryMovement[]): {
     if (!movement.partName) {
       continue;
     }
-    const key = JSON.stringify([movement.partCode ?? "", movement.partName]);
+    const key = movement.partLifetimeId
+      ? `lifetime:${movement.partLifetimeId}`
+      : JSON.stringify([movement.partCode ?? "", movement.partName]);
     const group = detachedByIdentity.get(key) ?? {
       last: movement,
       movements: [],
@@ -276,6 +279,7 @@ export function inventoryAtPreview(
           partCategory: true,
           partCode: true,
           partId: true,
+          partLifetimeId: true,
           partName: true,
           quantity: true,
           unitCost: true,

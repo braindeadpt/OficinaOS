@@ -15,6 +15,7 @@ function makePrisma(input: {
     partCategory?: string | null;
     partCode?: string | null;
     partId: string | null;
+    partLifetimeId?: string | null;
     partName?: string | null;
     quantity: number;
     unitCost: number | null;
@@ -96,6 +97,7 @@ describe("inventory-at", () => {
           partCategory: "PART",
           partCode: "P000123",
           partId: null,
+          partLifetimeId: "life-1",
           partName: "Ecrã importado",
           quantity: 5,
           unitCost: 20,
@@ -107,6 +109,7 @@ describe("inventory-at", () => {
           partCategory: "PART",
           partCode: "P000123",
           partId: null,
+          partLifetimeId: "life-1",
           partName: "Ecrã importado",
           quantity: -5,
           unitCost: null,
@@ -127,6 +130,42 @@ describe("inventory-at", () => {
 
     const afterUndo = await inventoryAtPreview(prisma as never, "2026-01-03");
     expect(afterUndo.rows).toHaveLength(0);
+  });
+
+  it("não mistura vidas diferentes do catálogo com o mesmo nome e código", async () => {
+    const prisma = makePrisma({
+      movements: [
+        {
+          balanceAfter: 5,
+          createdAt: new Date("2025-12-20T10:00:00Z"),
+          id: "m-life-1",
+          partCategory: "PART",
+          partCode: "P000123",
+          partId: null,
+          partLifetimeId: "life-1",
+          partName: "Ecrã importado",
+          quantity: 5,
+          unitCost: 20,
+        },
+        {
+          balanceAfter: 3,
+          createdAt: new Date("2025-12-21T10:00:00Z"),
+          id: "m-life-2",
+          partCategory: "PART",
+          partCode: "P000123",
+          partId: null,
+          partLifetimeId: "life-2",
+          partName: "Ecrã importado",
+          quantity: 3,
+          unitCost: 10,
+        },
+      ],
+    });
+
+    const preview = await inventoryAtPreview(prisma as never, "2025-12-31");
+    expect(preview.rows).toHaveLength(2);
+    expect(preview.rows.map((row) => row.quantity).sort()).toEqual([3, 5]);
+    expect(preview.rows.map((row) => row.unitCost).sort()).toEqual([10, 20]);
   });
 
   it("calcula o stock numa data passada pelo último movimento anterior", async () => {

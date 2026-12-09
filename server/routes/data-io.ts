@@ -52,6 +52,11 @@ const dataIoPermission = requirePermission({ settings: ["edit"] });
 
 // Import bodies stay chunked (≤500 rows of JSON per request); 5 MB is the cap.
 const IMPORT_BODY_LIMIT = 5 * 1024 * 1024;
+// A demo partilha a mesma identidade OWNER entre visitantes: nomes/hashes de
+// ficheiros reais podem revelar dados do negócio, por isso a lista pública
+// mantém as contagens mas redige esses metadados.
+const DEMO_BATCH_FILE_HASH = "0".repeat(64);
+const DEMO_BATCH_FILE_NAME = "demo-import.csv";
 
 const entitySchema = z.enum(IMPORT_ENTITIES);
 
@@ -398,8 +403,17 @@ export const dataIoRoutes: FastifyPluginAsync = async (app) => {
       take: take + 1,
       where: query.data.entity ? { entity: query.data.entity } : {},
     });
+    const items = batches.slice(0, take).map((batch) =>
+      isDemoMode()
+        ? {
+            ...batch,
+            fileHash: DEMO_BATCH_FILE_HASH,
+            fileName: DEMO_BATCH_FILE_NAME,
+          }
+        : batch
+    );
     return {
-      items: batches.slice(0, take),
+      items,
       nextOffset: batches.length > take ? query.data.offset + take : null,
     };
   });

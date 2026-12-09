@@ -374,6 +374,7 @@ describe("create sale", () => {
         balanceAfter: 8,
         createdById: "user-1",
         partId: "part-1",
+        partLifetimeId: "part-1",
         quantity: -2,
         type: "CONSUMPTION",
       },

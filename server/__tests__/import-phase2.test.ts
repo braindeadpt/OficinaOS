@@ -585,6 +585,7 @@ describe("desfazer lotes de importação", () => {
       partCategory: "SCREEN",
       partCode: "P000001",
       partId: null,
+      partLifetimeId: "part-1",
       partName: "Vidro fictício",
       quantity: -10,
       type: "ADJUSTMENT",

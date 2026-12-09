@@ -2,6 +2,7 @@ import { isAppError } from "@shared/errors/app-error.js";
 import { roles } from "@shared/permissions";
 import Fastify from "fastify";
 import { describe, expect, it, vi } from "vitest";
+import { resetEnvForTests } from "../config/env.js";
 import { dataIoRoutes } from "../routes/data-io.js";
 
 function addImportBatchMocks(target: unknown): void {
@@ -585,6 +586,7 @@ describe("parts import", () => {
         partId: "p-new",
         partCategory: "OTHER",
         partCode: expect.any(String),
+        partLifetimeId: "p-new",
         partName: "Screen",
         type: "ADJUSTMENT",
         quantity: 7,
@@ -1013,6 +1015,48 @@ describe("GET /api/import/batches pagination", () => {
     expect(prisma.importBatch.findMany).toHaveBeenCalledWith(
       expect.objectContaining({ skip: 20, take: 21 })
     );
+  });
+
+  it("redacts file metadata in DEMO_MODE", async () => {
+    const prisma = {
+      importBatch: {
+        findMany: vi.fn(async () => [
+          {
+            fileHash: "a".repeat(64),
+            fileName: "clientes-da-loja.csv",
+            id: "batch-demo",
+          },
+        ]),
+      },
+    };
+    const previousDemoMode = process.env.DEMO_MODE;
+    process.env.DEMO_MODE = "true";
+    resetEnvForTests();
+    try {
+      const app = buildApp(prisma);
+      const res = await app.inject({
+        method: "GET",
+        url: "/api/import/batches",
+      });
+
+      expect(res.statusCode).toBe(200);
+      const body = res.json() as {
+        items: { fileHash: string; fileName: string; id: string }[];
+      };
+      expect(body.items[0]).toMatchObject({
+        fileHash: "0".repeat(64),
+        fileName: "demo-import.csv",
+        id: "batch-demo",
+      });
+      expect(body.items[0]?.fileName).not.toContain("clientes");
+    } finally {
+      if (previousDemoMode === undefined) {
+        delete process.env.DEMO_MODE;
+      } else {
+        process.env.DEMO_MODE = previousDemoMode;
+      }
+      resetEnvForTests();
+    }
   });
 
   it("rejects a negative offset", async () => {
