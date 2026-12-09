@@ -665,9 +665,7 @@ async function processParsed(
         await revokeConsentForStop(prisma, parsed.fromPhone, parsed.text, {
           channel: "evolution",
           externalId: msg.id,
-        }).catch((err) =>
-          log.warn({ err }, "evolution: revogação STOP falhou")
-        );
+        });
       }
       return false;
     }
@@ -680,7 +678,7 @@ async function processParsed(
     await revokeConsentForStop(prisma, parsed.fromPhone, parsed.text, {
       channel: "evolution",
       externalId: msg.id,
-    }).catch((err) => log.warn({ err }, "evolution: revogação STOP falhou"));
+    });
     return false;
   }
   if (inboxEnabled) {
@@ -698,7 +696,7 @@ async function processParsed(
     await revokeConsentForStop(prisma, parsed.fromPhone, parsed.text, {
       channel: "evolution",
       externalId: msg.id,
-    }).catch((err) => log.warn({ err }, "evolution: revogação STOP falhou"));
+    });
     return false;
   }
   return processOne(

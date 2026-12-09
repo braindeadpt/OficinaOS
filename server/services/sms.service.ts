@@ -188,7 +188,7 @@ export async function handleInboundSms(
     if (settings.shopMode === "ponto_only") {
       await revokeConsentForStop(prisma, fromPhone, text, {
         channel: "sms",
-      }).catch((err) => log.warn({ err }, "sms: revogação STOP falhou"));
+      });
       return;
     }
     await recordInboundMessage(prisma, log, {
@@ -199,7 +199,7 @@ export async function handleInboundSms(
     if (isStopText(text)) {
       await revokeConsentForStop(prisma, fromPhone, text, {
         channel: "sms",
-      }).catch((err) => log.warn({ err }, "sms: revogação STOP falhou"));
+      });
     }
     return;
   }
