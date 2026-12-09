@@ -492,6 +492,9 @@ export interface InboundResult {
   /** O transporte do cliente falhou — só este caso consome uma
    *  tentativa de envio nas filas com teto. */
   transportFailed?: boolean;
+  /** O transporte não confirmou se o provider aceitou a mensagem. Não
+   *  é uma rejeição confirmada: repetir automaticamente podia duplicar. */
+  uncertainDelivery?: boolean;
 }
 
 function serializeJobs(
@@ -1025,6 +1028,7 @@ export interface InboundTransport {
     messageId?: string;
     metaError?: TransportMetaError;
     success: boolean;
+    uncertain?: boolean;
   }>;
   /** Envio suprimido (mensagem >23 h Meta, bot suspenso): o pipeline
    *  corre mas nada sai — a inbox grava o inbound, não o "envio". */
@@ -1197,9 +1201,9 @@ async function sendAndRecordReply(
   handledBy: string = INBOX_HANDLED_BOT,
   allowedPause?: Date,
   conversationId?: string
-): Promise<boolean> {
+): Promise<{ sent: boolean; uncertain: boolean }> {
   if (text.length === 0) {
-    return true;
+    return { sent: true, uncertain: false };
   }
   const externalId = botReplyExternalId(msg, text);
   if (ctx.inbox?.enabled && !t.silentSend) {
@@ -1215,10 +1219,11 @@ async function sendAndRecordReply(
       })
       .catch(() => null);
     if (alreadySent) {
-      return true;
+      return { sent: true, uncertain: false };
     }
   }
   let sent = true;
+  let uncertain = false;
   let messageId: string | undefined;
   let metaError: TransportMetaError | undefined;
   try {
@@ -1227,6 +1232,7 @@ async function sendAndRecordReply(
         ? await t.sendWithId(text, allowedPause)
         : await t.sendWithId(text);
       sent = result.success;
+      uncertain = result.uncertain === true;
       messageId = result.messageId;
       metaError = result.metaError;
     } else {
@@ -1258,7 +1264,7 @@ async function sendAndRecordReply(
       ctx.log.warn({ err }, `${t.channelLabel}: inbox outbound falhou`)
     );
   }
-  return sent;
+  return { sent, uncertain };
 }
 
 async function handleEscalation(
@@ -1334,6 +1340,16 @@ async function markInboundAttempt(args: {
   });
 }
 
+function failedReceiptState(now: Date, uncertain: boolean) {
+  return {
+    replyFailedAt: now,
+    // Uma rejeição confirmada limpa a fronteira da tentativa anterior;
+    // uma incógnita conserva `replyStartedAt`/`replySubmittedAt` para a
+    // recuperação reconhecer que o provider pode já ter aceite o texto.
+    ...(uncertain ? {} : { replyStartedAt: null, replySubmittedAt: null }),
+  };
+}
+
 async function finalizeInboundReply(args: {
   aiRepliesForSummary: number;
   ctx: BotReplyCtx;
@@ -1375,7 +1391,7 @@ async function finalizeInboundReply(args: {
     }
     return { receiptIncomplete: true, reply: out, sent: false };
   }
-  const sent = await sendAndRecordReply(
+  const sendResult = await sendAndRecordReply(
     ctx,
     msg,
     t,
@@ -1384,6 +1400,8 @@ async function finalizeInboundReply(args: {
     limitPausedAt,
     inboxRecord?.conversationId
   );
+  const sent = sendResult.sent;
+  const uncertainDelivery = !sent && sendResult.uncertain;
   if (limitHandled && !sent && inboxRecord && limitPausedAt) {
     await rollbackFailedLimitHandoff(
       ctx.prisma,
@@ -1408,8 +1426,7 @@ async function finalizeInboundReply(args: {
       handoffPendingAt: staffNotified ? null : new Date(),
       jobCode: out.jobCode ?? null,
       jobId: out.jobId,
-      replyFailedAt: new Date(),
-      replyStartedAt: null,
+      ...failedReceiptState(new Date(), uncertainDelivery),
       silentReply: false,
     });
     return {
@@ -1418,6 +1435,7 @@ async function finalizeInboundReply(args: {
       reply: out,
       sent: false,
       transportFailed: out.text.length > 0,
+      uncertainDelivery,
     };
   }
   const handoffComplete =
@@ -1438,6 +1456,7 @@ async function finalizeInboundReply(args: {
     handoffRequired,
     msg,
     out,
+    sendUncertain: uncertainDelivery,
     sent,
     t,
   });
@@ -1447,6 +1466,7 @@ async function finalizeInboundReply(args: {
     reply: out,
     sent: sent && handoffComplete && receiptPersisted,
     transportFailed: out.text.length > 0 && !sent,
+    uncertainDelivery,
   };
 }
 
@@ -1456,10 +1476,20 @@ async function persistInboundReceipt(args: {
   handoffRequired: boolean;
   msg: InboundMessage;
   out: BotReply;
+  sendUncertain: boolean;
   sent: boolean;
   t: InboundTransport;
 }): Promise<boolean> {
-  const { ctx, handoffComplete, handoffRequired, msg, out, sent, t } = args;
+  const {
+    ctx,
+    handoffComplete,
+    handoffRequired,
+    msg,
+    out,
+    sendUncertain,
+    sent,
+    t,
+  } = args;
   const replyDone = sent || out.text.length === 0;
   const now = new Date();
   const metadata = {
@@ -1469,17 +1499,7 @@ async function persistInboundReceipt(args: {
   };
   const replyState = replyDone
     ? { replyDoneAt: now, replyFailedAt: null, replyStartedAt: null }
-    : {
-        replyFailedAt: now,
-        replyStartedAt: null,
-        // Uma falha persistida é o resultado conhecido desta tentativa:
-        // a próxima preparação não pode herdar a submissão anterior.
-        // Sem esta limpeza, um crash antes da nova submissão parecia
-        // incerto e a recuperação fechava a sequência sem enviar. Um
-        // crash depois da submissão nunca chega aqui — esse caso fica
-        // com o marcador e continua suprimido como entrega incerta.
-        replySubmittedAt: null,
-      };
+    : failedReceiptState(now, sendUncertain);
   if (handoffRequired && !handoffComplete) {
     return await upsertBotReceipt(ctx, msg, t, {
       ...metadata,
@@ -1718,13 +1738,9 @@ async function handlePausedConversationMessage(
   // SYSTEM e não BOT: a IA está calada nesta conversa — a confirmação
   // é um ato automático determinístico, não uma resposta do bot. Uma
   // falha de envio fica visível como FAILED na conversa.
-  const confirmSent = await sendAndRecordReply(
-    ctx,
-    msg,
-    t,
-    confirmText,
-    INBOX_HANDLED_SYSTEM
-  );
+  const confirmSent = (
+    await sendAndRecordReply(ctx, msg, t, confirmText, INBOX_HANDLED_SYSTEM)
+  ).sent;
   // A confirmação é uma mensagem real ao cliente e tem de constar do
   // resultado como no pipeline normal: a Evolution reserva uma vaga do
   // teto diário ANTES do pipeline e devolve-a quando reply.text vem
@@ -1886,7 +1902,14 @@ export async function processClaimedBotAiSequence(
   };
 
   const settle = async (result: InboundResult) => {
-    if (result.sent && !result.receiptIncomplete && !result.handoffIncomplete) {
+    if (
+      (result.sent || result.uncertainDelivery) &&
+      !result.receiptIncomplete &&
+      !result.handoffIncomplete
+    ) {
+      // Entrega incerta já fica registada como FAILED na conversa e com a
+      // fronteira de submissão preservada no recibo; sem um ack do provider,
+      // repetir automaticamente podia duplicar a resposta.
       await finish();
     } else {
       await retryClaimedBotAiSequence(ctx.prisma, sequence);

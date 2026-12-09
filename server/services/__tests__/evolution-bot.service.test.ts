@@ -16,7 +16,11 @@ const mocks = vi.hoisted(() => ({
   }),
   sendEvolutionPresence: vi.fn(() => Promise.resolve()),
   sendEvolutionText: vi.fn(
-    async (): Promise<{ error?: string; success: boolean }> => ({
+    async (): Promise<{
+      error?: string;
+      success: boolean;
+      uncertain?: boolean;
+    }> => ({
       success: true,
     })
   ),
@@ -151,6 +155,29 @@ it("usa baldes horários separados para staff e respostas automáticas", async (
     success: false,
   });
   await expect(sendOnce("bot")).resolves.toMatchObject({ success: true });
+});
+
+it("propaga uma falta de resposta da Evolution como entrega incerta", async () => {
+  mocks.sendEvolutionText.mockResolvedValueOnce({
+    error: "Evolution API inacessível",
+    success: false,
+    uncertain: true,
+  });
+  const pending = sendViaEvolutionAntiBan(
+    prisma,
+    log,
+    { apiKey: "test", baseUrl: "http://evo", instance: "test" },
+    "351912345001",
+    "reply",
+    200,
+    undefined,
+    async () => true
+  );
+  await vi.runAllTimersAsync();
+  await expect(pending).resolves.toMatchObject({
+    success: false,
+    uncertain: true,
+  });
 });
 
 describe("handleEvolutionInbound — gates", () => {

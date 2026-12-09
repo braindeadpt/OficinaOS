@@ -117,7 +117,7 @@ function makePrisma() {
     jobQuote: { findUnique: vi.fn(async () => null) },
     shopSettings: { findUnique: vi.fn(async () => ({ countryCode: "PT" })) },
   };
-  return prisma;
+  return Object.assign(prisma, { receipts });
 }
 
 function makeCtx(prisma: ReturnType<typeof makePrisma>, debounce = 8) {
@@ -353,6 +353,45 @@ describe("espera da IA por sequências", () => {
       .at(-1);
     expect(failureWrite).toMatchObject({ replySubmittedAt: null });
     expect(mocks.requeueBotAiSequence).toHaveBeenCalledOnce();
+  });
+
+  it("entrega incerta preserva a submissão e não repete automaticamente", async () => {
+    const prisma = makePrisma();
+    const submittedAt = new Date("2026-01-01T10:00:19.000Z");
+    prisma.receipts.set("whatsapp:bot-ai-sequence:seq-1:1", {
+      replyDoneAt: null,
+      replyStartedAt: null,
+      replySubmittedAt: submittedAt,
+    });
+    const sendWithId = vi.fn(async () => ({
+      success: false,
+      uncertain: true,
+    }));
+    await processClaimedBotAiSequence(
+      makeCtx(prisma),
+      {
+        ...claimedSequence(["hello"]),
+        aiReplySlotClaimedAt: new Date("2026-01-01T10:00:07.000Z"),
+        reservedGeneration: 1,
+        reservedReply: JSON.stringify({
+          customerName: null,
+          escalate: false,
+          jobId: null,
+          text: "resposta reservada",
+          via: "ia",
+        }),
+      },
+      { channelLabel: "WhatsApp", send: vi.fn(async () => true), sendWithId }
+    );
+    expect(sendWithId).toHaveBeenCalledWith("resposta reservada");
+    const receipt = prisma.receipts.get("whatsapp:bot-ai-sequence:seq-1:1");
+    expect(receipt).toMatchObject({
+      replySubmittedAt: submittedAt,
+    });
+    expect(receipt?.replyStartedAt).toBeInstanceOf(Date);
+    expect(receipt?.replyFailedAt).toBeInstanceOf(Date);
+    expect(mocks.finishBotAiSequenceSuccess).toHaveBeenCalledOnce();
+    expect(mocks.requeueBotAiSequence).not.toHaveBeenCalled();
   });
 
   it("uses the synthetic receipt after a crash even with the inbox disabled", async () => {

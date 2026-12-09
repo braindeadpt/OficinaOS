@@ -1006,6 +1006,7 @@ export async function sendConversationText(
     subcode?: number;
   };
   success: boolean;
+  uncertain?: boolean;
 }> {
   if (channel === INBOX_CHANNEL_SMS) {
     return sendSmsForConversation(
@@ -1063,6 +1064,7 @@ export async function sendConversationText(
     ...(res.messageId ? { messageId: res.messageId } : {}),
     ...(res.metaError ? { metaError: res.metaError } : {}),
     success: res.success,
+    ...("uncertain" in res && res.uncertain ? { uncertain: true } : {}),
   };
 }
 

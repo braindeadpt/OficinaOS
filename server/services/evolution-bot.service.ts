@@ -325,7 +325,7 @@ export async function sendViaEvolutionAntiBan(
   signal?: AbortSignal,
   beforeSend?: BeforeSendHook,
   rateLimitBucket = "staff"
-): Promise<{ error?: string; success: boolean }> {
+): Promise<{ error?: string; success: boolean; uncertain?: boolean }> {
   if (signal?.aborted) {
     return { error: "cancelado", success: false };
   }
@@ -362,7 +362,11 @@ export async function sendViaEvolutionAntiBan(
   if (!res.success) {
     dayCount -= 1;
     log.warn({ err: res.error }, "evolution staff send failed");
-    return { error: res.error, success: false };
+    return {
+      error: res.error,
+      success: false,
+      ...(res.uncertain ? { uncertain: true } : {}),
+    };
   }
   return { success: true };
 }
