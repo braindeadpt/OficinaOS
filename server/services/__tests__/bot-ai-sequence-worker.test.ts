@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { startBotAiSequenceWorker } from "../../jobs/bot-ai-sequence-worker.js";
 import { botAiCloudPairingAccount } from "../bot-ai-sequences.js";
 import type { InboundTransport } from "../bot-intents.js";
+import { evolutionReplyAccount } from "../evolution-bot.service.js";
 import { smsCloudReplyAccount } from "../sms-cloud.service.js";
 
 const mock = vi.hoisted(() => ({
@@ -251,6 +252,110 @@ it.each([
         },
       });
     }
+  } finally {
+    await stop();
+  }
+});
+
+it.each([
+  ["mesma instância", "inst-a", true],
+  ["instância substituída", "inst-b", false],
+] as const)("revalida a conta Evolution pinned antes da submissão: %s", async (_label, currentInstance, expected) => {
+  vi.useFakeTimers();
+  const settings = {
+    botAiEnabled: true,
+    cloudApiUrl: "http://cloud",
+    cloudEntitlements: ["whatsapp-bot"],
+    cloudShopId: "shop-1",
+    cloudShopTokenEncrypted: "test",
+    cloudSyncedAt: new Date(),
+    evolutionApiKeyEncrypted: "encrypted",
+    evolutionInstance: "inst-a",
+    evolutionUrl: "http://evo-a",
+    whatsappBotDisclaimerAt: new Date(),
+    whatsappEnabled: true,
+    whatsappTransport: "evolution",
+  };
+  const sequence = {
+    aiCloudAccount: botAiCloudPairingAccount("http://cloud", "shop-1"),
+    channel: "evolution",
+    claimToken: "claim",
+    conversationKey: "evolution:123",
+    generation: 1,
+    id: "row-evolution-pin",
+    inboxConversationKey: "evolution:123",
+    lastMessageAt: new Date(),
+    messages: [{ id: "msg-1" }],
+    phone: "123",
+    replyAccount: evolutionReplyAccount({
+      apiKey: "fixture",
+      baseUrl: "http://evo-a",
+      instance: "inst-a",
+    }),
+    replyTransport: "evolution",
+  };
+  const app = {
+    prisma: {
+      $executeRaw: vi.fn(async () => 1),
+      $transaction: vi.fn(async (fn: (tx: unknown) => unknown) =>
+        fn(app.prisma)
+      ),
+      botAiReplySequence: {
+        findUnique: vi.fn(async () => ({
+          claimToken: "claim",
+          generation: 1,
+          status: "PROCESSING",
+        })),
+        updateMany: vi.fn(async () => ({ count: 1 })),
+      },
+      botAiReplySequenceMessage: {
+        updateMany: vi.fn(async () => ({ count: 1 })),
+      },
+      botInboundReceipt: {
+        findUnique: vi.fn(async () => null),
+        updateMany: vi.fn(async () => ({ count: 1 })),
+      },
+      inboxConversation: {
+        findUnique: vi.fn(async () => ({ aiPausedAt: null })),
+      },
+      shopSettings: {
+        findUnique: vi.fn(async () => ({
+          ...settings,
+          evolutionInstance: currentInstance,
+        })),
+      },
+    },
+    log: { warn: vi.fn() },
+  } as unknown as FastifyInstance;
+  const provider = vi.fn(async () => ({ success: true }));
+  let hookResult: boolean | undefined;
+  mock.claim.mockResolvedValueOnce([sequence]).mockResolvedValue([]);
+  mock.settings.mockResolvedValue(settings);
+  mock.process.mockImplementation((_ctx, _claim, t: InboundTransport) =>
+    t.sendWithId?.("resposta")
+  );
+  mock.send.mockImplementation(
+    async (
+      _db,
+      _log,
+      _settings,
+      _channel,
+      _phone,
+      _at,
+      _text,
+      _id,
+      _signal,
+      beforeSend
+    ) => {
+      hookResult = await beforeSend();
+      return hookResult ? provider() : { preSendFailure: true, success: false };
+    }
+  );
+  const stop = startBotAiSequenceWorker(app);
+  try {
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(hookResult).toBe(expected);
+    expect(provider).toHaveBeenCalledTimes(expected ? 1 : 0);
   } finally {
     await stop();
   }

@@ -17,6 +17,10 @@ import {
   processClaimedBotAiSequence,
   retryClaimedBotAiSequence,
 } from "../services/bot-intents.js";
+import {
+  evolutionConfigFor,
+  evolutionReplyAccount,
+} from "../services/evolution-bot.service.js";
 import { smsCloudReplyAccount } from "../services/sms-cloud.service.js";
 import { sendConversationText } from "../services/staff-inbox-tools.js";
 import { isModuleEnabled } from "../utils/modules.js";
@@ -152,7 +156,10 @@ function sequenceTransport(
           return false;
         }
         if (
-          !sequencePairingStillMatches(settings, current, sequence) ||
+          !(
+            sequencePairingStillMatches(settings, current, sequence) &&
+            evolutionPinnedAccountStillMatches(current, sequence)
+          ) ||
           (conversation?.aiPausedAt &&
             conversation.aiPausedAt.getTime() !== allowedPause?.getTime()) ||
           !(
@@ -263,6 +270,21 @@ function sequencePairingStillMatches(
     aiPairingMatches(current, sequence) &&
     compositionPairingMatches(initial, sequence) &&
     compositionPairingMatches(current, sequence)
+  );
+}
+
+function evolutionPinnedAccountStillMatches(
+  settings: WorkerSettings,
+  sequence: ClaimedBotAiSequence
+): boolean {
+  if (sequence.replyTransport !== "evolution") {
+    return true;
+  }
+  const config = evolutionConfigFor(settings);
+  return Boolean(
+    config &&
+      sequence.replyAccount &&
+      evolutionReplyAccount(config) === sequence.replyAccount
   );
 }
 
