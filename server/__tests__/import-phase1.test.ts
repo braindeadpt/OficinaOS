@@ -1601,6 +1601,25 @@ describe("two-phase preview API", () => {
       importBatchRecord: { createMany: ReturnType<typeof vi.fn> };
     };
     db.auditLog = { create: vi.fn(async () => ({})) };
+    const txDb = {
+      ...importBatchDbMock(),
+      $executeRawUnsafe: vi.fn(async () => 1),
+      customer: {
+        create: vi.fn(async (args: { data: Record<string, unknown> }) => ({
+          id: "c-tx-1",
+          ...args.data,
+        })),
+        findMany: vi.fn(async () => []),
+        update: vi.fn(async () => ({})),
+        updateMany: vi.fn(async () => ({ count: 1 })),
+      },
+      shopSettings: {
+        findUnique: vi.fn(async () => ({ countryCode: "PT" })),
+      },
+    };
+    db.$transaction.mockImplementation(async (fn: (tx: unknown) => unknown) =>
+      fn(txDb)
+    );
     const app = buildApiApp(db);
     const res = await app.inject({
       method: "POST",
@@ -1609,8 +1628,15 @@ describe("two-phase preview API", () => {
     });
     expect(res.statusCode).toBe(200);
     expect(res.json().created).toBe(1);
-    expect(db.customer.create).toHaveBeenCalledTimes(1);
-    expect(db.importBatchRecord.createMany).toHaveBeenCalled();
+    expect(txDb.customer.create).toHaveBeenCalledTimes(1);
+    expect(db.customer.create).not.toHaveBeenCalled();
+    expect(txDb.importBatchRecord.createMany).toHaveBeenCalled();
+    expect(db.importBatchRecord.createMany).not.toHaveBeenCalled();
+    expect(txDb.importBatch.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ status: "COMPLETED" }),
+      })
+    );
     expect(db.$transaction).toHaveBeenCalledWith(
       expect.any(Function),
       expect.objectContaining({

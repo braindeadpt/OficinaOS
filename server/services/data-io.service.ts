@@ -42,7 +42,11 @@ import {
 import { processCustomerRows } from "./import-customers.service.js";
 import { processJobRows } from "./import-jobs.service.js";
 import { type ImportLineageCollector, lineagePick } from "./import-lineage.js";
-import { IMPORT_STOCK_SOURCE } from "./import-stock-source.js";
+import {
+  IMPORT_STOCK_SOURCE,
+  IMPORT_UNDO_STOCK_SOURCE,
+  NON_IMPORT_MOVEMENT_COUNT_KEY,
+} from "./import-stock-source.js";
 import {
   rethrowImportWriteFailure,
   withImportRowSavepoint,
@@ -377,7 +381,13 @@ async function updatePartFromRow(
       Array<Record<string, unknown> & { name: string; stockQuantity: unknown }>
     >`
       SELECT "name", "stockQuantity", "category", "defaultPrice",
-             "reorderLevel", "supplier", "supplierId", "externalRef", "isActive"
+             "reorderLevel", "supplier", "supplierId", "externalRef", "isActive",
+             (SELECT COUNT(*)::int FROM "stock_movements" "sm"
+              WHERE "sm"."partId" = "parts_catalog"."id"
+                AND ("sm"."source" IS NULL OR "sm"."source" NOT IN (
+                  ${IMPORT_STOCK_SOURCE}, ${IMPORT_UNDO_STOCK_SOURCE}
+                ))
+             ) AS "nonImportMovementCount"
       FROM "parts_catalog"
       WHERE "id" = ${existing.id}
       FOR UPDATE
@@ -394,6 +404,12 @@ async function updatePartFromRow(
     const patch = changedPatch(lockedRow, partCatalogPatch(row, supplierId));
     const mutationValues: Record<string, unknown> = { ...patch };
     const previousValues = lineagePick(lockedRow, Object.keys(patch));
+    if (row.stock !== undefined) {
+      const movementCount = Number(lockedRow.nonImportMovementCount ?? 0);
+      if (Number.isFinite(movementCount)) {
+        previousValues[NON_IMPORT_MOVEMENT_COUNT_KEY] = movementCount;
+      }
+    }
     const patchChanged = Object.keys(patch).length > 0;
     if (patchChanged) {
       await tx.partsCatalog.update({ where: { id: existing.id }, data: patch });
@@ -596,25 +612,17 @@ async function importPartRow(
     collector
   );
   if (createdPart?.id) {
+    // One canonical object must sit in both indexes: later rows mutate it in
+    // place and refreshExternalRefIndex removes index entries by identity.
+    const indexedPart = createdPart as unknown as Record<string, unknown> & {
+      id: string;
+      name: string;
+    };
     if (row.externalRef) {
       const key = row.externalRef.trim().toLowerCase();
-      refs.set(key, [
-        ...(refs.get(key) ?? []),
-        createdPart as unknown as Record<string, unknown>,
-      ]);
+      refs.set(key, [...(refs.get(key) ?? []), indexedPart]);
     }
-    addCatalogName(names, {
-      id: createdPart.id,
-      name: row.name.trim(),
-      category: row.category ?? "OTHER",
-      defaultPrice: row.price ?? 0,
-      stockQuantity: row.stock ?? 0,
-      reorderLevel: row.reorderLevel ?? 0,
-      supplier: row.supplier ?? null,
-      supplierId,
-      externalRef: row.externalRef ?? null,
-      isActive: row.active ?? true,
-    });
+    addCatalogName(names, indexedPart);
   }
   return "created";
 }

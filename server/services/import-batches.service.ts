@@ -6,6 +6,7 @@ import { lineageScalar } from "./import-lineage.js";
 import {
   IMPORT_STOCK_SOURCE,
   IMPORT_UNDO_STOCK_SOURCE,
+  NON_IMPORT_MOVEMENT_COUNT_KEY,
 } from "./import-stock-source.js";
 import { withImportRowSavepoint } from "./import-transaction.js";
 
@@ -115,26 +116,6 @@ function unchangedSnapshot(
   return fields.every((field) => sameScalar(current[field], expected[field]));
 }
 
-function isLaterImportMutation(
-  candidate: Pick<BatchRecordRow, "batchId" | "sequence" | "writtenAt">,
-  record: BatchRecordRow
-) {
-  const candidateTime = candidate.writtenAt.getTime();
-  const recordTime = record.writtenAt.getTime();
-  if (candidateTime > recordTime) {
-    return true;
-  }
-  if (candidateTime !== recordTime) {
-    return false;
-  }
-  if (candidate.batchId === record.batchId) {
-    return candidate.sequence > record.sequence;
-  }
-  // Wall-clock ties across batches are rare but ambiguous; blocking is safer
-  // than letting the older batch reclaim a balance owned by the newer one.
-  return true;
-}
-
 interface LaterImportedStockMutation {
   batchId: string;
   batchStatus: string;
@@ -158,28 +139,49 @@ async function laterImportedStockMutations(
       entity: "part",
       id: { not: record.id },
       recordId: record.recordId,
-      OR: [
-        { undoState: null },
-        { undoState: { notIn: ["stock-restored", "undone"] } },
+      AND: [
+        {
+          OR: [
+            { undoState: null },
+            { undoState: { notIn: ["stock-restored", "undone"] } },
+          ],
+        },
+        {
+          OR: [
+            { writtenAt: { gt: record.writtenAt } },
+            {
+              writtenAt: record.writtenAt,
+              OR: [
+                { batchId: { not: record.batchId } },
+                {
+                  batchId: record.batchId,
+                  sequence: { gt: record.sequence },
+                },
+              ],
+            },
+          ],
+        },
       ],
     },
   });
-  const later = (
+  // The database query above carries the wall-clock/sequence ordering rule;
+  // the JSON stock check stays application-side because Prisma cannot ask
+  // PostgreSQL whether a JSON object has a key.
+  return (
     candidates as Array<
       Pick<BatchRecordRow, "batchId" | "id" | "sequence" | "writtenAt"> & {
         batch: { status: string };
         mutationValues: unknown;
       }
     >
-  ).filter(
-    (candidate) =>
-      "stockQuantity" in asObject(candidate.mutationValues) &&
-      isLaterImportMutation(candidate, record)
-  );
-  return later.map((candidate) => ({
-    batchId: candidate.batchId,
-    batchStatus: candidate.batch.status,
-  }));
+  )
+    .filter(
+      (candidate) => "stockQuantity" in asObject(candidate.mutationValues)
+    )
+    .map((candidate) => ({
+      batchId: candidate.batchId,
+      batchStatus: candidate.batch.status,
+    }));
 }
 
 function isUndoableLaterOwner(
@@ -333,14 +335,20 @@ async function restorePartStock(
   previous: Record<string, unknown>,
   mutation: Record<string, unknown>,
   userId: string,
-  outcome: RestoreOutcome
+  outcome: RestoreOutcome,
+  laterImports: LaterImportedStockMutation[]
 ): Promise<void> {
   if (!("stockQuantity" in previous && "stockQuantity" in mutation)) {
     return;
   }
-  const laterNonImportMovement = await db.stockMovement.count({
+  const movementCountBaseline = previous[NON_IMPORT_MOVEMENT_COUNT_KEY];
+  const usesMovementBaseline =
+    (typeof movementCountBaseline === "number" ||
+      typeof movementCountBaseline === "string") &&
+    Number.isFinite(Number(movementCountBaseline));
+  const nonImportMovementCount = await db.stockMovement.count({
     where: {
-      createdAt: { gt: record.writtenAt },
+      ...(usesMovementBaseline ? {} : { createdAt: { gt: record.writtenAt } }),
       OR: [
         { source: null },
         { source: { notIn: [IMPORT_STOCK_SOURCE, IMPORT_UNDO_STOCK_SOURCE] } },
@@ -348,7 +356,9 @@ async function restorePartStock(
       partId: record.recordId,
     },
   });
-  const laterImports = await laterImportedStockMutations(db, record);
+  const unexpectedNonImportMovement = usesMovementBaseline
+    ? !sameScalar(nonImportMovementCount, movementCountBaseline)
+    : nonImportMovementCount > 0;
   // Undoing batches out of reverse order can make a coincidental balance look
   // like a reversal and later resurrect stock. Refuse the whole undo so the
   // owner can undo the newer batch first without this batch becoming terminal.
@@ -358,7 +368,7 @@ async function restorePartStock(
   if (laterImports.some((owner) => isUndoableLaterOwner(owner, record))) {
     throw new AppError("IMPORT_UNDO_NEWER_FIRST");
   }
-  if (laterNonImportMovement > 0 || laterImports.length > 0) {
+  if (unexpectedNonImportMovement || laterImports.length > 0) {
     outcome.blocked = true;
     return;
   }
@@ -432,11 +442,12 @@ async function restoreUpdatedPart(
   // Check every later stock owner before writing scalar fields. A scalar write
   // can otherwise destroy the evidence a newer undoable batch needs, while a
   // terminal owner alone must not block the rest of this batch.
-  if ("stockQuantity" in mutation) {
-    const laterImports = await laterImportedStockMutations(db, record);
-    if (laterImports.some((owner) => isUndoableLaterOwner(owner, record))) {
-      throw new AppError("IMPORT_UNDO_NEWER_FIRST");
-    }
+  const laterImports =
+    "stockQuantity" in mutation
+      ? await laterImportedStockMutations(db, record)
+      : [];
+  if (laterImports.some((owner) => isUndoableLaterOwner(owner, record))) {
+    throw new AppError("IMPORT_UNDO_NEWER_FIRST");
   }
   await restorePartScalarFields(
     db,
@@ -453,7 +464,8 @@ async function restoreUpdatedPart(
     previous,
     mutation,
     userId,
-    outcome
+    outcome,
+    laterImports
   );
   return outcome;
 }
@@ -847,6 +859,7 @@ async function hasPostImportJobActivity(
     purchaseOrders,
     intakeRequests,
     inboundReceipts,
+    warrantyReturns,
   ] = await Promise.all([
     db.jobNote.count({ where: { createdAt: createdAfter, jobId } }),
     db.jobPhoto.count({ where: { createdAt: createdAfter, jobId } }),
@@ -867,6 +880,7 @@ async function hasPostImportJobActivity(
     db.purchaseOrder.count({ where: { jobId } }),
     db.intakeRequest.count({ where: { jobId } }),
     db.botInboundReceipt.count({ where: { jobId } }),
+    db.job.count({ where: { warrantyForJobId: jobId } }),
   ]);
   return [
     notes,
@@ -884,6 +898,7 @@ async function hasPostImportJobActivity(
     purchaseOrders,
     intakeRequests,
     inboundReceipts,
+    warrantyReturns,
   ].some((count) => count > 0);
 }
 
@@ -973,12 +988,21 @@ async function deleteCreatedPart(
   ) {
     return false;
   }
+  const laterImports = await laterImportedStockMutations(db, record);
+  if (laterImports.some((owner) => isUndoableLaterOwner(owner, record))) {
+    throw new AppError("IMPORT_UNDO_NEWER_FIRST");
+  }
+  if (laterImports.length > 0) {
+    return false;
+  }
   if (await hasPartActivity(db, record.recordId)) {
     return false;
   }
+  // A part created by this batch did not exist before it: every non-import
+  // ledger row on it is necessarily later use, regardless of transaction
+  // start timestamps.
   const laterMovement = await db.stockMovement.count({
     where: {
-      createdAt: { gt: record.writtenAt },
       OR: [
         { source: null },
         { source: { notIn: [IMPORT_STOCK_SOURCE, IMPORT_UNDO_STOCK_SOURCE] } },

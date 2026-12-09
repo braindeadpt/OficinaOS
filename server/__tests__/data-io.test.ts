@@ -450,7 +450,10 @@ describe("parts import", () => {
       partsCatalog: {
         findUnique: vi.fn(async () => null),
         update: vi.fn(async (_a: { data: Record<string, unknown> }) => ({})),
-        create: vi.fn(async () => ({ id: "p-new" })),
+        create: vi.fn(async (args: { data: Record<string, unknown> }) => ({
+          id: "p-new",
+          ...args.data,
+        })),
       },
       stockMovement: { create: vi.fn(async () => ({})) },
       // First raw call is SELECT ... FOR UPDATE (the real balance), the
