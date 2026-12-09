@@ -415,7 +415,6 @@ const JOB_ALIASES: Record<string, string> = {
   codigo: "jobCode",
   código: "jobCode",
   ref: "externalRef",
-  reference: "externalRef",
   externalref: "externalRef",
   external_ref: "externalRef",
   referencia: "externalRef",
@@ -509,7 +508,6 @@ export const IMPORT_HEADER_ALIASES: Record<string, Record<string, string>> = {
   },
   parts: {
     ref: "externalRef",
-    reference: "externalRef",
     referencia: "externalRef",
     referência: "externalRef",
     externalref: "externalRef",
@@ -518,19 +516,13 @@ export const IMPORT_HEADER_ALIASES: Record<string, Record<string, string>> = {
     nome: "name",
     nombre: "name",
     artigo: "name",
-    designacao: "name",
-    designação: "name",
-    titulo: "name",
-    título: "name",
     articulo: "name",
     artículo: "name",
     categoria: "category",
     categoría: "category",
     preco: "price",
     preço: "price",
-    "preço_(s/iva)": "price",
     precio: "price",
-    pvp: "price",
     stock: "stock",
     stockquantity: "stock",
     quantidade: "stock",
@@ -543,11 +535,9 @@ export const IMPORT_HEADER_ALIASES: Record<string, Record<string, string>> = {
     reorderlevel: "reorderLevel",
     reorder_level: "reorderLevel",
     stock_minimo: "reorderLevel",
-    stock_mínimo: "reorderLevel",
     stock_min: "reorderLevel",
     active: "active",
     ativo: "active",
-    activo: "active",
   },
   repairs: {
     name: "name",
@@ -564,20 +554,47 @@ export const IMPORT_HEADER_ALIASES: Record<string, Record<string, string>> = {
     precio: "price",
     price: "price",
     garantia_dias: "warrantyDays",
-    garantia_días: "warrantyDays",
     garantía_dias: "warrantyDays",
-    garantía_días: "warrantyDays",
     warrantydays: "warrantyDays",
     warranty_days: "warrantyDays",
     active: "active",
     ativo: "active",
-    activo: "active",
   },
   "jobs-open": JOB_ALIASES,
   "jobs-history": JOB_ALIASES,
 };
 
 export type ImportTarget = keyof typeof IMPORT_HEADER_ALIASES;
+
+/**
+ * Vendor-specific aliases added for migration templates/profiles. They are
+ * only fallback suggestions: long-standing generic aliases keep the existing
+ * file-order precedence, and an explicit profile can still choose these.
+ */
+const FALLBACK_HEADER_ALIASES: Record<string, Record<string, string>> = {
+  "jobs-open": {
+    reference: "externalRef",
+  },
+  "jobs-history": {
+    reference: "externalRef",
+  },
+  parts: {
+    reference: "externalRef",
+    designacao: "name",
+    designação: "name",
+    titulo: "name",
+    título: "name",
+    "preço_(s/iva)": "price",
+    pvp: "price",
+    stock_mínimo: "reorderLevel",
+    activo: "active",
+  },
+  repairs: {
+    garantia_días: "warrantyDays",
+    garantía_días: "warrantyDays",
+    activo: "active",
+  },
+};
 
 const NUMERIC_FIELDS = new Set([
   "price",
@@ -607,15 +624,18 @@ export function suggestColumnMapping(
   target: ImportTarget,
   columns: ImportTableColumn[]
 ): ColumnMapping {
-  const aliases = IMPORT_HEADER_ALIASES[target];
   const mapping: ColumnMapping = {};
-  for (const column of columns) {
-    const canonical =
-      aliases[column.key] ?? aliases[normalizeHeader(column.label)];
-    if (canonical && !mapping[canonical]) {
-      mapping[canonical] = column.key;
+  const suggestWith = (aliases: Record<string, string>) => {
+    for (const column of columns) {
+      const canonical =
+        aliases[column.key] ?? aliases[normalizeHeader(column.label)];
+      if (canonical && !mapping[canonical]) {
+        mapping[canonical] = column.key;
+      }
     }
-  }
+  };
+  suggestWith(IMPORT_HEADER_ALIASES[target]);
+  suggestWith(FALLBACK_HEADER_ALIASES[target] ?? {});
   return mapping;
 }
 

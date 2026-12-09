@@ -8,6 +8,7 @@ import {
   parsePtNumber,
   readTableFile,
   remapChunkErrors,
+  suggestColumnMapping,
   xlsxUncompressedSize,
 } from "../import-table";
 
@@ -77,6 +78,30 @@ describe("parsePtNumber — Portuguese format", () => {
     ["€ 1.234,56", 1234.56],
   ])("accepts the € symbol in %j", (input, expected) => {
     expect(parsePtNumber(input)).toBe(expected);
+  });
+});
+
+describe("suggestColumnMapping", () => {
+  const column = (label: string, sourceIndex: number) => ({
+    key: label.toLowerCase(),
+    label,
+    sourceIndex,
+  });
+
+  it("keeps established price columns ahead of vendor aliases", () => {
+    const mapping = suggestColumnMapping("parts", [
+      column("PVP", 0),
+      column("Price", 1),
+    ]);
+    expect(mapping.price).toBe("price");
+  });
+
+  it("uses a vendor alias when no established column matches", () => {
+    const mapping = suggestColumnMapping("parts", [
+      column("PVP", 0),
+      column("Nome", 1),
+    ]);
+    expect(mapping).toMatchObject({ name: "nome", price: "pvp" });
   });
 });
 

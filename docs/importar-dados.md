@@ -47,7 +47,14 @@ the owner confirms the preview.
 5. **Import open repairs.** Use the **open repairs** entity, never the
    historical one. Every row must have a known status; an unknown or empty
    status is a row error because the importer never guesses the operational
-   state of a live repair.
+   state of a live repair. Repairs for customers that already exist are held
+   for review under the default duplicate policy, **review**. When every row
+   is held, the confirm button stays disabled. Correcting the source file does
+   not clear these matches. To reuse the matched customers without changing
+   them, set the duplicate policy to **ignore** and check the preview again.
+   Customers whose email matches but whose phone differs, or whose phone
+   matches but whose tax ID differs, stay in review under every policy and
+   need manual inspection.
 6. **Import articles and services.** Import the parts/articles file and the
    service catalogue. Stock writes create normal adjustment movements, so the
    inventory ledger remains auditable.
@@ -88,11 +95,11 @@ every optional column. Moloni list exports are configurable: enable the relevant
 customer/article columns before exporting, and for articles prefer the CSV
 option described by Moloni as suitable for reimport. Missing columns stay
 unmapped and can be assigned by hand; undocumented extra columns are ignored
-unless the owner maps them. No
-InvoiceXpress profile is built in: the public documentation confirms customer
-and item exports but does not publish their CSV/XLS column headers. The public
-Vendus customer documentation likewise documents a migration import layout but
-not the customer export headers, so there is no Vendus customer profile.
+unless the owner maps them. No InvoiceXpress profile is built in: the public
+documentation confirms customer and item exports but does not publish their
+CSV/XLS column headers. The public Vendus customer documentation likewise
+documents a migration import layout but not the customer export headers, so
+there is no Vendus customer profile.
 
 ## Separator and numbers
 
