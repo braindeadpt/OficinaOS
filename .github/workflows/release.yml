@@ -30,7 +30,7 @@ jobs:
         run: |
           mkdir -p bundle/scripts
           cp INSTALAR.bat INICIAR.bat PARAR.bat ATUALIZAR.bat \
-             docker-compose.app.yml .env.example INSTALL.md bundle/
+             docker-compose.app.yml docker-compose.lan-https.yml .env.example INSTALL.md bundle/
           cp scripts/gerar-env.ps1 scripts/check-virtualization.ps1 \
              scripts/db-backup.sh scripts/db-backup-remote.sh \
              scripts/db-restore.sh scripts/db-restore-check.sh bundle/scripts/
@@ -392,7 +392,10 @@ jobs:
           # non-fast-forward.
           git push -u origin "$branch" --force
 
-          gh pr create -R "${{ github.repository }}" \
+          # A criação pode ser recusada pela definição do repo para Actions.
+          # Nesse caso o branch já está no origin e o resumo aponta a abertura
+          # manual; outros erros continuam a falhar o job.
+          if ! gh pr create -R "${{ github.repository }}" \
             --title "chore(demo): pina a imagem da demo na v${version}" \
             --body "$(cat <<'PRBODY'
           ## Resumo
@@ -401,10 +404,34 @@ jobs:
 
           ## CI não arrancou? Fecha e reabre esta PR
 
-          As PRs criadas pelo `GITHUB_TOKEN` do Actions não disparam workflows (regra do GitHub contra recursão). Depois de aberta, **fechar e reabrir** a PR força a corrida do CI. Requer também a definição do repo «Allow GitHub Actions to create and approve pull requests» ativa — sem ela o job de release falha a criar esta PR.
+          As PRs criadas pelo `GITHUB_TOKEN` do Actions não disparam workflows (regra do GitHub contra recursão). Depois de aberta, **fechar e reabrir** a PR força a corrida do CI. Se a definição do repo «Allow GitHub Actions to create and approve pull requests» estiver desligada, o workflow não cria esta PR automaticamente: deixa o branch pushed e escreve no resumo do job a ligação `compare/main...<branch>?expand=1` e o comando `gh pr create` para abertura manual no próprio repositório.
 
           ## Depois do merge
 
           A demo não se atualiza sozinha — o deploy é um passo operacional documentado no runbook interno da demo (documento privado de operações).
           PRBODY
-          )"
+          )" >/tmp/demo-pin-pr-create-out 2>/tmp/demo-pin-pr-create-err; then
+            if grep -qi "not permitted to create or approve pull requests" /tmp/demo-pin-pr-create-err; then
+              manual_pr_url="https://github.com/${{ github.repository }}/compare/main...${branch}?expand=1"
+              manual_pr_command="gh pr create -R ${{ github.repository }} --base main --head ${branch}"
+              echo "::notice::GitHub recusou a criação do PR pelo Actions; branch ${branch} pushed para abertura manual"
+              {
+                echo "## PR do pin da demo — abertura manual"
+                echo ""
+                echo "O GitHub recusou a criação automática pelo Actions, mas o branch \`${branch}\` já foi pushed."
+                echo ""
+                echo "[Abrir a PR do pin da demo neste repositório](${manual_pr_url})"
+                echo ""
+                echo "\`${manual_pr_url}\`"
+                echo ""
+                echo "Ou por CLI:"
+                echo ""
+                echo "\`${manual_pr_command}\`"
+              } >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "::error::gh pr create falhou por razão que não a recusa de PRs pelo Actions — a parar:"
+            cat /tmp/demo-pin-pr-create-out /tmp/demo-pin-pr-create-err
+            exit 1
+          fi
+          cat /tmp/demo-pin-pr-create-out

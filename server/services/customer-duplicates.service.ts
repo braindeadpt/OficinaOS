@@ -1,6 +1,7 @@
-import type { PrismaClient } from "@generated/client";
+import type { Prisma, PrismaClient } from "@generated/client";
 import { effectiveDialCode } from "@shared/constants/countries.js";
 import { AppError } from "@shared/errors/app-error.js";
+import { CUSTOMER_NOTES_MAX } from "@shared/schemas/customer.schema";
 import { normalizePhoneE164 } from "@shared/utils/phone";
 
 /**
@@ -76,12 +77,17 @@ export async function findDuplicateGroups(
 
 /** O que a junção produz — devolvido na pré-visualização e na execução. */
 export interface MergePreview {
+  address: string | null;
+  addressFrom: "keep" | "merged" | null;
   consentConflict: boolean;
   email: string | null;
   emailFrom: "keep" | "merged" | null;
   jobCount: number;
   keep: { id: string; name: string; phone: string };
   merged: { id: string; name: string; phone: string };
+  mergedNotesLost: boolean;
+  notes: string | null;
+  notesFrom: "keep" | "merged" | "combined" | null;
   saleCount: number;
   taxId: string | null;
   taxIdFrom: "keep" | "merged" | null;
@@ -128,12 +134,43 @@ function fieldSource(
   return mergedValue ? "merged" : null;
 }
 
+const MERGED_NOTES_SEPARATOR = "\n\n---\n\n";
+
+function resolveMergeNotes(
+  keepNotes: string | null,
+  mergedNotes: string | null
+): {
+  mergedLost: boolean;
+  notes: string | null;
+  source: "keep" | "merged" | "combined" | null;
+} {
+  if (!keepNotes) {
+    return {
+      mergedLost: false,
+      notes: mergedNotes,
+      source: mergedNotes ? "merged" : null,
+    };
+  }
+  if (!mergedNotes || keepNotes === mergedNotes) {
+    return { mergedLost: false, notes: keepNotes, source: "keep" };
+  }
+  const combined = `${keepNotes}${MERGED_NOTES_SEPARATOR}${mergedNotes}`;
+  if (combined.length <= CUSTOMER_NOTES_MAX) {
+    return { mergedLost: false, notes: combined, source: "combined" };
+  }
+  // O cliente mantido ganha quando juntar as duas ultrapassa o limite do
+  // campo; a pré-visualização assinala a perda antes da confirmação.
+  return { mergedLost: true, notes: keepNotes, source: "keep" };
+}
+
 function buildPreview(
   keep: {
     id: string;
     name: string;
     phone: string;
     email: string | null;
+    address: string | null;
+    notes: string | null;
     taxId: string | null;
     whatsappConsent: boolean;
     whatsappConsentAt: Date | null;
@@ -143,6 +180,8 @@ function buildPreview(
     name: string;
     phone: string;
     email: string | null;
+    address: string | null;
+    notes: string | null;
     taxId: string | null;
     whatsappConsent: boolean;
     whatsappConsentAt: Date | null;
@@ -152,13 +191,19 @@ function buildPreview(
   // A pré-visualização não sabe se o operador vai confirmar — mostra o
   // resultado seguro (conflito desliga) e assinala o conflito ao painel.
   const consent = resolveMergeConsent(keep, merged, false);
+  const notesResolution = resolveMergeNotes(keep.notes, merged.notes);
   return {
+    address: keep.address ?? merged.address,
+    addressFrom: fieldSource(keep.address, merged.address),
     consentConflict: consent.conflict,
     email: keep.email ?? merged.email,
     emailFrom: fieldSource(keep.email, merged.email),
     jobCount: counts.jobs,
     keep: { id: keep.id, name: keep.name, phone: keep.phone },
     merged: { id: merged.id, name: merged.name, phone: merged.phone },
+    mergedNotesLost: notesResolution.mergedLost,
+    notes: notesResolution.notes,
+    notesFrom: notesResolution.source,
     saleCount: counts.sales,
     taxId: keep.taxId ?? merged.taxId,
     taxIdFrom: fieldSource(keep.taxId, merged.taxId),
@@ -228,11 +273,258 @@ async function assertPhonesStillMatch(
   }
 }
 
+async function readInitialCustomerPair(
+  tx: Prisma.TransactionClient,
+  keepId: string,
+  mergedId: string
+) {
+  const [keep, merged] = await Promise.all([
+    tx.customer.findUnique({
+      include: CUSTOMER_INCLUDE_COUNTS,
+      where: { id: keepId },
+    }),
+    tx.customer.findUnique({
+      include: CUSTOMER_INCLUDE_COUNTS,
+      where: { id: mergedId },
+    }),
+  ]);
+  if (!(keep && merged)) {
+    throw new AppError("NOT_FOUND", { resource: "customer" });
+  }
+  if (keep.id === merged.id) {
+    throw new AppError("VALIDATION_ERROR", {
+      message: "o cliente de destino e o juntado são o mesmo",
+    });
+  }
+  return { keep, merged };
+}
+
+async function relinkCustomerHistory(
+  tx: Prisma.TransactionClient,
+  keepId: string,
+  mergedId: string,
+  keepPhone: string,
+  mergedPhone: string
+) {
+  const relink = [
+    tx.job.updateMany({
+      data: { customerId: keepId },
+      where: { customerId: mergedId },
+    }),
+    tx.sale.updateMany({
+      data: { customerId: keepId },
+      where: { customerId: mergedId },
+    }),
+    tx.tradeIn.updateMany({
+      data: { customerId: keepId },
+      where: { customerId: mergedId },
+    }),
+    tx.purchaseOrder.updateMany({
+      data: { customerId: keepId },
+      where: { customerId: mergedId },
+    }),
+    tx.supportTicket.updateMany({
+      data: { customerId: keepId },
+      where: { customerId: mergedId },
+    }),
+    tx.businessMessage.updateMany({
+      data: { customerId: keepId },
+      where: { customerId: mergedId },
+    }),
+    tx.inboxConversation.updateMany({
+      data: { customerId: keepId },
+      where: { customerId: mergedId },
+    }),
+    tx.commercialAgreement.updateMany({
+      data: { customerId: keepId },
+      where: { customerId: mergedId },
+    }),
+  ];
+  const keepSupplier = await tx.supplier.findUnique({
+    where: { customerId: keepId },
+  });
+  if (!keepSupplier) {
+    relink.push(
+      tx.supplier.updateMany({
+        data: { customerId: keepId },
+        where: { customerId: mergedId },
+      })
+    );
+  }
+  await Promise.all(relink);
+
+  // Mensagens ainda na fila com o telefone literal do juntado passam a
+  // apontar para o número mantido — caso contrário a verificação de
+  // consentimento na próxima tentativa não encontrava a ficha.
+  await tx.notificationOutbox.updateMany({
+    data: { recipientPhone: keepPhone },
+    where: { recipientPhone: mergedPhone, status: "QUEUED" },
+  });
+}
+
+async function lockCustomerPair(
+  tx: Prisma.TransactionClient,
+  keepId: string,
+  mergedId: string
+) {
+  const lockOrder = [keepId, mergedId].sort();
+  for (const lockId of lockOrder) {
+    await tx.$queryRaw`SELECT "id" FROM "customers" WHERE "id" = ${lockId} FOR UPDATE`;
+  }
+}
+
+async function readFreshCustomerPair(
+  tx: Prisma.TransactionClient,
+  keepId: string,
+  mergedId: string
+) {
+  const freshRows = await tx.customer.findMany({
+    select: {
+      address: true,
+      email: true,
+      id: true,
+      lastRemarketingAt: true,
+      notes: true,
+      phone: true,
+      taxId: true,
+      whatsappConsent: true,
+      whatsappConsentAt: true,
+    },
+    where: { id: { in: [keepId, mergedId] } },
+  });
+  const freshKeep = freshRows.find((r) => r.id === keepId);
+  const freshMerged = freshRows.find((r) => r.id === mergedId);
+  if (!(freshKeep && freshMerged)) {
+    throw new AppError("NOT_FOUND", { resource: "customer" });
+  }
+  return { freshKeep, freshMerged };
+}
+
+interface MergeFieldRow {
+  address: string | null;
+  email: string | null;
+  lastRemarketingAt: Date | null;
+  notes: string | null;
+  taxId: string | null;
+}
+
+function resolveMergedFields(
+  freshKeep: MergeFieldRow,
+  freshMerged: MergeFieldRow
+) {
+  const lastRemarketing = [
+    freshKeep.lastRemarketingAt,
+    freshMerged.lastRemarketingAt,
+  ]
+    .filter((d): d is Date => Boolean(d))
+    .sort((a, b) => b.getTime() - a.getTime())[0];
+  const notesResolution = resolveMergeNotes(freshKeep.notes, freshMerged.notes);
+  const fieldsFromMerged = [
+    !freshKeep.email && freshMerged.email ? "email" : null,
+    !freshKeep.taxId && freshMerged.taxId ? "taxId" : null,
+    !freshKeep.address && freshMerged.address ? "address" : null,
+    (!freshKeep.notes && freshMerged.notes) ||
+    notesResolution.source === "combined"
+      ? "notes"
+      : null,
+  ].filter((field): field is string => Boolean(field));
+  return {
+    address: freshKeep.address ?? freshMerged.address,
+    email: freshKeep.email ?? freshMerged.email,
+    fieldsFromMerged,
+    lastRemarketing,
+    notesResolution,
+    taxId: freshKeep.taxId ?? freshMerged.taxId,
+  };
+}
+
+function buildCustomerMergeUpdate(
+  fields: ReturnType<typeof resolveMergedFields>,
+  consent: { consent: boolean; consentAt: Date | null }
+) {
+  return {
+    address: fields.address,
+    email: fields.email,
+    ...(fields.lastRemarketing
+      ? { lastRemarketingAt: fields.lastRemarketing }
+      : {}),
+    notes: fields.notesResolution.notes,
+    taxId: fields.taxId,
+    whatsappConsent: consent.consent,
+    whatsappConsentAt: consent.consentAt,
+  };
+}
+
+function buildMergeResult(
+  preview: MergePreview,
+  fields: ReturnType<typeof resolveMergedFields>,
+  consent: { consent: boolean },
+  freshKeep: MergeFieldRow,
+  freshMerged: MergeFieldRow
+): MergePreview {
+  return {
+    ...preview,
+    address: fields.address,
+    addressFrom: fieldSource(freshKeep.address, freshMerged.address),
+    email: fields.email,
+    emailFrom: fieldSource(freshKeep.email, freshMerged.email),
+    mergedNotesLost: fields.notesResolution.mergedLost,
+    notes: fields.notesResolution.notes,
+    notesFrom: fields.notesResolution.source,
+    taxId: fields.taxId,
+    taxIdFrom: fieldSource(freshKeep.taxId, freshMerged.taxId),
+    whatsappConsent: consent.consent,
+  };
+}
+
+function buildMergeAuditMetadata(input: {
+  confirmConsent: boolean;
+  consent: {
+    conflict: boolean;
+    consent: boolean;
+  };
+  fieldsFromMerged: string[];
+  freshKeep: { whatsappConsent: boolean };
+  freshMerged: { whatsappConsent: boolean };
+  keepId: string;
+  mergedId: string;
+  result: MergePreview;
+}) {
+  return JSON.parse(
+    JSON.stringify({
+      consent: {
+        conflict: input.consent.conflict,
+        confirmedByUser: input.confirmConsent,
+        keep: input.freshKeep.whatsappConsent,
+        merged: input.freshMerged.whatsappConsent,
+        result: input.consent.consent,
+      },
+      fieldsFromMerged: input.fieldsFromMerged,
+      keepId: input.keepId,
+      mergedId: input.mergedId,
+      // Decisão e origem sem copiar valores pessoais para a auditoria:
+      // nomes, telefones, email/NIF e os novos campos livres ficam só
+      // na ficha viva do cliente.
+      preview: {
+        addressFrom: input.result.addressFrom,
+        consentConflict: input.result.consentConflict,
+        emailFrom: input.result.emailFrom,
+        jobCount: input.result.jobCount,
+        mergedNotesLost: input.result.mergedNotesLost,
+        notesFrom: input.result.notesFrom,
+        saleCount: input.result.saleCount,
+        taxIdFrom: input.result.taxIdFrom,
+        whatsappConsent: input.result.whatsappConsent,
+      },
+    })
+  );
+}
+
 /**
  * Junção par a par: reatribui todo o histórico ao cliente de destino,
  * preenche campos vazios com os do juntado, apaga o juntado e regista a
- * auditoria. O número do juntado fica no metadata da auditoria — sem ele
- * não haveria rasto de que os dois números foram a mesma pessoa.
+ * auditoria. A auditoria guarda ids, decisões e nomes de campos — nunca
+ * valores pessoais das fichas.
  */
 export function mergeCustomers(
   prisma: PrismaClient,
@@ -253,24 +545,11 @@ export function mergeCustomers(
     // $executeRaw: pg_advisory_xact_lock devolve void, que o $queryRaw
     // não consegue desserializar — abortava a transação inteira.
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${pairKey}, 0))`;
-    const [keep, merged] = await Promise.all([
-      tx.customer.findUnique({
-        include: CUSTOMER_INCLUDE_COUNTS,
-        where: { id: keepId },
-      }),
-      tx.customer.findUnique({
-        include: CUSTOMER_INCLUDE_COUNTS,
-        where: { id: mergedId },
-      }),
-    ]);
-    if (!(keep && merged)) {
-      throw new AppError("NOT_FOUND", { resource: "customer" });
-    }
-    if (keep.id === merged.id) {
-      throw new AppError("VALIDATION_ERROR", {
-        message: "o cliente de destino e o juntado são o mesmo",
-      });
-    }
+    const { keep, merged } = await readInitialCustomerPair(
+      tx,
+      keepId,
+      mergedId
+    );
 
     // O relatório pode estar aberto há dias: se entretanto alguém corrigiu
     // um dos telefones, o par já não é duplicado e juntar apagava uma ficha
@@ -294,62 +573,8 @@ export function mergeCustomers(
     // lock FOR UPDATE nenhuma linha nova consegue referenciar a ficha (a
     // verificação da FK bloqueia até ao fim da transação), por isso a
     // segunda passagem fecha a janela.
-    const relinkHistory = async () => {
-      const relink = [
-        tx.job.updateMany({
-          data: { customerId: keepId },
-          where: { customerId: mergedId },
-        }),
-        tx.sale.updateMany({
-          data: { customerId: keepId },
-          where: { customerId: mergedId },
-        }),
-        tx.tradeIn.updateMany({
-          data: { customerId: keepId },
-          where: { customerId: mergedId },
-        }),
-        tx.purchaseOrder.updateMany({
-          data: { customerId: keepId },
-          where: { customerId: mergedId },
-        }),
-        tx.supportTicket.updateMany({
-          data: { customerId: keepId },
-          where: { customerId: mergedId },
-        }),
-        tx.businessMessage.updateMany({
-          data: { customerId: keepId },
-          where: { customerId: mergedId },
-        }),
-        tx.inboxConversation.updateMany({
-          data: { customerId: keepId },
-          where: { customerId: mergedId },
-        }),
-        tx.commercialAgreement.updateMany({
-          data: { customerId: keepId },
-          where: { customerId: mergedId },
-        }),
-      ];
-      const keepSupplier = await tx.supplier.findUnique({
-        where: { customerId: keepId },
-      });
-      if (!keepSupplier) {
-        relink.push(
-          tx.supplier.updateMany({
-            data: { customerId: keepId },
-            where: { customerId: mergedId },
-          })
-        );
-      }
-      await Promise.all(relink);
-
-      // Mensagens ainda na fila com o telefone literal do juntado passam a
-      // apontar para o número mantido — caso contrário a verificação de
-      // consentimento na próxima tentativa não encontrava a ficha.
-      await tx.notificationOutbox.updateMany({
-        data: { recipientPhone: keep.phone },
-        where: { recipientPhone: merged.phone, status: "QUEUED" },
-      });
-    };
+    const relinkHistory = () =>
+      relinkCustomerHistory(tx, keepId, mergedId, keep.phone, merged.phone);
     await relinkHistory();
 
     // Preenche o que falta no destino. O consentimento NÃO se une com OR:
@@ -366,30 +591,15 @@ export function mergeCustomers(
     // operador pode ter registado/retirado opt-in desde a leitura inicial
     // (um PARAR por SMS, por exemplo) e a decisão tem de respeitar o valor
     // mais recente. Ordem por id contra deadlocks entre duas junções.
-    const lockOrder = [keepId, mergedId].sort();
-    for (const lockId of lockOrder) {
-      await tx.$queryRaw`SELECT "id" FROM "customers" WHERE "id" = ${lockId} FOR UPDATE`;
-    }
+    await lockCustomerPair(tx, keepId, mergedId);
     // Segunda passagem da reatribuição, já sob lock — apanha o que foi
     // criado para a ficha que morre durante a primeira.
     await relinkHistory();
-    const freshRows = await tx.customer.findMany({
-      select: {
-        email: true,
-        id: true,
-        lastRemarketingAt: true,
-        phone: true,
-        taxId: true,
-        whatsappConsent: true,
-        whatsappConsentAt: true,
-      },
-      where: { id: { in: [keepId, mergedId] } },
-    });
-    const freshKeep = freshRows.find((r) => r.id === keepId);
-    const freshMerged = freshRows.find((r) => r.id === mergedId);
-    if (!(freshKeep && freshMerged)) {
-      throw new AppError("NOT_FOUND", { resource: "customer" });
-    }
+    const { freshKeep, freshMerged } = await readFreshCustomerPair(
+      tx,
+      keepId,
+      mergedId
+    );
     // Os telefones verificam-se outra vez com os valores sob lock: uma
     // correção gravada a meio da junção invalida o par, e continuar
     // apagava a ficha recém-corrigida.
@@ -399,23 +609,12 @@ export function mergeCustomers(
       freshMerged,
       opts?.confirmConsent === true
     );
-    // Email, NIF e remarketing calculam-se dos valores sob lock — uma
-    // edição gravada entretanto na ficha mantida nunca é sobrescrita
-    // pelos valores lidos no início.
-    const lastRemarketing = [
-      freshKeep.lastRemarketingAt,
-      freshMerged.lastRemarketingAt,
-    ]
-      .filter((d): d is Date => Boolean(d))
-      .sort((a, b) => b.getTime() - a.getTime())[0];
+    // Email, NIF, morada, notas e remarketing calculam-se dos valores sob
+    // lock — uma edição gravada entretanto na ficha mantida nunca é
+    // sobrescrita pelos valores lidos no início.
+    const fields = resolveMergedFields(freshKeep, freshMerged);
     await tx.customer.update({
-      data: {
-        email: freshKeep.email ?? freshMerged.email,
-        ...(lastRemarketing ? { lastRemarketingAt: lastRemarketing } : {}),
-        taxId: freshKeep.taxId ?? freshMerged.taxId,
-        whatsappConsent: consent.consent,
-        whatsappConsentAt: consent.consentAt,
-      },
+      data: buildCustomerMergeUpdate(fields, consent),
       where: { id: keepId },
     });
 
@@ -425,36 +624,28 @@ export function mergeCustomers(
     // veio no pedido) — não o resultado seguro da pré-visualização.
     // O resumo reflete o que foi gravado — os valores relidos sob lock,
     // não os iniciais (uma edição a meio da junção não o desatualiza).
-    const result: MergePreview = {
-      ...preview,
-      email: freshKeep.email ?? freshMerged.email,
-      emailFrom: fieldSource(freshKeep.email, freshMerged.email),
-      taxId: freshKeep.taxId ?? freshMerged.taxId,
-      taxIdFrom: fieldSource(freshKeep.taxId, freshMerged.taxId),
-      whatsappConsent: consent.consent,
-    };
+    const result = buildMergeResult(
+      preview,
+      fields,
+      consent,
+      freshKeep,
+      freshMerged
+    );
 
     await tx.auditLog.create({
       data: {
         action: "CUSTOMER_MERGED",
-        metadata: JSON.parse(
-          JSON.stringify({
-            consent: {
-              conflict: consent.conflict,
-              confirmedByUser: opts?.confirmConsent === true,
-              keep: freshKeep.whatsappConsent,
-              merged: freshMerged.whatsappConsent,
-              result: consent.consent,
-            },
-            keepPhone: freshKeep.phone,
-            mergedEmail: freshMerged.email,
-            mergedName: merged.name,
-            mergedPhone: freshMerged.phone,
-            mergedTaxId: freshMerged.taxId,
-            preview: result,
-          })
-        ),
-        note: `cliente «${merged.name}» (${merged.phone}) juntado a «${keep.name}» (${keep.phone})`,
+        metadata: buildMergeAuditMetadata({
+          confirmConsent: opts?.confirmConsent === true,
+          consent,
+          fieldsFromMerged: fields.fieldsFromMerged,
+          freshKeep,
+          freshMerged,
+          keepId,
+          mergedId,
+          result,
+        }),
+        note: `cliente duplicado ${merged.id} juntado a ${keep.id}`,
         userId,
       },
     });

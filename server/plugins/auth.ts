@@ -291,7 +291,10 @@ const authPlugin: FastifyPluginAsync = async (app) => {
 
   app.all("/api/auth/*", async (request, reply) => {
     try {
-      const url = new URL(request.url, `http://${request.headers.host}`);
+      const scheme = (request.raw.socket as { encrypted?: boolean }).encrypted
+        ? "https"
+        : "http";
+      const url = new URL(request.url, `${scheme}://${request.headers.host}`);
       // Without SMTP the request can only ever fail silently — Better Auth
       // still creates the token but sendEmail logs-and-drops. Answer
       // honestly with 503 (installation state, not user state) so the UI

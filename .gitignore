@@ -11,6 +11,7 @@ uploads/*
 !uploads/job-photos/
 uploads/job-photos/*
 !uploads/job-photos/.gitkeep
+lan-https/
 *.log
 android/
 .turbo

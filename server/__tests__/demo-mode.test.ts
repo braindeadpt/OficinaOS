@@ -428,6 +428,7 @@ describe("route classification — every /api route is decided", () => {
     "GET /api/settings/ai",
     "GET /api/settings/backups/status",
     "GET /api/settings/intake-terms",
+    "GET /api/settings/lan-https",
     "GET /api/settings/invoicing",
     "GET /api/settings/invoicing/taxes",
     "GET /api/settings/shop",
@@ -547,6 +548,7 @@ describe("route classification — every /api route is decided", () => {
     "HEAD /api/settings/ai",
     "HEAD /api/settings/backups/status",
     "HEAD /api/settings/intake-terms",
+    "HEAD /api/settings/lan-https",
     "HEAD /api/settings/invoicing",
     "HEAD /api/settings/invoicing/taxes",
     "HEAD /api/settings/shop",
@@ -1057,7 +1059,10 @@ describe("outbound choke points — no fetch is ever reached", () => {
     ],
     [
       "startUpdate",
-      async () => (await import("../services/update.service.js")).startUpdate(),
+      async () =>
+        (await import("../services/update.service.js")).startUpdate(
+          {} as never
+        ),
     ],
     [
       "testAiConnection",

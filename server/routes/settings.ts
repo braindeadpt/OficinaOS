@@ -27,6 +27,7 @@ import {
   primaryLanIpv4,
 } from "../lib/mdns.js";
 import { requirePermission } from "../middlewares/rbac.js";
+import { requestArrivedOverHttps } from "../plugins/security.js";
 import {
   findShopSettingsUnique,
   getOrCreateShopSettings,
@@ -65,6 +66,14 @@ import {
   saveCloudInvoicingCredentials,
   startCloudMoloni,
 } from "../services/invoicing/cloud-credentials.service.js";
+import {
+  getLanHttpsStatus,
+  installManualLanHttpsCertificate,
+  maintainLanHttps,
+  reapplyLanHttpsCertificate,
+  removeManualLanHttpsCertificate,
+} from "../services/lan-https.service.js";
+import { retireLanHttpsTlsMaterialMode } from "../services/lan-https-listener.js";
 import { pushPontoCloudConfig } from "../services/ponto/config-sync.js";
 import {
   clearInvoicingTaxSelection,
@@ -374,6 +383,9 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
       await pushPontoCloudConfig(app.prisma, app.log).catch((err) =>
         app.log.warn({ err }, "ponto config sync no pairing falhou")
       );
+      maintainLanHttps(app.prisma, app.log).catch((err) =>
+        app.log.warn({ err }, "lan-https maintenance after pairing failed")
+      );
       return reply.send(status);
     }
   );
@@ -441,6 +453,11 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
           app.log.warn({ err }, "ponto config sync após sync manual falhou")
         );
       }
+      if (status.modules.includes("lan-https")) {
+        maintainLanHttps(app.prisma, app.log).catch((err) =>
+          app.log.warn({ err }, "lan-https maintenance after sync failed")
+        );
+      }
       return reply.send(status);
     }
   );
@@ -456,6 +473,90 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
     async (_req, reply) => reply.send(await getSmsDeviceStatus(app.prisma))
   );
 
+  app.get(
+    "/lan-https",
+    {
+      schema: {
+        tags: ["settings"],
+        summary:
+          "LAN HTTPS certificate, DNS and listener state — never the private key",
+      },
+    },
+    async (_req, reply) => reply.send(await getLanHttpsStatus(app.prisma))
+  );
+
+  app.post(
+    "/lan-https/refresh",
+    {
+      preHandler: [requirePermission({ settings: ["edit"] })],
+      schema: {
+        tags: ["settings"],
+        summary: "Run LAN HTTPS maintenance now (DNS, issuance or renewal)",
+      },
+    },
+    async (_req, reply) => {
+      assertNotDemoMode();
+      await maintainLanHttps(app.prisma, app.log);
+      return reply.send(await getLanHttpsStatus(app.prisma));
+    }
+  );
+
+  const manualLanHttpsSchema = z.object({
+    certificatePem: z.string().trim().min(100).max(32_000),
+    hostname: z.string().trim().max(253).optional(),
+    keyPem: z.string().trim().min(100).max(16_000),
+  });
+
+  app.post(
+    "/lan-https/manual",
+    {
+      preHandler: [requirePermission({ settings: ["edit"] })],
+      schema: {
+        tags: ["settings"],
+        summary: "Install a shop-supplied LAN HTTPS certificate and key",
+      },
+    },
+    async (req, reply) => {
+      assertNotDemoMode();
+      const parsed = manualLanHttpsSchema.safeParse(req.body);
+      if (!parsed.success) {
+        throw new AppError("VALIDATION_ERROR", {
+          errors: resolveZodErrors(
+            parsed.error.flatten().fieldErrors,
+            req.locale
+          ),
+        });
+      }
+      const current = await getLanHttpsStatus(app.prisma);
+      if (
+        current.mode === "manual" &&
+        current.manualConfigured &&
+        current.listener.certificateLoaded &&
+        !requestArrivedOverHttps(req)
+      ) {
+        throw new AppError("LAN_HTTPS_TLS_REQUIRED");
+      }
+      return reply.send(
+        await installManualLanHttpsCertificate(app.prisma, parsed.data)
+      );
+    }
+  );
+
+  app.delete(
+    "/lan-https/manual",
+    {
+      preHandler: [requirePermission({ settings: ["edit"] })],
+      schema: {
+        tags: ["settings"],
+        summary: "Remove the shop-supplied LAN HTTPS certificate",
+      },
+    },
+    async (_req, reply) => {
+      assertNotDemoMode();
+      return reply.send(await removeManualLanHttpsCertificate(app.prisma));
+    }
+  );
+
   app.delete(
     "/cloud",
     {
@@ -468,6 +569,12 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
     async (req, reply) => {
       assertNotDemoMode();
       const { cloudDeleted } = await unpairCloud(app.prisma, req.log);
+      // O reload imediato faz a transição para o modo gratuito guardado
+      // (manual válido), ou confirma TLS desligado quando não existe fallback
+      // utilizável. As sessões aceites com o certificado Cloud são reformadas
+      // pela identidade do handshake; a resposta atual termina antes do close.
+      await reapplyLanHttpsCertificate(app.prisma, req.log);
+      retireLanHttpsTlsMaterialMode("cloud");
       return reply.send({ ok: true, cloudDeleted });
     }
   );
@@ -510,7 +617,7 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
         summary: "Check GitHub Releases for a newer OficinaOS version",
       },
     },
-    async (_req, reply) => reply.send(await getUpdateState())
+    async (_req, reply) => reply.send(await getUpdateState(app.prisma))
   );
 
   app.get(
@@ -521,7 +628,7 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
         summary: "In-app update progress (state machine + version info)",
       },
     },
-    async (_req, reply) => reply.send(await getUpdateState())
+    async (_req, reply) => reply.send(await getUpdateState(app.prisma))
   );
 
   app.post(
@@ -531,9 +638,22 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
       schema: {
         tags: ["settings"],
         summary: "Start a lightweight in-app update (backup + rollback)",
+        body: {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            expectedVersion: { type: "string", minLength: 1 },
+          },
+          required: ["expectedVersion"],
+        },
       },
     },
-    async (_req, reply) => reply.code(202).send(await startUpdate())
+    async (req, reply) => {
+      const { expectedVersion } = req.body as { expectedVersion: string };
+      return reply
+        .code(202)
+        .send(await startUpdate(app.prisma, expectedVersion));
+    }
   );
 
   app.put(

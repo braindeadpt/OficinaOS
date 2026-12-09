@@ -59,6 +59,7 @@ if ($Stop) { Stop-Transcript | Out-Null; exit 0 }
 if ($Uninstall) {
     Remove-OurServices
     Remove-NetFirewallRule -DisplayName "OficinaOS" -ErrorAction SilentlyContinue
+    Remove-NetFirewallRule -DisplayName "OficinaOS HTTPS LAN" -ErrorAction SilentlyContinue
     Unregister-ScheduledTask -TaskName "OficinaOS Backup" -Confirm:$false `
         -ErrorAction SilentlyContinue
     Write-Output "Servicos e regras removidos. Dados ficam em $dataRoot"
@@ -118,6 +119,7 @@ COOKIE_SECRET=$(New-Secret)
 SETUP_TOKEN=$(New-Secret 40)
 
 UPLOAD_DIR=$dataRoot\uploads
+LAN_HTTPS_DIR=$dataRoot\lan-https
 TZ=Europe/Lisbon
 "@
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
@@ -155,11 +157,15 @@ if ($envText -match '(?m)^SEED_ADMIN_PASSWORD=braindead\s*$') {
     Write-Output "Removida do .env a palavra-passe inicial antiga."
 }
 
-# ACL: data\ (cluster) e backups\ (dumps) tem dados de clientes — fechar a
-# Administrators/SYSTEM/NETWORK SERVICE (o ProgramData da leitura a Users
-# por omissao). uploads\logs\ ficam com Users:M para o tray sem admin.
+# ACL: data\ (cluster), backups\ (dumps) e lan-https\ (chave TLS) tem
+# dados sensiveis — fechar a Administrators/SYSTEM/NETWORK SERVICE (o
+# ProgramData da leitura a Users por omissao). uploads\logs\ ficam com
+# Users:M para o tray sem admin. Criar lan-https antes da ACL: o modo POSIX
+# 0600 escrito pela app nao altera DACLs herdadas no Windows.
+$lanHttpsDir = "$dataRoot\lan-https"
+New-Item -ItemType Directory -Force -Path $lanHttpsDir | Out-Null
 & icacls.exe $dataRoot /grant "SYSTEM:(OI)(CI)F" "NETWORK SERVICE:(OI)(CI)F" /t /c | Out-Null
-foreach ($d in @($pgData, "$dataRoot\backups")) {
+foreach ($d in @($pgData, "$dataRoot\backups", $lanHttpsDir)) {
     & icacls.exe $d /inheritance:r /grant "Administrators:(OI)(CI)F" `
         "SYSTEM:(OI)(CI)F" "NETWORK SERVICE:(OI)(CI)F" /t /c | Out-Null
 }
@@ -223,6 +229,10 @@ if ($dbExists -notmatch "1") {
 
 # App — WinSW instala OficinaOS.exe + OficinaOS.xml do mesmo diretorio
 & $winsw install | Out-Null
+# Limpar regras antigas antes de arrancar a app: se houver certificado valido,
+# o arranque recria logo "OficinaOS HTTPS LAN" com o escopo dinamico final.
+Remove-NetFirewallRule -DisplayName "OficinaOS" -ErrorAction SilentlyContinue
+Remove-NetFirewallRule -DisplayName "OficinaOS HTTPS LAN" -ErrorAction SilentlyContinue
 # Com EAP=Stop um Start-Service falhado abortava o script — firewall, tarefa
 # de backup e seed nunca corriam. O health check abaixo e que decide se a app
 # esta realmente no ar; aqui so se regista a falha e segue.
@@ -232,8 +242,10 @@ try {
     Write-Output "Start-Service $svcApp falhou: $($_.Exception.Message) — o health check decide"
 }
 
-# Firewall — sem esta regra os tablets/telemoveis da loja nao ligam
-Remove-NetFirewallRule -DisplayName "OficinaOS" -ErrorAction SilentlyContinue
+# Firewall — o HTTP permanente precisa da regra para tablets/telemoveis da
+# loja. A porta 4443 NAO entra aqui: a regra "OficinaOS HTTPS LAN" e criada
+# pela app apenas enquanto ha certificado valido carregado, limitada ao
+# executavel e a Private+Domain, e removida quando o HTTPS e desligado.
 New-NetFirewallRule -DisplayName "OficinaOS" -Direction Inbound -Protocol TCP `
     -LocalPort 4000 -Action Allow -Profile Any | Out-Null
 

@@ -1,4 +1,5 @@
 import type { PrismaClient } from "@generated/client";
+import { CUSTOMER_NOTES_MAX } from "@shared/schemas/customer.schema";
 import { describe, expect, it, vi } from "vitest";
 import {
   findDuplicateGroups,
@@ -10,6 +11,8 @@ function customerRow(over: Record<string, unknown>) {
     _count: { jobs: 0, sales: 0 },
     createdAt: new Date("2026-01-01T00:00:00Z"),
     email: null,
+    address: null,
+    notes: null,
     id: "c1",
     name: "Cliente",
     phone: "912345678",
@@ -90,18 +93,22 @@ describe("mergeCustomers", () => {
         delete: vi.fn().mockResolvedValue({}),
         findMany: vi.fn().mockResolvedValue([
           {
+            address: keep.address,
             email: keep.email,
             id: "keep",
             lastRemarketingAt: null,
+            notes: keep.notes,
             phone: keep.phone,
             taxId: keep.taxId,
             whatsappConsent: keep.whatsappConsent,
             whatsappConsentAt: keep.whatsappConsentAt ?? null,
           },
           {
+            address: merged.address,
             email: merged.email,
             id: "gone",
             lastRemarketingAt: null,
+            notes: merged.notes,
             phone: merged.phone,
             taxId: merged.taxId,
             whatsappConsent: merged.whatsappConsent,
@@ -134,6 +141,60 @@ describe("mergeCustomers", () => {
     return { prisma, tx };
   }
 
+  function lockedRow(row: Record<string, unknown>) {
+    return {
+      address: row.address ?? null,
+      email: row.email ?? null,
+      id: row.id,
+      lastRemarketingAt: row.lastRemarketingAt ?? null,
+      notes: row.notes ?? null,
+      phone: row.phone,
+      taxId: row.taxId ?? null,
+      whatsappConsent: row.whatsappConsent ?? false,
+      whatsappConsentAt: row.whatsappConsentAt ?? null,
+    };
+  }
+
+  function usePair(
+    tx: ReturnType<typeof txMock>["tx"],
+    keepOver: Record<string, unknown>,
+    mergedOver: Record<string, unknown>
+  ) {
+    const keep = customerRow({
+      id: "keep",
+      phone: "+351912345678",
+      ...keepOver,
+    });
+    const merged = customerRow({
+      id: "gone",
+      phone: "912345678",
+      ...mergedOver,
+    });
+    tx.customer.findUnique = vi.fn(({ where }: { where: { id: string } }) =>
+      Promise.resolve(where.id === "keep" ? keep : merged)
+    );
+    tx.customer.findMany = vi
+      .fn()
+      .mockResolvedValue([lockedRow(keep), lockedRow(merged)]);
+  }
+
+  function updateData(tx: ReturnType<typeof txMock>["tx"]) {
+    return (
+      tx.customer.update.mock.calls[0][0] as { data: Record<string, unknown> }
+    ).data;
+  }
+
+  function auditData(tx: ReturnType<typeof txMock>["tx"]) {
+    return (
+      tx.auditLog.create.mock.calls[0][0] as {
+        data: {
+          metadata: Record<string, unknown>;
+          note?: string;
+        };
+      }
+    ).data;
+  }
+
   it("reatribui o histórico, preenche campos vazios, apaga e audita", async () => {
     const { prisma, tx } = txMock();
     // O fixture tem conflito de consentimento (keep=false, merged=true) —
@@ -159,18 +220,119 @@ describe("mergeCustomers", () => {
     expect(updateArgs.data.email).toBe("keep@x.pt");
     expect(updateArgs.data.whatsappConsent).toBe(true);
 
-    // Auditoria com os dois números — rasto do que foi juntado
+    // Auditoria com os ids e os nomes dos campos herdados — sem valores.
     const audit = tx.auditLog.create.mock.calls[0][0] as {
       data: {
         action: string;
-        metadata: { mergedPhone: string };
+        metadata: { fieldsFromMerged: string[]; mergedId: string };
         userId: string;
       };
     };
     expect(audit.data.action).toBe("CUSTOMER_MERGED");
-    expect(audit.data.metadata.mergedPhone).toBe("912345678");
+    expect(audit.data.metadata.mergedId).toBe("gone");
+    expect(audit.data.metadata.fieldsFromMerged).toContain("taxId");
     expect(audit.data.userId).toBe("user-1");
     expect(preview.jobCount).toBe(0);
+  });
+
+  it("preenche morada e notas quando só o juntado as tem", async () => {
+    const { prisma, tx } = txMock();
+    usePair(
+      tx,
+      {},
+      { address: "Rua de Teste 10", notes: "Nota importada fictícia" }
+    );
+
+    const result = await mergeCustomers(prisma, "keep", "gone", "user-1");
+
+    expect(updateData(tx).address).toBe("Rua de Teste 10");
+    expect(updateData(tx).notes).toBe("Nota importada fictícia");
+    expect(result.address).toBe("Rua de Teste 10");
+    expect(result.addressFrom).toBe("merged");
+    expect(result.notes).toBe("Nota importada fictícia");
+    expect(result.notesFrom).toBe("merged");
+    expect(auditData(tx).metadata.fieldsFromMerged).toEqual(
+      expect.arrayContaining(["address", "notes"])
+    );
+  });
+
+  it("mantém a morada do destino e acrescenta notas diferentes quando cabem", async () => {
+    const { prisma, tx } = txMock();
+    usePair(
+      tx,
+      { address: "Rua Mantida 1", notes: "Nota do mantido" },
+      { address: "Rua Juntada 2", notes: "Nota do juntado" }
+    );
+
+    const result = await mergeCustomers(prisma, "keep", "gone", "user-1");
+
+    expect(updateData(tx).address).toBe("Rua Mantida 1");
+    expect(updateData(tx).notes).toBe(
+      "Nota do mantido\n\n---\n\nNota do juntado"
+    );
+    expect(result.addressFrom).toBe("keep");
+    expect(result.notesFrom).toBe("combined");
+    expect(result.mergedNotesLost).toBe(false);
+    expect(auditData(tx).metadata.fieldsFromMerged).toEqual(["notes"]);
+  });
+
+  it("mantém só as notas do destino quando juntar as duas ultrapassa o limite", async () => {
+    const { prisma, tx } = txMock();
+    const keepNotes = "m".repeat(CUSTOMER_NOTES_MAX - 10);
+    const mergedNotes = "j".repeat(20);
+    usePair(tx, { notes: keepNotes }, { notes: mergedNotes });
+
+    const result = await mergeCustomers(prisma, "keep", "gone", "user-1");
+
+    expect(updateData(tx).notes).toBe(keepNotes);
+    expect(result.notes).toBe(keepNotes);
+    expect(result.notesFrom).toBe("keep");
+    expect(result.mergedNotesLost).toBe(true);
+    expect(auditData(tx).metadata.fieldsFromMerged).toEqual([]);
+  });
+
+  it("audita os campos herdados pelos nomes, nunca pelos valores", async () => {
+    const { prisma, tx } = txMock();
+    usePair(
+      tx,
+      {
+        email: null,
+        name: "Cliente Mantido",
+        notes: "Nota mantida fictícia",
+        taxId: null,
+      },
+      {
+        address: "Rua Juntada 2",
+        email: "juntado@example.test",
+        name: "Cliente Juntado",
+        notes: "Nota juntada fictícia",
+        taxId: "222222222",
+      }
+    );
+
+    await mergeCustomers(prisma, "keep", "gone", "user-1");
+
+    const audit = auditData(tx);
+    expect(audit.metadata.fieldsFromMerged).toEqual([
+      "email",
+      "taxId",
+      "address",
+      "notes",
+    ]);
+    const serialized = JSON.stringify(audit);
+    for (const value of [
+      "Cliente Mantido",
+      "Cliente Juntado",
+      "+351912345678",
+      "912345678",
+      "juntado@example.test",
+      "222222222",
+      "Rua Juntada 2",
+      "Nota mantida fictícia",
+      "Nota juntada fictícia",
+    ]) {
+      expect(serialized).not.toContain(value);
+    }
   });
 
   it("recusa juntar o cliente consigo mesmo", async () => {
@@ -510,6 +672,42 @@ describe("mergeCustomers", () => {
       expect(preview.consentConflict).toBe(true);
       // Resultado seguro: sem confirmação do operador, o consentimento fica desligado
       expect(preview.whatsappConsent).toBe(false);
+    });
+
+    it("pré-visualização inclui morada e notas resolvidas", async () => {
+      const { previewMerge } = await import("../customer-duplicates.service");
+      const prisma = {
+        customer: {
+          findUnique: vi.fn(({ where }: { where: { id: string } }) =>
+            Promise.resolve(
+              where.id === "keep"
+                ? customerRow({
+                    id: "keep",
+                    notes: "Nota mantida fictícia",
+                    phone: "+351912345678",
+                  })
+                : customerRow({
+                    address: "Rua Juntada 2",
+                    id: "gone",
+                    notes: "Nota juntada fictícia",
+                    phone: "912345678",
+                  })
+            )
+          ),
+        },
+        shopSettings: {
+          findUnique: vi.fn().mockResolvedValue({ countryCode: "PT" }),
+        },
+      } as unknown as PrismaClient;
+
+      const preview = await previewMerge(prisma, "keep", "gone");
+      expect(preview.address).toBe("Rua Juntada 2");
+      expect(preview.addressFrom).toBe("merged");
+      expect(preview.notes).toBe(
+        "Nota mantida fictícia\n\n---\n\nNota juntada fictícia"
+      );
+      expect(preview.notesFrom).toBe("combined");
+      expect(preview.mergedNotesLost).toBe(false);
     });
 
     it("pré-visualização sem conflito mantém o valor comum", async () => {
