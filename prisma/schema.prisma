@@ -1513,6 +1513,16 @@ model ShopSettings {
   cloudShopName               String?
   cloudEntitlements           Json?
   cloudSyncedAt               DateTime? @db.Timestamptz
+  // OficinaOS Trade device-code link — free/core, independent of the Cloud.
+  // The mc_* token stays encrypted and is never returned by the API; the
+  // remaining fields are only the non-secret account/display state.
+  tradeTokenEncrypted         String?
+  tradeClientId               String?
+  tradeInstanceId             String?
+  tradeSellerName             String?
+  tradeNifLast4               String?
+  tradeScopes                 Json?
+  tradeConnectedAt            DateTime? @db.Timestamptz
   // Loja online (Pro module "storefront") — public page on the cloud.
   storePublished              Boolean   @default(false)
   storeDescription            String?   @db.Text

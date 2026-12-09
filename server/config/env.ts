@@ -114,6 +114,9 @@ const schema = z
     // ── URLs (one required in prod, the rest optional) ───────
     APP_URL: z.string().url().optional(),
     API_URL: z.string().url().optional(),
+    // OficinaOS Trade API origin. Configurable for local/integration tests;
+    // production installs normally keep the default.
+    TRADE_API_URL: z.string().url().default("https://trade.oficinaos.app"),
     EXTRA_TRUSTED_ORIGINS: csvList,
 
     // ── Filesystem ────────────────────────────────────────────
