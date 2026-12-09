@@ -75,12 +75,9 @@ function trackResponseLifecycle(
     settled = true;
     meta.pendingResponses = Math.max(0, meta.pendingResponses - 1);
     if (meta.pendingResponses === 0 && meta.retireAfterResponse) {
-      if (meta.retireTimer) {
-        clearTimeout(meta.retireTimer);
-        meta.retireTimer = null;
-      }
       // `finish` já entregou a resposta ao kernel; end() fecha o TLS sem
-      // transformar essa última resposta num reset.
+      // transformar essa última resposta num reset. O temporizador continua
+      // como limite se o cliente segurar o half-close.
       socket.end();
     }
   };
