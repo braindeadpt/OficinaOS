@@ -10,9 +10,11 @@ import { ErrorBoundary } from "./components/error-boundary";
 import { AppToaster } from "./components/ui/app-toaster";
 import i18n from "./i18n";
 import { installErrorBuffer } from "./lib/error-buffer";
+import { clearLegacyInboxComposerDrafts } from "./lib/inbox-composer-drafts";
 import "./app.css";
 
 installErrorBuffer();
+clearLegacyInboxComposerDrafts();
 
 const rootElement = document.getElementById("root");
 if (!rootElement) {

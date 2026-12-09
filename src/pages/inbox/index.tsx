@@ -6,10 +6,7 @@ import { Select } from "@/components/ui/select";
 import { useCan } from "@/hooks/use-can";
 import api, { getErrorMessage } from "@/lib/api";
 import { copyTextToClipboard } from "@/lib/clipboard";
-import {
-  clearLegacyInboxComposerDrafts,
-  inboxComposerDraftKey,
-} from "@/lib/inbox-composer-drafts";
+import { inboxComposerDraftKey } from "@/lib/inbox-composer-drafts";
 import { useAiInboxStore } from "@/stores/ai-inbox";
 import { useAuthStore } from "@/stores/auth";
 
@@ -324,10 +321,6 @@ export default function InboxPage() {
       unsavedComposerDraftsRef.current.set(storageKey, draft);
     }
   }
-
-  useEffect(() => {
-    clearLegacyInboxComposerDrafts();
-  }, []);
 
   useEffect(() => {
     if (enabled === null) {

@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { inboxComposerDraftKey } from "@/lib/inbox-composer-drafts";
+import {
+  clearLegacyInboxComposerDrafts,
+  inboxComposerDraftKey,
+} from "@/lib/inbox-composer-drafts";
 import { useAiInboxStore } from "@/stores/ai-inbox";
 import { useAuthStore } from "@/stores/auth";
 import InboxPage from "..";
@@ -279,7 +282,7 @@ describe("inbox composer drafts", () => {
     );
   });
 
-  it("apaga rascunhos antigos sem dono na primeira abertura", async () => {
+  it("a limpeza da abertura apaga rascunhos antigos sem dono", () => {
     window.localStorage.setItem(
       "oficinaos.inbox-drafts.v1",
       JSON.stringify({ "conv-a": "rascunho antigo" })
@@ -294,8 +297,7 @@ describe("inbox composer drafts", () => {
       JSON.stringify({ text: "rascunho novo" })
     );
 
-    render(<InboxPage />);
-    await flush();
+    clearLegacyInboxComposerDrafts();
 
     expect(window.localStorage.getItem("oficinaos.inbox-drafts.v1")).toBeNull();
     expect(
