@@ -841,6 +841,12 @@ async function hasPostImportJobActivity(
     payments,
     referrals,
     returnClaims,
+    externalRepairs,
+    supplierRmas,
+    workshopTasks,
+    purchaseOrders,
+    intakeRequests,
+    inboundReceipts,
   ] = await Promise.all([
     db.jobNote.count({ where: { createdAt: createdAfter, jobId } }),
     db.jobPhoto.count({ where: { createdAt: createdAfter, jobId } }),
@@ -853,6 +859,14 @@ async function hasPostImportJobActivity(
     db.returnClaim.count({
       where: { createdAt: createdAfter, originalJobId: jobId },
     }),
+    // These links can only exist after the imported job exists; unlike the
+    // rows above, none of them is written by the importer itself.
+    db.externalRepair.count({ where: { jobId } }),
+    db.supplierRma.count({ where: { jobId } }),
+    db.workshopTask.count({ where: { jobId } }),
+    db.purchaseOrder.count({ where: { jobId } }),
+    db.intakeRequest.count({ where: { jobId } }),
+    db.botInboundReceipt.count({ where: { jobId } }),
   ]);
   return [
     notes,
@@ -864,6 +878,12 @@ async function hasPostImportJobActivity(
     payments,
     referrals,
     returnClaims,
+    externalRepairs,
+    supplierRmas,
+    workshopTasks,
+    purchaseOrders,
+    intakeRequests,
+    inboundReceipts,
   ].some((count) => count > 0);
 }
 
@@ -1231,7 +1251,6 @@ async function applyUndoOutcome(
     outcome !== "changed-partial" &&
     outcome !== "changed-stock-restored"
   ) {
-    await markRecord(db, record.id, "undone");
     return;
   }
   result.changed.push({

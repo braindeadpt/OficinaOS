@@ -825,7 +825,11 @@ function sameBatchCreateUpdateUndoDb() {
   };
 }
 
-function jobUndoDb(noteCount: number, deleteCount = 1) {
+function jobUndoDb(
+  noteCount: number,
+  deleteCount = 1,
+  externalRepairCount = 0
+) {
   const job = {
     customerId: "customer-1",
     deviceId: "device-1",
@@ -892,6 +896,12 @@ function jobUndoDb(noteCount: number, deleteCount = 1) {
     jobRepair: { count: zeroCount },
     payment: { count: zeroCount },
     returnClaim: { count: zeroCount },
+    botInboundReceipt: { count: zeroCount },
+    externalRepair: { count: vi.fn(async () => externalRepairCount) },
+    intakeRequest: { count: zeroCount },
+    purchaseOrder: { count: zeroCount },
+    supplierRma: { count: zeroCount },
+    workshopTask: { count: zeroCount },
   };
   return { db: db as never };
 }
@@ -965,6 +975,18 @@ describe("proteção de dados posteriores ao lote", () => {
     ]);
     expect(db.job.deleteMany).not.toHaveBeenCalled();
     expect(db.auditLog.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("não apaga uma reparação importada com reparação externa associada", async () => {
+    const fixture = jobUndoDb(0, 1, 1);
+    const db = fixture.db as unknown as {
+      job: { deleteMany: ReturnType<typeof vi.fn> };
+    };
+
+    const result = await undoImportBatch(fixture.db, "batch-job", "owner-1");
+
+    expect(result.status).toBe("PARTIALLY_UNDONE");
+    expect(db.job.deleteMany).not.toHaveBeenCalled();
   });
 
   it("não desliga auditoria quando a eliminação condicional da reparação falha", async () => {
