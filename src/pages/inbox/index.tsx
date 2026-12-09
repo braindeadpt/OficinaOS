@@ -6,6 +6,7 @@ import { Select } from "@/components/ui/select";
 import { useCan } from "@/hooks/use-can";
 import api, { getErrorMessage } from "@/lib/api";
 import { copyTextToClipboard } from "@/lib/clipboard";
+import { inboxComposerDraftKey } from "@/lib/inbox-composer-drafts";
 import { useAiInboxStore } from "@/stores/ai-inbox";
 import { useAuthStore } from "@/stores/auth";
 
@@ -15,28 +16,10 @@ import { useAuthStore } from "@/stores/auth";
 
 const POLL_MS = 15_000;
 const STATUS_POLL_MS = 60_000;
-const COMPOSER_DRAFTS_KEY = "oficinaos.inbox-drafts.v1";
 
 interface ComposerDraft {
   idempotencyKey?: string;
   text: string;
-}
-
-function composerDraftKey(conversationId: string): string {
-  return `${COMPOSER_DRAFTS_KEY}:${conversationId}`;
-}
-
-function readLegacyComposerDraft(conversationId: string): ComposerDraft | null {
-  const raw = window.localStorage.getItem(COMPOSER_DRAFTS_KEY);
-  if (raw) {
-    const text = (JSON.parse(raw) as Record<string, unknown> | null)?.[
-      conversationId
-    ];
-    if (typeof text === "string") {
-      return { text };
-    }
-  }
-  return null;
 }
 
 function newIdempotencyKey(): string {
@@ -302,14 +285,18 @@ export default function InboxPage() {
   const threadRef = useRef<HTMLDivElement>(null);
 
   function getComposerDraft(conversationId: string): ComposerDraft | null {
-    const unsaved = unsavedComposerDraftsRef.current.get(conversationId);
+    if (!me?.id) {
+      return null;
+    }
+    const storageKey = inboxComposerDraftKey(me.id, conversationId);
+    const unsaved = unsavedComposerDraftsRef.current.get(storageKey);
     if (unsaved !== undefined) {
       return unsaved;
     }
     try {
-      const raw = window.localStorage.getItem(composerDraftKey(conversationId));
+      const raw = window.localStorage.getItem(storageKey);
       if (raw === null) {
-        return readLegacyComposerDraft(conversationId);
+        return null;
       }
       const draft = JSON.parse(raw) as ComposerDraft | null;
       return typeof draft?.text === "string" ? draft : null;
@@ -322,15 +309,16 @@ export default function InboxPage() {
     conversationId: string,
     draft: ComposerDraft | null
   ): void {
+    if (!me?.id) {
+      return;
+    }
+    const storageKey = inboxComposerDraftKey(me.id, conversationId);
     try {
       // O marcador null impede que um rascunho antigo volte a aparecer.
-      window.localStorage.setItem(
-        composerDraftKey(conversationId),
-        JSON.stringify(draft)
-      );
-      unsavedComposerDraftsRef.current.delete(conversationId);
+      window.localStorage.setItem(storageKey, JSON.stringify(draft));
+      unsavedComposerDraftsRef.current.delete(storageKey);
     } catch {
-      unsavedComposerDraftsRef.current.set(conversationId, draft);
+      unsavedComposerDraftsRef.current.set(storageKey, draft);
     }
   }
 

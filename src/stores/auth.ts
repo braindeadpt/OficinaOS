@@ -2,6 +2,7 @@ import type { RoleType } from "@shared/constants";
 import { create } from "zustand";
 import i18n from "@/i18n";
 import api, { getErrorMessage } from "@/lib/api";
+import { clearInboxComposerDraftsForUser } from "@/lib/inbox-composer-drafts";
 
 const TOTP_CODE_REGEX = /^\d{6}$/;
 
@@ -38,7 +39,7 @@ interface AuthState {
   verifyTwoFactor: (code: string) => Promise<void>;
 }
 
-export const useAuthStore = create<AuthState>((set) => ({
+export const useAuthStore = create<AuthState>((set, get) => ({
   user: null,
   isAuthenticated: false,
   isLoading: true,
@@ -150,10 +151,17 @@ export const useAuthStore = create<AuthState>((set) => ({
   clearPendingTwoFactor: () => set({ pendingTwoFactor: false }),
 
   logout: async () => {
+    const userId = get().user?.id;
+    if (userId) {
+      clearInboxComposerDraftsForUser(userId);
+    }
     try {
       await api.post("/auth/sign-out");
     } catch {
       // Intentionally ignored: clear local state regardless of API result
+    }
+    if (userId) {
+      clearInboxComposerDraftsForUser(userId);
     }
     set({
       user: null,
