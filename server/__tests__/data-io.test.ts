@@ -2,7 +2,82 @@ import { isAppError } from "@shared/errors/app-error.js";
 import { roles } from "@shared/permissions";
 import Fastify from "fastify";
 import { describe, expect, it, vi } from "vitest";
+import { isDemoForbiddenEnv, resetEnvForTests } from "../config/env.js";
 import { dataIoRoutes } from "../routes/data-io.js";
+
+function addImportBatchMocks(target: unknown): void {
+  const db = target as Record<string, unknown>;
+  db.importBatch ??= {
+    create: vi.fn(async () => ({ id: "batch-test" })),
+    update: vi.fn(async () => ({})),
+    updateMany: vi.fn(async () => ({ count: 1 })),
+  };
+  db.importBatchRecord ??= {
+    createMany: vi.fn(async () => ({ count: 0 })),
+  };
+  const parts = (db.partsCatalog ?? {}) as Record<string, unknown>;
+  parts.aggregate ??= vi.fn(async () => ({ _sum: { stockQuantity: 0 } }));
+  db.partsCatalog = parts;
+  db.$executeRawUnsafe ??= vi.fn(async () => 1);
+  db.$transaction ??= vi.fn(async (fn: (tx: unknown) => unknown) => fn(db));
+}
+
+function mergeTransactionClient(tx: unknown, outer: unknown): unknown {
+  if (!tx || tx === outer || typeof tx !== "object") {
+    return tx;
+  }
+  const outerDb = outer as Record<string, unknown>;
+  return new Proxy(tx as Record<string, unknown>, {
+    get(target, property, receiver) {
+      const own = Reflect.get(target, property, receiver) as unknown;
+      const fallback = outerDb[property as keyof typeof outerDb] as unknown;
+      if (
+        own &&
+        fallback &&
+        typeof own === "object" &&
+        typeof fallback === "object"
+      ) {
+        return new Proxy(own as Record<string, unknown>, {
+          get(modelTarget, modelProperty, modelReceiver) {
+            const modelOwn = Reflect.get(
+              modelTarget,
+              modelProperty,
+              modelReceiver
+            ) as unknown;
+            return modelOwn === undefined
+              ? (fallback as Record<string, unknown>)[
+                  modelProperty as keyof typeof fallback
+                ]
+              : modelOwn;
+          },
+        });
+      }
+      return own === undefined ? fallback : own;
+    },
+  });
+}
+
+function addTransactionClientFallback(prisma: unknown): void {
+  const db = prisma as Record<string, unknown>;
+  const transaction = db.$transaction as
+    | {
+        getMockImplementation?: () => unknown;
+        mockImplementation?: (
+          fn: (fn: (tx: unknown) => unknown, options?: unknown) => unknown
+        ) => void;
+      }
+    | undefined;
+  const implementation = transaction?.getMockImplementation?.() as
+    | ((fn: (tx: unknown) => unknown, options?: unknown) => unknown)
+    | undefined;
+  if (!(implementation && transaction?.mockImplementation)) {
+    return;
+  }
+  transaction.mockImplementation(
+    (fn: (tx: unknown) => unknown, options?: unknown) =>
+      implementation((tx) => fn(mergeTransactionClient(tx, prisma)), options)
+  );
+}
 
 /**
  * The RBAC tests wire userHasPermission to the REAL role matrix
@@ -48,6 +123,8 @@ function buildApp(
       },
     },
   } as never);
+  addImportBatchMocks(prisma);
+  addTransactionClientFallback(prisma);
   app.decorate("prisma", prisma as never);
   app.addHook("onRequest", (req, _r, done) => {
     (req as { user: unknown }).user = user;
@@ -140,6 +217,7 @@ describe("repairs import", () => {
       repairCatalog,
       $queryRaw: vi.fn(async () => [{ name: "Diagnóstico " }]),
     };
+    addImportBatchMocks(tx);
     const prisma = {
       repairCatalog,
       auditLog: { create: vi.fn(async () => ({})) },
@@ -170,6 +248,7 @@ describe("repairs import", () => {
       repairCatalog,
       $queryRaw: vi.fn(async () => [{ name: "Diagnóstico avançado" }]),
     };
+    addImportBatchMocks(tx);
     const prisma = {
       repairCatalog,
       auditLog: { create: vi.fn(async () => ({})) },
@@ -372,9 +451,15 @@ describe("parts import", () => {
       partsCatalog: {
         findUnique: vi.fn(async () => null),
         update: vi.fn(async (_a: { data: Record<string, unknown> }) => ({})),
-        create: vi.fn(async () => ({ id: "p-new" })),
+        create: vi.fn(async (args: { data: Record<string, unknown> }) => ({
+          id: "p-new",
+          ...args.data,
+        })),
       },
-      stockMovement: { create: vi.fn(async () => ({})) },
+      stockMovement: {
+        count: vi.fn(async () => 0),
+        create: vi.fn(async () => ({})),
+      },
       // First raw call is SELECT ... FOR UPDATE (the real balance), the
       // second is UPDATE ... RETURNING (the absolute write).
       $queryRaw: vi.fn((query: TemplateStringsArray | string) => {
@@ -397,6 +482,7 @@ describe("parts import", () => {
         );
       }),
     };
+    addImportBatchMocks(tx);
     return {
       prisma: {
         partsCatalog: {
@@ -498,6 +584,10 @@ describe("parts import", () => {
     expect(tx.stockMovement.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
         partId: "p-new",
+        partCategory: "OTHER",
+        partCode: expect.any(String),
+        partLifetimeId: "p-new",
+        partName: "Screen",
         type: "ADJUSTMENT",
         quantity: 7,
         balanceAfter: 7,
@@ -699,6 +789,7 @@ describe("repairs import", () => {
       },
       $queryRaw: vi.fn(async () => [{ ...existing }]),
     };
+    addImportBatchMocks(tx);
     const prisma = {
       repairCatalog: {
         findMany: vi.fn(async () => [{ ...existing }]),
@@ -750,7 +841,18 @@ describe("jobs import", () => {
         create: vi.fn(async () => ({ id: "b-new" })),
       },
       device: {
-        upsert: vi.fn(async () => ({ id: "d1", category: null })),
+        findUnique: vi.fn(async () => ({
+          brandId: "b1",
+          category: null,
+          id: "d1",
+          model: "11",
+        })),
+        upsert: vi.fn(async () => ({
+          brandId: "b1",
+          category: null,
+          id: "d1",
+          model: "11",
+        })),
       },
       job: {
         create: vi.fn(async (a: { data: Record<string, unknown> }) => ({
@@ -772,6 +874,7 @@ describe("jobs import", () => {
         );
       }),
     };
+    addImportBatchMocks(tx);
     const prisma = {
       job: {
         findMany: vi.fn(async () =>
@@ -878,5 +981,101 @@ describe("jobs import", () => {
       action: "STATUS_CHANGED",
       toValue: "RETURNED",
     });
+  });
+});
+
+describe("GET /api/import/batches pagination", () => {
+  it("returns the next offset and fetches the requested page", async () => {
+    const prisma = {
+      importBatch: {
+        findMany: vi.fn(async () =>
+          Array.from({ length: 21 }, (_, index) => ({ id: `batch-${index}` }))
+        ),
+      },
+    };
+    const app = buildApp(prisma);
+    const firstPage = await app.inject({
+      method: "GET",
+      url: "/api/import/batches",
+    });
+    expect(firstPage.statusCode).toBe(200);
+
+    const res = await app.inject({
+      method: "GET",
+      url: "/api/import/batches?offset=20",
+    });
+
+    expect(res.statusCode).toBe(200);
+    const body = res.json() as {
+      items: { id: string }[];
+      nextOffset: number | null;
+    };
+    expect(body.items).toHaveLength(20);
+    expect(body.nextOffset).toBe(40);
+    expect(prisma.importBatch.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ skip: 20, take: 21 })
+    );
+  });
+
+  it("redacts file metadata in DEMO_MODE", async () => {
+    const prisma = {
+      importBatch: {
+        findMany: vi.fn(async () => [
+          {
+            fileHash: "a".repeat(64),
+            fileName: "clientes-da-loja.csv",
+            id: "batch-demo",
+          },
+        ]),
+      },
+    };
+    const previousDemoMode = process.env.DEMO_MODE;
+    const forbiddenEnv = new Map<string, string>();
+    for (const key of Object.keys(process.env)) {
+      const value = process.env[key];
+      if (value !== undefined && isDemoForbiddenEnv(key)) {
+        forbiddenEnv.set(key, value);
+        Reflect.deleteProperty(process.env, key);
+      }
+    }
+    process.env.DEMO_MODE = "true";
+    resetEnvForTests();
+    try {
+      const app = buildApp(prisma);
+      const res = await app.inject({
+        method: "GET",
+        url: "/api/import/batches",
+      });
+
+      expect(res.statusCode).toBe(200);
+      const body = res.json() as {
+        items: { fileHash: string; fileName: string; id: string }[];
+      };
+      expect(body.items[0]).toMatchObject({
+        fileHash: "0".repeat(64),
+        fileName: "demo-import.csv",
+        id: "batch-demo",
+      });
+      expect(body.items[0]?.fileName).not.toContain("clientes");
+    } finally {
+      if (previousDemoMode === undefined) {
+        delete process.env.DEMO_MODE;
+      } else {
+        process.env.DEMO_MODE = previousDemoMode;
+      }
+      for (const [key, value] of forbiddenEnv) {
+        process.env[key] = value;
+      }
+      resetEnvForTests();
+    }
+  });
+
+  it("rejects a negative offset", async () => {
+    const app = buildApp({ importBatch: { findMany: vi.fn(async () => []) } });
+    const res = await app.inject({
+      method: "GET",
+      url: "/api/import/batches?offset=-1",
+    });
+    expect(res.statusCode).toBe(400);
   });
 });

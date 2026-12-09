@@ -30,6 +30,7 @@ import { websocketPlugin, wsBroadcast } from "./plugins/websocket.js";
 import { registerApiRoutes } from "./register-api-routes.js";
 import { cleanupOldAuditLogs } from "./services/audit.service.js";
 import { syncDeviceCatalogIfStale } from "./services/device-catalog.service.js";
+import { cleanupExpiredImportLineage } from "./services/import-lineage-privacy.service.js";
 import { cleanupBotInboundReceipts } from "./services/inbox.service.js";
 import { reapplyLanHttpsCertificate } from "./services/lan-https.service.js";
 import {
@@ -230,6 +231,9 @@ const runCleanup = () =>
     }),
     purgeExpiredTradeInDocuments(app.prisma).catch((err) => {
       app.log.error(err, "Trade-in document purge error");
+    }),
+    cleanupExpiredImportLineage(app.prisma).catch((err) => {
+      app.log.error(err, "Import lineage cleanup error");
     }),
   ]);
 const cleanupHandle = setInterval(runCleanup, CLEANUP_INTERVAL_MS);

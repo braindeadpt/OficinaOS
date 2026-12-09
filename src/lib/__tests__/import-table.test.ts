@@ -183,6 +183,25 @@ describe("readTableFile", () => {
     expect(rows).toEqual([{ nome: "X", preço: "1,5" }]);
   });
 
+  it("keeps the original source index when headers are empty", async () => {
+    const { rows } = await readTableFile(
+      csvFile("name;;price;stock\nBattery;999;12;5")
+    );
+    expect(rows).toEqual([{ name: "Battery", price: "12", stock: "5" }]);
+  });
+
+  it("keeps duplicate generated column keys globally unique", async () => {
+    const { columns, rows } = await readTableFile(
+      csvFile("name;name;name__2\nA;B;C")
+    );
+    expect(columns.map((column) => column.key)).toEqual([
+      "name",
+      "name__3",
+      "name__2",
+    ]);
+    expect(rows).toEqual([{ name: "A", name__2: "C", name__3: "B" }]);
+  });
+
   it("keeps physical line numbers after a quoted multiline cell", async () => {
     const table = await readTableFile(csvFile('nome;notas\nA;"x\ny"\nB;z\n'));
     expect(table.rows).toEqual([

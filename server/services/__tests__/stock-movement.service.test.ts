@@ -70,6 +70,7 @@ describe("recordPurchase", () => {
     expect(prisma.stockMovement.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
         balanceAfter: 15,
+        partLifetimeId: "part-1",
         quantity: 10,
         supplier: "iSupply",
         type: "PURCHASE",

@@ -9,8 +9,14 @@ function makePrisma(input: {
   after?: Array<{ partId: string; _sum: { quantity: number | null } }>;
   latest?: Array<{ balanceAfter: number; partId: string }>;
   movements?: Array<{
+    balanceAfter?: number;
     createdAt?: Date;
-    partId: string;
+    id?: string;
+    partCategory?: string | null;
+    partCode?: string | null;
+    partId: string | null;
+    partLifetimeId?: string | null;
+    partName?: string | null;
     quantity: number;
     unitCost: number | null;
   }>;
@@ -63,7 +69,14 @@ function makePrisma(input: {
         ),
     },
     stockMovement: {
-      findMany: vi.fn().mockResolvedValue(input.movements ?? []),
+      findMany: vi.fn().mockImplementation(({ where }: never) =>
+        Promise.resolve(
+          (input.movements ?? []).filter((movement) => {
+            const end = (where as { createdAt?: { lt?: Date } }).createdAt?.lt;
+            return !(end && movement.createdAt) || movement.createdAt < end;
+          })
+        )
+      ),
       groupBy: vi.fn().mockResolvedValue(input.after ?? []),
     },
   };
@@ -74,6 +87,87 @@ function makePrisma(input: {
 }
 
 describe("inventory-at", () => {
+  it("reconstrói um artigo importado apagado pelo undo numa data anterior à reversão", async () => {
+    const prisma = makePrisma({
+      movements: [
+        {
+          balanceAfter: 5,
+          createdAt: new Date("2025-12-20T10:00:00Z"),
+          id: "m-import",
+          partCategory: "PART",
+          partCode: "P000123",
+          partId: null,
+          partLifetimeId: "life-1",
+          partName: "Ecrã importado",
+          quantity: 5,
+          unitCost: 20,
+        },
+        {
+          balanceAfter: 0,
+          createdAt: new Date("2026-01-02T10:00:00Z"),
+          id: "m-undo",
+          partCategory: "PART",
+          partCode: "P000123",
+          partId: null,
+          partLifetimeId: "life-1",
+          partName: "Ecrã importado",
+          quantity: -5,
+          unitCost: null,
+        },
+      ],
+    });
+
+    const beforeUndo = await inventoryAtPreview(prisma as never, "2025-12-31");
+    expect(beforeUndo.rows).toHaveLength(1);
+    expect(beforeUndo.rows[0]).toMatchObject({
+      category: "PART",
+      code: "P000123",
+      description: "Ecrã importado",
+      quantity: 5,
+      totalValue: 100,
+      unitCost: 20,
+    });
+
+    const afterUndo = await inventoryAtPreview(prisma as never, "2026-01-03");
+    expect(afterUndo.rows).toHaveLength(0);
+  });
+
+  it("não mistura vidas diferentes do catálogo com o mesmo nome e código", async () => {
+    const prisma = makePrisma({
+      movements: [
+        {
+          balanceAfter: 5,
+          createdAt: new Date("2025-12-20T10:00:00Z"),
+          id: "m-life-1",
+          partCategory: "PART",
+          partCode: "P000123",
+          partId: null,
+          partLifetimeId: "life-1",
+          partName: "Ecrã importado",
+          quantity: 5,
+          unitCost: 20,
+        },
+        {
+          balanceAfter: 3,
+          createdAt: new Date("2025-12-21T10:00:00Z"),
+          id: "m-life-2",
+          partCategory: "PART",
+          partCode: "P000123",
+          partId: null,
+          partLifetimeId: "life-2",
+          partName: "Ecrã importado",
+          quantity: 3,
+          unitCost: 10,
+        },
+      ],
+    });
+
+    const preview = await inventoryAtPreview(prisma as never, "2025-12-31");
+    expect(preview.rows).toHaveLength(2);
+    expect(preview.rows.map((row) => row.quantity).sort()).toEqual([3, 5]);
+    expect(preview.rows.map((row) => row.unitCost).sort()).toEqual([10, 20]);
+  });
+
   it("calcula o stock numa data passada pelo último movimento anterior", async () => {
     const prisma = makePrisma({
       latest: [{ balanceAfter: 7, partId: "p1" }],

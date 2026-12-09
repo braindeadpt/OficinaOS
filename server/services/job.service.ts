@@ -65,6 +65,7 @@ import {
 import { logger } from "../utils/logger.js";
 import { toPublicShop } from "../utils/public-shop.js";
 import { createAuditLog } from "./audit.service.js";
+import type { ImportLineageRecordInput } from "./import-lineage.js";
 import { IMPORTED_TERMINAL_AUDIT_KEY } from "./import-utils.js";
 import { resolveIntakeTerms } from "./intake-terms.service.js";
 import { resettleJobIssuanceLock } from "./invoicing.service.js";
@@ -719,6 +720,7 @@ export interface ImportedJobInput {
   deviceBrand?: string;
   deviceModel: string;
   externalRef?: string;
+  importRowNo?: number;
   jobCode?: string;
   problem: string;
   status?: JobStatusType;
@@ -735,7 +737,8 @@ export interface ImportedJobInput {
 export async function createImportedJobInTransaction(
   tx: Prisma.TransactionClient,
   input: ImportedJobInput,
-  userId: string
+  userId: string,
+  lineageSink?: ImportLineageRecordInput[]
 ) {
   const status = input.status ?? "DELIVERED";
   const createdAt = input.createdAt ? new Date(input.createdAt) : undefined;
@@ -768,21 +771,50 @@ export async function createImportedJobInTransaction(
       })));
 
   const brandName = input.deviceBrand?.trim() || GENERIC_IMPORT_BRAND;
-  const brand =
-    (await findBrandFirst(tx, {
-      name: { equals: brandName, mode: "insensitive" },
-    })) ?? (await createBrand(tx, { name: brandName }));
+  const existingBrand = await findBrandFirst(tx, {
+    name: { equals: brandName, mode: "insensitive" },
+  });
+  const brand = existingBrand ?? (await createBrand(tx, { name: brandName }));
+  const rowNo = input.importRowNo ?? 0;
+  if (!existingBrand) {
+    lineageSink?.push({
+      action: "create",
+      entity: "brand",
+      recordId: brand.id,
+      rowNo,
+      snapshot: { name: brand.name },
+    });
+  }
 
-  const device = await upsertDevice(
-    tx,
-    { brandId_model: { brandId: brand.id, model: input.deviceModel } },
-    {},
-    {
-      brand: { connect: { id: brand.id } },
-      model: input.deviceModel,
-      category: null,
-    }
-  );
+  const deviceKey = {
+    brandId_model: { brandId: brand.id, model: input.deviceModel },
+  };
+  const existingDevice = await tx.device.findUnique({ where: deviceKey });
+  const device = existingDevice
+    ? existingDevice
+    : await upsertDevice(
+        tx,
+        deviceKey,
+        {},
+        {
+          brand: { connect: { id: brand.id } },
+          model: input.deviceModel,
+          category: null,
+        }
+      );
+  if (!existingDevice) {
+    lineageSink?.push({
+      action: "create",
+      entity: "device",
+      recordId: device.id,
+      rowNo,
+      snapshot: {
+        brandId: device.brandId,
+        category: device.category,
+        model: device.model,
+      },
+    });
+  }
 
   const jobCode =
     input.jobCode ?? (await generateJobCode(tx as PrismaClient)).jobCode;

@@ -17,6 +17,12 @@ import {
   customerDecisionTargetKey,
 } from "./import-customers.service.js";
 import {
+  CUSTOMER_IMPORT_LINEAGE_FIELDS,
+  type ImportLineageCollector,
+  type ImportLineageRecordInput,
+  lineagePick,
+} from "./import-lineage.js";
+import {
   rethrowImportWriteFailure,
   withImportRowSavepoint,
 } from "./import-transaction.js";
@@ -250,25 +256,32 @@ async function writeJobWithCustomer(
   status: JobStatusType,
   userId: string,
   rowNo: number,
-  inOuterTransaction = false
+  inOuterTransaction = false,
+  collector?: ImportLineageCollector
 ) {
   let writtenRecord: Awaited<
     ReturnType<CustomerImportMatcher["writeDecision"]>
   >;
+  let writtenJob:
+    | Awaited<ReturnType<typeof createImportedJobInTransaction>>
+    | undefined;
+  const lineageSink: ImportLineageRecordInput[] = [];
   const writeAll = async (txDb: DbClient) => {
     writtenRecord = await matcher.writeDecision(decision, txDb, true);
     const customerId = writtenRecord?.id;
     if (!customerId) {
       throw new Error("import_customer_resolution_failed");
     }
-    await createImportedJobInTransaction(
+    writtenJob = await createImportedJobInTransaction(
       txDb as unknown as Prisma.TransactionClient,
       {
         ...row,
         customerId,
+        importRowNo: rowNo,
         status,
       },
-      userId
+      userId,
+      lineageSink
     );
   };
   if (inOuterTransaction) {
@@ -278,8 +291,11 @@ async function writeJobWithCustomer(
       await writeAll(tx as unknown as DbClient);
     });
   }
+  for (const lineage of lineageSink) {
+    collector?.record(lineage);
+  }
   matcher.applyDecision(decision, writtenRecord);
-  return writtenRecord;
+  return { customer: writtenRecord, job: writtenJob };
 }
 
 function customerRowForJob(row: JobImportRow): CustomerImportRow {
@@ -297,6 +313,212 @@ function jobImportError(rowNo: number, locale: string): ImportRowError[] {
   return errors;
 }
 
+function jobCustomerPreviousValues(
+  decision: CustomerDecision
+): Record<string, unknown> | undefined {
+  if (!decision.existing) {
+    return;
+  }
+  return Object.fromEntries(
+    Object.keys(decision.patch ?? {}).map((field) => [
+      field,
+      decision.existing?.[field as keyof typeof decision.existing] ?? null,
+    ])
+  );
+}
+
+function recordJobCustomerLineage(
+  collector: ImportLineageCollector | undefined,
+  decision: CustomerDecision,
+  customer: NonNullable<
+    Awaited<ReturnType<typeof writeJobWithCustomer>>["customer"]
+  >,
+  rowNo: number,
+  previousValues: Record<string, unknown> | undefined
+): void {
+  if (decision.action === "create") {
+    collector?.customerCreated({
+      recordId: customer.id,
+      rowNo,
+      snapshot: lineagePick(
+        customer as unknown as Record<string, unknown>,
+        CUSTOMER_IMPORT_LINEAGE_FIELDS
+      ),
+    });
+    return;
+  }
+  if (decision.action === "update") {
+    collector?.customerUpdated({
+      mutationValues: decision.patch ?? {},
+      previousValues,
+      recordId: customer.id,
+      rowNo,
+    });
+    return;
+  }
+  if (decision.action === "skip") {
+    collector?.customerReused(customer.id);
+  }
+}
+
+async function writeJobRowWithLineage(
+  db: DbClient,
+  matcher: CustomerImportMatcher,
+  decision: CustomerDecision,
+  row: JobImportRow,
+  status: JobStatusType,
+  userId: string,
+  rowNo: number,
+  inOuterTransaction: boolean,
+  collector: ImportLineageCollector | undefined
+): Promise<void> {
+  const previousValues = jobCustomerPreviousValues(decision);
+  const written = await writeJobWithCustomer(
+    db,
+    matcher,
+    decision,
+    row,
+    status,
+    userId,
+    rowNo,
+    inOuterTransaction,
+    collector
+  );
+  if (written.customer) {
+    recordJobCustomerLineage(
+      collector,
+      decision,
+      written.customer,
+      rowNo,
+      previousValues
+    );
+  }
+  if (written.job) {
+    collector?.jobCreated(
+      {
+        recordId: written.job.id,
+        rowNo,
+        snapshot: {
+          customerId: written.job.customerId,
+          deviceId: written.job.deviceId,
+          externalRef: written.job.externalRef,
+          jobCode: written.job.jobCode,
+          reportedProblem: written.job.reportedProblem,
+          status: written.job.status,
+        },
+      },
+      status
+    );
+  }
+}
+
+function recordJobPreWriteOutcome(
+  result: ImportPreviewResult,
+  item: PreparedJobRow,
+  row: JobImportRow,
+  refs: RefState,
+  matcher: CustomerImportMatcher,
+  decision: CustomerDecision,
+  targetId: string | undefined,
+  entity: "jobs-open" | "jobs-history"
+): JobStatusType | undefined {
+  if (isDuplicateRef(row, refs)) {
+    recordRow(
+      result,
+      item.rowNo,
+      "skip",
+      [],
+      "import_skip_existing_job",
+      previewTargetKey("job", row.jobCode ?? row.externalRef ?? "")
+    );
+    return;
+  }
+  if (
+    decision.action !== "review" &&
+    matcher.hasTrackingPhoneMismatch(decision)
+  ) {
+    recordRow(
+      result,
+      item.rowNo,
+      "review",
+      [],
+      "import_review_tracking_phone",
+      targetId
+    );
+    return;
+  }
+  if (decision.action === "review") {
+    recordRow(result, item.rowNo, "review", [], decision.reason, targetId);
+    return;
+  }
+  const status = statusForRow(row, entity);
+  if (!status) {
+    recordRow(result, item.rowNo, "error", []);
+    return;
+  }
+  return status;
+}
+
+async function processPreparedJobRow(
+  db: DbClient,
+  result: ImportPreviewResult,
+  item: PreparedJobRow,
+  refs: RefState,
+  matcher: CustomerImportMatcher,
+  entity: "jobs-open" | "jobs-history",
+  locale: string,
+  options: ImportOptions,
+  write: boolean,
+  userId: string,
+  inOuterTransaction: boolean,
+  collector: ImportLineageCollector | undefined,
+  abortOnWriteFailure: boolean
+): Promise<void> {
+  if (!item.row) {
+    recordRow(result, item.rowNo, "error", item.errors);
+    return;
+  }
+  const row = item.row;
+  const decision = matcher.decide(customerRowForJob(row), options);
+  const targetId = customerDecisionTargetKey(decision);
+  const status = recordJobPreWriteOutcome(
+    result,
+    item,
+    row,
+    refs,
+    matcher,
+    decision,
+    targetId,
+    entity
+  );
+  if (!status) {
+    return;
+  }
+
+  try {
+    if (write) {
+      await writeJobRowWithLineage(
+        db,
+        matcher,
+        decision,
+        row,
+        status,
+        userId,
+        item.rowNo,
+        inOuterTransaction,
+        collector
+      );
+    } else {
+      await matcher.materialize(decision, db, false);
+    }
+    markRefs(row, refs);
+    recordRow(result, item.rowNo, "create", [], undefined, targetId);
+  } catch (error) {
+    rethrowImportWriteFailure(error, abortOnWriteFailure, item.rowNo);
+    recordRow(result, item.rowNo, "error", jobImportError(item.rowNo, locale));
+  }
+}
+
 export async function processJobRows(
   db: DbClient,
   rows: unknown[],
@@ -305,7 +527,9 @@ export async function processJobRows(
   options: ImportOptions,
   write: boolean,
   userId: string,
-  inOuterTransaction = false
+  inOuterTransaction = false,
+  collector?: ImportLineageCollector,
+  abortOnWriteFailure = inOuterTransaction
 ): Promise<ImportPreviewResult> {
   const result = emptyPreviewResult();
   result.totalRows = rows.length;
@@ -321,75 +545,21 @@ export async function processJobRows(
   const matcher = await CustomerImportMatcher.load(db);
 
   for (const item of prepared) {
-    if (!item.row) {
-      recordRow(result, item.rowNo, "error", item.errors);
-      continue;
-    }
-    const row = item.row;
-    if (isDuplicateRef(row, refs)) {
-      recordRow(
-        result,
-        item.rowNo,
-        "skip",
-        [],
-        "import_skip_existing_job",
-        previewTargetKey("job", row.jobCode ?? row.externalRef ?? "")
-      );
-      continue;
-    }
-
-    const decision = matcher.decide(customerRowForJob(row), options);
-    const targetId = customerDecisionTargetKey(decision);
-    if (
-      decision.action !== "review" &&
-      matcher.hasTrackingPhoneMismatch(decision)
-    ) {
-      recordRow(
-        result,
-        item.rowNo,
-        "review",
-        [],
-        "import_review_tracking_phone",
-        targetId
-      );
-      continue;
-    }
-    if (decision.action === "review") {
-      recordRow(result, item.rowNo, "review", [], decision.reason, targetId);
-      continue;
-    }
-    const status = statusForRow(row, entity);
-    if (!status) {
-      recordRow(result, item.rowNo, "error", []);
-      continue;
-    }
-
-    try {
-      if (write) {
-        await writeJobWithCustomer(
-          db,
-          matcher,
-          decision,
-          row,
-          status,
-          userId,
-          item.rowNo,
-          inOuterTransaction
-        );
-      } else {
-        await matcher.materialize(decision, db, false);
-      }
-      markRefs(row, refs);
-      recordRow(result, item.rowNo, "create", [], undefined, targetId);
-    } catch (error) {
-      rethrowImportWriteFailure(error, inOuterTransaction, item.rowNo);
-      recordRow(
-        result,
-        item.rowNo,
-        "error",
-        jobImportError(item.rowNo, locale)
-      );
-    }
+    await processPreparedJobRow(
+      db,
+      result,
+      item,
+      refs,
+      matcher,
+      entity,
+      locale,
+      options,
+      write,
+      userId,
+      inOuterTransaction,
+      collector,
+      abortOnWriteFailure
+    );
   }
   return result;
 }

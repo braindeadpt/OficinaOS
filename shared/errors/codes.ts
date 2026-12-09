@@ -104,6 +104,14 @@ export const ERRORS = {
     status: 409,
     message: "errors.import_write_failed",
   },
+  IMPORT_UNDO_NEWER_FIRST: {
+    status: 409,
+    message: "errors.import_undo_newer_first",
+  },
+  IMPORT_UNDO_EXPIRED: {
+    status: 409,
+    message: "errors.import_undo_expired",
+  },
   DUPLICATE_BRAND: { status: 409, message: "errors.duplicate_brand" },
   DUPLICATE_CUSTOMER_PHONE: {
     status: 409,

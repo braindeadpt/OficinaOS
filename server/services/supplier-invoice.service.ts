@@ -272,6 +272,7 @@ async function createStockLine(
           ? `Nota de crédito de fornecedor ${input.documentNumber}`
           : `Fatura de fornecedor ${input.documentNumber}`,
       partId: part.id,
+      partLifetimeId: part.id,
       quantity: signedQuantity,
       reference: input.documentNumber,
       supplier: input.supplier.name,

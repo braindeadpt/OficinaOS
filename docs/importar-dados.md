@@ -98,6 +98,127 @@ Prisma text. On the import screen you can **download a CSV with the errors**
   `CANCELLED`) is stamped at that date with import metadata; the importer does
   not invent a transition to `DELIVERED` for another terminal status.
 
+
+## Column and value mapping
+
+Before the preview, the import screen shows a column-mapping step. Each
+OficinaOS field can be assigned to one file column or left as **Do not import**.
+The initial suggestion uses the existing Portuguese, Spanish and English header
+aliases; the owner can change every selection before anything is sent for
+validation. A mapping can be saved with a name and reused later for the same
+entity.
+
+For job files there is a second step for status values. Each distinct status
+found in the file can be mapped to an OficinaOS status — for example `Pronto`,
+`Listo` or `Ready` to `DONE`. Unmapped original values are validated normally
+and invalid ones stay row errors; no status is guessed.
+
+## Import batches, reconciliation and undo
+
+A confirmed import creates an `ImportBatch` with the entity, file name, SHA-256
+file hash, user, counts and status (`RUNNING`, `COMPLETED`, `FAILED`,
+`UNDONE` or `PARTIALLY_UNDONE`). The file content is never stored in the
+batch. Every created or updated customer, job, part and service is linked to
+the batch with only the scalar before/after values needed for a safe undo.
+Customer lineage is limited to the six importable customer fields (name,
+phone, email, tax ID, address and notes); unrelated operational consent or
+invoicing state is never copied. Brands and device models created as a side
+effect of a job row are linked in the same way. Preview-confirmed and direct
+confirmed writes run with batch
+finalization in one serializable transaction. If the confirmed write fails
+before commit, the batch is kept as `FAILED` instead of disappearing silently.
+Imports execute inside the shop server process, so a restart also marks any
+interrupted `RUNNING` batch as `FAILED` instead of leaving it permanently
+locked.
+
+When the batch finishes, the reconciliation shows:
+
+- rows read, created, updated, skipped, held for review and with errors;
+- customers created and reused;
+- open imported jobs by status;
+- total stock units after the import;
+- up to 10 random physical source-file line numbers for the shop to
+  spot-check in its own file (blank lines and multiline cells included).
+
+The batches list in Settings → Data allows an OWNER to undo a completed batch.
+Undo works in reverse write order:
+
+- created records are deleted only when they are still unchanged (the row is
+  locked inside the undo transaction and the checks use the original values
+  plus conditional writes/deletes, so a concurrent edit or new operational
+  link is not overwritten);
+- records changed, used or removed after the import are listed and left
+  untouched — for an imported job this includes later notes, photos, quotes,
+  parts, payments, referrals or return claims; imported customers, articles and
+  services are likewise kept when later sales, repairs, purchases, support or
+  invoicing records reference them;
+- customer updates restore only fields that still hold the imported value;
+- a catalogue update to a part or service is not reclaimed by an older batch
+  when a later import batch still owns the same field, even if the current
+  value happens to match. Ownership is field-scoped: a later batch that only
+  changed an unrelated field does not block the reversal. A persistent global
+  `writeOrder` sequences catalogue lineage writes, so two batches finished in
+  the same database millisecond cannot point at each other as the newer owner.
+  While that newer batch can still be undone, the older undo is refused with a
+  clear conflict so the owner can undo the newer batch first. If the newer
+  batch is already terminally blocked or outside its own 30-day undo window,
+  only the dependent row in the older batch is kept as changed and unrelated
+  rows can still be undone; once a later reversal succeeds, that ownership is
+  released even if another field in the same row stayed blocked. Catalogue
+  lineage also keeps non-personal `updatedAt` provenance for the before/after
+  write. A reversal restores that write provenance only when no unrelated write
+  happened after the import, which lets a fully reversed later import stop
+  blocking creation undo without hiding a genuine manual edit. Within one
+  batch, a later row that stayed blocked keeps owning the affected field while
+  earlier rows are evaluated; a later row that was reversed releases it.
+  Catalogue rows are locked in a stable order before ownership is read, so a
+  newer import cannot commit in between and concurrent undos do not lock rows
+  in opposite orders. The non-personal before/after `updatedAt` timestamps are
+  also kept as lineage metadata after payload cleanup, and undo writes keep the
+  row's pre-undo `updatedAt` instead of masquerading as external edits. When
+  disjoint updates are reversed out of order, the undo collapses timestamps
+  only through import writes already marked as reversed. A created catalogue
+  row is deleted only
+  when that provenance shows no external write — reversal counts alone never
+  hide a manual edit, even one reverted to the same values;
+- rows can be partially restored (for example stock restored while a manually
+  edited price is left alone); the undo result is stored in the batch so an
+  idempotent retry returns the same counts instead of empty zeros. An
+  unexpected database error instead aborts the undo without a terminal result,
+  so it can be retried after the cause is fixed;
+- stock is restored with inverse `ADJUSTMENT` movements — stock ledger rows are
+  never deleted. When the imported article itself is deleted, the movement keeps
+  immutable `partName`, `partCode`, `partCategory` and `partLifetimeId`
+  snapshots and the nullable FK becomes `NULL`, so an inventory rerun for a
+  prior date can still include that article until the inverse movement date
+  without mixing a later catalogue row that reuses the same name or code;
+- the undo itself is audited as `DATA_IMPORT_UNDONE` with counts only;
+- undo is available for **30 days** from batch creation. After that deadline
+  the batch is refused with `IMPORT_UNDO_EXPIRED`, and the periodic cleanup
+  erases the copied before/after field values while keeping only record ids,
+  row outcomes, counts and audit metadata;
+- merging a customer purges the import-lineage copies of the merged-away
+  customer through the central customer-lineage purge hook. The affected
+  import rows can no longer be undone and, if the batch is undone, are listed
+  as changed with the explicit customer-lineage-erased reason; unrelated rows
+  in the same batch can still be undone. Future delete/anonymize operations
+  must use the same central hook;
+- once undo reaches a terminal state (`UNDONE` or `PARTIALLY_UNDONE`), the
+  reversible before/after payloads are cleared from the batch records. The
+  batch keeps only counts, row outcomes, audit metadata, non-sensitive field
+  names of fields still owned for reversal ordering and a boolean marker for
+  unreversed stock ownership, so customer addresses,
+  contact details, tax IDs and notes are not retained after they are no
+  longer needed for reversal.
+
+## External part references
+
+`PartsCatalog.externalRef` is an optional stable reference from the previous
+program. When a parts file has this column, reimports match it before the
+article name. A repeated name is still a conflict, and a reference/name pair
+pointing at two different catalogue rows is rejected rather than updating one
+of them at random.
+
 ## Export
 
 - CSV `;`, UTF-8 with BOM; for Excel an `.xlsx` is generated client-side with
@@ -111,5 +232,6 @@ Prisma text. On the import screen you can **download a CSV with the errors**
 ## Auditing
 
 Each operation records `DATA_EXPORTED` / `DATA_IMPORTED` in the audit log with
-only `{ entity, rows }` — no names, phones, emails or row content
-(the #81 denylist).
+only counts, entity and batch identifier — no names, phones, emails or row
+content (the #81 denylist). Undoing a batch records `DATA_IMPORT_UNDONE` with
+counts only.

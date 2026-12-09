@@ -78,7 +78,7 @@ const DEMO_ALLOWED_SECRETS = new Set([
   "AI_ENCRYPTION_KEY",
 ]);
 
-function isDemoForbiddenEnv(key: string): boolean {
+export function isDemoForbiddenEnv(key: string): boolean {
   if (DEMO_ALLOWED_SECRETS.has(key)) {
     return false;
   }

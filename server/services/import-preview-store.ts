@@ -25,6 +25,8 @@ interface PreviewSession {
   decisionFingerprint?: string;
   entity: ImportEntity;
   expiresAt: number;
+  fileHash?: string;
+  fileName?: string;
   generation: string;
   options: ImportOptions;
   result?: ImportSummary;
@@ -37,6 +39,8 @@ interface PreviewSession {
 export interface CompletePreviewInput {
   chunkIndex: number;
   entity: ImportEntity;
+  fileHash?: string;
+  fileName?: string;
   options: ImportOptions;
   previewId: string;
   rows: unknown[];
@@ -46,6 +50,8 @@ export interface CompletePreviewInput {
 export type ClaimedPreview =
   | {
       decisionFingerprint?: string;
+      fileHash?: string;
+      fileName?: string;
       options: ImportOptions;
       rows: unknown[];
       status: "ready";
@@ -116,6 +122,8 @@ export function stagePreviewChunk(
       createdAt: now,
       entity: input.entity,
       expiresAt: now + PREVIEW_TTL_MS,
+      fileHash: input.fileHash,
+      fileName: input.fileName,
       generation: randomUUID(),
       options: input.options,
       status: "staging",
@@ -128,6 +136,8 @@ export function stagePreviewChunk(
   }
   if (
     session.entity !== input.entity ||
+    session.fileHash !== input.fileHash ||
+    session.fileName !== input.fileName ||
     session.totalChunks !== input.totalChunks ||
     !sameOptions(session.options, input.options)
   ) {
@@ -181,7 +191,8 @@ export function markPreviewReady(
 export function claimPreview(
   previewId: string,
   entity: ImportEntity,
-  generation: string
+  generation: string,
+  physicalLineCount?: number
 ): ClaimedPreview {
   const session = sessionFor(previewId, entity);
   if (session.generation !== generation) {
@@ -204,9 +215,17 @@ export function claimPreview(
   if (session.status !== "ready" || !session.rows) {
     throw new AppError("NOT_FOUND");
   }
+  if (
+    physicalLineCount !== undefined &&
+    physicalLineCount !== session.rows.length
+  ) {
+    throw new AppError("VALIDATION_ERROR");
+  }
   session.status = "running";
   return {
     decisionFingerprint: session.decisionFingerprint,
+    fileHash: session.fileHash,
+    fileName: session.fileName,
     options: session.options,
     rows: session.rows,
     status: "ready",

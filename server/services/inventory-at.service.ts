@@ -68,6 +68,97 @@ export function weightedCostFromMovements(
   return quantity > 0 && !unknownCost ? cost : null;
 }
 
+interface InventoryMovement {
+  balanceAfter: number;
+  id: string;
+  partCategory: string | null;
+  partCode: string | null;
+  partId: string | null;
+  partLifetimeId: string | null;
+  partName: string | null;
+  quantity: number;
+  unitCost: unknown;
+}
+
+interface DetachedMovementGroup {
+  last: InventoryMovement;
+  movements: MovementLike[];
+}
+
+function inventoryMovementLike(movement: InventoryMovement): MovementLike {
+  return {
+    quantity: movement.quantity,
+    unitCost:
+      movement.unitCost === null || movement.unitCost === undefined
+        ? null
+        : Number(movement.unitCost),
+  };
+}
+
+function groupInventoryMovements(movements: InventoryMovement[]): {
+  detachedByIdentity: Map<string, DetachedMovementGroup>;
+  movementsByPart: Map<string, MovementLike[]>;
+} {
+  const movementsByPart = new Map<string, MovementLike[]>();
+  const detachedByIdentity = new Map<string, DetachedMovementGroup>();
+  for (const movement of movements) {
+    const movementLike = inventoryMovementLike(movement);
+    if (movement.partId) {
+      const list = movementsByPart.get(movement.partId) ?? [];
+      list.push(movementLike);
+      movementsByPart.set(movement.partId, list);
+      continue;
+    }
+    if (!movement.partName) {
+      continue;
+    }
+    const key = movement.partLifetimeId
+      ? `lifetime:${movement.partLifetimeId}`
+      : JSON.stringify([movement.partCode ?? "", movement.partName]);
+    const group = detachedByIdentity.get(key) ?? {
+      last: movement,
+      movements: [],
+    };
+    group.last = movement;
+    group.movements.push(movementLike);
+    detachedByIdentity.set(key, group);
+  }
+  return { detachedByIdentity, movementsByPart };
+}
+
+function detachedInventoryRows(
+  detachedByIdentity: Map<string, DetachedMovementGroup>
+): InventoryAtRow[] {
+  return Array.from(detachedByIdentity.values()).flatMap(
+    ({ last, movements: costMovements }) => {
+      const quantity = Number(last.balanceAfter);
+      if (quantity === 0) {
+        return [];
+      }
+      const unitCost = weightedCostFromMovements(costMovements);
+      const code = (last.partCode ?? "").trim();
+      const warnings = [
+        code ? null : "missing_code",
+        unitCost === null && quantity > 0 ? "missing_cost" : null,
+        quantity < 0 ? "negative_stock" : null,
+      ].filter((warning): warning is string => Boolean(warning));
+      return [
+        {
+          category: last.partCategory ?? "OTHER",
+          code,
+          description: last.partName ?? "",
+          partId: `detached-${last.id}`,
+          quantity,
+          totalValue:
+            unitCost === null ? null : round2(unitCost * Math.max(0, quantity)),
+          unitCost,
+          warnings,
+        },
+      ];
+    }
+  );
+}
+
 function xmlSafeText(value: string): string {
   let result = "";
   for (const char of value) {
@@ -182,21 +273,21 @@ export function inventoryAtPreview(
       );
       const movements = await tx.stockMovement.findMany({
         orderBy: [{ partId: "asc" }, { createdAt: "asc" }, { id: "asc" }],
-        select: { partId: true, quantity: true, unitCost: true },
+        select: {
+          balanceAfter: true,
+          id: true,
+          partCategory: true,
+          partCode: true,
+          partId: true,
+          partLifetimeId: true,
+          partName: true,
+          quantity: true,
+          unitCost: true,
+        },
         where: { createdAt: { lt: endExclusive } },
       });
-      const movementsByPart = new Map<string, MovementLike[]>();
-      for (const movement of movements) {
-        const list = movementsByPart.get(movement.partId) ?? [];
-        list.push({
-          quantity: movement.quantity,
-          unitCost:
-            movement.unitCost === null || movement.unitCost === undefined
-              ? null
-              : Number(movement.unitCost),
-        });
-        movementsByPart.set(movement.partId, list);
-      }
+      const { detachedByIdentity, movementsByPart } =
+        groupInventoryMovements(movements);
 
       const tradeIns = await tx.tradeIn.findMany({
         select: {
@@ -252,6 +343,7 @@ export function inventoryAtPreview(
           },
         ];
       });
+      const detachedPartRows = detachedInventoryRows(detachedByIdentity);
       const tradeInRows = tradeIns
         .filter(
           (tradeIn) =>
@@ -278,7 +370,7 @@ export function inventoryAtPreview(
             warnings: [],
           };
         });
-      const rows = [...partRows, ...tradeInRows];
+      const rows = [...partRows, ...detachedPartRows, ...tradeInRows];
       const taxRegistrationNumber = normalizeTaxRegistrationNumber(
         settings?.shopTaxId
       );

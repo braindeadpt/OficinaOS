@@ -28,15 +28,31 @@ import {
   catalogNameIndex,
   catalogNameMatches,
   changedPatch,
+  externalRefIndex,
+  externalRefMatches,
   makeSupplierResolver,
   normalizedCatalogName,
+  normalizedExternalRef,
   partCatalogPatch,
   previewParts,
   previewRepairs,
+  refreshExternalRefIndex,
   repairCatalogPatch,
 } from "./import-catalog.service.js";
 import { processCustomerRows } from "./import-customers.service.js";
 import { processJobRows } from "./import-jobs.service.js";
+import {
+  IMPORT_UNDO_PROVENANCE_KEY,
+  type ImportLineageCollector,
+  importUndoProvenance,
+  lineagePick,
+} from "./import-lineage.js";
+import {
+  IMPORT_STOCK_SOURCE,
+  IMPORT_UNDO_STOCK_SOURCE,
+  NON_IMPORT_MOVEMENT_COUNT_KEY,
+  stockMovementIdentity,
+} from "./import-stock-source.js";
 import {
   rethrowImportWriteFailure,
   withImportRowSavepoint,
@@ -301,79 +317,167 @@ function emptySummary(): ImportSummary {
  * transaction so a sale that lands between the name lookup and this write
  * can't produce a fake delta or a ledger balance that never existed.
  */
+async function adjustImportedPartStock(
+  tx: DbClient,
+  existing: { id: string; name: string },
+  row: PartImportRow,
+  lockedRow: Record<string, unknown> & { name: string; stockQuantity: unknown },
+  userId: string,
+  mutationValues: Record<string, unknown>,
+  previousValues: Record<string, unknown>
+): Promise<boolean> {
+  if (row.stock === undefined) {
+    return false;
+  }
+  const current = Number(lockedRow.stockQuantity);
+  if (!Number.isFinite(current)) {
+    throw new AppError("CONFLICT");
+  }
+  const delta = row.stock - current;
+  if (delta === 0) {
+    return false;
+  }
+  mutationValues.stockQuantity = row.stock;
+  previousValues.stockQuantity = current;
+  const updated = await tx.$queryRaw<Array<{ stockQuantity: number | string }>>`
+    UPDATE "parts_catalog"
+    SET "stockQuantity" = ${row.stock}
+    WHERE "id" = ${existing.id}
+    RETURNING "stockQuantity"
+  `;
+  const balanceAfter = Number(updated[0]?.stockQuantity);
+  if (updated.length === 0 || !Number.isFinite(balanceAfter)) {
+    throw new AppError("CONFLICT");
+  }
+  await tx.stockMovement.create({
+    data: {
+      partId: existing.id,
+      ...stockMovementIdentity({
+        category: lockedRow.category,
+        code: lockedRow.code,
+        id: existing.id,
+        name: String(lockedRow.name ?? existing.name),
+      }),
+      type: "ADJUSTMENT",
+      quantity: delta,
+      balanceAfter,
+      note: "import",
+      source: IMPORT_STOCK_SOURCE,
+      createdById: userId,
+    },
+  });
+  return true;
+}
+
 async function updatePartFromRow(
   prisma: DbClient,
-  existing: { id: string; name: string },
+  existing: { externalRef?: string; id: string; name: string },
   row: PartImportRow,
   userId: string,
   supplierId: string | null,
   rowNo: number,
-  inOuterTransaction: boolean
+  inOuterTransaction: boolean,
+  collector: ImportLineageCollector | undefined,
+  matchedByExternalRef: boolean,
+  movementBaselines: Map<string, number> | undefined
 ): Promise<boolean> {
   let changed = false;
+  let movementCount: number | undefined;
+  let lineage:
+    | {
+        mutationValues: Record<string, unknown>;
+        previousValues: Record<string, unknown>;
+      }
+    | undefined;
   const writePart = async (tx: DbClient) => {
     const locked = await tx.$queryRaw<
       Array<Record<string, unknown> & { name: string; stockQuantity: unknown }>
     >`
-      SELECT "name", "stockQuantity", "category", "defaultPrice",
-             "reorderLevel", "supplier", "supplierId", "isActive"
+      SELECT "name", "code", "stockQuantity", "category", "defaultPrice",
+             "reorderLevel", "supplier", "supplierId", "externalRef", "isActive",
+             "updatedAt"
       FROM "parts_catalog"
       WHERE "id" = ${existing.id}
       FOR UPDATE
     `;
     const lockedRow = locked[0];
-    if (
-      !lockedRow ||
-      normalizedCatalogName(lockedRow.name) !==
-        normalizedCatalogName(existing.name)
-    ) {
+    const sameIdentity = matchedByExternalRef
+      ? normalizedExternalRef(String(lockedRow?.externalRef ?? "")) ===
+        normalizedExternalRef(String(existing.externalRef ?? ""))
+      : normalizedCatalogName(String(lockedRow?.name ?? "")) ===
+        normalizedCatalogName(existing.name);
+    if (!(lockedRow && sameIdentity)) {
       throw new AppError("CONFLICT");
     }
     const patch = changedPatch(lockedRow, partCatalogPatch(row, supplierId));
-    if (Object.keys(patch).length > 0) {
-      await tx.partsCatalog.update({ where: { id: existing.id }, data: patch });
-      changed = true;
+    const mutationValues: Record<string, unknown> = { ...patch };
+    const previousValues = lineagePick(lockedRow, Object.keys(patch));
+    let mutationUpdatedAt: unknown = lockedRow.updatedAt;
+    if (
+      collector &&
+      row.stock !== undefined &&
+      row.stock !== Number(lockedRow.stockQuantity)
+    ) {
+      movementCount =
+        movementBaselines?.get(existing.id) ??
+        (await tx.stockMovement.count({
+          where: {
+            OR: [
+              { source: null },
+              {
+                source: {
+                  notIn: [IMPORT_STOCK_SOURCE, IMPORT_UNDO_STOCK_SOURCE],
+                },
+              },
+            ],
+            partId: existing.id,
+          },
+        }));
+      previousValues[NON_IMPORT_MOVEMENT_COUNT_KEY] = movementCount;
     }
-    if (row.stock === undefined) {
-      return;
+    const patchChanged = Object.keys(patch).length > 0;
+    if (patchChanged) {
+      const updated = await tx.partsCatalog.update({
+        data: patch,
+        where: { id: existing.id },
+      });
+      mutationUpdatedAt = updated.updatedAt;
     }
-    const current = Number(lockedRow.stockQuantity);
-    if (!Number.isFinite(current)) {
-      throw new AppError("CONFLICT");
-    }
-    const delta = row.stock - current;
-    if (delta === 0) {
-      return;
-    }
-    const updated = await tx.$queryRaw<
-      Array<{ stockQuantity: number | string }>
-    >`
-      UPDATE "parts_catalog"
-      SET "stockQuantity" = ${row.stock}
-      WHERE "id" = ${existing.id}
-      RETURNING "stockQuantity"
-    `;
-    const balanceAfter = Number(updated[0]?.stockQuantity);
-    if (updated.length === 0 || !Number.isFinite(balanceAfter)) {
-      throw new AppError("CONFLICT");
-    }
-    await tx.stockMovement.create({
-      data: {
-        partId: existing.id,
-        type: "ADJUSTMENT",
-        quantity: delta,
-        balanceAfter,
-        note: "import",
-        createdById: userId,
-      },
-    });
-    changed = true;
+    const stockChanged = await adjustImportedPartStock(
+      tx,
+      existing,
+      row,
+      lockedRow,
+      userId,
+      mutationValues,
+      previousValues
+    );
+    previousValues[IMPORT_UNDO_PROVENANCE_KEY] = importUndoProvenance(
+      lockedRow.updatedAt,
+      mutationUpdatedAt
+    );
+    changed = patchChanged || stockChanged;
+    lineage = changed ? { mutationValues, previousValues } : undefined;
   };
   if (inOuterTransaction) {
     await withImportRowSavepoint(prisma, rowNo, () => writePart(prisma));
   } else {
     await prisma.$transaction(async (tx) => {
       await writePart(tx as unknown as DbClient);
+    });
+  }
+  // A rollback can release the part lock. Cache only after the savepoint
+  // succeeds, and only when the outer transaction retains that lock.
+  if (movementCount !== undefined) {
+    movementBaselines?.set(existing.id, movementCount);
+  }
+  if (changed && lineage) {
+    Object.assign(existing, lineage.mutationValues);
+    collector?.partUpdated({
+      mutationValues: lineage.mutationValues,
+      previousValues: lineage.previousValues,
+      recordId: existing.id,
+      rowNo,
     });
   }
   return changed;
@@ -385,12 +489,14 @@ async function createPartFromRow(
   userId: string,
   supplierId: string | null,
   rowNo: number,
-  inOuterTransaction: boolean
+  inOuterTransaction: boolean,
+  collector?: ImportLineageCollector
 ) {
   const createPart = async (tx: DbClient) => {
     const part = await tx.partsCatalog.create({
       data: {
         code: await generateUniquePartCode(tx),
+        externalRef: row.externalRef ?? null,
         name: row.name.trim(),
         category: (row.category ?? "OTHER") as PartCategoryType,
         defaultPrice: row.price ?? 0,
@@ -406,17 +512,19 @@ async function createPartFromRow(
       await tx.stockMovement.create({
         data: {
           partId: part.id,
+          ...stockMovementIdentity(part),
           type: "ADJUSTMENT",
           quantity: stock,
           balanceAfter: stock,
           note: "import",
+          source: IMPORT_STOCK_SOURCE,
           createdById: userId,
         },
       });
     }
     return part;
   };
-  return await retryGeneratedCodeCollision(() => {
+  const part = await retryGeneratedCodeCollision(() => {
     if (inOuterTransaction) {
       return withImportRowSavepoint(prisma, rowNo, () => createPart(prisma));
     }
@@ -424,6 +532,28 @@ async function createPartFromRow(
       createPart(tx as unknown as DbClient)
     );
   });
+  if (part) {
+    collector?.partCreated({
+      recordId: part.id,
+      rowNo,
+      snapshot: lineagePick(part as unknown as Record<string, unknown>, [
+        "code",
+        "costPrice",
+        "externalRef",
+        "lastLowStockAlertAt",
+        "listedOnline",
+        "name",
+        "category",
+        "defaultPrice",
+        "stockQuantity",
+        "reorderLevel",
+        "supplier",
+        "supplierId",
+        "isActive",
+      ]),
+    });
+  }
+  return part;
 }
 
 type CatalogNameMap = Map<
@@ -433,35 +563,84 @@ type CatalogNameMap = Map<
 
 type SupplierResolver = (name: string | undefined) => Promise<string | null>;
 
+async function updateExistingCatalogPart(
+  prisma: DbClient,
+  refs: Map<string, Record<string, unknown>[]>,
+  existing: Record<string, unknown>,
+  row: PartImportRow,
+  userId: string,
+  supplierId: string | null,
+  rowNo: number,
+  inOuterTransaction: boolean,
+  collector: ImportLineageCollector | undefined,
+  matchedByExternalRef: boolean,
+  movementBaselines: Map<string, number> | undefined
+): Promise<boolean> {
+  const previousRef = existing.externalRef as string | null | undefined;
+  const updated = await updatePartFromRow(
+    prisma,
+    existing as { externalRef?: string; id: string; name: string },
+    row,
+    userId,
+    supplierId,
+    rowNo,
+    inOuterTransaction,
+    collector,
+    matchedByExternalRef,
+    movementBaselines
+  );
+  if (updated) {
+    refreshExternalRefIndex(
+      refs,
+      existing as Record<string, unknown> & { externalRef?: string | null },
+      previousRef
+    );
+  }
+  return updated;
+}
+
 async function importPartRow(
   prisma: DbClient,
   names: CatalogNameMap,
+  refs: Map<string, Record<string, unknown>[]>,
   row: PartImportRow,
   userId: string,
   resolveSupplierId: SupplierResolver,
   rowNo: number,
-  inOuterTransaction: boolean
+  inOuterTransaction: boolean,
+  collector: ImportLineageCollector | undefined,
+  movementBaselines: Map<string, number> | undefined
 ): Promise<"created" | "duplicate" | "skipped" | "updated"> {
   // Preview and write share the same trim+case rule, including legacy
   // stored names with surrounding whitespace.
-  const matches = catalogNameMatches(names, row.name);
-  if (matches.length > 1) {
+  const nameMatches = catalogNameMatches(names, row.name);
+  const refMatches = externalRefMatches(refs, row.externalRef);
+  const refMatch = refMatches.length === 1 ? refMatches[0] : undefined;
+  const conflictingRef =
+    refMatch &&
+    nameMatches.length === 1 &&
+    String((nameMatches[0] as { id?: unknown }).id) !==
+      String((refMatch as { id?: unknown }).id);
+  if (nameMatches.length > 1 || refMatches.length > 1 || conflictingRef) {
     return "duplicate";
   }
-  const existing = matches[0];
+  const existing = refMatch ?? nameMatches[0];
   const supplierId = await resolveSupplierId(row.supplier);
   if (existing) {
-    return (await updatePartFromRow(
+    const updated = await updateExistingCatalogPart(
       prisma,
+      refs,
       existing,
       row,
       userId,
       supplierId,
       rowNo,
-      inOuterTransaction
-    ))
-      ? "updated"
-      : "skipped";
+      inOuterTransaction,
+      collector,
+      Boolean(refMatch),
+      movementBaselines
+    );
+    return updated ? "updated" : "skipped";
   }
   // A brand-new part that arrives with stock still needs the ledger
   // entry — the opening balance is an ADJUSTMENT like any other.
@@ -471,20 +650,21 @@ async function importPartRow(
     userId,
     supplierId,
     rowNo,
-    inOuterTransaction
+    inOuterTransaction,
+    collector
   );
   if (createdPart?.id) {
-    addCatalogName(names, {
-      id: createdPart.id,
-      name: row.name.trim(),
-      category: row.category ?? "OTHER",
-      defaultPrice: row.price ?? 0,
-      stockQuantity: row.stock ?? 0,
-      reorderLevel: row.reorderLevel ?? 0,
-      supplier: row.supplier ?? null,
-      supplierId,
-      isActive: row.active ?? true,
-    });
+    // One canonical object must sit in both indexes: later rows mutate it in
+    // place and refreshExternalRefIndex removes index entries by identity.
+    const indexedPart = createdPart as unknown as Record<string, unknown> & {
+      id: string;
+      name: string;
+    };
+    if (row.externalRef) {
+      const key = row.externalRef.trim().toLowerCase();
+      refs.set(key, [...(refs.get(key) ?? []), indexedPart]);
+    }
+    addCatalogName(names, indexedPart);
   }
   return "created";
 }
@@ -494,7 +674,9 @@ export async function importParts(
   rows: unknown[],
   userId: string,
   locale: string,
-  inOuterTransaction = false
+  inOuterTransaction = false,
+  collector?: ImportLineageCollector,
+  abortOnWriteFailure = inOuterTransaction
 ): Promise<ImportSummary> {
   const summary = emptySummary();
   const resolveSupplierId = makeSupplierResolver(prisma);
@@ -508,15 +690,21 @@ export async function importParts(
       reorderLevel: true,
       supplier: true,
       supplierId: true,
+      externalRef: true,
       isActive: true,
     },
   });
+  const refs = externalRefIndex(
+    existingCatalog as unknown as Array<{ externalRef?: string | null }>
+  ) as Map<string, Record<string, unknown>[]>;
   const names: CatalogNameMap = catalogNameIndex(
     existingCatalog.map(
       (row) =>
         row as unknown as Record<string, unknown> & { id: string; name: string }
     )
   );
+  const movementBaselines =
+    inOuterTransaction && collector ? new Map<string, number>() : undefined;
   for (const [index, raw] of rows.entries()) {
     const rowNo = index + 2;
     const parsed = partImportRowSchema.safeParse(raw);
@@ -528,11 +716,14 @@ export async function importParts(
       const outcome = await importPartRow(
         prisma,
         names,
+        refs,
         parsed.data,
         userId,
         resolveSupplierId,
         rowNo,
-        inOuterTransaction
+        inOuterTransaction,
+        collector,
+        movementBaselines
       );
       if (outcome === "duplicate") {
         pushRowError(
@@ -546,7 +737,7 @@ export async function importParts(
         summary[outcome] += 1;
       }
     } catch (error) {
-      rethrowImportWriteFailure(error, inOuterTransaction, rowNo);
+      rethrowImportWriteFailure(error, abortOnWriteFailure, rowNo);
       pushRowError(
         rowNo,
         "",
@@ -564,14 +755,22 @@ async function updateRepairFromRow(
   existing: { id: string; name: string },
   row: RepairImportRow,
   rowNo: number,
-  inOuterTransaction: boolean
+  inOuterTransaction: boolean,
+  collector?: ImportLineageCollector
 ): Promise<boolean> {
   let changed = false;
+  let lineage:
+    | {
+        mutationValues: Record<string, unknown>;
+        previousValues: Record<string, unknown>;
+      }
+    | undefined;
   const writeRepair = async (tx: DbClient) => {
     const locked = await tx.$queryRaw<
       Array<Record<string, unknown> & { name: string }>
     >`
-      SELECT "name", "category", "defaultPrice", "warrantyDays", "isActive"
+      SELECT "name", "category", "defaultPrice", "warrantyDays", "isActive",
+             "updatedAt"
       FROM "repair_catalog"
       WHERE "id" = ${existing.id}
       FOR UPDATE
@@ -586,11 +785,20 @@ async function updateRepairFromRow(
     }
     const patch = changedPatch(lockedRow, repairCatalogPatch(row));
     if (Object.keys(patch).length > 0) {
-      await tx.repairCatalog.update({
-        where: { id: existing.id },
+      const updated = await tx.repairCatalog.update({
         data: patch,
+        where: { id: existing.id },
       });
+      const previousValues = lineagePick(lockedRow, Object.keys(patch));
+      previousValues[IMPORT_UNDO_PROVENANCE_KEY] = importUndoProvenance(
+        lockedRow.updatedAt,
+        updated.updatedAt
+      );
       changed = true;
+      lineage = {
+        mutationValues: { ...patch },
+        previousValues,
+      };
     }
   };
   if (inOuterTransaction) {
@@ -598,6 +806,14 @@ async function updateRepairFromRow(
   } else {
     await prisma.$transaction(async (tx) => {
       await writeRepair(tx as unknown as DbClient);
+    });
+  }
+  if (changed && lineage) {
+    collector?.repairUpdated({
+      mutationValues: lineage.mutationValues,
+      previousValues: lineage.previousValues,
+      recordId: existing.id,
+      rowNo,
     });
   }
   return changed;
@@ -608,7 +824,8 @@ async function importRepairRow(
   names: CatalogNameMap,
   row: RepairImportRow,
   rowNo: number,
-  inOuterTransaction: boolean
+  inOuterTransaction: boolean,
+  collector?: ImportLineageCollector
 ): Promise<"created" | "duplicate" | "skipped" | "updated"> {
   const matches = catalogNameMatches(names, row.name);
   if (matches.length > 1) {
@@ -621,7 +838,8 @@ async function importRepairRow(
       existing,
       row,
       rowNo,
-      inOuterTransaction
+      inOuterTransaction,
+      collector
     ))
       ? "updated"
       : "skipped";
@@ -645,6 +863,14 @@ async function importRepairRow(
   };
   const createdRepair = await retryGeneratedCodeCollision(createRepairOnce);
   if (createdRepair?.id) {
+    collector?.repairCreated({
+      recordId: createdRepair.id,
+      rowNo,
+      snapshot: lineagePick(
+        createdRepair as unknown as Record<string, unknown>,
+        ["code", "name", "category", "defaultPrice", "warrantyDays", "isActive"]
+      ),
+    });
     addCatalogName(names, {
       id: createdRepair.id,
       name: row.name.trim(),
@@ -661,7 +887,9 @@ export async function importRepairs(
   prisma: DbClient,
   rows: unknown[],
   locale: string,
-  inOuterTransaction = false
+  inOuterTransaction = false,
+  collector?: ImportLineageCollector,
+  abortOnWriteFailure = inOuterTransaction
 ): Promise<ImportSummary> {
   const summary = emptySummary();
   const existingCatalog = await prisma.repairCatalog.findMany({
@@ -693,7 +921,8 @@ export async function importRepairs(
         names,
         parsed.data,
         rowNo,
-        inOuterTransaction
+        inOuterTransaction,
+        collector
       );
       if (outcome === "duplicate") {
         pushRowError(
@@ -707,7 +936,7 @@ export async function importRepairs(
         summary[outcome] += 1;
       }
     } catch (error) {
-      rethrowImportWriteFailure(error, inOuterTransaction, rowNo);
+      rethrowImportWriteFailure(error, abortOnWriteFailure, rowNo);
       pushRowError(
         rowNo,
         "",
@@ -751,7 +980,9 @@ export function runImport(
   options: ImportOptions,
   userId: string,
   locale: string,
-  inOuterTransaction = false
+  inOuterTransaction = false,
+  collector?: ImportLineageCollector,
+  abortOnWriteFailure = inOuterTransaction
 ): Promise<ImportSummary> {
   if (entity === "customers") {
     return processCustomerRows(
@@ -760,14 +991,31 @@ export function runImport(
       locale,
       options,
       true,
-      inOuterTransaction
+      inOuterTransaction,
+      collector,
+      abortOnWriteFailure
     );
   }
   if (entity === "parts") {
-    return importParts(prisma, rows, userId, locale, inOuterTransaction);
+    return importParts(
+      prisma,
+      rows,
+      userId,
+      locale,
+      inOuterTransaction,
+      collector,
+      abortOnWriteFailure
+    );
   }
   if (entity === "repairs") {
-    return importRepairs(prisma, rows, locale, inOuterTransaction);
+    return importRepairs(
+      prisma,
+      rows,
+      locale,
+      inOuterTransaction,
+      collector,
+      abortOnWriteFailure
+    );
   }
   return processJobRows(
     prisma,
@@ -777,6 +1025,8 @@ export function runImport(
     options,
     true,
     userId,
-    inOuterTransaction
+    inOuterTransaction,
+    collector,
+    abortOnWriteFailure
   );
 }
