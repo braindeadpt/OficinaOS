@@ -3785,6 +3785,7 @@
     "status_SUSPENDED": "Suspendido",
     "status_SUSPENDED_PENDING_REVIEW": "En revisión",
     "conditionLabel": "Estado",
-    "accountShown": "Cuenta de Trade mostrada en esta ventana"
+    "accountShown": "Cuenta de Trade mostrada en esta ventana",
+    "inspectPhoto": "Abrir la imagen exacta que se enviará"
   }
 }

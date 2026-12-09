@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   createTradeListing: vi.fn(),
   getTradeListingPrefill: vi.fn(),
   getTradeListingState: vi.fn(),
+  renderJobPhotoForTrade: vi.fn(),
 }));
 
 vi.mock("../services/trade-listings.service.js", async (importOriginal) => {
@@ -19,6 +20,7 @@ vi.mock("../services/trade-listings.service.js", async (importOriginal) => {
     createTradeListing: mocks.createTradeListing,
     getTradeListingPrefill: mocks.getTradeListingPrefill,
     getTradeListingState: mocks.getTradeListingState,
+    renderJobPhotoForTrade: mocks.renderJobPhotoForTrade,
   };
 });
 
@@ -93,6 +95,31 @@ describe("Trade listing routes", () => {
       "job",
       "job-1",
       validPayload
+    );
+  });
+
+  it("serves the rendered WebP preview with view permission", async () => {
+    const webp = Buffer.concat([
+      Buffer.from("RIFF"),
+      Buffer.alloc(4),
+      Buffer.from("WEBP"),
+    ]);
+    mocks.renderJobPhotoForTrade.mockResolvedValue(webp);
+    const app = buildApp();
+
+    const res = await app.inject({
+      method: "GET",
+      url: "/api/trade/listings/job/job-1/photos/photo-1/rendered",
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.headers["content-type"]).toContain("image/webp");
+    expect(res.headers["cache-control"]).toBe("private, no-store");
+    expect(res.rawPayload.equals(webp)).toBe(true);
+    expect(mocks.renderJobPhotoForTrade).toHaveBeenCalledWith(
+      expect.anything(),
+      "job-1",
+      "photo-1"
     );
   });
 

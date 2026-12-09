@@ -11,11 +11,12 @@ import { Select } from "@/components/ui/select";
 import { useCan } from "@/hooks/use-can";
 import { useFormatCurrency } from "@/hooks/use-format-currency";
 import { useModalEffects } from "@/hooks/use-modal-effects";
-import api, { getErrorMessage } from "@/lib/api";
+import { getErrorMessage } from "@/lib/api";
 import {
   createTradeListing,
   fetchTradeListingPrefill,
   fetchTradeListingState,
+  renderedTradePhotoUrl,
   type TradeListingLink,
   type TradeListingPrefill,
   type TradeListingSource,
@@ -397,19 +398,28 @@ function TradeListingDialog({
                   {photos.map((photo) => {
                     const selected = selectedPhotos.has(photo.id);
                     return (
-                      <Label
-                        className={`cursor-pointer overflow-hidden rounded-xl border-2 ${selected ? "border-primary" : "border-transparent"}`}
-                        htmlFor={`trade-photo-${photo.id}`}
+                      <div
+                        className={`overflow-hidden rounded-xl border-2 ${selected ? "border-primary" : "border-transparent"}`}
                         key={photo.id}
                       >
-                        <img
-                          alt={t("tradeSell.photoAlt")}
-                          className="h-28 w-full bg-surface-container object-cover"
-                          height={224}
-                          src={`${api.defaults.baseURL}/uploads/${photo.path}`}
-                          width={320}
-                        />
-                        <span className="flex items-center gap-1 bg-surface-container-low px-1 text-on-surface-variant text-xs">
+                        <a
+                          href={renderedTradePhotoUrl(sourceId, photo.id)}
+                          rel="noreferrer"
+                          target="_blank"
+                          title={t("tradeSell.inspectPhoto")}
+                        >
+                          <img
+                            alt={t("tradeSell.photoAlt")}
+                            className="h-36 w-full bg-surface-container object-contain"
+                            height={288}
+                            src={renderedTradePhotoUrl(sourceId, photo.id)}
+                            width={320}
+                          />
+                        </a>
+                        <Label
+                          className="flex cursor-pointer items-center gap-1 bg-surface-container-low px-1 text-on-surface-variant text-xs"
+                          htmlFor={`trade-photo-${photo.id}`}
+                        >
                           <Checkbox
                             checked={selected}
                             id={`trade-photo-${photo.id}`}
@@ -426,8 +436,8 @@ function TradeListingDialog({
                             }}
                           />
                           {t("tradeSell.usePhoto")}
-                        </span>
-                      </Label>
+                        </Label>
+                      </div>
                     );
                   })}
                 </div>

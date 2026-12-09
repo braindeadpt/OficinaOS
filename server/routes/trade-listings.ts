@@ -6,6 +6,7 @@ import {
   createTradeListing,
   getTradeListingPrefill,
   getTradeListingState,
+  renderJobPhotoForTrade,
   type TradeListingSource,
   tradeListingWriteSchema,
 } from "../services/trade-listings.service.js";
@@ -91,6 +92,42 @@ export const tradeListingsRoutes: FastifyPluginAsync = async (app) => {
       return reply.send(
         await getTradeListingPrefill(app.prisma, source, sourceId, condition)
       );
+    }
+  );
+
+  app.get(
+    "/:source/:sourceId/photos/:photoId/rendered",
+    {
+      preHandler: [requireSourcePermission("view")],
+      schema: {
+        params: {
+          properties: {
+            source: { enum: ["job", "tradein"], type: "string" },
+            sourceId: { type: "string" },
+            photoId: { type: "string" },
+          },
+          required: ["source", "sourceId", "photoId"],
+          type: "object",
+        },
+        summary: "Render the exact static WebP photo that would be sent",
+        tags: ["trade"],
+      },
+    },
+    async (req, reply) => {
+      const { source, sourceId } = sourceFromParams(req.params);
+      const { photoId } = req.params as { photoId: string };
+      if (source !== "job") {
+        throw new AppError("RESOURCE_NOT_FOUND");
+      }
+      const rendered = await renderJobPhotoForTrade(
+        app.prisma,
+        sourceId,
+        photoId
+      );
+      return reply
+        .header("cache-control", "private, no-store")
+        .header("content-type", "image/webp")
+        .send(rendered);
     }
   );
 

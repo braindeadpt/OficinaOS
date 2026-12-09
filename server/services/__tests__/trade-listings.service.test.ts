@@ -8,6 +8,7 @@ import {
   createTradeListing,
   getTradeListingPrefill,
   getTradeListingState,
+  renderJobPhotoForTrade,
 } from "../trade-listings.service.js";
 
 const fetchMock = vi.fn();
@@ -86,6 +87,12 @@ function makePrisma({ tradeInStatus = "PURCHASED" } = {}) {
     jobPhoto: {
       findMany: vi.fn(async ({ where }: { where: { id: { in: string[] } } }) =>
         job.photos.filter((photo) => where.id.in.includes(photo.id))
+      ),
+      findFirst: vi.fn(
+        async ({ where }: { where: { id: string; jobId: string } }) =>
+          job.photos.find(
+            (photo) => photo.id === where.id && where.jobId === job.id
+          ) ?? null
       ),
     },
     job: {
@@ -422,6 +429,26 @@ describe("Trade listings — privacy and idempotency", () => {
         String(url).endsWith("/api/v1/listings")
       )
     ).toBe(false);
+  });
+
+  it("renders the exact selected photo preview through the static WebP pipeline", async () => {
+    const prisma = makePrisma();
+    const uploadDir = path.resolve(loadEnv().UPLOAD_DIR);
+    const photoPath = path.join(uploadDir, "job-photos/job-1");
+    await fs.mkdir(photoPath, { recursive: true });
+    await fs.writeFile(
+      path.join(photoPath, "front.jpg"),
+      await jpegWithMetadata("PIXELNEEDLE_PRIVADO_123")
+    );
+
+    const rendered = await renderJobPhotoForTrade(prisma, "job-1", "photo-1");
+
+    expect(rendered.subarray(0, 4).toString("ascii")).toBe("RIFF");
+    expect(rendered.subarray(8, 12).toString("ascii")).toBe("WEBP");
+    expect(rendered.includes(Buffer.from("PIXELNEEDLE_PRIVADO_123"))).toBe(
+      false
+    );
+    expect(rendered.includes(Buffer.from([0xff, 0xd8, 0xff]))).toBe(false);
   });
 
   it("rejects a sold trade-in before creating a remote listing", async () => {

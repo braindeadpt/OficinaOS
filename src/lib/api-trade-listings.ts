@@ -66,6 +66,12 @@ function path(source: TradeListingSource, sourceId: string): string {
   return `/trade/listings/${source}/${encodeURIComponent(sourceId)}`;
 }
 
+export function renderedTradePhotoUrl(jobId: string, photoId: string): string {
+  return `${api.defaults.baseURL}/trade/listings/job/${encodeURIComponent(
+    jobId
+  )}/photos/${encodeURIComponent(photoId)}/rendered`;
+}
+
 export async function fetchTradeListingPrefill(
   source: TradeListingSource,
   sourceId: string,

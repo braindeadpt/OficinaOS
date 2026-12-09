@@ -3785,6 +3785,7 @@
     "status_SUSPENDED": "Suspended",
     "status_SUSPENDED_PENDING_REVIEW": "Under review",
     "conditionLabel": "Condition",
-    "accountShown": "Trade account shown in this window"
+    "accountShown": "Trade account shown in this window",
+    "inspectPhoto": "Open the exact image that will be sent"
   }
 }

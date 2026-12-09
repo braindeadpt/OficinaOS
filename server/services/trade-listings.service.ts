@@ -336,6 +336,31 @@ function resolveUploadUrl(raw: string): string | null {
   }
 }
 
+export async function renderJobPhotoForTrade(
+  prisma: DbClient,
+  jobId: string,
+  photoId: string
+): Promise<Buffer> {
+  const photo = await prisma.jobPhoto.findFirst({
+    select: { path: true },
+    where: { id: photoId, jobId },
+  });
+  if (!photo) {
+    throw new AppError("RESOURCE_NOT_FOUND");
+  }
+  const uploadBase = path.resolve(loadEnv().UPLOAD_DIR);
+  const filePath = path.resolve(uploadBase, photo.path);
+  if (!filePath.startsWith(uploadBase + path.sep)) {
+    throw new AppError("TRADE_LISTING_FAILED");
+  }
+  const original = await fs.readFile(filePath).catch(() => null);
+  const rendered = original ? await renderTradePhoto(original) : null;
+  if (!rendered) {
+    throw new AppError("TRADE_LISTING_FAILED");
+  }
+  return rendered;
+}
+
 async function uploadJobPhoto(
   token: string,
   listingId: string,
