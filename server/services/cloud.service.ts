@@ -12,6 +12,10 @@ import { withInvoicingConfigLock } from "../utils/invoicing-config-lock.js";
 import { HINT_TTL_MS } from "../utils/modules.js";
 import { isUniqueViolation } from "../utils/prisma-errors.js";
 import type { NotifyContext } from "./job.service.js";
+import {
+  lanHttpsListenerMaterialMode,
+  stopLanHttpsListener,
+} from "./lan-https-listener.js";
 import { notify } from "./notification-dispatch.js";
 
 const FETCH_TIMEOUT_MS = 10_000;
@@ -621,6 +625,13 @@ async function unpairCloudLocked(
       pricesDirty: true,
     },
   });
+  // A revogação do pairing também reforma o transporte Pro já carregado.
+  // Se o contexto ativo for o certificado manual da loja, esse fallback local
+  // não é tocado; se for Cloud, as sessões TLS fecham imediatamente em vez de
+  // continuarem até uma reconciliação posterior.
+  if (lanHttpsListenerMaterialMode() === "cloud") {
+    await stopLanHttpsListener();
+  }
   return { cloudDeleted };
 }
 

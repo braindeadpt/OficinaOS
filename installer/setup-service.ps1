@@ -229,6 +229,10 @@ if ($dbExists -notmatch "1") {
 
 # App — WinSW instala OficinaOS.exe + OficinaOS.xml do mesmo diretorio
 & $winsw install | Out-Null
+# Limpar regras antigas antes de arrancar a app: se houver certificado valido,
+# o arranque recria logo "OficinaOS HTTPS LAN" com o escopo dinamico final.
+Remove-NetFirewallRule -DisplayName "OficinaOS" -ErrorAction SilentlyContinue
+Remove-NetFirewallRule -DisplayName "OficinaOS HTTPS LAN" -ErrorAction SilentlyContinue
 # Com EAP=Stop um Start-Service falhado abortava o script — firewall, tarefa
 # de backup e seed nunca corriam. O health check abaixo e que decide se a app
 # esta realmente no ar; aqui so se regista a falha e segue.
@@ -242,8 +246,6 @@ try {
 # loja. A porta 4443 NAO entra aqui: a regra "OficinaOS HTTPS LAN" e criada
 # pela app apenas enquanto ha certificado valido carregado, limitada ao
 # executavel e a Private+Domain, e removida quando o HTTPS e desligado.
-Remove-NetFirewallRule -DisplayName "OficinaOS" -ErrorAction SilentlyContinue
-Remove-NetFirewallRule -DisplayName "OficinaOS HTTPS LAN" -ErrorAction SilentlyContinue
 New-NetFirewallRule -DisplayName "OficinaOS" -Direction Inbound -Protocol TCP `
     -LocalPort 4000 -Action Allow -Profile Any | Out-Null
 

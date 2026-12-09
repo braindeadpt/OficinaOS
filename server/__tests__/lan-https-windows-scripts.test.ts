@@ -6,12 +6,20 @@ function repoFile(name: string): string {
 }
 
 describe("scripts Windows do HTTPS LAN", () => {
-  it("o instalador cria só a regra HTTP e remove a regra HTTPS dinâmica", () => {
+  it("o instalador cria só a regra HTTP e limpa a HTTPS antes do arranque", () => {
     const setup = repoFile("installer/setup-service.ps1");
     expect(setup).toContain("-LocalPort 4000 -Action Allow -Profile Any");
     expect(setup).not.toContain("-LocalPort 4000,4443");
-    expect(setup).toContain(
-      'Remove-NetFirewallRule -DisplayName "OficinaOS HTTPS LAN"'
+
+    const install = setup.slice(setup.indexOf("& $winsw install"));
+    const removals = [
+      ...install.matchAll(
+        /^Remove-NetFirewallRule -DisplayName "OficinaOS HTTPS LAN"/gm
+      ),
+    ];
+    expect(removals).toHaveLength(1);
+    expect(removals[0]?.index).toBeLessThan(
+      install.indexOf("Start-Service -Name $svcApp")
     );
   });
 
@@ -25,6 +33,9 @@ describe("scripts Windows do HTTPS LAN", () => {
 
   it("a ACL portátil remove herança/alargamentos antes da chave ser escrita", () => {
     const script = repoFile("scripts/harden-lan-https.ps1");
+    expect(script).toContain(
+      "Test-Path -LiteralPath $Path -PathType Container"
+    );
     expect(script).toContain("SetAccessRuleProtection($true, $false)");
     expect(script).toContain("FileSystemAccessRule");
     expect(script).toContain("WindowsIdentity]::GetCurrent().User");

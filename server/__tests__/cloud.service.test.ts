@@ -15,6 +15,16 @@ import {
 } from "../services/cloud.service.js";
 import { acquireInvoicingConfigLock } from "../utils/invoicing-config-lock.js";
 
+const lanHttpsListener = vi.hoisted(() => ({
+  materialMode: null as "cloud" | "manual" | null,
+  stop: vi.fn(),
+}));
+
+vi.mock("../services/lan-https-listener.js", () => ({
+  lanHttpsListenerMaterialMode: () => lanHttpsListener.materialMode,
+  stopLanHttpsListener: lanHttpsListener.stop,
+}));
+
 const log = {
   error: vi.fn(),
   info: vi.fn(),
@@ -67,6 +77,8 @@ function okJson(body: unknown, status = 200) {
 }
 
 afterEach(() => {
+  lanHttpsListener.materialMode = null;
+  lanHttpsListener.stop.mockReset();
   vi.unstubAllGlobals();
 });
 
@@ -498,6 +510,46 @@ describe("unpairCloud", () => {
       "https://x/shops/me",
       "https://x/shops/whatsapp-credentials",
     ]);
+  });
+
+  it("retira imediatamente um contexto TLS Cloud depois de limpar o pairing", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => okJson({}))
+    );
+    const { encryptSecret } = await import("../lib/crypto.js");
+    const { prisma, row } = fakePrisma({
+      cloudApiUrl: "https://x",
+      cloudShopTokenEncrypted: encryptSecret("tok-abc"),
+    });
+    lanHttpsListener.materialMode = "cloud";
+    let apiUrlAtStop: string | null | undefined;
+    lanHttpsListener.stop.mockImplementation(() => {
+      apiUrlAtStop = row.cloudApiUrl;
+      return Promise.resolve();
+    });
+
+    await unpairCloud(prisma as never);
+
+    expect(lanHttpsListener.stop).toHaveBeenCalledOnce();
+    expect(apiUrlAtStop).toBeNull();
+  });
+
+  it("não fecha o fallback manual ativo durante o unpair", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => okJson({}))
+    );
+    const { encryptSecret } = await import("../lib/crypto.js");
+    const { prisma } = fakePrisma({
+      cloudApiUrl: "https://x",
+      cloudShopTokenEncrypted: encryptSecret("tok-abc"),
+    });
+    lanHttpsListener.materialMode = "manual";
+
+    await unpairCloud(prisma as never);
+
+    expect(lanHttpsListener.stop).not.toHaveBeenCalled();
   });
 
   it("reports cloudDeleted=null when no credentials are stored", async () => {

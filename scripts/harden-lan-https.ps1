@@ -7,7 +7,7 @@ param(
 )
 $ErrorActionPreference = "Stop"
 
-if (-not (Test-Path $Path -PathType Container)) {
+if (-not (Test-Path -LiteralPath $Path -PathType Container)) {
     throw "Diretorio lan-https nao existe: $Path"
 }
 
