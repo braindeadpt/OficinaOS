@@ -1,7 +1,5 @@
 name: Repro winget v1.0.27 silent install
 
-# TEMPORARY reproduction workflow — not intended for merge. Each matrix job is
-# a clean GitHub-hosted Windows VM and mirrors the Microsoft validation run.
 on:
   push:
     paths:
@@ -21,70 +19,27 @@ jobs:
       - name: Download OficinaOS-Setup.exe v1.0.27
         shell: pwsh
         run: |
-          Invoke-WebRequest "https://github.com/braindeadpt/OficinaOS/releases/download/v1.0.27/OficinaOS-Setup.exe" `
-            -OutFile "$env:RUNNER_TEMP\OficinaOS-Setup.exe"
+          Invoke-WebRequest "https://github.com/braindeadpt/OficinaOS/releases/download/v1.0.27/OficinaOS-Setup.exe" -OutFile "$env:RUNNER_TEMP\OficinaOS-Setup.exe"
           $h = (Get-FileHash "$env:RUNNER_TEMP\OficinaOS-Setup.exe" -Algorithm SHA256).Hash.ToLower()
           "sha256=$h" | Out-File -Encoding utf8 "$env:RUNNER_TEMP\download-info.txt"
-          if ($h -ne '34cba6b134e55593242b3e67ba10d4a0b450dd66740427268aea1f5d4fa7faf3') {
-            throw "hash inesperado: $h"
-          }
+          if ($h -ne '34cba6b134e55593242b3e67ba10d4a0b450dd66740427268aea1f5d4fa7faf3') { throw "hash inesperado: $h" }
 
-      - name: Prepare exact winget manifest
+      - name: Copy exact winget PR manifest
         if: matrix.mode == 'winget'
         shell: pwsh
         run: |
           $m = "$env:RUNNER_TEMP\manifests\oficinaos"
           New-Item -ItemType Directory -Force $m | Out-Null
-          @'
-PackageIdentifier: OficinaOS.OficinaOS
-PackageVersion: 1.0.27
-DefaultLocale: en-US
-ManifestType: version
-ManifestVersion: 1.12.0
-'@ | Set-Content -Encoding ascii "$m\OficinaOS.OficinaOS.yaml"
-          @'
-PackageIdentifier: OficinaOS.OficinaOS
-PackageVersion: 1.0.27
-InstallerType: inno
-Scope: machine
-InstallModes:
-- interactive
-- silent
-InstallerSwitches:
-  Silent: /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
-  SilentWithProgress: /SILENT /SUPPRESSMSGBOXES /NORESTART
-  Interactive: /NORESTART
-  Upgrade: /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
-UpgradeBehavior: install
-ElevationRequirement: elevationRequired
-Installers:
-- Architecture: x64
-  InstallerUrl: https://github.com/braindeadpt/OficinaOS/releases/download/v1.0.27/OficinaOS-Setup.exe
-  InstallerSha256: 34cba6b134e55593242b3e67ba10d4a0b450dd66740427268aea1f5d4fa7faf3
-ManifestType: installer
-ManifestVersion: 1.12.0
-'@ | Set-Content -Encoding ascii "$m\OficinaOS.OficinaOS.installer.yaml"
-          @'
-PackageIdentifier: OficinaOS.OficinaOS
-PackageVersion: 1.0.27
-PackageLocale: en-US
-Publisher: OficinaOS
-PackageName: OficinaOS
-License: MIT
-ShortDescription: Repair shop management for phone and computer workshops
-ManifestType: defaultLocale
-ManifestVersion: 1.12.0
-'@ | Set-Content -Encoding ascii "$m\OficinaOS.OficinaOS.locale.en-US.yaml"
+          $branch = 'OficinaOS.OficinaOS-1.0.27-6f4527ac-3693-4cd6-83d2-d0b55c6cf89b'
+          $base = "https://raw.githubusercontent.com/braindeadpt/winget-pkgs/$branch/manifests/o/OficinaOS/OficinaOS/1.0.27"
+          foreach ($f in @('OficinaOS.OficinaOS.yaml','OficinaOS.OficinaOS.installer.yaml','OficinaOS.OficinaOS.locale.en-US.yaml','OficinaOS.OficinaOS.locale.pt-PT.yaml','OficinaOS.OficinaOS.locale.es-ES.yaml')) {
+            Invoke-WebRequest "$base/$f" -OutFile (Join-Path $m $f)
+          }
 
       - name: Run installation test
         shell: pwsh
         run: |
-          $result = [ordered]@{
-            mode = '${{ matrix.mode }}'
-            startedAt = (Get-Date).ToString('o')
-            exitCode = $null
-            timedOut = $false
-          }
+          $result = [ordered]@{ mode='${{ matrix.mode }}'; startedAt=(Get-Date).ToString('o'); exitCode=$null; timedOut=$false }
           $innoLog = "$env:RUNNER_TEMP\oficinaos-${{ matrix.mode }}-inno.log"
           if ('${{ matrix.mode }}' -eq 'winget') {
             winget settings --enable LocalManifestFiles *>&1 | Out-File -Encoding utf8 "$env:RUNNER_TEMP\winget-settings.log"
@@ -96,12 +51,7 @@ ManifestVersion: 1.12.0
             $args = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/LOG=`"$innoLog`"")
             "OficinaOS-Setup.exe $($args -join ' ')" | Out-File -Encoding utf8 "$env:RUNNER_TEMP\direct-command.txt"
             $p = Start-Process -FilePath "$env:RUNNER_TEMP\OficinaOS-Setup.exe" -ArgumentList $args -PassThru
-            if (-not $p.WaitForExit(360000)) {
-              $result.timedOut = $true
-              $result.exitCode = 'timeout'
-            } else {
-              $result.exitCode = $p.ExitCode
-            }
+            if (-not $p.WaitForExit(360000)) { $result.timedOut=$true; $result.exitCode='timeout' } else { $result.exitCode=$p.ExitCode }
           }
           $result.finishedAt = (Get-Date).ToString('o')
           $result | ConvertTo-Json | Set-Content -Encoding utf8 "$env:RUNNER_TEMP\install-result.json"
@@ -113,50 +63,22 @@ ManifestVersion: 1.12.0
         run: |
           $out = "$env:RUNNER_TEMP\diag"
           New-Item -ItemType Directory -Force $out | Out-Null
-          foreach ($f in @(
-            "$env:RUNNER_TEMP\install-result.json",
-            "$env:RUNNER_TEMP\oficinaos-${{ matrix.mode }}-inno.log",
-            "$env:RUNNER_TEMP\winget-console.log",
-            "$env:RUNNER_TEMP\winget-command.txt",
-            "$env:RUNNER_TEMP\winget-settings.log",
-            "$env:RUNNER_TEMP\direct-command.txt",
-            "$env:RUNNER_TEMP\download-info.txt"
-          )) { if (Test-Path $f) { Copy-Item $f $out } }
-          if (Test-Path 'C:\ProgramData\OficinaOS\logs') {
-            Copy-Item 'C:\ProgramData\OficinaOS\logs' (Join-Path $out 'oficinaos-logs') -Recurse -Force
+          foreach ($f in @("$env:RUNNER_TEMP\install-result.json","$env:RUNNER_TEMP\oficinaos-${{ matrix.mode }}-inno.log","$env:RUNNER_TEMP\winget-console.log","$env:RUNNER_TEMP\winget-command.txt","$env:RUNNER_TEMP\winget-settings.log","$env:RUNNER_TEMP\direct-command.txt","$env:RUNNER_TEMP\download-info.txt")) {
+            if (Test-Path $f) { Copy-Item $f $out }
           }
-          foreach ($p in @(
-            "$env:LOCALAPPDATA\Packages\Microsoft.DesktopAppInstaller_8wekyb3d8bbwe\LocalState\DiagOutputDir",
-            "$env:TEMP\WinGet"
-          )) {
-            if (Test-Path $p) {
-              $dest = Join-Path $out ('winget-' + (Split-Path $p -Leaf))
-              Copy-Item $p $dest -Recurse -Force -ErrorAction SilentlyContinue
-            }
+          if (Test-Path 'C:\ProgramData\OficinaOS\logs') { Copy-Item 'C:\ProgramData\OficinaOS\logs' (Join-Path $out 'oficinaos-logs') -Recurse -Force }
+          foreach ($p in @("$env:LOCALAPPDATA\Packages\Microsoft.DesktopAppInstaller_8wekyb3d8bbwe\LocalState\DiagOutputDir","$env:TEMP\WinGet")) {
+            if (Test-Path $p) { Copy-Item $p (Join-Path $out ('winget-' + (Split-Path $p -Leaf))) -Recurse -Force -ErrorAction SilentlyContinue }
           }
-          Get-CimInstance Win32_Service -Filter "Name='OficinaOS' OR Name='OficinaOS-DB'" |
-            Select-Object Name,State,Status,StartMode,ProcessId,PathName,ExitCode,ServiceSpecificExitCode,StartName |
-            ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $out 'services.json')
+          Get-CimInstance Win32_Service -Filter "Name='OficinaOS' OR Name='OficinaOS-DB'" | Select-Object Name,State,Status,StartMode,ProcessId,PathName,ExitCode,ServiceSpecificExitCode,StartName | ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $out 'services.json')
           sc.exe query OficinaOS *>&1 | Set-Content -Encoding utf8 (Join-Path $out 'sc-OficinaOS.txt')
           sc.exe query OficinaOS-DB *>&1 | Set-Content -Encoding utf8 (Join-Path $out 'sc-OficinaOS-DB.txt')
-          Get-Process |
-            Where-Object { $_.ProcessName -match 'OficinaOS|postgres|bun|WinSW|powershell|cmd' } |
-            Select-Object Id,ProcessName,Path,StartTime,Responding |
-            ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $out 'processes.json')
+          Get-Process | Where-Object { $_.ProcessName -match 'OficinaOS|postgres|bun|WinSW|powershell|cmd' } | Select-Object Id,ProcessName,Path,StartTime,Responding | ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $out 'processes.json')
           try {
-            Get-WinEvent -FilterHashtable @{ LogName='Application'; StartTime=(Get-Date).AddMinutes(-15) } -ErrorAction Stop |
-              Where-Object { $_.ProviderName -match 'PostgreSQL|Service Control Manager|Application Error|.NET' -or $_.Message -match 'OficinaOS|postgres' } |
-              Select-Object TimeCreated,ProviderName,Id,LevelDisplayName,Message |
-              ConvertTo-Json -Depth 3 | Set-Content -Encoding utf8 (Join-Path $out 'application-events.json')
+            Get-WinEvent -FilterHashtable @{ LogName='Application'; StartTime=(Get-Date).AddMinutes(-15) } -ErrorAction Stop | Where-Object { $_.ProviderName -match 'PostgreSQL|Service Control Manager|Application Error|.NET' -or $_.Message -match 'OficinaOS|postgres|VCRUNTIME|MSVCP' } | Select-Object TimeCreated,ProviderName,Id,LevelDisplayName,Message | ConvertTo-Json -Depth 3 | Set-Content -Encoding utf8 (Join-Path $out 'application-events.json')
           } catch { $_.Exception.Message | Set-Content -Encoding utf8 (Join-Path $out 'application-events-error.txt') }
-          if (Test-Path 'C:\Program Files\OficinaOS') {
-            Get-ChildItem 'C:\Program Files\OficinaOS' -Force |
-              Select-Object Mode,Length,Name | ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $out 'program-files-root.json')
-          }
-          if (Test-Path 'C:\ProgramData\OficinaOS') {
-            Get-ChildItem 'C:\ProgramData\OficinaOS' -Force |
-              Select-Object Mode,Length,Name | ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $out 'programdata-root.json')
-          }
+          if (Test-Path 'C:\Program Files\OficinaOS') { Get-ChildItem 'C:\Program Files\OficinaOS' -Force | Select-Object Mode,Length,Name | ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $out 'program-files-root.json') }
+          if (Test-Path 'C:\ProgramData\OficinaOS') { Get-ChildItem 'C:\ProgramData\OficinaOS' -Force | Select-Object Mode,Length,Name | ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $out 'programdata-root.json') }
           Get-ChildItem $out -Recurse -File | Select-Object FullName,Length | Format-Table -AutoSize
 
       - name: Upload diagnostics
