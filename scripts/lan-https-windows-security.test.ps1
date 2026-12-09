@@ -78,6 +78,7 @@ try {
   Set-Content (Join-Path $aclRoot 'manual-key.pem') 'PRIVATE KEY TEST'
   # Pior caso: uma permissao explicita legivel por qualquer utilizador local.
   & icacls.exe $aclRoot /grant '*S-1-5-32-545:(OI)(CI)R' /t /c | Out-Null
+  & icacls.exe (Join-Path $aclRoot 'manual-key.pem') /grant '*S-1-5-32-545:R' | Out-Null
 
   $rc = Invoke-ScriptFile $aclScript @('-Path', $aclRoot)
   Assert ($rc -eq 0) "B: harden sai 0 (era $rc)"

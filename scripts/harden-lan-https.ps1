@@ -24,6 +24,7 @@ $principals = @(
 $inherit = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor
     [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
 $none = [System.Security.AccessControl.PropagationFlags]::None
+$noInherit = [System.Security.AccessControl.InheritanceFlags]::None
 $allow = [System.Security.AccessControl.AccessControlType]::Allow
 $full = [System.Security.AccessControl.FileSystemRights]::FullControl
 
@@ -53,8 +54,7 @@ function Protect-LanHttpsFile([string]$Target) {
     $acl = [System.Security.AccessControl.FileSecurity]::new()
     $acl.SetAccessRuleProtection($true, $false)
     foreach ($principal in $principals) {
-        $acl.AddAccessRule((New-LanHttpsRule $principal `
-            [System.Security.AccessControl.InheritanceFlags]::None))
+        $acl.AddAccessRule((New-LanHttpsRule $principal $noInherit))
     }
     Set-Acl -LiteralPath $Target -AclObject $acl
 }
