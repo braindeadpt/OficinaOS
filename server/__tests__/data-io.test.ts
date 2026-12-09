@@ -2,7 +2,7 @@ import { isAppError } from "@shared/errors/app-error.js";
 import { roles } from "@shared/permissions";
 import Fastify from "fastify";
 import { describe, expect, it, vi } from "vitest";
-import { resetEnvForTests } from "../config/env.js";
+import { isDemoForbiddenEnv, resetEnvForTests } from "../config/env.js";
 import { dataIoRoutes } from "../routes/data-io.js";
 
 function addImportBatchMocks(target: unknown): void {
@@ -1030,6 +1030,14 @@ describe("GET /api/import/batches pagination", () => {
       },
     };
     const previousDemoMode = process.env.DEMO_MODE;
+    const forbiddenEnv = new Map<string, string>();
+    for (const key of Object.keys(process.env)) {
+      const value = process.env[key];
+      if (value !== undefined && isDemoForbiddenEnv(key)) {
+        forbiddenEnv.set(key, value);
+        Reflect.deleteProperty(process.env, key);
+      }
+    }
     process.env.DEMO_MODE = "true";
     resetEnvForTests();
     try {
@@ -1054,6 +1062,9 @@ describe("GET /api/import/batches pagination", () => {
         delete process.env.DEMO_MODE;
       } else {
         process.env.DEMO_MODE = previousDemoMode;
+      }
+      for (const [key, value] of forbiddenEnv) {
+        process.env[key] = value;
       }
       resetEnvForTests();
     }
