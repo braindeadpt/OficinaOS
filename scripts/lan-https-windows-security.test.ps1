@@ -1,6 +1,7 @@
 ﻿# lan-https-windows-security.test.ps1 — prova real dos scripts de firewall/ACL.
-# Corre com powershell 5.1+; fora do CI/VM elevada o cenario real e ignorado
-# com skip explicito quando faltam elevacao ou SeSecurityPrivilege.
+# Corre com powershell 5.1+; fora do CI o cenario real e ignorado com skip
+# explicito quando faltam elevacao ou SeSecurityPrivilege. No CI essa falta e
+# erro porque a prova real e obrigatoria.
 $ErrorActionPreference = 'Stop'
 $firewallScript = Join-Path $PSScriptRoot 'lan-https-firewall.ps1'
 $aclScript = Join-Path $PSScriptRoot 'harden-lan-https.ps1'
@@ -18,6 +19,10 @@ function Test-ProcessPrivilege([string]$name) {
     return $false
   }
   return [bool](& $whoami /priv 2>$null | Select-String -SimpleMatch $name)
+}
+
+function Test-ContinuousIntegration {
+  return $env:CI -eq 'true' -or $env:GITHUB_ACTIONS -eq 'true'
 }
 
 function Assert([bool]$cond, [string]$name) {
@@ -48,7 +53,12 @@ if (-not (Test-ProcessPrivilege 'SeSecurityPrivilege')) {
   $missingRequirements += 'SeSecurityPrivilege'
 }
 if ($missingRequirements.Count -gt 0) {
-  Write-Host ('SKIP firewall/ACL — falta ' + ($missingRequirements -join ' e ') + '; a prova real corre no CI windows-latest ou numa VM elevada')
+  $missingText = $missingRequirements -join ' e '
+  if (Test-ContinuousIntegration) {
+    Write-Host ('FAIL firewall/ACL — falta ' + $missingText + '; em CI a prova real é obrigatória e não pode ser ignorada') -ForegroundColor Red
+    exit 1
+  }
+  Write-Host ('SKIP firewall/ACL — falta ' + $missingText + '; fora do CI a prova real corre apenas numa VM elevada')
   exit 0
 }
 
