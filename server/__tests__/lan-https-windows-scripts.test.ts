@@ -31,8 +31,12 @@ describe("scripts Windows do HTTPS LAN", () => {
       ),
     ];
     expect(httpRemovals).toHaveLength(1);
-    expect(httpRemovals[0]?.index).toBeLessThan(
-      install.indexOf('New-NetFirewallRule -DisplayName "OficinaOS"')
+    const createHttpIndex = install.indexOf(
+      'New-NetFirewallRule -DisplayName "OficinaOS"'
+    );
+    expect(httpRemovals[0]?.index).toBeLessThan(createHttpIndex);
+    expect(createHttpIndex).toBeLessThan(
+      install.indexOf("Start-Service -Name $svcApp")
     );
   });
 

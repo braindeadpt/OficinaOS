@@ -241,15 +241,6 @@ if ($LASTEXITCODE -eq 0) {
 # o arranque recria logo "OficinaOS HTTPS LAN" com o escopo dinamico final.
 Remove-NetFirewallRule -DisplayName "OficinaOS" -ErrorAction SilentlyContinue
 Remove-NetFirewallRule -DisplayName "OficinaOS HTTPS LAN" -ErrorAction SilentlyContinue
-# Com EAP=Stop um Start-Service falhado abortava o script — firewall, tarefa
-# de backup e seed nunca corriam. O health check abaixo e que decide se a app
-# esta realmente no ar; aqui so se regista a falha e segue.
-try {
-    Start-Service -Name $svcApp
-} catch {
-    Write-Output "Start-Service $svcApp falhou: $($_.Exception.Message) — o health check decide"
-}
-
 # Firewall — o HTTP permanente precisa da regra para tablets/telemoveis da
 # loja. A porta 4443 NAO entra aqui: a regra "OficinaOS HTTPS LAN" e criada
 # pela app apenas enquanto ha certificado valido carregado, limitada ao
@@ -260,6 +251,15 @@ try {
 # Private+Domain. Recriar em cada install/upgrade corrige regras antigas.
 New-NetFirewallRule -DisplayName "OficinaOS" -Direction Inbound -Protocol TCP `
     -LocalPort 4000 -Action Allow -Profile Private,Domain | Out-Null
+
+# Com EAP=Stop um Start-Service falhado abortava o script — tarefa
+# de backup e seed nunca corriam. O health check abaixo e que decide se a app
+# esta realmente no ar; aqui so se regista a falha e segue.
+try {
+    Start-Service -Name $svcApp
+} catch {
+    Write-Output "Start-Service $svcApp falhou: $($_.Exception.Message) — o health check decide"
+}
 
 # Backup diario as 03:30 como SYSTEM (o equivalente ao sidecar do Docker).
 # schtasks /tr partia as aspas no PS 5.1 e a tarefa nunca era criada —
