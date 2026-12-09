@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
 import { Icon } from "@/components/ui/icon";
 import api from "@/lib/api";
 import { useAuthStore } from "@/stores/auth";
@@ -124,6 +125,7 @@ export default function UpdateBanner() {
       .then(() => startPolling())
       .catch(() => {
         setBusy(false);
+        toast.error(t("errors.update_confirmation_unavailable"));
       });
   };
 

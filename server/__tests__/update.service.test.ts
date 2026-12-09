@@ -1,14 +1,22 @@
 import { createHash } from "node:crypto";
-import { mkdtempSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { resetAppVersionCache } from "../services/app-version.service.js";
 import {
   buildPaths,
   detectInstallMode,
   isUpdateInProgress,
   readUpdateStatus,
+  startUpdate,
   verifySha256,
 } from "../services/update.service.js";
 
@@ -24,6 +32,7 @@ const mkTmp = () => {
 };
 
 afterEach(async () => {
+  resetAppVersionCache();
   if (tmp) {
     await rm(tmp, { recursive: true, force: true });
     tmp = null;
@@ -142,6 +151,135 @@ describe("isUpdateInProgress", () => {
         isUpdateInProgress({ state, detail: "", updatedAt: "" } as never)
       ).toBe(false);
     }
+  });
+});
+
+function fakeUpdateCachePrisma() {
+  const row = {
+    checkedAt: new Date(),
+    etag: null,
+    latest: "99.0.0",
+    nextCheckAt: new Date(Date.now() + 60_000),
+    releaseUrl: "https://example.com/release/v99.0.0",
+  };
+  return {
+    appUpdateCache: {
+      findUnique: async () => row,
+      upsert: async () => row,
+    },
+  } as never;
+}
+
+function updateTestDeps(dir: string) {
+  const stagingDir = path.join(dir, "staging");
+  const paths = {
+    appDir: dir,
+    applyScript: path.join(stagingDir, "update-apply.ps1"),
+    backupScript: path.join(dir, "BACKUP.ps1"),
+    installRoot: dir,
+    launchScript: path.join(dir, "update-launch.ps1"),
+    stagingDir,
+    statusFile: path.join(stagingDir, "status.json"),
+    workDir: dir,
+    zipFile: path.join(stagingDir, "oficinaos-app-update.zip"),
+  };
+  const applyUpdateImpl = vi.fn(() => Promise.resolve());
+  return {
+    applyUpdateImpl,
+    deps: {
+      applyUpdateImpl,
+      buildPathsImpl: () => paths,
+      detectInstallModeImpl: () => "portable",
+    },
+    paths,
+  };
+}
+
+describe("startUpdate fresh release confirmation", () => {
+  it.each([
+    403, 429,
+  ])("refuses to install when the fresh GitHub check answers %i", async (status) => {
+    const dir = mkTmp();
+    const { applyUpdateImpl, deps, paths } = updateTestDeps(dir);
+    const freshDenied = vi.fn(async () => new Response(null, { status }));
+
+    await expect(
+      startUpdate(
+        fakeUpdateCachePrisma(),
+        freshDenied as unknown as typeof fetch,
+        deps as never
+      )
+    ).rejects.toMatchObject({ code: "UPDATE_CONFIRMATION_UNAVAILABLE" });
+    expect(applyUpdateImpl).not.toHaveBeenCalled();
+    expect(existsSync(paths.stagingDir)).toBe(false);
+  });
+
+  it("refuses to install when the fresh GitHub check is unreachable", async () => {
+    const dir = mkTmp();
+    const { applyUpdateImpl, deps, paths } = updateTestDeps(dir);
+    const offline = vi.fn(() => Promise.reject(new Error("network down")));
+
+    await expect(
+      startUpdate(
+        fakeUpdateCachePrisma(),
+        offline as unknown as typeof fetch,
+        deps as never
+      )
+    ).rejects.toMatchObject({ code: "UPDATE_CONFIRMATION_UNAVAILABLE" });
+    expect(applyUpdateImpl).not.toHaveBeenCalled();
+    expect(existsSync(paths.stagingDir)).toBe(false);
+  });
+
+  it("refuses to install when the fresh check no longer confirms the same release", async () => {
+    const dir = mkTmp();
+    const { applyUpdateImpl, deps } = updateTestDeps(dir);
+    const olderRelease = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            html_url: "https://example.com/release/v98.0.0",
+            tag_name: "v98.0.0",
+          }),
+          { status: 200 }
+        )
+    );
+
+    await expect(
+      startUpdate(
+        fakeUpdateCachePrisma(),
+        olderRelease as unknown as typeof fetch,
+        deps as never
+      )
+    ).rejects.toMatchObject({ code: "UPDATE_CONFIRMATION_UNAVAILABLE" });
+    expect(applyUpdateImpl).not.toHaveBeenCalled();
+  });
+
+  it("starts the install after a fresh successful confirmation of the same release", async () => {
+    const dir = mkTmp();
+    const { applyUpdateImpl, deps, paths } = updateTestDeps(dir);
+    const freshOk = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            html_url: "https://example.com/release/v99.0.0",
+            tag_name: "v99.0.0",
+          }),
+          { status: 200 }
+        )
+    );
+
+    const result = await startUpdate(
+      fakeUpdateCachePrisma(),
+      freshOk as unknown as typeof fetch,
+      deps as never
+    );
+
+    expect(freshOk).toHaveBeenCalledTimes(1);
+    expect(applyUpdateImpl).toHaveBeenCalledTimes(1);
+    expect(result.status.state).toBe("downloading");
+    expect(JSON.parse(readFileSync(paths.statusFile, "utf-8")).detail).toBe(
+      "99.0.0"
+    );
   });
 });
 
