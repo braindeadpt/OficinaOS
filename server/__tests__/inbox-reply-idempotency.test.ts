@@ -20,6 +20,7 @@ interface FakeDraft {
   idempotencyKey?: string;
   status: string;
   text: string;
+  updatedAt: Date;
 }
 
 function uniqueViolation() {
@@ -50,7 +51,11 @@ function makeFakePrisma(options?: { hideFirstKeyLookup?: boolean }) {
           return Promise.reject(uniqueViolation());
         }
         seq += 1;
-        const draft: FakeDraft = { id: `draft-${seq}`, ...data };
+        const draft: FakeDraft = {
+          id: `draft-${seq}`,
+          ...data,
+          updatedAt: new Date(),
+        };
         drafts.set(draft.id, draft);
         return Promise.resolve({ id: draft.id });
       }),
@@ -111,12 +116,21 @@ describe("inbox staff reply idempotency", () => {
   it("a mesma chave cria um só rascunho e não reenvia o que já saiu", async () => {
     const { drafts, prisma } = makeFakePrisma();
     mockSendApprovedDraft.mockImplementation(
-      (_prisma: unknown, _log: unknown, draftId: string) => {
+      async (
+        _prisma: unknown,
+        _log: unknown,
+        draftId: string,
+        _userId: string,
+        _direct: boolean,
+        _signal: unknown,
+        beforeTransport?: () => Promise<void>
+      ) => {
+        await beforeTransport?.();
         const draft = drafts.get(draftId);
         if (draft) {
           draft.status = "SENT";
         }
-        return Promise.resolve({ result: { enviado: true } });
+        return { result: { enviado: true } };
       }
     );
     const app = await buildApp(prisma);
@@ -143,6 +157,7 @@ describe("inbox staff reply idempotency", () => {
       (prisma.inboxDraft.create as ReturnType<typeof vi.fn>).mock.calls
     ).toHaveLength(1);
     expect(mockSendApprovedDraft).toHaveBeenCalledTimes(1);
+    expect(prisma.inboxConversation.updateMany).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -163,6 +178,7 @@ describe("inbox staff reply idempotency", () => {
       idempotencyKey: payload.idempotencyKey,
       status: "SENDING",
       text: payload.texto,
+      updatedAt: new Date(),
     };
     drafts.set(draft.id, draft);
     mockSendApprovedDraft
@@ -188,11 +204,15 @@ describe("inbox staff reply idempotency", () => {
     expect(recovered.json()).toEqual({ ok: true });
     expect(drafts.size).toBe(1);
     expect(mockSendApprovedDraft).toHaveBeenCalledTimes(2);
+    expect(prisma.inboxConversation.updateMany).not.toHaveBeenCalled();
     expect(mockSendApprovedDraft).toHaveBeenLastCalledWith(
       prisma,
       expect.anything(),
       draft.id,
-      "u-1"
+      "u-1",
+      false,
+      undefined,
+      expect.any(Function)
     );
   });
 
@@ -207,8 +227,22 @@ describe("inbox staff reply idempotency", () => {
       idempotencyKey: "browser-key-race",
       status: "PENDING",
       text: "Resposta ao cliente",
+      updatedAt: new Date(),
     });
-    mockSendApprovedDraft.mockResolvedValue({ result: { enviado: true } });
+    mockSendApprovedDraft.mockImplementation(
+      async (
+        _prisma: unknown,
+        _log: unknown,
+        _draftId: string,
+        _userId: string,
+        _direct: boolean,
+        _signal: unknown,
+        beforeTransport?: () => Promise<void>
+      ) => {
+        await beforeTransport?.();
+        return { result: { enviado: true } };
+      }
+    );
     const app = await buildApp(prisma);
 
     const res = await app.inject({
@@ -222,11 +256,115 @@ describe("inbox staff reply idempotency", () => {
 
     expect(res.statusCode).toBe(200);
     expect(drafts.size).toBe(1);
+    expect(prisma.inboxConversation.updateMany).toHaveBeenCalledTimes(1);
     expect(mockSendApprovedDraft).toHaveBeenCalledWith(
       prisma,
       expect.anything(),
       "draft-existing",
-      "u-1"
+      "u-1",
+      false,
+      undefined,
+      expect.any(Function)
+    );
+  });
+
+  it("chave SENT, SENDING ativa ou em conflito não faz takeover", async () => {
+    const { drafts, prisma } = makeFakePrisma();
+    const base = {
+      approvedAt: new Date(),
+      approvedById: "u-1",
+      conversationId: "conv-1",
+      createdById: "u-1",
+      updatedAt: new Date(),
+    };
+    drafts.set("draft-sent", {
+      ...base,
+      id: "draft-sent",
+      idempotencyKey: "browser-key-sent",
+      status: "SENT",
+      text: "Resposta ao cliente",
+    });
+    drafts.set("draft-sending", {
+      ...base,
+      id: "draft-sending",
+      idempotencyKey: "browser-key-sending",
+      status: "SENDING",
+      text: "Resposta ao cliente",
+    });
+    drafts.set("draft-other-text", {
+      ...base,
+      id: "draft-other-text",
+      idempotencyKey: "browser-key-other-text",
+      status: "SENT",
+      text: "Outra resposta",
+    });
+    mockSendApprovedDraft.mockResolvedValue({
+      error: "rascunho já está a ser enviado",
+    });
+    const app = await buildApp(prisma);
+    const post = (idempotencyKey: string) =>
+      app.inject({
+        method: "POST",
+        payload: { idempotencyKey, texto: "Resposta ao cliente" },
+        url: "/inbox/conversations/conv-1/reply",
+      });
+
+    expect((await post("browser-key-sent")).statusCode).toBe(200);
+    expect((await post("browser-key-sending")).statusCode).toBe(202);
+    expect((await post("browser-key-other-text")).statusCode).toBe(409);
+    expect(prisma.inboxConversation.updateMany).not.toHaveBeenCalled();
+    expect(mockSendApprovedDraft).toHaveBeenCalledTimes(1);
+  });
+
+  it("SENDING obsoleto faz takeover antes da recuperação", async () => {
+    const { drafts, prisma } = makeFakePrisma();
+    const payload = {
+      idempotencyKey: "browser-key-stale",
+      texto: "Resposta ao cliente",
+    };
+    drafts.set("draft-stale", {
+      approvedAt: new Date(),
+      approvedById: "u-1",
+      conversationId: "conv-1",
+      createdById: "u-1",
+      id: "draft-stale",
+      idempotencyKey: payload.idempotencyKey,
+      status: "SENDING",
+      text: payload.texto,
+      updatedAt: new Date(Date.now() - 61_000),
+    });
+    mockSendApprovedDraft.mockImplementation(
+      async (
+        _prisma: unknown,
+        _log: unknown,
+        _draftId: string,
+        _userId: string,
+        _direct: boolean,
+        _signal: unknown,
+        beforeTransport?: () => Promise<void>
+      ) => {
+        await beforeTransport?.();
+        return { result: { enviado: true } };
+      }
+    );
+    const app = await buildApp(prisma);
+
+    const res = await app.inject({
+      method: "POST",
+      payload,
+      url: "/inbox/conversations/conv-1/reply",
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(prisma.inboxConversation.updateMany).toHaveBeenCalledTimes(1);
+    expect(mockSendApprovedDraft).toHaveBeenCalledWith(
+      prisma,
+      expect.anything(),
+      "draft-stale",
+      "u-1",
+      false,
+      undefined,
+      expect.any(Function)
     );
   });
 });

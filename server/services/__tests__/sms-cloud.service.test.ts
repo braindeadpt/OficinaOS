@@ -30,7 +30,7 @@ describe("syncSmsInbound", () => {
     mocks.handleInboundMessage.mockResolvedValue({ sent: true });
   });
 
-  it("pinning deferred replies to the originating Cloud SMS transport", async () => {
+  it("pins deferred replies to the originating Cloud SMS transport", async () => {
     mocks.cloudFetch
       .mockResolvedValueOnce({
         body: {

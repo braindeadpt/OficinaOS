@@ -940,7 +940,8 @@ export async function sendApprovedDraft(
   draftId: string,
   approvedById: string,
   direct = false,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  beforeTransport?: () => Promise<void>
 ): Promise<ToolOutcome> {
   const draft = await prisma.inboxDraft.findUnique({
     include: { conversation: true },
@@ -1003,6 +1004,14 @@ export async function sendApprovedDraft(
   if (signal?.aborted) {
     await revertDraftClaim(prisma, draftId, preClaim);
     return err("cancelado");
+  }
+  if (beforeTransport) {
+    try {
+      await beforeTransport();
+    } catch (error) {
+      await revertDraftClaim(prisma, draftId, preClaim).catch(() => undefined);
+      throw error;
+    }
   }
   const settings = await getOrCreateShopSettings(prisma);
   const conv = draft.conversation;

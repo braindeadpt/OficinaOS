@@ -165,9 +165,18 @@ async function sendStaffReplyDraft(
   prisma: PrismaClient,
   log: FastifyBaseLogger,
   draftId: string,
-  userId: string
+  userId: string,
+  beforeTransport?: () => Promise<void>
 ): Promise<StaffReplyStatus> {
-  const out = await sendApprovedDraft(prisma, log, draftId, userId);
+  const out = await sendApprovedDraft(
+    prisma,
+    log,
+    draftId,
+    userId,
+    false,
+    undefined,
+    beforeTransport
+  );
   if (!out.error) {
     return "SENT";
   }
@@ -470,7 +479,6 @@ export const inboxRoutes: FastifyPluginAsync = async (app) => {
         throw new AppError("NOT_FOUND");
       }
       const userId = getUserId(req);
-      await takeoverConversation(app.prisma, id, userId);
       const keyedSelect = {
         conversationId: true,
         id: true,
@@ -488,6 +496,9 @@ export const inboxRoutes: FastifyPluginAsync = async (app) => {
         status === "SENT"
           ? reply.send({ ok: true })
           : reply.code(202).send({ ok: false, status });
+      const takeoverBeforeTransport = async () => {
+        await takeoverConversation(app.prisma, id, userId);
+      };
       const sendExistingKeyedDraft = (
         keyed: {
           conversationId: string;
@@ -499,12 +510,22 @@ export const inboxRoutes: FastifyPluginAsync = async (app) => {
         if (!keyed) {
           return null;
         }
+        // A chave é validada antes de pausar IA/atribuir/reabrir: uma
+        // repetição concluída ou em conflito nunca desfaz uma libertação
+        // ou reatribuição feita entretanto por outro operador.
         if (keyed.conversationId !== id || keyed.text !== body.texto) {
           throw new AppError("CONFLICT");
         }
-        return keyed.status === "SENT"
-          ? "SENT"
-          : sendStaffReplyDraft(app.prisma, app.log, keyed.id, userId);
+        if (keyed.status === "SENT") {
+          return "SENT";
+        }
+        return sendStaffReplyDraft(
+          app.prisma,
+          app.log,
+          keyed.id,
+          userId,
+          takeoverBeforeTransport
+        );
       };
       const existingStatus = await sendExistingKeyedDraft(
         await findKeyedDraft()
@@ -530,8 +551,9 @@ export const inboxRoutes: FastifyPluginAsync = async (app) => {
         });
       } catch (err) {
         // Corrida de dois Enter/cliques: o segundo insert espera pela
-        // unique e perde. Em vez de erro, retoma o MESMO rascunho — o
-        // lock SENDING de sendApprovedDraft impede um segundo envio.
+        // unique e perde antes de qualquer takeover. Em vez de erro,
+        // retoma o MESMO rascunho — o lock SENDING de sendApprovedDraft
+        // impede um segundo envio.
         if (!(body.idempotencyKey && isUniqueViolation(err))) {
           throw err;
         }
@@ -544,7 +566,13 @@ export const inboxRoutes: FastifyPluginAsync = async (app) => {
         return replyWithStatus(racedStatus);
       }
       return replyWithStatus(
-        await sendStaffReplyDraft(app.prisma, app.log, draft.id, userId)
+        await sendStaffReplyDraft(
+          app.prisma,
+          app.log,
+          draft.id,
+          userId,
+          takeoverBeforeTransport
+        )
       );
     }
   );

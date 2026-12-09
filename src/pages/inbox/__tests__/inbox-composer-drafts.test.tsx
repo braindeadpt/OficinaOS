@@ -1,7 +1,12 @@
 // @vitest-environment jsdom
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  clearLegacyInboxComposerDrafts,
+  inboxComposerDraftKey,
+} from "@/lib/inbox-composer-drafts";
 import { useAiInboxStore } from "@/stores/ai-inbox";
+import { useAuthStore } from "@/stores/auth";
 import InboxPage from "..";
 
 const mocks = vi.hoisted(() => ({
@@ -42,6 +47,24 @@ function conversation(id: string, name: string) {
 const convA = conversation("conv-a", "Cliente A");
 const convB = conversation("conv-b", "Cliente B");
 
+function setAuthUser(id = "user-1") {
+  useAuthStore.setState({
+    isAuthenticated: true,
+    isLoading: false,
+    user: {
+      email: `${id}@example.com`,
+      id,
+      image: null,
+      isActive: true,
+      mustChangePassword: false,
+      name: id,
+      role: "OWNER",
+      twoFactorEnabled: false,
+      username: id,
+    },
+  });
+}
+
 async function flush() {
   await act(async () => {
     await Promise.resolve();
@@ -58,6 +81,7 @@ describe("inbox composer drafts", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     window.localStorage.clear();
+    setAuthUser();
     useAiInboxStore.setState({ enabled: true });
     mocks.post.mockReset().mockResolvedValue({ data: { ok: true } });
     mocks.get.mockImplementation((url: string) => {
@@ -86,6 +110,9 @@ describe("inbox composer drafts", () => {
     await openConversation("Cliente A");
     const composer = screen.getByPlaceholderText("inbox.reply_placeholder");
     fireEvent.change(composer, { target: { value: "resposta pronta" } });
+    mocks.post.mockResolvedValueOnce({
+      data: { ok: false, status: "SENDING" },
+    });
 
     fireEvent.keyDown(composer, { key: "Enter" });
     fireEvent.keyDown(composer, { key: "Enter" });
@@ -102,6 +129,11 @@ describe("inbox composer drafts", () => {
     expect(payload.texto).toBe("resposta pronta");
     expect(payload.idempotencyKey).toEqual(expect.any(String));
     expect(payload.idempotencyKey?.length).toBeGreaterThanOrEqual(8);
+    const stored = JSON.parse(
+      window.localStorage.getItem(inboxComposerDraftKey("user-1", "conv-a")) ??
+        "{}"
+    ) as { idempotencyKey?: string };
+    expect(stored.idempotencyKey).toBe(payload.idempotencyKey);
   });
 
   it("guarda um rascunho por conversa no browser e restaura-o ao reabrir", async () => {
@@ -212,8 +244,8 @@ describe("inbox composer drafts", () => {
 
   it("gravar ou limpar numa aba preserva o rascunho de outra conversa noutra aba", async () => {
     window.localStorage.setItem(
-      "oficinaos.inbox-drafts.v1",
-      JSON.stringify({ "conv-a": "rascunho anterior" })
+      inboxComposerDraftKey("user-1", "conv-a"),
+      JSON.stringify({ text: "rascunho anterior" })
     );
     const firstTab = render(<InboxPage />);
     const secondTab = render(<InboxPage />);
@@ -247,6 +279,85 @@ describe("inbox composer drafts", () => {
     await openConversation("Cliente B");
     expect(screen.getByPlaceholderText("inbox.reply_placeholder")).toHaveValue(
       "resposta B"
+    );
+  });
+
+  it("a limpeza da abertura apaga rascunhos antigos sem dono", () => {
+    window.localStorage.setItem(
+      "oficinaos.inbox-drafts.v1",
+      JSON.stringify({ "conv-a": "rascunho antigo" })
+    );
+    window.localStorage.setItem(
+      "oficinaos.inbox-drafts.v1:conv-a",
+      JSON.stringify({ text: "rascunho antigo" })
+    );
+    const userKey = inboxComposerDraftKey("user-1", "conv-a");
+    window.localStorage.setItem(
+      userKey,
+      JSON.stringify({ text: "rascunho novo" })
+    );
+
+    clearLegacyInboxComposerDrafts();
+
+    expect(window.localStorage.getItem("oficinaos.inbox-drafts.v1")).toBeNull();
+    expect(
+      window.localStorage.getItem("oficinaos.inbox-drafts.v1:conv-a")
+    ).toBeNull();
+    expect(window.localStorage.getItem(userKey)).not.toBeNull();
+  });
+
+  it("isola rascunhos por utilizador e o logout apaga só os desse utilizador", async () => {
+    window.localStorage.setItem(
+      inboxComposerDraftKey("user-1", "conv-a"),
+      JSON.stringify({ idempotencyKey: "key-user-1", text: "rascunho user 1" })
+    );
+    window.localStorage.setItem(
+      inboxComposerDraftKey("user-2", "conv-a"),
+      JSON.stringify({ idempotencyKey: "key-user-2", text: "rascunho user 2" })
+    );
+    const first = render(<InboxPage />);
+    await flush();
+    await openConversation("Cliente A");
+    expect(screen.getByPlaceholderText("inbox.reply_placeholder")).toHaveValue(
+      "rascunho user 1"
+    );
+
+    let finishSignout: (() => void) | undefined;
+    mocks.post.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishSignout = () => resolve({ data: {} });
+        })
+    );
+    let logoutPromise: Promise<void> | undefined;
+    await act(async () => {
+      logoutPromise = useAuthStore.getState().logout();
+      await Promise.resolve();
+    });
+    const user1Key = inboxComposerDraftKey("user-1", "conv-a");
+    expect(window.localStorage.getItem(user1Key)).toBeNull();
+
+    window.localStorage.setItem(
+      user1Key,
+      JSON.stringify({ idempotencyKey: "key-recreated", text: "recriado" })
+    );
+    await act(async () => {
+      finishSignout?.();
+      await logoutPromise;
+    });
+
+    expect(window.localStorage.getItem(user1Key)).toBeNull();
+    expect(
+      window.localStorage.getItem(inboxComposerDraftKey("user-2", "conv-a"))
+    ).not.toBeNull();
+
+    first.unmount();
+    setAuthUser("user-2");
+    render(<InboxPage />);
+    await flush();
+    await openConversation("Cliente A");
+    expect(screen.getByPlaceholderText("inbox.reply_placeholder")).toHaveValue(
+      "rascunho user 2"
     );
   });
 });
