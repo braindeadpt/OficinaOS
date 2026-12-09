@@ -10,6 +10,7 @@ import api, { getErrorMessage } from "@/lib/api";
 import { usePontoStore } from "@/stores/ponto";
 import { useShopModeStore } from "@/stores/shop-mode";
 import SettingsInvoicingSection from "./settings-invoicing-section";
+import SettingsLanHttpsSection from "./settings-lan-https-section";
 import SettingsPontoSection from "./settings-ponto-section";
 import SettingsStorefrontSection from "./settings-storefront-section";
 
@@ -419,6 +420,8 @@ export default function SettingsCloudTab({
           </div>
         </>
       )}
+
+      <SettingsLanHttpsSection onToast={onToast} refreshNonce={syncNonce} />
 
       {confirmUnpair && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-overlay">

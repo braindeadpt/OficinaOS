@@ -30,7 +30,7 @@ jobs:
         run: |
           mkdir -p bundle/scripts
           cp INSTALAR.bat INICIAR.bat PARAR.bat ATUALIZAR.bat \
-             docker-compose.app.yml .env.example INSTALL.md bundle/
+             docker-compose.app.yml docker-compose.lan-https.yml .env.example INSTALL.md bundle/
           cp scripts/gerar-env.ps1 scripts/check-virtualization.ps1 \
              scripts/db-backup.sh scripts/db-backup-remote.sh \
              scripts/db-restore.sh scripts/db-restore-check.sh bundle/scripts/

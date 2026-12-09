@@ -91,6 +91,27 @@ const schema = z
       "development"
     ),
     PORT: portNumber,
+    // HTTPS LAN corre ao lado do HTTP — nunca o substitui. A porta pode ser
+    // mudada quando 4443 já está ocupada por outro serviço da loja.
+    HTTPS_PORT: z.preprocess(
+      (v) => (typeof v === "string" && v.trim() === "" ? undefined : v),
+      z.coerce.number().int().positive().default(4443)
+    ),
+    // Porta que os clientes usam no anfitrião Docker quando difere da porta
+    // interna do listener. 0 significa "sem porta pública fixa" (HTTP-only no
+    // acesso LAN); unset mantém host/container na mesma porta.
+    LAN_HTTPS_PUBLIC_PORT: z.preprocess(
+      (v) => (typeof v === "string" && v.trim() === "" ? undefined : v),
+      z.coerce.number().int().min(0).max(65_535).optional()
+    ),
+    // Override operacional para Docker sem host networking: a app dentro do
+    // contentor não consegue descobrir o IPv4 LAN do anfitrião. Quando unset
+    // tenta-se APP_URL e depois os adaptadores locais.
+    LAN_HTTPS_ADVERTISE_IP: z.string().optional(),
+    // Diretório privado da chave/certificados. Normalmente derivado fora de
+    // UPLOAD_DIR; explícito em Docker/instalações empacotadas para sobreviver
+    // a atualizações que substituem a pasta da aplicação.
+    LAN_HTTPS_DIR: z.string().optional(),
     HOST: z.string().default("0.0.0.0"),
     LOG_LEVEL: z
       .enum(["fatal", "error", "warn", "info", "debug", "trace"])
@@ -287,6 +308,11 @@ export function resolveUrls(env: Env = loadEnv()) {
     )
   );
   return { appUrl, apiUrl, trustedOrigins, pageOrigins };
+}
+
+export function resolveLanHttpsPublicPort(env: Env = loadEnv()): number | null {
+  const port = env.LAN_HTTPS_PUBLIC_PORT ?? env.HTTPS_PORT;
+  return port === 0 ? null : port;
 }
 
 export function resetEnvForTests(): void {
