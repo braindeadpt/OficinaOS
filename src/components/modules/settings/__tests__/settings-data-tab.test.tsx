@@ -243,6 +243,62 @@ describe("SettingsDataTab — aviso de transferência insegura", () => {
     expect(screen.getByText(REFRESHED_BATCH_TEXT)).toBeInTheDocument();
   });
 
+  it("bloqueia uma página antiga enquanto o refresh está pendente", async () => {
+    const batch = {
+      createdAt: "2026-01-02T00:00:00.000Z",
+      createdCount: 1,
+      entity: "customers",
+      errorCount: 0,
+      fileName: "recentes.csv",
+      id: "batch-1",
+      reviewCount: 0,
+      skippedCount: 0,
+      status: "COMPLETED",
+      totalRows: 1,
+      updatedCount: 0,
+    };
+    const refreshed = { ...batch, fileName: "refrescado.csv", id: "batch-3" };
+    let firstPageCalls = 0;
+    let appendCalls = 0;
+    let resolveRefresh: ((value: { data: unknown }) => void) | undefined;
+    vi.mocked(api.get).mockImplementation((url: string, config?: unknown) => {
+      if (url !== "/import/batches") {
+        return Promise.resolve({ data: [] } as never);
+      }
+      const offset = (config as { params?: { offset?: number } } | undefined)
+        ?.params?.offset;
+      if (offset === 20) {
+        appendCalls += 1;
+        return Promise.resolve({
+          data: { items: [], nextOffset: null },
+        } as never);
+      }
+      firstPageCalls += 1;
+      if (firstPageCalls === 1) {
+        return Promise.resolve({
+          data: { items: [batch], nextOffset: 20 },
+        } as never);
+      }
+      return new Promise((resolve) => {
+        resolveRefresh = resolve as (value: { data: unknown }) => void;
+      }) as never;
+    });
+
+    render(<SettingsDataTab />);
+    await screen.findByText(RECENT_BATCH_TEXT);
+    fireEvent.click(screen.getByRole("button", { name: "refresh" }));
+    fireEvent.click(screen.getByRole("button", { name: "load_more" }));
+
+    expect(appendCalls).toBe(0);
+    resolveRefresh?.({ data: { items: [refreshed], nextOffset: 20 } });
+    await screen.findByText(REFRESHED_BATCH_TEXT);
+    fireEvent.click(screen.getByRole("button", { name: "load_more" }));
+
+    await waitFor(() => {
+      expect(appendCalls).toBe(1);
+    });
+  });
+
   it("mostra o erro traduzido quando um lote mais recente bloqueia o undo", async () => {
     const batch = {
       createdAt: "2026-01-01T00:00:00.000Z",

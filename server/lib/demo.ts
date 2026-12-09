@@ -96,6 +96,9 @@ const BLOCKED_MUTATIONS = [
   // Desfazer um lote apaga/reverte dados partilhados; visitantes da demo
   // não podem reverter importações uns dos outros. O GET da lista fica aberto.
   "/api/import/batches",
+  // Mapeamentos guardados são partilhados na identidade única da demo; o GET
+  // fica aberto, mas um visitante não pode substituir as escolhas de outro.
+  "/api/import/mappings",
 ] as const;
 
 // Better-auth exposes its whole surface under /api/auth/* — including the

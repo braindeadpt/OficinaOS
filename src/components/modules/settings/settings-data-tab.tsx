@@ -54,6 +54,35 @@ const XLSX_NUMERIC_COLUMNS: Record<ExportEntity, Set<string>> = {
   jobs: new Set(["estimatedcost"]),
 };
 
+interface MutableRef<T> {
+  current: T;
+}
+
+function beginBatchPageLoad(
+  offset: number,
+  loadGeneration: MutableRef<number>,
+  firstPagePending: MutableRef<boolean>
+): number | null {
+  if (offset !== 0) {
+    return firstPagePending.current ? null : loadGeneration.current;
+  }
+  loadGeneration.current += 1;
+  firstPagePending.current = true;
+  return loadGeneration.current;
+}
+
+function finishBatchFirstPage(
+  offset: number,
+  generation: number,
+  loadGeneration: MutableRef<number>,
+  firstPagePending: MutableRef<boolean>
+) {
+  if (offset !== 0 || generation !== loadGeneration.current) {
+    return;
+  }
+  firstPagePending.current = false;
+}
+
 function downloadBlob(name: string, blob: Blob) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -1451,12 +1480,19 @@ function ImportBatchesCard() {
   const [undoingId, setUndoingId] = useState<string | null>(null);
   const [nextOffset, setNextOffset] = useState<number | null>(null);
   const loadGeneration = useRef(0);
+  const firstPagePending = useRef(false);
   const batchesLoadFailedMessage = t("data_io.batches_load_failed");
 
   const loadBatches = useCallback(
     async (offset = 0) => {
-      const generation =
-        offset === 0 ? ++loadGeneration.current : loadGeneration.current;
+      const generation = beginBatchPageLoad(
+        offset,
+        loadGeneration,
+        firstPagePending
+      );
+      if (generation === null) {
+        return;
+      }
       try {
         const res = await api.get("/import/batches", { params: { offset } });
         if (generation !== loadGeneration.current) {
@@ -1486,6 +1522,13 @@ function ImportBatchesCard() {
           setNextOffset(null);
         }
         toast.error(batchesLoadFailedMessage);
+      } finally {
+        finishBatchFirstPage(
+          offset,
+          generation,
+          loadGeneration,
+          firstPagePending
+        );
       }
     },
     [batchesLoadFailedMessage]

@@ -626,7 +626,6 @@ describe("route classification — every /api route is decided", () => {
     "POST /api/external-repairs/:repairId/cancel",
     "POST /api/external-repairs/:repairId/return",
     "POST /api/intake-requests/:id/convert",
-    "POST /api/import/mappings",
     "POST /api/intake-requests/:id/dismiss",
     "POST /api/intake-requests/:id/quote-suggestion",
     "POST /api/jobs",
@@ -1155,6 +1154,8 @@ describe("data-io import cap in demo", () => {
     const { isDemoBlockedPath } = await import("../lib/demo.js");
     expect(isDemoBlockedPath("POST", "/api/import/batches/b1/undo")).toBe(true);
     expect(isDemoBlockedPath("GET", "/api/import/batches")).toBe(false);
+    expect(isDemoBlockedPath("POST", "/api/import/mappings")).toBe(true);
+    expect(isDemoBlockedPath("GET", "/api/import/mappings")).toBe(false);
   });
 });
 
