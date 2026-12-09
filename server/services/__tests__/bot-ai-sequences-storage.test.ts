@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   BOT_AI_SEQUENCE_MAX_WAIT_MS,
+  botAiSequenceConversationKey,
   cancelBotAiSequence,
   claimDueBotAiSequences,
   completeUncertainBotAiSequence,
@@ -176,6 +177,43 @@ describe("bot-ai-sequences — estado persistente", () => {
     const inactiveData = await run("FAILED");
     expect(activeData).not.toHaveProperty("aiCloudAccount");
     expect(inactiveData.aiCloudAccount).toBe("cloud-b");
+  });
+
+  it("mensagens de pairings Cloud diferentes não partilham a mesma sequência", async () => {
+    const route = { account: "sms-account", transport: "sms_lan" };
+    const baseKey = "sms:351900000000";
+    const keyA = botAiSequenceConversationKey(baseKey, route, "cloud-a");
+    const keyB = botAiSequenceConversationKey(baseKey, route, "cloud-b");
+    expect(keyA).not.toBe(keyB);
+
+    const first = txForNewSequence();
+    const second = txForNewSequence();
+    const base = {
+      channel: "sms",
+      cancelVersion: 0,
+      debounceSeconds: 8,
+      messageCreatedAt: NOW,
+      now: NOW,
+      phone: "900000000",
+      replyRoute: route,
+      text: "texto de teste",
+    };
+    await enqueueBotAiSequenceMessage(prismaFor(first.tx), {
+      ...base,
+      aiCloudAccount: "cloud-a",
+      externalId: "m-a",
+    });
+    await enqueueBotAiSequenceMessage(prismaFor(second.tx), {
+      ...base,
+      aiCloudAccount: "cloud-b",
+      externalId: "m-b",
+    });
+    expect(first.createdSequence.mock.calls[0][0].data.conversationKey).toBe(
+      keyA
+    );
+    expect(second.createdSequence.mock.calls[0][0].data.conversationKey).toBe(
+      keyB
+    );
   });
 
   it("reentrega da mesma mensagem é inócua", async () => {

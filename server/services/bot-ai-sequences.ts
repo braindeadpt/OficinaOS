@@ -30,15 +30,29 @@ export function botAiCloudPairingAccount(
   return botAiReplyAccountKey("ai_cloud", apiUrl, shopId);
 }
 
-/** Uma sequência é por conversa E por rota de receção. O sufixo é só um
- *  fingerprint estável — não contém URL, instância nem id Meta em claro. */
-export function botAiSequenceConversationKey(
+function botAiLegacySequenceConversationKey(
   conversationKey: string,
   route?: BotAiReplyRoute
 ): string {
   const routeKey = botAiReplyAccountKey(
     route?.transport ?? "none",
     route?.account ?? ""
+  );
+  return `${conversationKey}#bot-ai-route:${routeKey}`;
+}
+
+/** Uma sequência é por conversa, rota de receção E pairing Cloud que
+ *  classificou o texto. O sufixo é só um fingerprint estável — não contém
+ *  URL/host internos, ids do provider nem segredos em claro na fila. */
+export function botAiSequenceConversationKey(
+  conversationKey: string,
+  route?: BotAiReplyRoute,
+  aiCloudAccount?: string | null
+): string {
+  const routeKey = botAiReplyAccountKey(
+    route?.transport ?? "none",
+    route?.account ?? "",
+    aiCloudAccount ?? ""
   );
   return `${conversationKey}#bot-ai-route:${routeKey}`;
 }
@@ -73,25 +87,30 @@ function botAiConversationKeysWhere(conversationKeys: string[]) {
 
 async function findLegacySequenceForRoute(
   tx: Prisma.TransactionClient,
-  baseConversationKey: string,
-  sequenceConversationKey: string
+  input: BotAiSequenceEnqueueInput,
+  baseConversationKey: string
 ) {
+  const legacyRouteKey = botAiLegacySequenceConversationKey(
+    baseConversationKey,
+    input.replyRoute
+  );
   const legacy = await tx.botAiReplySequence.findFirst({
     where: {
-      conversationKey: baseConversationKey,
+      conversationKey: { in: [baseConversationKey, legacyRouteKey] },
       status: { in: ["PENDING", "PROCESSING"] },
     },
   });
-  if (
-    !legacy ||
-    botAiSequenceConversationKey(baseConversationKey, {
-      account: legacy.replyAccount ?? "",
-      transport: legacy.replyTransport ?? "none",
-    }) !== sequenceConversationKey
-  ) {
+  if (!legacy) {
     return null;
   }
-  return legacy;
+  const sameTransportRoute =
+    botAiLegacySequenceConversationKey(baseConversationKey, {
+      account: legacy.replyAccount ?? "",
+      transport: legacy.replyTransport ?? "none",
+    }) === legacyRouteKey;
+  const sameAiPairing =
+    (legacy.aiCloudAccount ?? null) === (input.aiCloudAccount ?? null);
+  return sameTransportRoute && sameAiPairing ? legacy : null;
 }
 
 async function currentConversationCancelVersion(
@@ -294,11 +313,7 @@ async function enqueueInTransaction(
   let sequence = await tx.botAiReplySequence.findUnique({
     where: { conversationKey: sequenceConversationKey },
   });
-  sequence ??= await findLegacySequenceForRoute(
-    tx,
-    baseConversationKey,
-    sequenceConversationKey
-  );
+  sequence ??= await findLegacySequenceForRoute(tx, input, baseConversationKey);
   if (sequence) {
     // Serializa writers concorrentes da mesma conversa antes de reler.
     await tx.$executeRaw`SELECT "id" FROM "bot_ai_reply_sequences" WHERE "id" = ${sequence.id} FOR UPDATE`;
@@ -398,7 +413,8 @@ export async function enqueueBotAiSequenceMessage(
   );
   const sequenceConversationKey = botAiSequenceConversationKey(
     baseConversationKey,
-    input.replyRoute
+    input.replyRoute,
+    input.aiCloudAccount
   );
 
   for (let attempt = 0; attempt < 2; attempt += 1) {

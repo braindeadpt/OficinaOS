@@ -147,8 +147,12 @@ function sequenceTransport(
             },
           }),
         ]).catch(() => [null, null] as const);
+        if (!current) {
+          submissionRejectedBeforeProvider = !submissionMarkedForThisSend;
+          return false;
+        }
         if (
-          !current ||
+          !sequencePairingStillMatches(settings, current, sequence) ||
           (conversation?.aiPausedAt &&
             conversation.aiPausedAt.getTime() !== allowedPause?.getTime()) ||
           !(
@@ -246,6 +250,19 @@ function compositionPairingMatches(
       settings.cloudShopId &&
       smsCloudReplyAccount(settings.cloudApiUrl, settings.cloudShopId) ===
         (sequence.replyAccount ?? "")
+  );
+}
+
+function sequencePairingStillMatches(
+  initial: WorkerSettings,
+  current: WorkerSettings,
+  sequence: ClaimedBotAiSequence
+): boolean {
+  return (
+    aiPairingMatches(initial, sequence) &&
+    aiPairingMatches(current, sequence) &&
+    compositionPairingMatches(initial, sequence) &&
+    compositionPairingMatches(current, sequence)
   );
 }
 
@@ -358,12 +375,7 @@ async function processSequence(
         throw new Error("Deferred AI sequence no longer owned");
       }
       const current = await getOrCreateShopSettings(app.prisma);
-      const pairingStillMatches =
-        aiPairingMatches(settings, sequence) &&
-        aiPairingMatches(current, sequence) &&
-        compositionPairingMatches(settings, sequence) &&
-        compositionPairingMatches(current, sequence);
-      if (!pairingStillMatches) {
+      if (!sequencePairingStillMatches(settings, current, sequence)) {
         throw new Error("Deferred Cloud pairing changed");
       }
       if (!canReply(current, sequence.channel, sequence.replyTransport)) {

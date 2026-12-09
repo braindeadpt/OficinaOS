@@ -116,17 +116,20 @@ it.each([
   "paused",
   "disabled",
   "route missing",
+  "pairing changed",
 ])("authorizes SMS when the transport takes ownership: %s", async (state) => {
   vi.useFakeTimers();
   const settings = {
     botAiEnabled: true,
     smsEnabled: true,
     cloudApiUrl: "http://cloud",
+    cloudShopId: "shop-1",
     cloudShopTokenEncrypted: "test",
     cloudEntitlements: ["sms"],
     cloudSyncedAt: new Date(),
   };
   const sequence = {
+    aiCloudAccount: botAiCloudPairingAccount("http://cloud", "shop-1"),
     id: "row",
     channel: "sms",
     conversationKey: "sms:123",
@@ -134,8 +137,11 @@ it.each([
     generation: 1,
     claimToken: "claim",
     messages: [{ id: "msg-1" }],
-    replyAccount: "sms-account",
-    replyTransport: "sms_lan",
+    replyAccount:
+      state === "pairing changed"
+        ? smsCloudReplyAccount("http://cloud", "shop-1")
+        : "sms-account",
+    replyTransport: state === "pairing changed" ? "sms_cloud" : "sms_lan",
   };
   const sequenceMessageUpdateMany = vi.fn(async () => ({ count: 0 }));
   const receiptUpdateMany = vi.fn(async () => ({ count: 1 }));
@@ -170,6 +176,7 @@ it.each([
         findUnique: vi.fn(async () => ({
           ...settings,
           botAiEnabled: state !== "disabled",
+          cloudShopId: state === "pairing changed" ? "shop-2" : "shop-1",
         })),
       },
     },
@@ -208,10 +215,17 @@ it.each([
   try {
     await vi.advanceTimersByTimeAsync(1000);
     expect(mock.send.mock.calls[0][6]).not.toContain("🏎");
-    expect(mock.send.mock.calls[0][10]).toEqual({
-      account: "sms-account",
-      transport: "sms_lan",
-    });
+    expect(mock.send.mock.calls[0][10]).toEqual(
+      state === "pairing changed"
+        ? {
+            account: smsCloudReplyAccount("http://cloud", "shop-1"),
+            transport: "sms_cloud",
+          }
+        : {
+            account: "sms-account",
+            transport: "sms_lan",
+          }
+    );
     expect(provider).toHaveBeenCalledTimes(state === "valid" ? 1 : 0);
     expect(transportResult?.preSendFailure).toBe(
       state === "valid" ? undefined : true
@@ -247,6 +261,7 @@ it("revalida a autoridade da geração antes de um fallback depois da submissão
   const settings = {
     botAiEnabled: true,
     cloudApiUrl: "http://cloud",
+    cloudShopId: "shop-1",
     cloudEntitlements: ["whatsapp-bot"],
     cloudShopTokenEncrypted: "test",
     cloudSyncedAt: new Date(),
@@ -255,6 +270,7 @@ it("revalida a autoridade da geração antes de um fallback depois da submissão
     whatsappTransport: "meta",
   };
   const sequence = {
+    aiCloudAccount: botAiCloudPairingAccount("http://cloud", "shop-1"),
     channel: "whatsapp",
     claimToken: "claim",
     conversationKey: "whatsapp:123",
@@ -312,6 +328,7 @@ it("revalida a autoridade da geração antes de um fallback depois da submissão
   mock.process.mockImplementation((_ctx, _claim, t: InboundTransport) =>
     t.sendWithId?.("resposta")
   );
+  const hookResults: boolean[] = [];
   mock.send.mockImplementation(
     async (
       _db,
@@ -325,10 +342,7 @@ it("revalida a autoridade da geração antes de um fallback depois da submissão
       _signal,
       beforeSend
     ) => {
-      const first = await beforeSend();
-      const second = await beforeSend();
-      expect(first).toBe(true);
-      expect(second).toBe(false);
+      hookResults.push(await beforeSend(), await beforeSend());
       return {
         error: "cancelado",
         preSendFailure: true,
@@ -339,6 +353,7 @@ it("revalida a autoridade da geração antes de um fallback depois da submissão
   const stop = startBotAiSequenceWorker(app);
   try {
     await vi.advanceTimersByTimeAsync(1000);
+    expect(hookResults).toEqual([true, false]);
     expect(sequenceFindUnique).toHaveBeenCalledTimes(2);
     expect(receiptUpdateMany).toHaveBeenCalledTimes(1);
     expect(sequenceMessageUpdateMany).toHaveBeenCalledTimes(1);
@@ -352,12 +367,14 @@ it("usa o recibo primário da confirmação como chave de envio e cobertura", as
   const settings = {
     botAiEnabled: true,
     cloudApiUrl: "http://cloud",
+    cloudShopId: "shop-1",
     cloudEntitlements: ["sms"],
     cloudShopTokenEncrypted: "test",
     cloudSyncedAt: new Date(),
     smsEnabled: true,
   };
   const sequence = {
+    aiCloudAccount: botAiCloudPairingAccount("http://cloud", "shop-1"),
     id: "row-quote",
     channel: "sms",
     conversationKey: "sms:123",
