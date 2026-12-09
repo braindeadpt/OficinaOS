@@ -134,6 +134,32 @@ it.each([
   expect(mocks.sendEvolutionText).toHaveBeenCalledTimes(valid ? 1 : 0);
 });
 
+it("PARAR antes da presença não envia «a escrever…» nem mensagem", async () => {
+  const beforePresence = vi.fn(async () => false);
+  const beforeSend = vi.fn(async () => true);
+  const result = await sendViaEvolutionAntiBan(
+    prisma,
+    log,
+    { apiKey: "test", baseUrl: "http://evo", instance: "test" },
+    "351912345000",
+    "reply",
+    200,
+    undefined,
+    beforeSend,
+    "bot",
+    beforePresence
+  );
+  expect(result).toMatchObject({
+    error: "cancelado",
+    preSendFailure: true,
+    success: false,
+  });
+  expect(beforePresence).toHaveBeenCalledOnce();
+  expect(beforeSend).not.toHaveBeenCalled();
+  expect(mocks.sendEvolutionPresence).not.toHaveBeenCalled();
+  expect(mocks.sendEvolutionText).not.toHaveBeenCalled();
+});
+
 it("usa baldes horários separados para staff e respostas automáticas", async () => {
   const phone = `351${Math.floor(Math.random() * 1_000_000_000)
     .toString()

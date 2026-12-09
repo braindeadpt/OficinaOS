@@ -399,7 +399,8 @@ export async function sendViaEvolutionAntiBan(
   cap: number,
   signal?: AbortSignal,
   beforeSend?: BeforeSendHook,
-  rateLimitBucket = "staff"
+  rateLimitBucket = "staff",
+  beforePresence?: BeforeSendHook
 ): Promise<{
   error?: string;
   preSendFailure?: boolean;
@@ -422,6 +423,12 @@ export async function sendViaEvolutionAntiBan(
       preSendFailure: true,
       success: false,
     };
+  }
+  // Respostas diferidas validam a posse/STOP antes da presença sem marcar a
+  // fronteira de submissão — um cancelamento durante a espera da sequência
+  // não pode mostrar "a escrever…" nem chegar a enviar o texto.
+  if (beforePresence && !(await beforePresence().catch(() => false))) {
+    return { error: "cancelado", preSendFailure: true, success: false };
   }
   dayCount += 1;
   const delay = REPLY_DELAY_MIN_MS + Math.random() * REPLY_DELAY_SPREAD_MS;

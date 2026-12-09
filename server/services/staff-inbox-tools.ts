@@ -1094,6 +1094,7 @@ function pinnedMetaAccountMatches(
 /** Valida/envia a rota WhatsApp pinned no inbound. Null significa Meta
  *  oficial válida — o envio segue o caminho comum da janela de 24h. */
 async function pinnedWhatsAppRouteResult(args: {
+  beforePresence?: BeforeSendHook;
   beforeSend?: BeforeSendHook;
   draftId: string;
   log: FastifyBaseLogger;
@@ -1111,6 +1112,7 @@ async function pinnedWhatsAppRouteResult(args: {
   uncertain?: boolean;
 } | null> {
   const {
+    beforePresence,
     beforeSend,
     draftId,
     log,
@@ -1146,7 +1148,8 @@ async function pinnedWhatsAppRouteResult(args: {
       settings.whatsappBotDailyCap ?? 200,
       signal,
       beforeSend,
-      actor
+      actor,
+      beforePresence
     );
     if (actor === "bot" && !result.success) {
       await suspendEvolutionBotIfSessionClosed({
@@ -1203,7 +1206,8 @@ export async function sendConversationText(
   draftId: string,
   signal?: AbortSignal,
   beforeSend?: BeforeSendHook,
-  replyRoute?: BotAiReplyRoute
+  replyRoute?: BotAiReplyRoute,
+  beforePresence?: BeforeSendHook
 ): Promise<{
   error?: string;
   messageId?: string;
@@ -1238,6 +1242,7 @@ export async function sendConversationText(
   }
   if (replyRoute) {
     const pinned = await pinnedWhatsAppRouteResult({
+      beforePresence,
       beforeSend,
       draftId,
       log,
@@ -1272,7 +1277,8 @@ export async function sendConversationText(
       settings.whatsappBotDailyCap ?? 200,
       signal,
       beforeSend,
-      draftId.startsWith("bot-ai-sequence:") ? "bot" : "staff"
+      draftId.startsWith("bot-ai-sequence:") ? "bot" : "staff",
+      beforePresence
     );
   }
   // Meta oficial: texto livre só dentro da janela de 24h — fora dela o

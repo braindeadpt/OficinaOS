@@ -258,9 +258,10 @@ it.each([
 });
 
 it.each([
-  ["mesma instância", "inst-a", true],
-  ["instância substituída", "inst-b", false],
-] as const)("revalida a conta Evolution pinned antes da submissão: %s", async (_label, currentInstance, expected) => {
+  ["mesma instância", "inst-a", "PROCESSING", true],
+  ["instância substituída", "inst-b", "PROCESSING", false],
+  ["sequência cancelada por PARAR", "inst-a", "CANCELED", false],
+] as const)("revalida a conta Evolution pinned antes da submissão: %s", async (_label, currentInstance, sequenceStatus, expected) => {
   vi.useFakeTimers();
   const settings = {
     botAiEnabled: true,
@@ -304,7 +305,7 @@ it.each([
         findUnique: vi.fn(async () => ({
           claimToken: "claim",
           generation: 1,
-          status: "PROCESSING",
+          status: sequenceStatus,
         })),
         updateMany: vi.fn(async () => ({ count: 1 })),
       },
@@ -329,6 +330,7 @@ it.each([
   } as unknown as FastifyInstance;
   const provider = vi.fn(async () => ({ success: true }));
   let hookResult: boolean | undefined;
+  let presenceHookResult: boolean | undefined;
   mock.claim.mockResolvedValueOnce([sequence]).mockResolvedValue([]);
   mock.settings.mockResolvedValue(settings);
   mock.process.mockImplementation((_ctx, _claim, t: InboundTransport) =>
@@ -345,8 +347,11 @@ it.each([
       _text,
       _id,
       _signal,
-      beforeSend
+      beforeSend,
+      _replyRoute,
+      beforePresence
     ) => {
+      presenceHookResult = await beforePresence();
       hookResult = await beforeSend();
       return hookResult ? provider() : { preSendFailure: true, success: false };
     }
@@ -354,6 +359,7 @@ it.each([
   const stop = startBotAiSequenceWorker(app);
   try {
     await vi.advanceTimersByTimeAsync(1000);
+    expect(presenceHookResult).toBe(expected);
     expect(hookResult).toBe(expected);
     expect(provider).toHaveBeenCalledTimes(expected ? 1 : 0);
   } finally {

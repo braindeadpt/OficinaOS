@@ -128,6 +128,48 @@ function sequenceTransport(
       `bot-ai-sequence:${sequence.id}:${sequence.generation}`;
     const auxiliaryExternalIds = submissionExternalIds.slice(1);
     const outboundText = sequence.channel === "sms" ? toSmsText(text) : text;
+    const sequenceStillAuthorized = async (
+      requireOwnership = true
+    ): Promise<boolean> => {
+      // STOP/cancelamento remove a posse da sequência; esta leitura é usada
+      // antes da presença e outra vez no beforeSend, sem marcar a fronteira
+      // de submissão na primeira verificação.
+      const [current, conversation] = await Promise.all([
+        app.prisma.shopSettings.findUnique({ where: { id: "default" } }),
+        app.prisma.inboxConversation.findUnique({
+          select: { aiPausedAt: true },
+          where: {
+            conversationKey:
+              sequence.inboxConversationKey ?? sequence.conversationKey,
+          },
+        }),
+      ]).catch(() => [null, null] as const);
+      const owned = requireOwnership
+        ? await app.prisma.botAiReplySequence
+            .findUnique({
+              select: { claimToken: true, generation: true, status: true },
+              where: { id: sequence.id },
+            })
+            .catch(() => null)
+        : null;
+      return Boolean(
+        current &&
+          (!requireOwnership ||
+            (owned &&
+              owned.claimToken === sequence.claimToken &&
+              owned.generation === sequence.generation &&
+              owned.status === "PROCESSING")) &&
+          sequencePairingStillMatches(settings, current, sequence) &&
+          evolutionPinnedAccountStillMatches(current, sequence) &&
+          !(
+            conversation?.aiPausedAt &&
+            conversation.aiPausedAt.getTime() !== allowedPause?.getTime()
+          ) &&
+          canReply(current, sequence.channel, sequence.replyTransport) &&
+          (sequence.channel === "sms" ||
+            current.whatsappTransport === settings.whatsappTransport)
+      );
+    };
     const sendResult = await sendConversationText(
       app.prisma,
       app.log,
@@ -141,33 +183,7 @@ function sequenceTransport(
       async () => {
         // O atraso anti-ban da Evolution pode durar vários segundos; por
         // isso a autorização é relida mesmo no limite do envio ao provider.
-        const [current, conversation] = await Promise.all([
-          app.prisma.shopSettings.findUnique({ where: { id: "default" } }),
-          app.prisma.inboxConversation.findUnique({
-            select: { aiPausedAt: true },
-            where: {
-              conversationKey:
-                sequence.inboxConversationKey ?? sequence.conversationKey,
-            },
-          }),
-        ]).catch(() => [null, null] as const);
-        if (!current) {
-          submissionRejectedBeforeProvider = !submissionMarkedForThisSend;
-          return false;
-        }
-        if (
-          !(
-            sequencePairingStillMatches(settings, current, sequence) &&
-            evolutionPinnedAccountStillMatches(current, sequence)
-          ) ||
-          (conversation?.aiPausedAt &&
-            conversation.aiPausedAt.getTime() !== allowedPause?.getTime()) ||
-          !(
-            canReply(current, sequence.channel, sequence.replyTransport) &&
-            (sequence.channel === "sms" ||
-              current.whatsappTransport === settings.whatsappTransport)
-          )
-        ) {
+        if (!(await sequenceStillAuthorized(submissionMarkedForThisSend))) {
           submissionRejectedBeforeProvider = !submissionMarkedForThisSend;
           return false;
         }
@@ -177,16 +193,7 @@ function sequenceTransport(
           // texto novo entretanto commitado invalida uma NOVA chamada ao
           // provider; a recusa não significa que a chamada anterior tenha
           // sido rejeitada.
-          const owned = await app.prisma.botAiReplySequence.findUnique({
-            select: { claimToken: true, generation: true, status: true },
-            where: { id: sequence.id },
-          });
-          return Boolean(
-            owned &&
-              owned.claimToken === sequence.claimToken &&
-              owned.generation === sequence.generation &&
-              owned.status === "PROCESSING"
-          );
+          return true;
         }
         // Marca a fronteira preparação/submissão no mesmo lock que valida a
         // geração: o enqueue só decide transferir/consumir a reserva AT2
@@ -213,7 +220,8 @@ function sequenceTransport(
             account: sequence.replyAccount ?? "",
             transport: sequence.replyTransport,
           }
-        : undefined
+        : undefined,
+      sequenceStillAuthorized
     );
     return (submissionRejectedBeforeProvider ||
       sendResult.preSendFailure === true) &&
