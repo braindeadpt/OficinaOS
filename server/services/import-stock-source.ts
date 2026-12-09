@@ -1,0 +1,2 @@
+export const IMPORT_STOCK_SOURCE = "IMPORT";
+export const IMPORT_UNDO_STOCK_SOURCE = "IMPORT_UNDO";

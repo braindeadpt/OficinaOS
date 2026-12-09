@@ -3,6 +3,10 @@ import { AppError } from "@shared/errors/app-error.js";
 import type { DbClient } from "../repositories/types.js";
 import { createAuditLog } from "./audit.service.js";
 import { lineageScalar } from "./import-lineage.js";
+import {
+  IMPORT_STOCK_SOURCE,
+  IMPORT_UNDO_STOCK_SOURCE,
+} from "./import-stock-source.js";
 import { withImportRowSavepoint } from "./import-transaction.js";
 
 const BRAND_FIELDS = ["name"] as const;
@@ -131,10 +135,15 @@ function isLaterImportMutation(
   return true;
 }
 
-async function laterImportedStockMutation(
+interface LaterImportedStockMutation {
+  batchId: string;
+  batchStatus: string;
+}
+
+async function laterImportedStockMutations(
   db: DbClient,
   record: BatchRecordRow
-): Promise<{ batchId: string; batchStatus: string } | undefined> {
+): Promise<LaterImportedStockMutation[]> {
   const candidates = await db.importBatchRecord.findMany({
     select: {
       batch: { select: { status: true } },
@@ -162,14 +171,24 @@ async function laterImportedStockMutation(
         mutationValues: unknown;
       }
     >
-  ).find(
+  ).filter(
     (candidate) =>
       "stockQuantity" in asObject(candidate.mutationValues) &&
       isLaterImportMutation(candidate, record)
   );
-  return later
-    ? { batchId: later.batchId, batchStatus: later.batch.status }
-    : undefined;
+  return later.map((candidate) => ({
+    batchId: candidate.batchId,
+    batchStatus: candidate.batch.status,
+  }));
+}
+
+function isUndoableLaterOwner(
+  owner: LaterImportedStockMutation,
+  record: BatchRecordRow
+): boolean {
+  return (
+    owner.batchId !== record.batchId && owner.batchStatus !== "PARTIALLY_UNDONE"
+  );
 }
 
 async function markRecord(
@@ -322,25 +341,24 @@ async function restorePartStock(
   const laterNonImportMovement = await db.stockMovement.count({
     where: {
       createdAt: { gt: record.writtenAt },
-      OR: [{ note: null }, { note: { notIn: ["import", "import undo"] } }],
+      OR: [
+        { source: null },
+        { source: { notIn: [IMPORT_STOCK_SOURCE, IMPORT_UNDO_STOCK_SOURCE] } },
+      ],
       partId: record.recordId,
     },
   });
-  const laterImport = await laterImportedStockMutation(db, record);
+  const laterImports = await laterImportedStockMutations(db, record);
   // Undoing batches out of reverse order can make a coincidental balance look
   // like a reversal and later resurrect stock. Refuse the whole undo so the
   // owner can undo the newer batch first without this batch becoming terminal.
   // A batch that can still be undone must be reversed first. Once it is
   // terminally blocked, preserve this stock row as changed but let the rest
   // of the older batch undo instead of rejecting unrelated records forever.
-  if (
-    laterImport &&
-    laterImport.batchId !== record.batchId &&
-    laterImport.batchStatus !== "PARTIALLY_UNDONE"
-  ) {
+  if (laterImports.some((owner) => isUndoableLaterOwner(owner, record))) {
     throw new AppError("IMPORT_UNDO_NEWER_FIRST");
   }
-  if (laterNonImportMovement > 0 || laterImport) {
+  if (laterNonImportMovement > 0 || laterImports.length > 0) {
     outcome.blocked = true;
     return;
   }
@@ -370,6 +388,7 @@ async function restorePartStock(
         balanceAfter: target,
         createdById: userId,
         note: "import undo",
+        source: IMPORT_UNDO_STOCK_SOURCE,
         partId: record.recordId,
         partName: current.name,
         quantity,
@@ -384,6 +403,7 @@ async function restoreUpdatedPart(
   record: BatchRecordRow,
   userId: string
 ): Promise<RestoreOutcome> {
+  await lockUndoRow(db, "parts_catalog", record.recordId);
   const current = await db.partsCatalog.findUnique({
     select: {
       category: true,
@@ -409,6 +429,13 @@ async function restoreUpdatedPart(
   const previous = asObject(record.previousValues);
   const mutation = asObject(record.mutationValues);
   const typedCurrent = current as CurrentPartForUndo;
+  // Check every later stock owner before writing scalar fields. A scalar write
+  // can otherwise destroy the evidence a newer undoable batch needs, while a
+  // terminal owner alone must not block the rest of this batch.
+  const laterImports = await laterImportedStockMutations(db, record);
+  if (laterImports.some((owner) => isUndoableLaterOwner(owner, record))) {
+    throw new AppError("IMPORT_UNDO_NEWER_FIRST");
+  }
   await restorePartScalarFields(
     db,
     record,
@@ -615,6 +642,149 @@ async function hasPartActivity(db: DbClient, partId: string) {
   ].some((count) => count > 0);
 }
 
+const CUSTOMER_UNDO_SELECT = {
+  id: true,
+  address: true,
+  email: true,
+  invoicingClientCode: true,
+  lastRemarketingAt: true,
+  name: true,
+  notes: true,
+  phone: true,
+  taxId: true,
+  updatedAt: true,
+  whatsappConsent: true,
+  whatsappConsentAt: true,
+} as const;
+const UNDO_BATCH_CHUNK_SIZE = 5000;
+
+function chunkValues<T>(values: T[], size: number): T[][] {
+  const chunks: T[][] = [];
+  for (let index = 0; index < values.length; index += size) {
+    chunks.push(values.slice(index, index + size));
+  }
+  return chunks;
+}
+
+async function lockUndoRows(
+  db: DbClient,
+  table: "customers",
+  ids: string[]
+): Promise<void> {
+  for (const chunk of chunkValues([...ids].sort(), UNDO_BATCH_CHUNK_SIZE)) {
+    await db.$queryRawUnsafe(
+      `SELECT "id" FROM "${table}" WHERE "id" = ANY($1::text[]) ORDER BY "id" FOR UPDATE`,
+      chunk
+    );
+  }
+}
+
+interface CustomerActivityModel {
+  groupBy: (args: {
+    by: ["customerId"];
+    where: { customerId: { in: string[] } };
+  }) => Promise<Array<{ customerId: string | null }>>;
+}
+
+async function customerActivityIds(
+  db: DbClient,
+  ids: string[]
+): Promise<Set<string>> {
+  const models = [
+    db.job,
+    db.sale,
+    db.tradeIn,
+    db.supplier,
+    db.purchaseOrder,
+    db.supportTicket,
+    db.businessMessage,
+    db.inboxConversation,
+    db.commercialAgreement,
+  ] as unknown as CustomerActivityModel[];
+  const active = new Set<string>();
+  for (const chunk of chunkValues(ids, UNDO_BATCH_CHUNK_SIZE)) {
+    const groups = await Promise.all(
+      models.map((model) =>
+        model.groupBy({
+          by: ["customerId"],
+          where: { customerId: { in: chunk } },
+        })
+      )
+    );
+    for (const rows of groups) {
+      for (const row of rows) {
+        if (row.customerId) {
+          active.add(row.customerId);
+        }
+      }
+    }
+  }
+  return active;
+}
+
+function customerCreateUndoBlocked(
+  current: Record<string, unknown> | undefined,
+  record: BatchRecordRow,
+  activeIds: Set<string>
+): boolean {
+  return (
+    !current ||
+    changedAfterImport(current, record) ||
+    !unchangedSnapshot(current, record.snapshot, CUSTOMER_FIELDS) ||
+    activeIds.has(record.recordId)
+  );
+}
+
+async function undoCreatedCustomersBatch(
+  db: DbClient,
+  records: BatchRecordRow[],
+  result: ImportUndoResult
+): Promise<void> {
+  const ordered = [...records].reverse();
+  const ids = [...new Set(records.map((record) => record.recordId))];
+  await lockUndoRows(db, "customers", ids);
+  const currentById = new Map<string, Record<string, unknown>>();
+  for (const chunk of chunkValues(ids, UNDO_BATCH_CHUNK_SIZE)) {
+    const rows = await db.customer.findMany({
+      select: CUSTOMER_UNDO_SELECT,
+      where: { id: { in: chunk } },
+    });
+    for (const row of rows as Array<Record<string, unknown> & { id: string }>) {
+      currentById.set(row.id, row);
+    }
+  }
+  const activeIds = await customerActivityIds(db, ids);
+  const eligibleIds: string[] = [];
+  const blocked: BatchRecordRow[] = [];
+  for (const record of ordered) {
+    const current = currentById.get(record.recordId);
+    if (customerCreateUndoBlocked(current, record, activeIds)) {
+      blocked.push(record);
+    } else {
+      eligibleIds.push(record.recordId);
+    }
+  }
+  let deleted = 0;
+  for (const chunk of chunkValues(eligibleIds, UNDO_BATCH_CHUNK_SIZE)) {
+    const outcome = await db.customer.deleteMany({
+      where: { id: { in: chunk } },
+    });
+    deleted += outcome.count;
+  }
+  if (deleted !== eligibleIds.length) {
+    throw new AppError("CONFLICT");
+  }
+  result.deleted += deleted;
+  for (const record of blocked) {
+    result.changed.push({
+      entity: record.entity,
+      recordId: record.recordId,
+      rowNo: record.rowNo,
+    });
+    await markRecord(db, record.id, "changed-after-import");
+  }
+}
+
 async function deleteCreatedCustomer(
   db: DbClient,
   record: BatchRecordRow,
@@ -787,7 +957,10 @@ async function deleteCreatedPart(
   const laterMovement = await db.stockMovement.count({
     where: {
       createdAt: { gt: record.writtenAt },
-      OR: [{ note: null }, { note: { not: "import undo" } }],
+      OR: [
+        { source: null },
+        { source: { notIn: [IMPORT_STOCK_SOURCE, IMPORT_UNDO_STOCK_SOURCE] } },
+      ],
       partId: record.recordId,
     },
   });
@@ -808,6 +981,7 @@ async function deleteCreatedPart(
         balanceAfter: 0,
         createdById: userId,
         note: "import undo",
+        source: IMPORT_UNDO_STOCK_SOURCE,
         partId: null,
         partName: current.name,
         quantity: -current.stockQuantity,
@@ -1084,6 +1258,15 @@ async function undoBatchRecords(
   result: ImportUndoResult,
   userId: string
 ): Promise<void> {
+  if (
+    records.length > 0 &&
+    records.every(
+      (record) => record.entity === "customer" && record.action === "create"
+    )
+  ) {
+    await undoCreatedCustomersBatch(db, records, result);
+    return;
+  }
   const context: SameBatchUndoContext = {
     reversedUpdates: new Map<string, number>(),
     totalUpdates: countUpdatesByRecord(records),
@@ -1112,46 +1295,49 @@ export async function undoImportBatch(
   batchId: string,
   userId: string
 ): Promise<ImportUndoResult> {
-  return await db.$transaction(async (tx) => {
-    const txDb = tx as unknown as DbClient;
-    const batch = await txDb.importBatch.findUnique({
-      include: {
-        records: { orderBy: { sequence: "asc" } },
-      },
-      where: { id: batchId },
-    });
-    if (!batch) {
-      throw new AppError("NOT_FOUND");
-    }
-    if (batch.status === "RUNNING") {
-      throw new AppError("CONFLICT");
-    }
-    if (batch.status === "UNDONE" || batch.status === "PARTIALLY_UNDONE") {
-      return storedUndoResult(batch.undoResult, batchId, batch.status);
-    }
-    const claimed = await txDb.importBatch.updateMany({
-      data: { status: "RUNNING" },
-      where: { id: batchId, status: { in: ["COMPLETED", "FAILED"] } },
-    });
-    if (claimed.count === 0) {
-      throw new AppError("CONFLICT");
-    }
-    const result: ImportUndoResult = {
-      batchId,
-      changed: [],
-      deleted: 0,
-      partiallyRestored: 0,
-      restored: 0,
-      status: "UNDONE",
-    };
-    await undoBatchRecords(
-      txDb,
-      batch.records as BatchRecordRow[],
-      result,
-      userId
-    );
-    result.status = result.changed.length > 0 ? "PARTIALLY_UNDONE" : "UNDONE";
-    await finalizeUndoBatch(txDb, batch, result, userId);
-    return result;
-  });
+  return await db.$transaction(
+    async (tx) => {
+      const txDb = tx as unknown as DbClient;
+      const batch = await txDb.importBatch.findUnique({
+        include: {
+          records: { orderBy: { sequence: "asc" } },
+        },
+        where: { id: batchId },
+      });
+      if (!batch) {
+        throw new AppError("NOT_FOUND");
+      }
+      if (batch.status === "RUNNING") {
+        throw new AppError("CONFLICT");
+      }
+      if (batch.status === "UNDONE" || batch.status === "PARTIALLY_UNDONE") {
+        return storedUndoResult(batch.undoResult, batchId, batch.status);
+      }
+      const claimed = await txDb.importBatch.updateMany({
+        data: { status: "RUNNING" },
+        where: { id: batchId, status: { in: ["COMPLETED", "FAILED"] } },
+      });
+      if (claimed.count === 0) {
+        throw new AppError("CONFLICT");
+      }
+      const result: ImportUndoResult = {
+        batchId,
+        changed: [],
+        deleted: 0,
+        partiallyRestored: 0,
+        restored: 0,
+        status: "UNDONE",
+      };
+      await undoBatchRecords(
+        txDb,
+        batch.records as BatchRecordRow[],
+        result,
+        userId
+      );
+      result.status = result.changed.length > 0 ? "PARTIALLY_UNDONE" : "UNDONE";
+      await finalizeUndoBatch(txDb, batch, result, userId);
+      return result;
+    },
+    { timeout: 120_000 }
+  );
 }

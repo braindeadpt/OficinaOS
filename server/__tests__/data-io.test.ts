@@ -17,7 +17,65 @@ function addImportBatchMocks(target: unknown): void {
   const parts = (db.partsCatalog ?? {}) as Record<string, unknown>;
   parts.aggregate ??= vi.fn(async () => ({ _sum: { stockQuantity: 0 } }));
   db.partsCatalog = parts;
+  db.$executeRawUnsafe ??= vi.fn(async () => 1);
   db.$transaction ??= vi.fn(async (fn: (tx: unknown) => unknown) => fn(db));
+}
+
+function mergeTransactionClient(tx: unknown, outer: unknown): unknown {
+  if (!tx || tx === outer || typeof tx !== "object") {
+    return tx;
+  }
+  const outerDb = outer as Record<string, unknown>;
+  return new Proxy(tx as Record<string, unknown>, {
+    get(target, property, receiver) {
+      const own = Reflect.get(target, property, receiver) as unknown;
+      const fallback = outerDb[property as keyof typeof outerDb] as unknown;
+      if (
+        own &&
+        fallback &&
+        typeof own === "object" &&
+        typeof fallback === "object"
+      ) {
+        return new Proxy(own as Record<string, unknown>, {
+          get(modelTarget, modelProperty, modelReceiver) {
+            const modelOwn = Reflect.get(
+              modelTarget,
+              modelProperty,
+              modelReceiver
+            ) as unknown;
+            return modelOwn === undefined
+              ? (fallback as Record<string, unknown>)[
+                  modelProperty as keyof typeof fallback
+                ]
+              : modelOwn;
+          },
+        });
+      }
+      return own === undefined ? fallback : own;
+    },
+  });
+}
+
+function addTransactionClientFallback(prisma: unknown): void {
+  const db = prisma as Record<string, unknown>;
+  const transaction = db.$transaction as
+    | {
+        getMockImplementation?: () => unknown;
+        mockImplementation?: (
+          fn: (fn: (tx: unknown) => unknown, options?: unknown) => unknown
+        ) => void;
+      }
+    | undefined;
+  const implementation = transaction?.getMockImplementation?.() as
+    | ((fn: (tx: unknown) => unknown, options?: unknown) => unknown)
+    | undefined;
+  if (!(implementation && transaction?.mockImplementation)) {
+    return;
+  }
+  transaction.mockImplementation(
+    (fn: (tx: unknown) => unknown, options?: unknown) =>
+      implementation((tx) => fn(mergeTransactionClient(tx, prisma)), options)
+  );
 }
 
 /**
@@ -65,6 +123,7 @@ function buildApp(
     },
   } as never);
   addImportBatchMocks(prisma);
+  addTransactionClientFallback(prisma);
   app.decorate("prisma", prisma as never);
   app.addHook("onRequest", (req, _r, done) => {
     (req as { user: unknown }).user = user;

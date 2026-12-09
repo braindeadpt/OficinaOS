@@ -593,7 +593,8 @@ export async function processCustomerRows(
   options: CustomerImportOptions,
   write: boolean,
   inOuterTransaction = false,
-  collector?: ImportLineageCollector
+  collector?: ImportLineageCollector,
+  abortOnWriteFailure = inOuterTransaction
 ): Promise<ImportPreviewResult> {
   const result = emptyPreviewResult();
   result.totalRows = rows.length;
@@ -610,6 +611,9 @@ export async function processCustomerRows(
     const decision = matcher.decide(parsed.row, options);
     const targetId = customerDecisionTargetKey(decision);
     if (decision.action === "review" || decision.action === "skip") {
+      if (write && decision.action === "skip" && decision.existing) {
+        collector?.customerReused(decision.existing.id);
+      }
       recordRow(result, rowNo, decision.action, [], decision.reason, targetId);
       continue;
     }
@@ -626,7 +630,7 @@ export async function processCustomerRows(
       );
       recordRow(result, rowNo, decision.action, [], undefined, targetId);
     } catch (error) {
-      rethrowImportWriteFailure(error, inOuterTransaction, rowNo);
+      rethrowImportWriteFailure(error, abortOnWriteFailure, rowNo);
       const errors: ImportRowError[] = [];
       pushRowError(rowNo, "", "validations.import_error", errors, locale);
       recordRow(result, rowNo, "error", errors);

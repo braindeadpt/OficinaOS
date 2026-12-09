@@ -121,10 +121,12 @@ file hash, user, counts and status (`RUNNING`, `COMPLETED`, `FAILED`,
 batch. Every created or updated customer, job, part and service is linked to
 the batch with only the scalar before/after values needed for a safe undo;
 brands and device models created as a side effect of a job row are linked in
-the same way. If the confirmed write fails before commit, the batch is kept as
-`FAILED` instead of disappearing silently. Imports execute inside the shop
-server process, so a restart also marks any interrupted `RUNNING` batch as
-`FAILED` instead of leaving it permanently locked.
+the same way. Preview-confirmed and direct confirmed writes run with batch
+finalization in one serializable transaction. If the confirmed write fails
+before commit, the batch is kept as `FAILED` instead of disappearing silently.
+Imports execute inside the shop server process, so a restart also marks any
+interrupted `RUNNING` batch as `FAILED` instead of leaving it permanently
+locked.
 
 When the batch finishes, the reconciliation shows:
 

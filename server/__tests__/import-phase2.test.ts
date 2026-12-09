@@ -1,5 +1,6 @@
 import { AuditAction } from "@generated/client";
 import { describe, expect, it, vi } from "vitest";
+import { importParts } from "../services/data-io.service.js";
 import { undoImportBatch } from "../services/import-batches.service.js";
 import { previewParts } from "../services/import-catalog.service.js";
 import { failInterruptedImportBatches } from "../services/import-lineage.js";
@@ -35,6 +36,76 @@ describe("externalRef no catálogo de artigos", () => {
       "en"
     );
     expect(result.rows[0]?.action).toBe("update");
+  });
+
+  it("atualiza o índice quando uma linha atribui uma referência nova", async () => {
+    const existing = {
+      category: "SCREEN",
+      defaultPrice: 10,
+      externalRef: null,
+      id: "part-1",
+      isActive: true,
+      name: "Artigo A",
+      reorderLevel: 0,
+      stockQuantity: 3,
+      supplier: null,
+      supplierId: null,
+    };
+    const result = await previewParts(
+      catalogDb([existing]),
+      [
+        { externalRef: "R", name: "Artigo A", price: 12 },
+        { externalRef: "r", name: "Artigo B", price: 13 },
+      ],
+      "en"
+    );
+    expect(result.rows[0]?.action).toBe("update");
+    expect(result.rows[1]?.action).toBe("update");
+    expect(result.created).toBe(0);
+  });
+
+  it("mantém o índice de referências na escrita sequencial", async () => {
+    const current = {
+      category: "SCREEN",
+      defaultPrice: 10,
+      externalRef: null,
+      id: "part-1",
+      isActive: true,
+      name: "Artigo A",
+      reorderLevel: 0,
+      stockQuantity: 3,
+      supplier: null,
+      supplierId: null,
+    };
+    const db = {
+      $executeRawUnsafe: vi.fn(async () => 0),
+      $queryRaw: vi.fn(async () => [{ ...current }]),
+      $transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn(db)),
+      partsCatalog: {
+        create: vi.fn(() => Promise.reject(new Error("should not create"))),
+        findMany: vi.fn(async () => [current]),
+        update: vi.fn((args: { data: Record<string, unknown> }) => {
+          Object.assign(current, args.data);
+          return Promise.resolve({});
+        }),
+      },
+      stockMovement: { create: vi.fn(async () => ({})) },
+      supplier: { findMany: vi.fn(async () => []) },
+    };
+    const result = await importParts(
+      db as never,
+      [
+        { externalRef: "R", name: "Artigo A", price: 12 },
+        { externalRef: "r", name: "Artigo B", price: 13 },
+      ],
+      "owner-1",
+      "en"
+    );
+    expect(result.updated).toBe(2);
+    expect(result.created).toBe(0);
+    expect(db.partsCatalog.create).not.toHaveBeenCalled();
+    expect(current.externalRef).toBe("R");
+    expect(current.defaultPrice).toBe(13);
   });
 
   it("marca conflito quando a referência e o nome apontam para artigos diferentes", async () => {
@@ -209,7 +280,115 @@ const createdPartSnapshot = {
   supplierId: null,
 };
 
+function customerCreatesUndoDb(options: { active?: boolean } = {}) {
+  const snapshot = {
+    address: null,
+    email: null,
+    invoicingClientCode: null,
+    lastRemarketingAt: null,
+    name: "Cliente sintético",
+    notes: null,
+    phone: "+351960000001",
+    taxId: null,
+    whatsappConsent: false,
+    whatsappConsentAt: null,
+  };
+  const record = {
+    action: "create",
+    batchId: "batch-customers",
+    createdAt: new Date("2026-01-02T00:00:01Z"),
+    entity: "customer",
+    id: "line-customer",
+    mutationValues: null,
+    previousValues: null,
+    recordId: "customer-1",
+    rowNo: 2,
+    sequence: 1,
+    snapshot,
+    undoState: null,
+    writtenAt: new Date("2026-01-02T00:00:02Z"),
+  };
+  const activityModels = [
+    "job",
+    "sale",
+    "tradeIn",
+    "supplier",
+    "purchaseOrder",
+    "supportTicket",
+    "businessMessage",
+    "inboxConversation",
+    "commercialAgreement",
+  ];
+  const db: Record<string, unknown> = {
+    $queryRawUnsafe: vi.fn(async () => []),
+    $transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn(db)),
+    auditLog: { create: vi.fn(async () => ({})) },
+    customer: {
+      deleteMany: vi.fn(async () => ({ count: options.active ? 0 : 1 })),
+      findMany: vi.fn(async () => [
+        {
+          ...snapshot,
+          id: "customer-1",
+          updatedAt: new Date("2026-01-02T00:00:00Z"),
+        },
+      ]),
+    },
+    importBatch: {
+      findUnique: vi.fn(async () => ({
+        entity: "customers",
+        id: "batch-customers",
+        records: [record],
+        status: "COMPLETED",
+      })),
+      update: vi.fn(async () => ({})),
+      updateMany: vi.fn(async () => ({ count: 1 })),
+    },
+    importBatchRecord: { update: vi.fn(async () => ({})) },
+  };
+  for (const model of activityModels) {
+    db[model] = {
+      groupBy: vi.fn(async () =>
+        options.active && model === "job" ? [{ customerId: "customer-1" }] : []
+      ),
+    };
+  }
+  return {
+    db: db as never,
+    customerDeleteMany: (
+      db.customer as { deleteMany: ReturnType<typeof vi.fn> }
+    ).deleteMany,
+  };
+}
+
 describe("desfazer lotes de importação", () => {
+  it("mantém um cliente criado em lote quando já tem atividade operacional", async () => {
+    const fixture = customerCreatesUndoDb({ active: true });
+    const result = await undoImportBatch(
+      fixture.db,
+      "batch-customers",
+      "owner-1"
+    );
+    expect(result.status).toBe("PARTIALLY_UNDONE");
+    expect(result.changed).toEqual([
+      { entity: "customer", recordId: "customer-1", rowNo: 2 },
+    ]);
+    expect(fixture.customerDeleteMany).not.toHaveBeenCalled();
+  });
+
+  it("apaga clientes criados em lote sem atividade operacional", async () => {
+    const fixture = customerCreatesUndoDb();
+    const result = await undoImportBatch(
+      fixture.db,
+      "batch-customers",
+      "owner-1"
+    );
+    expect(result.status).toBe("UNDONE");
+    expect(result.deleted).toBe(1);
+    expect(fixture.customerDeleteMany).toHaveBeenCalledWith({
+      where: { id: { in: ["customer-1"] } },
+    });
+  });
+
   it("apaga um artigo criado e inalterado com um movimento inverso de stock", async () => {
     const fixture = undoDb({
       current: {
@@ -232,6 +411,10 @@ describe("desfazer lotes de importação", () => {
       quantity: -10,
       type: "ADJUSTMENT",
     });
+    expect(
+      (fixture.db as unknown as { $transaction: ReturnType<typeof vi.fn> })
+        .$transaction
+    ).toHaveBeenCalledWith(expect.any(Function), { timeout: 120_000 });
     expect(fixture.audit[0]).toMatchObject({
       action: AuditAction.DATA_IMPORT_UNDONE,
       metadata: {
@@ -314,7 +497,20 @@ describe("desfazer lotes de importação", () => {
     expect(fixture.movements[0]).toMatchObject({
       balanceAfter: 4,
       quantity: -6,
+      source: "IMPORT_UNDO",
     });
+    const stockCountWhere = (
+      fixture.db as unknown as {
+        stockMovement: { count: ReturnType<typeof vi.fn> };
+      }
+    ).stockMovement.count.mock.calls[0]?.[0]?.where;
+    expect(stockCountWhere.OR).toEqual([
+      { source: null },
+      { source: { notIn: ["IMPORT", "IMPORT_UNDO"] } },
+    ]);
+    expect(stockCountWhere.OR).not.toEqual(
+      expect.arrayContaining([expect.objectContaining({ note: null })])
+    );
   });
 
   it("não deixa um lote antigo reclamar stock importado depois, mesmo com o mesmo saldo", async () => {
@@ -350,6 +546,54 @@ describe("desfazer lotes de importação", () => {
     ).rejects.toMatchObject({ code: "IMPORT_UNDO_NEWER_FIRST" });
     expect(fixture.part.stockQuantity).toBe(4);
     expect(fixture.movements).toHaveLength(0);
+  });
+
+  it("verifica todos os proprietários posteriores antes de restaurar campos escalares", async () => {
+    const fixture = undoDb({
+      current: {
+        ...createdPartSnapshot,
+        defaultPrice: 20,
+        id: "part-1",
+        stockQuantity: 10,
+        updatedAt: new Date("2026-01-02T00:00:00Z"),
+      },
+      laterImportRecords: [
+        {
+          action: "update",
+          batchId: "batch-terminal",
+          batchStatus: "PARTIALLY_UNDONE",
+          entity: "part",
+          id: "line-terminal",
+          mutationValues: { stockQuantity: 15 },
+          recordId: "part-1",
+          sequence: 1,
+          undoState: "changed-after-import",
+          writtenAt: new Date("2026-01-02T00:00:02Z"),
+        },
+        {
+          action: "update",
+          batchId: "batch-newer",
+          batchStatus: "COMPLETED",
+          entity: "part",
+          id: "line-newer",
+          mutationValues: { defaultPrice: 20, stockQuantity: 25 },
+          recordId: "part-1",
+          sequence: 1,
+          writtenAt: new Date("2026-01-02T00:00:03Z"),
+        },
+      ],
+      record: {
+        action: "update",
+        mutationValues: { defaultPrice: 20, stockQuantity: 10 },
+        previousValues: { defaultPrice: 10, stockQuantity: 4 },
+        snapshot: null,
+      },
+    });
+    await expect(
+      undoImportBatch(fixture.db, "batch-1", "owner-1")
+    ).rejects.toMatchObject({ code: "IMPORT_UNDO_NEWER_FIRST" });
+    expect(fixture.part.defaultPrice).toBe(20);
+    expect(fixture.part.stockQuantity).toBe(10);
   });
 
   it("bloqueia só a linha de stock quando o lote posterior ficou terminalmente bloqueado", async () => {

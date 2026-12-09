@@ -1032,6 +1032,7 @@ model StockMovement {
   supplier     String?
   reference    String?
   note         String?      @db.Text
+  source       String?      @db.VarChar(20)
 
   supplierInvoiceId String?
   supplierInvoice   SupplierInvoice? @relation(fields: [supplierInvoiceId], references: [id], onDelete: SetNull)

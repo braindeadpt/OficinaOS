@@ -41,6 +41,39 @@ export function externalRefIndex<T extends { externalRef?: string | null }>(
   return index;
 }
 
+export function refreshExternalRefIndex<
+  T extends { externalRef?: string | null },
+>(
+  index: Map<string, T[]>,
+  row: T,
+  previousRef: string | null | undefined
+): void {
+  const previousKey = previousRef?.trim()
+    ? normalizedExternalRef(previousRef)
+    : undefined;
+  const nextKey = row.externalRef?.trim()
+    ? normalizedExternalRef(row.externalRef)
+    : undefined;
+  if (previousKey === nextKey) {
+    return;
+  }
+  if (previousKey) {
+    const rows = (index.get(previousKey) ?? []).filter((item) => item !== row);
+    if (rows.length > 0) {
+      index.set(previousKey, rows);
+    } else {
+      index.delete(previousKey);
+    }
+  }
+  if (nextKey) {
+    const rows = index.get(nextKey) ?? [];
+    if (!rows.includes(row)) {
+      rows.push(row);
+    }
+    index.set(nextKey, rows);
+  }
+}
+
 export function externalRefMatches<T extends { externalRef?: string | null }>(
   index: Map<string, T[]>,
   ref: string | undefined
@@ -122,6 +155,14 @@ export function changedPatch<T extends Record<string, unknown>>(
 ): Partial<T> {
   const changed: Record<string, unknown> = {};
   for (const [field, value] of Object.entries(patch)) {
+    if (
+      field === "externalRef" &&
+      typeof current[field] === "string" &&
+      typeof value === "string" &&
+      normalizedExternalRef(current[field]) === normalizedExternalRef(value)
+    ) {
+      continue;
+    }
     if (!sameCatalogScalar(current[field], value)) {
       changed[field] = value;
     }
@@ -283,6 +324,7 @@ function catalogIdentityConflict(
 
 async function previewExistingPartRow(
   result: ImportPreviewResult,
+  refs: Map<string, PreviewCatalogRow[]>,
   existingRow: Record<string, unknown>,
   row: PartImportRow,
   rowNo: number,
@@ -296,7 +338,13 @@ async function previewExistingPartRow(
   );
   if (partHasChanges(existingRow, row, supplierId)) {
     recordRow(result, rowNo, "update", [], undefined, targetId);
+    const previousRef = existingRow.externalRef as string | null | undefined;
     applyPartPreviewUpdate(existingRow, row, supplierId);
+    refreshExternalRefIndex(
+      refs,
+      existingRow as PreviewCatalogRow,
+      previousRef
+    );
     return;
   }
   recordRow(result, rowNo, "skip", [], "import_skip_no_changes", targetId);
@@ -365,6 +413,7 @@ async function previewPartRow(
   if (existingRow) {
     await previewExistingPartRow(
       result,
+      refs,
       existingRow,
       parsed.data,
       rowNo,

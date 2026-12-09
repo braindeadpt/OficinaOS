@@ -17,6 +17,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS "parts_catalog_externalRef_key"
 ALTER TABLE "stock_movements"
   ADD COLUMN IF NOT EXISTS "partName" VARCHAR(120);
 ALTER TABLE "stock_movements"
+  ADD COLUMN IF NOT EXISTS "source" VARCHAR(20);
+ALTER TABLE "stock_movements"
   ALTER COLUMN "partId" DROP NOT NULL;
 ALTER TABLE "stock_movements"
   DROP CONSTRAINT IF EXISTS "stock_movements_partId_fkey";

@@ -32,14 +32,17 @@ import {
   externalRefMatches,
   makeSupplierResolver,
   normalizedCatalogName,
+  normalizedExternalRef,
   partCatalogPatch,
   previewParts,
   previewRepairs,
+  refreshExternalRefIndex,
   repairCatalogPatch,
 } from "./import-catalog.service.js";
 import { processCustomerRows } from "./import-customers.service.js";
 import { processJobRows } from "./import-jobs.service.js";
 import { type ImportLineageCollector, lineagePick } from "./import-lineage.js";
+import { IMPORT_STOCK_SOURCE } from "./import-stock-source.js";
 import {
   rethrowImportWriteFailure,
   withImportRowSavepoint,
@@ -344,6 +347,7 @@ async function adjustImportedPartStock(
       quantity: delta,
       balanceAfter,
       note: "import",
+      source: IMPORT_STOCK_SOURCE,
       createdById: userId,
     },
   });
@@ -380,8 +384,8 @@ async function updatePartFromRow(
     `;
     const lockedRow = locked[0];
     const sameIdentity = matchedByExternalRef
-      ? String(lockedRow?.externalRef ?? "") ===
-        String(existing.externalRef ?? "")
+      ? normalizedExternalRef(String(lockedRow?.externalRef ?? "")) ===
+        normalizedExternalRef(String(existing.externalRef ?? ""))
       : normalizedCatalogName(String(lockedRow?.name ?? "")) ===
         normalizedCatalogName(existing.name);
     if (!(lockedRow && sameIdentity)) {
@@ -414,6 +418,7 @@ async function updatePartFromRow(
     });
   }
   if (changed && lineage) {
+    Object.assign(existing, lineage.mutationValues);
     collector?.partUpdated({
       mutationValues: lineage.mutationValues,
       previousValues: lineage.previousValues,
@@ -458,6 +463,7 @@ async function createPartFromRow(
           quantity: stock,
           balanceAfter: stock,
           note: "import",
+          source: IMPORT_STOCK_SOURCE,
           createdById: userId,
         },
       });
@@ -503,6 +509,40 @@ type CatalogNameMap = Map<
 
 type SupplierResolver = (name: string | undefined) => Promise<string | null>;
 
+async function updateExistingCatalogPart(
+  prisma: DbClient,
+  refs: Map<string, Record<string, unknown>[]>,
+  existing: Record<string, unknown>,
+  row: PartImportRow,
+  userId: string,
+  supplierId: string | null,
+  rowNo: number,
+  inOuterTransaction: boolean,
+  collector: ImportLineageCollector | undefined,
+  matchedByExternalRef: boolean
+): Promise<boolean> {
+  const previousRef = existing.externalRef as string | null | undefined;
+  const updated = await updatePartFromRow(
+    prisma,
+    existing as { externalRef?: string; id: string; name: string },
+    row,
+    userId,
+    supplierId,
+    rowNo,
+    inOuterTransaction,
+    collector,
+    matchedByExternalRef
+  );
+  if (updated) {
+    refreshExternalRefIndex(
+      refs,
+      existing as Record<string, unknown> & { externalRef?: string | null },
+      previousRef
+    );
+  }
+  return updated;
+}
+
 async function importPartRow(
   prisma: DbClient,
   names: CatalogNameMap,
@@ -530,9 +570,10 @@ async function importPartRow(
   const existing = refMatch ?? nameMatches[0];
   const supplierId = await resolveSupplierId(row.supplier);
   if (existing) {
-    return (await updatePartFromRow(
+    const updated = await updateExistingCatalogPart(
       prisma,
-      existing as { externalRef?: string; id: string; name: string },
+      refs,
+      existing,
       row,
       userId,
       supplierId,
@@ -540,9 +581,8 @@ async function importPartRow(
       inOuterTransaction,
       collector,
       Boolean(refMatch)
-    ))
-      ? "updated"
-      : "skipped";
+    );
+    return updated ? "updated" : "skipped";
   }
   // A brand-new part that arrives with stock still needs the ledger
   // entry — the opening balance is an ADJUSTMENT like any other.
@@ -585,7 +625,8 @@ export async function importParts(
   userId: string,
   locale: string,
   inOuterTransaction = false,
-  collector?: ImportLineageCollector
+  collector?: ImportLineageCollector,
+  abortOnWriteFailure = inOuterTransaction
 ): Promise<ImportSummary> {
   const summary = emptySummary();
   const resolveSupplierId = makeSupplierResolver(prisma);
@@ -643,7 +684,7 @@ export async function importParts(
         summary[outcome] += 1;
       }
     } catch (error) {
-      rethrowImportWriteFailure(error, inOuterTransaction, rowNo);
+      rethrowImportWriteFailure(error, abortOnWriteFailure, rowNo);
       pushRowError(
         rowNo,
         "",
@@ -788,7 +829,8 @@ export async function importRepairs(
   rows: unknown[],
   locale: string,
   inOuterTransaction = false,
-  collector?: ImportLineageCollector
+  collector?: ImportLineageCollector,
+  abortOnWriteFailure = inOuterTransaction
 ): Promise<ImportSummary> {
   const summary = emptySummary();
   const existingCatalog = await prisma.repairCatalog.findMany({
@@ -835,7 +877,7 @@ export async function importRepairs(
         summary[outcome] += 1;
       }
     } catch (error) {
-      rethrowImportWriteFailure(error, inOuterTransaction, rowNo);
+      rethrowImportWriteFailure(error, abortOnWriteFailure, rowNo);
       pushRowError(
         rowNo,
         "",
@@ -880,7 +922,8 @@ export function runImport(
   userId: string,
   locale: string,
   inOuterTransaction = false,
-  collector?: ImportLineageCollector
+  collector?: ImportLineageCollector,
+  abortOnWriteFailure = inOuterTransaction
 ): Promise<ImportSummary> {
   if (entity === "customers") {
     return processCustomerRows(
@@ -890,7 +933,8 @@ export function runImport(
       options,
       true,
       inOuterTransaction,
-      collector
+      collector,
+      abortOnWriteFailure
     );
   }
   if (entity === "parts") {
@@ -900,11 +944,19 @@ export function runImport(
       userId,
       locale,
       inOuterTransaction,
-      collector
+      collector,
+      abortOnWriteFailure
     );
   }
   if (entity === "repairs") {
-    return importRepairs(prisma, rows, locale, inOuterTransaction, collector);
+    return importRepairs(
+      prisma,
+      rows,
+      locale,
+      inOuterTransaction,
+      collector,
+      abortOnWriteFailure
+    );
   }
   return processJobRows(
     prisma,
@@ -915,6 +967,7 @@ export function runImport(
     true,
     userId,
     inOuterTransaction,
-    collector
+    collector,
+    abortOnWriteFailure
   );
 }

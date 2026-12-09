@@ -56,6 +56,47 @@ describe("SettingsDataTab — aviso de transferência insegura", () => {
     expect(screen.getAllByRole("button", { name: "Excel" })).toHaveLength(3);
   });
 
+  it("omite colunas excluídas ao guardar um mapeamento", async () => {
+    vi.mocked(api.post).mockResolvedValue({ data: {} } as never);
+    const { container } = render(<SettingsDataTab />);
+    const input = container.querySelector(
+      'input[type="file"]'
+    ) as HTMLInputElement;
+    const file = new File(
+      ["name;phone\nCliente Teste;912345678"],
+      "clientes.csv",
+      {
+        type: "text/csv",
+      }
+    );
+    fireEvent.change(input, { target: { files: [file] } });
+
+    const nameSelect = await screen.findByLabelText(
+      "data_io.import_field_name"
+    );
+    fireEvent.change(nameSelect, { target: { value: "" } });
+    fireEvent.change(screen.getByLabelText("data_io.mapping_name"), {
+      target: { value: "Clientes antigos" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "data_io.save_mapping" })
+    );
+
+    await waitFor(() => {
+      expect(api.post).toHaveBeenCalledWith(
+        "/import/mappings",
+        expect.objectContaining({
+          mapping: expect.not.objectContaining({ name: "" }),
+        })
+      );
+    });
+    const payload = vi.mocked(api.post).mock.calls[0]?.[1] as {
+      mapping: Record<string, string>;
+    };
+    expect(payload.mapping.phone).toBe("phone");
+    expect(payload.mapping.name).toBeUndefined();
+  });
+
   it("desativa as opções de importação enquanto uma operação está pendente", async () => {
     vi.mocked(api.post).mockImplementation(
       () => new Promise(() => undefined) as never

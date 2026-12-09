@@ -303,6 +303,7 @@ const EXPORTED_GUARD = /^'(?=[=+\-@\t\r])/;
 export interface ImportTableColumn {
   key: string;
   label: string;
+  sourceIndex: number;
 }
 
 export interface ImportedTable {
@@ -320,23 +321,37 @@ function toObjects(table: ParsedTable): ImportedTable {
   if (table.rows.length < 2) {
     return { columns: [], lines: [], rows: [] };
   }
+  const normalizedHeaders = table.rows[0].map((label) =>
+    normalizeHeader(label)
+  );
+  const reserved = new Set(normalizedHeaders.filter(Boolean));
   const seen = new Map<string, number>();
-  const columns = table.rows[0].flatMap((label) => {
+  const used = new Set<string>();
+  const columns = table.rows[0].flatMap((label, sourceIndex) => {
     const key = normalizeHeader(label);
     if (!key) {
       return [];
     }
-    const count = (seen.get(key) ?? 0) + 1;
+    let count = (seen.get(key) ?? 0) + 1;
+    let candidate = count === 1 ? key : `${key}__${count}`;
+    while (
+      used.has(candidate) ||
+      (candidate !== key && reserved.has(candidate))
+    ) {
+      count += 1;
+      candidate = `${key}__${count}`;
+    }
     seen.set(key, count);
-    return [
-      { key: count === 1 ? key : `${key}__${count}`, label: label.trim() },
-    ];
+    used.add(candidate);
+    return [{ key: candidate, label: label.trim(), sourceIndex }];
   });
   const rows = table.rows.slice(1).map((cells) => {
     const obj: Record<string, string> = {};
-    columns.forEach((column, i) => {
-      obj[column.key] = (cells[i] ?? "").trim().replace(EXPORTED_GUARD, "");
-    });
+    for (const column of columns) {
+      obj[column.key] = (cells[column.sourceIndex] ?? "")
+        .trim()
+        .replace(EXPORTED_GUARD, "");
+    }
     return obj;
   });
   return { columns, lines: table.lines.slice(1), rows };

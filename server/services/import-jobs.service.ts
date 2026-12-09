@@ -477,7 +477,8 @@ async function processPreparedJobRow(
   write: boolean,
   userId: string,
   inOuterTransaction: boolean,
-  collector: ImportLineageCollector | undefined
+  collector: ImportLineageCollector | undefined,
+  abortOnWriteFailure: boolean
 ): Promise<void> {
   if (!item.row) {
     recordRow(result, item.rowNo, "error", item.errors);
@@ -519,7 +520,7 @@ async function processPreparedJobRow(
     markRefs(row, refs);
     recordRow(result, item.rowNo, "create", [], undefined, targetId);
   } catch (error) {
-    rethrowImportWriteFailure(error, inOuterTransaction, item.rowNo);
+    rethrowImportWriteFailure(error, abortOnWriteFailure, item.rowNo);
     recordRow(result, item.rowNo, "error", jobImportError(item.rowNo, locale));
   }
 }
@@ -533,7 +534,8 @@ export async function processJobRows(
   write: boolean,
   userId: string,
   inOuterTransaction = false,
-  collector?: ImportLineageCollector
+  collector?: ImportLineageCollector,
+  abortOnWriteFailure = inOuterTransaction
 ): Promise<ImportPreviewResult> {
   const result = emptyPreviewResult();
   result.totalRows = rows.length;
@@ -561,7 +563,8 @@ export async function processJobRows(
       write,
       userId,
       inOuterTransaction,
-      collector
+      collector,
+      abortOnWriteFailure
     );
   }
   return result;

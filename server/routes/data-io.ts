@@ -187,32 +187,42 @@ async function runConfirmedImport(
         }
       );
     }
-    await assertPreviewCurrent(
-      app.prisma,
-      entity,
-      rows,
-      options,
-      userId,
-      locale,
-      expectedFingerprint
-    );
-    const collector = new ImportLineageCollector();
-    const written = await runImport(
-      app.prisma,
-      entity,
-      rows,
-      options,
-      userId,
-      locale
-    );
-    return await app.prisma.$transaction(async (tx) =>
-      finalizeImportBatch(
-        tx as unknown as DbClient,
-        batch.id,
-        collector,
-        written,
-        rows
-      )
+    return await app.prisma.$transaction(
+      async (tx) => {
+        const txDb = tx as unknown as DbClient;
+        await assertPreviewCurrent(
+          txDb,
+          entity,
+          rows,
+          options,
+          userId,
+          locale,
+          expectedFingerprint
+        );
+        const collector = new ImportLineageCollector();
+        const written = await runImport(
+          txDb,
+          entity,
+          rows,
+          options,
+          userId,
+          locale,
+          true,
+          collector,
+          false
+        );
+        return await finalizeImportBatch(
+          txDb,
+          batch.id,
+          collector,
+          written,
+          rows
+        );
+      },
+      {
+        isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+        timeout: 120_000,
+      }
     );
   } catch (error) {
     await failImportBatch(app.prisma, batch.id).catch(() => undefined);

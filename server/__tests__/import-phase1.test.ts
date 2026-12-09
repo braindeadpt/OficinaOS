@@ -224,14 +224,18 @@ describe("customer import", () => {
 
   it("ignore reuses an existing phone match without changing it", async () => {
     const db = customerDb([customer({})]);
+    const collector = new ImportLineageCollector();
     const result = await processCustomerRows(
       db,
       [{ ...VALID_CUSTOMER, phone: "+351 912 345 678" }],
       "en",
       { duplicatePolicy: "ignore" },
-      true
+      true,
+      false,
+      collector
     );
     expect(result.skipped).toBe(1);
+    expect(collector.customersReused).toBe(1);
     expect(result.created).toBe(0);
     expect(
       (db as never as { customer: { updateMany: ReturnType<typeof vi.fn> } })
@@ -1588,6 +1592,32 @@ describe("two-phase preview API", () => {
       "SAVEPOINT import_row_2",
       "RELEASE SAVEPOINT import_row_2",
     ]);
+  });
+
+  it("direct imports write lineage and finalization inside one serializable transaction", async () => {
+    const db = customerDb() as never as Record<string, unknown> & {
+      $transaction: ReturnType<typeof vi.fn>;
+      customer: { create: ReturnType<typeof vi.fn> };
+      importBatchRecord: { createMany: ReturnType<typeof vi.fn> };
+    };
+    db.auditLog = { create: vi.fn(async () => ({})) };
+    const app = buildApiApp(db);
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/import/customers",
+      payload: { options: {}, rows: [VALID_CUSTOMER] },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().created).toBe(1);
+    expect(db.customer.create).toHaveBeenCalledTimes(1);
+    expect(db.importBatchRecord.createMany).toHaveBeenCalled();
+    expect(db.$transaction).toHaveBeenCalledWith(
+      expect.any(Function),
+      expect.objectContaining({
+        isolationLevel: "Serializable",
+        timeout: 120_000,
+      })
+    );
   });
 
   it("rejects a mixed preview/direct-write payload instead of stripping previewId", async () => {

@@ -667,7 +667,11 @@ function ImportCard({
     try {
       await api.post("/import/mappings", {
         entity,
-        mapping: mappingDraft.columnMapping,
+        mapping: Object.fromEntries(
+          Object.entries(mappingDraft.columnMapping).filter(([, column]) =>
+            Boolean(column)
+          )
+        ),
         name: mappingName.trim(),
         valueMapping:
           Object.keys(mappingDraft.valueMapping).length > 0
