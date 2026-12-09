@@ -14,7 +14,7 @@ em cima do bundle portátil (Bun + PostgreSQL + app já compilados).
 | Serviço `OficinaOS-DB` | Postgres via `pg_ctl register`, arranque automático |
 | Serviço `OficinaOS` | app via WinSW (`tools\WinSW.NET4.exe` + `WinSW.NET4.xml`), depende do DB |
 | `OficinaOSTray` | ícone na bandeja (HKLM Run): Abrir / Estado / Backup / Recuperar acesso / Parar / Reiniciar |
-| Firewall | TCP 4000 sempre, limitado ao executável e a redes Privada/Domínio; TCP 4443 só enquanto o HTTPS LAN está ativo, com o mesmo limite |
+| Firewall | TCP 4000 sempre em redes Privada/Domínio; a app limita essa regra ao executável real no arranque. TCP 4443 só enquanto o HTTPS LAN está ativo, com o mesmo limite |
 | Tarefa `OficinaOS Backup` | `backup.ps1` diário às 03:30 como SYSTEM |
 
 `.env` é gerado uma vez em `app\.env` com `APP_URL=http://oficinaos.local:4000`

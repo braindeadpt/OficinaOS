@@ -1,6 +1,6 @@
-﻿# lan-https-firewall.ps1 — cria/remove a regra inbound do HTTPS LAN em modo servico.
-# A regra existe apenas enquanto a app tem um certificado valido carregado; o
-# HTTP permanente usa a regra "OficinaOS" separada e nunca e tocado aqui.
+﻿# lan-https-firewall.ps1 — cria/remove regras inbound limitadas ao processo da app.
+# O HTTPS LAN existe apenas enquanto ha certificado valido; o HTTP permanente
+# reutiliza o mesmo script com -RuleName "OficinaOS" e process.execPath real.
 param(
     [switch]$Enable,
     [switch]$Disable,

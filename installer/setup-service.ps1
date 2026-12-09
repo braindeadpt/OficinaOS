@@ -254,10 +254,12 @@ try {
 # loja. A porta 4443 NAO entra aqui: a regra "OficinaOS HTTPS LAN" e criada
 # pela app apenas enquanto ha certificado valido carregado, limitada ao
 # executavel e a Private+Domain, e removida quando o HTTPS e desligado.
-# Recriar em cada install/upgrade corrige regras antigas com perfil
-# Public ou sem limitacao ao executavel.
+# Este fallback inicial nao usa -Program: o bun aninhado do start:prod pode
+# ser uma copia temporaria. A app reconcilia a regra com process.execPath no
+# arranque; se essa reconciliacao falhar, o acesso LAN continua limitado a
+# Private+Domain. Recriar em cada install/upgrade corrige regras antigas.
 New-NetFirewallRule -DisplayName "OficinaOS" -Direction Inbound -Protocol TCP `
-    -LocalPort 4000 -Program $bun -Action Allow -Profile Private,Domain | Out-Null
+    -LocalPort 4000 -Action Allow -Profile Private,Domain | Out-Null
 
 # Backup diario as 03:30 como SYSTEM (o equivalente ao sidecar do Docker).
 # schtasks /tr partia as aspas no PS 5.1 e a tarefa nunca era criada —

@@ -136,3 +136,39 @@ export async function reconcileLanHttpsFirewall(
   firewallQueue = task.catch(() => undefined);
   await task;
 }
+
+/** Reconcile the permanent HTTP rule with the executable image that really
+ * opened the listener. The installer cannot know that path: on Windows a
+ * nested `bun` started by start:prod can be a temporary copy instead of the
+ * bundled bun.exe, so the running server passes process.execPath here. */
+export async function reconcileOficinaHttpFirewall(
+  port: number,
+  deps: WindowsLanSecurityDeps = {}
+): Promise<void> {
+  const platform = deps.platform ?? process.platform;
+  if (platform !== "win32" || serviceInstallMode(deps) !== "service") {
+    return;
+  }
+  const cwd = deps.cwd ?? process.cwd();
+  const script = scriptPath("lan-https-firewall.ps1", platform, cwd);
+  const program = deps.execPath ?? process.execPath;
+  const run = deps.execFile ?? defaultExecFile;
+  const task = firewallQueue.then(() =>
+    run("powershell.exe", [
+      "-NoProfile",
+      "-ExecutionPolicy",
+      "Bypass",
+      "-File",
+      script,
+      "-Enable",
+      "-Port",
+      String(port),
+      "-Program",
+      program,
+      "-RuleName",
+      "OficinaOS",
+    ])
+  );
+  firewallQueue = task.catch(() => undefined);
+  await task;
+}

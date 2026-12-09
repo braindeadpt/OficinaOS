@@ -48,6 +48,7 @@ import {
   reconcileTradeInDocuments,
 } from "./services/trade-in-documents.service.js";
 import { purgeExpiredWhatsAppLocalToken } from "./services/whatsapp-local-sunset.service.js";
+import { reconcileOficinaHttpFirewall } from "./services/windows-lan-security.js";
 import { initValidationI18n } from "./utils/resolve-validation-messages.js";
 
 const env = loadEnv();
@@ -364,6 +365,11 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
 // existe um certificado válido/configurado para servir. O registo é feito
 // antes do HTTP abrir para uma instalação/emissão posterior poder abrir o TLS.
 registerLanHttpsApp(app);
+try {
+  await reconcileOficinaHttpFirewall(env.PORT);
+} catch (err) {
+  app.log.warn({ err }, "windows HTTP firewall reconcile failed");
+}
 try {
   await app.listen({ port: env.PORT, host: env.HOST });
   await reapplyLanHttpsCertificate(app.prisma, app.log);
