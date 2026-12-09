@@ -1201,6 +1201,14 @@ model NotificationOutbox {
   failureInboxChannel   String?
   inboxMessageId        String?
   inboxFailureRecordedAt DateTime? @db.Timestamptz
+  // Liquidação adiada do registo na inbox (#335): quando a escrita inicial
+  // falha depois da recusa terminal do provider, a entrada passa logo a
+  // FAILED (nunca é reenviada) e estes campos guiam a via de liquidação —
+  // a conversa congelada no momento da falha (identidade original, #330),
+  // o início da janela de 24h e a próxima tentativa com backoff.
+  failureConversationId    String?
+  inboxRecordPendingAt     DateTime? @db.Timestamptz
+  inboxRecordNextAttemptAt DateTime? @db.Timestamptz
   retryCount     Int           @default(0)
   nextRetryAt    DateTime?     @db.Timestamptz
   // Hard send deadline for time-sensitive payloads (e.g. a signing link
