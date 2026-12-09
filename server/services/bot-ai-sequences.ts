@@ -442,6 +442,79 @@ export async function finishBotAiSequenceSuccess(
   });
 }
 
+/**
+ * Fecha uma submissão incerta sem a reenviar. O texto da resposta fica
+ * arquivado para reconciliação humana mesmo quando a gravação na inbox falha
+ * ou o módulo está desligado; as mensagens transitórias saem como no sucesso.
+ */
+export async function completeUncertainBotAiSequence(
+  prisma: PrismaClient,
+  input: {
+    claimToken: string;
+    generation: number;
+    now?: Date;
+    processedMessageIds: string[];
+    sequenceId: string;
+    uncertainReply: string;
+  }
+): Promise<void> {
+  const now = input.now ?? new Date();
+  await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT "id" FROM "bot_ai_reply_sequences" WHERE "id" = ${input.sequenceId} FOR UPDATE`;
+    const fresh = await tx.botAiReplySequence.findUnique({
+      select: { id: true, status: true, generation: true, claimToken: true },
+      where: { id: input.sequenceId },
+    });
+    if (
+      !fresh ||
+      fresh.status !== "PROCESSING" ||
+      fresh.claimToken !== input.claimToken
+    ) {
+      return;
+    }
+
+    const reconciliation = {
+      uncertainReply: input.uncertainReply,
+      uncertainReplyAt: now,
+    };
+    if (fresh.generation !== input.generation) {
+      await tx.botAiReplySequenceMessage.deleteMany({
+        where: {
+          id: { in: input.processedMessageIds },
+          sequenceId: fresh.id,
+        },
+      });
+      await tx.botAiReplySequence.update({
+        data: {
+          ...reconciliation,
+          claimToken: null,
+          processingStartedAt: null,
+          status: "PENDING",
+        },
+        where: { id: fresh.id },
+      });
+      return;
+    }
+
+    await tx.botAiReplySequenceMessage.deleteMany({
+      where: { sequenceId: fresh.id },
+    });
+    await tx.botAiReplySequence.update({
+      data: {
+        ...reconciliation,
+        aiReplySlotClaimedAt: null,
+        reservedGeneration: null,
+        reservedReply: null,
+        claimToken: null,
+        processedAt: now,
+        processingStartedAt: null,
+        status: "UNCERTAIN",
+      },
+      where: { id: fresh.id },
+    });
+  });
+}
+
 /** Processamento invalidado por texto novo antes do envio: reabre sem apagar nada. */
 export async function requeueInterruptedBotAiSequence(
   prisma: PrismaClient,

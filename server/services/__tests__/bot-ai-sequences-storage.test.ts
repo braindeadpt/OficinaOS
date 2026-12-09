@@ -3,6 +3,7 @@ import {
   BOT_AI_SEQUENCE_MAX_WAIT_MS,
   cancelBotAiSequence,
   claimDueBotAiSequences,
+  completeUncertainBotAiSequence,
   enqueueBotAiSequenceMessage,
 } from "../bot-ai-sequences.js";
 
@@ -232,6 +233,45 @@ describe("bot-ai-sequences — estado persistente", () => {
       text: "texto de teste",
     });
     expect(update.mock.calls[0][0].data.aiReplySlotClaimedAt).toBeNull();
+  });
+
+  it("entrega incerta fecha sem retry e conserva a resposta para reconciliação", async () => {
+    const update = vi.fn(async () => ({}));
+    const deleteMany = vi.fn(async () => ({}));
+    const tx = {
+      $executeRaw: vi.fn(async () => 1),
+      botAiReplySequence: {
+        findUnique: vi.fn(async () => ({
+          claimToken: "token",
+          generation: 2,
+          id: "seq-1",
+          status: "PROCESSING",
+        })),
+        update,
+      },
+      botAiReplySequenceMessage: { deleteMany },
+    };
+    await completeUncertainBotAiSequence(prismaFor(tx), {
+      claimToken: "token",
+      generation: 2,
+      now: NOW,
+      processedMessageIds: ["row-1"],
+      sequenceId: "seq-1",
+      uncertainReply: "resposta incerta",
+    });
+    expect(deleteMany).toHaveBeenCalledWith({
+      where: { sequenceId: "seq-1" },
+    });
+    expect(update).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        aiReplySlotClaimedAt: null,
+        reservedReply: null,
+        status: "UNCERTAIN",
+        uncertainReply: "resposta incerta",
+        uncertainReplyAt: NOW,
+      }),
+      where: { id: "seq-1" },
+    });
   });
 
   it("cancelamento de STOP é aplicado uma única vez por mensagem", async () => {

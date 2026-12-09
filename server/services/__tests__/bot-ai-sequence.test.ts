@@ -4,6 +4,7 @@ const mocks = vi.hoisted(() => ({
   askBotAi: vi.fn(),
   cancelBotAiSequence: vi.fn(async () => undefined),
   claimDueBotAiSequences: vi.fn(),
+  completeUncertainBotAiSequence: vi.fn(async () => undefined),
   enqueueBotAiSequenceMessage: vi.fn(async () => "enqueued" as const),
   finishBotAiSequenceSuccess: vi.fn(async () => undefined),
   probeBotRules: vi.fn(),
@@ -29,6 +30,7 @@ vi.mock("../bot-ai-sequences.js", () => ({
   readCancellationVersion: vi.fn(async () => 0),
   cancelBotAiSequence: mocks.cancelBotAiSequence,
   claimDueBotAiSequences: mocks.claimDueBotAiSequences,
+  completeUncertainBotAiSequence: mocks.completeUncertainBotAiSequence,
   enqueueBotAiSequenceMessage: mocks.enqueueBotAiSequenceMessage,
   finishBotAiSequenceSuccess: mocks.finishBotAiSequenceSuccess,
   requeueBotAiSequence: mocks.requeueBotAiSequence,
@@ -190,6 +192,8 @@ function claimedSequence(texts: string[]) {
     processedAt: null,
     processingStartedAt: new Date("2026-01-01T10:00:08.000Z"),
     status: "PROCESSING",
+    uncertainReply: null,
+    uncertainReplyAt: null,
     updatedAt: new Date("2026-01-01T10:00:08.000Z"),
   };
 }
@@ -390,7 +394,15 @@ describe("espera da IA por sequências", () => {
     });
     expect(receipt?.replyStartedAt).toBeInstanceOf(Date);
     expect(receipt?.replyFailedAt).toBeInstanceOf(Date);
-    expect(mocks.finishBotAiSequenceSuccess).toHaveBeenCalledOnce();
+    expect(mocks.completeUncertainBotAiSequence).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        generation: 1,
+        sequenceId: "seq-1",
+        uncertainReply: "resposta reservada",
+      })
+    );
+    expect(mocks.finishBotAiSequenceSuccess).not.toHaveBeenCalled();
     expect(mocks.requeueBotAiSequence).not.toHaveBeenCalled();
   });
 

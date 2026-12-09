@@ -2303,6 +2303,8 @@ model BotAiReplySequence {
   aiReplySlotClaimedAt DateTime? @db.Timestamptz
   reservedGeneration  Int?
   reservedReply       String?
+  uncertainReply      String?
+  uncertainReplyAt    DateTime? @db.Timestamptz
   id                  String    @id @default(cuid())
   channel             String
   conversationKey     String    @unique

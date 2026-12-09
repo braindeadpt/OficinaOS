@@ -13,6 +13,7 @@ import { askBotAi, type BotAiRulesContext, probeBotRules } from "./bot-ai.js";
 import {
   type ClaimedBotAiSequence,
   cancelBotAiSequence,
+  completeUncertainBotAiSequence,
   enqueueBotAiSequenceMessage,
   finishBotAiSequenceSuccess,
   readCancellationVersion,
@@ -1340,6 +1341,47 @@ async function markInboundAttempt(args: {
   });
 }
 
+function sequenceArchiveTarget(externalId: string) {
+  if (!externalId.startsWith("bot-ai-sequence:")) {
+    return null;
+  }
+  const rest = externalId.slice("bot-ai-sequence:".length);
+  const separator = rest.lastIndexOf(":");
+  const generation = Number(rest.slice(separator + 1));
+  if (separator <= 0 || !Number.isInteger(generation)) {
+    return null;
+  }
+  return { generation, id: rest.slice(0, separator) };
+}
+
+async function archiveUncertainSequenceReply(
+  ctx: BotReplyCtx,
+  msg: InboundMessage,
+  text: string
+): Promise<void> {
+  const target = sequenceArchiveTarget(msg.id);
+  if (!(target && text)) {
+    return;
+  }
+  // Mesmo quando a falha de handoff obriga a uma passagem de recuperação,
+  // o fecho posterior não pode perder o texto necessário à reconciliação.
+  await ctx.prisma.botAiReplySequence
+    .updateMany({
+      data: { uncertainReply: text, uncertainReplyAt: new Date() },
+      where: {
+        generation: target.generation,
+        id: target.id,
+        status: "PROCESSING",
+      },
+    })
+    .catch((err) =>
+      ctx.log.warn(
+        { err },
+        `${msg.messageType}: arquivo de entrega incerta falhou`
+      )
+    );
+}
+
 function failedReceiptState(now: Date, uncertain: boolean) {
   return {
     replyFailedAt: now,
@@ -1402,6 +1444,9 @@ async function finalizeInboundReply(args: {
   );
   const sent = sendResult.sent;
   const uncertainDelivery = !sent && sendResult.uncertain;
+  if (uncertainDelivery) {
+    await archiveUncertainSequenceReply(ctx, msg, out.text);
+  }
   if (limitHandled && !sent && inboxRecord && limitPausedAt) {
     await rollbackFailedLimitHandoff(
       ctx.prisma,
@@ -1892,24 +1937,38 @@ export async function processClaimedBotAiSequence(
   t: InboundTransport,
   beforeAiCall?: () => Promise<void>
 ): Promise<void> {
-  const finish = async () => {
-    await finishBotAiSequenceSuccess(ctx.prisma, {
+  const finish = async (uncertainReply?: string) => {
+    const input = {
       claimToken: sequence.claimToken,
       generation: sequence.generation,
       processedMessageIds: sequence.messages.map((m) => m.id),
       sequenceId: sequence.id,
+    };
+    if (uncertainReply === undefined) {
+      await finishBotAiSequenceSuccess(ctx.prisma, input);
+      return;
+    }
+    await completeUncertainBotAiSequence(ctx.prisma, {
+      ...input,
+      uncertainReply,
     });
   };
 
   const settle = async (result: InboundResult) => {
     if (
-      (result.sent || result.uncertainDelivery) &&
+      result.uncertainDelivery &&
       !result.receiptIncomplete &&
       !result.handoffIncomplete
     ) {
-      // Entrega incerta já fica registada como FAILED na conversa e com a
-      // fronteira de submissão preservada no recibo; sem um ack do provider,
-      // repetir automaticamente podia duplicar a resposta.
+      // Entrega incerta fica com a fronteira de submissão preservada no
+      // recibo e o texto arquivado na sequência para reconciliação humana;
+      // sem um ack do provider, repetir automaticamente podia duplicar.
+      await finish(result.reply.text);
+    } else if (
+      result.sent &&
+      !result.receiptIncomplete &&
+      !result.handoffIncomplete
+    ) {
       await finish();
     } else {
       await retryClaimedBotAiSequence(ctx.prisma, sequence);
