@@ -104,6 +104,14 @@ export const ERRORS = {
     status: 409,
     message: "errors.import_write_failed",
   },
+  IMPORT_UNDO_NEWER_FIRST: {
+    status: 409,
+    message: "errors.import_undo_newer_first",
+  },
+  IMPORT_UNDO_EXPIRED: {
+    status: 409,
+    message: "errors.import_undo_expired",
+  },
   DUPLICATE_BRAND: { status: 409, message: "errors.duplicate_brand" },
   DUPLICATE_CUSTOMER_PHONE: {
     status: 409,
@@ -283,6 +291,22 @@ export const ERRORS = {
   TRADE_PAIRING_FAILED: {
     status: 502,
     message: "errors.trade_pairing_failed",
+  },
+  TRADE_NOT_LINKED: {
+    status: 409,
+    message: "errors.trade_not_linked",
+  },
+  TRADE_LISTING_FAILED: {
+    status: 502,
+    message: "errors.trade_listing_failed",
+  },
+  TRADE_ACCOUNT_CHANGED: {
+    status: 409,
+    message: "errors.trade_account_changed",
+  },
+  TRADE_IN_NOT_SELLABLE: {
+    status: 409,
+    message: "errors.trade_in_not_sellable",
   },
 
   // ── HTTPS na rede local ──────────────────────────────────────────────────

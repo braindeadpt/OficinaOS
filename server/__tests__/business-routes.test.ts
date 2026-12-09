@@ -16,6 +16,8 @@ function build({ admin = true, aiInbox = true, cost = true } = {}) {
     recoverInputVat: true,
   };
   const prisma = {
+    $queryRaw: vi.fn(async () => [{ id: "j1" }]),
+    $transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn(prisma)),
     customer: {
       findUnique: vi.fn(async () => ({ id: "c1" })),
       findMany: vi.fn(async () => []),
@@ -207,6 +209,13 @@ describe("business authorization and linkage", () => {
         })
       ).statusCode
     ).toBe(200);
+    expect(prisma.$transaction).toHaveBeenCalled();
+    const [strings, ...values] = prisma.$queryRaw.mock.calls[0] as unknown as [
+      readonly string[],
+      ...unknown[],
+    ];
+    expect(strings.join(" ")).toContain("FOR UPDATE");
+    expect(values).toContain("j1");
     expect(prisma.businessMessageLink.upsert).toHaveBeenCalledWith(
       expect.objectContaining({
         where: {

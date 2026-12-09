@@ -30,6 +30,7 @@ import { websocketPlugin, wsBroadcast } from "./plugins/websocket.js";
 import { registerApiRoutes } from "./register-api-routes.js";
 import { cleanupOldAuditLogs } from "./services/audit.service.js";
 import { syncDeviceCatalogIfStale } from "./services/device-catalog.service.js";
+import { cleanupExpiredImportLineage } from "./services/import-lineage-privacy.service.js";
 import { cleanupBotInboundReceipts } from "./services/inbox.service.js";
 import { reapplyLanHttpsCertificate } from "./services/lan-https.service.js";
 import {
@@ -48,6 +49,7 @@ import {
   reconcileTradeInDocuments,
 } from "./services/trade-in-documents.service.js";
 import { purgeExpiredWhatsAppLocalToken } from "./services/whatsapp-local-sunset.service.js";
+import { reconcileOficinaHttpFirewall } from "./services/windows-lan-security.js";
 import { initValidationI18n } from "./utils/resolve-validation-messages.js";
 
 const env = loadEnv();
@@ -230,6 +232,9 @@ const runCleanup = () =>
     purgeExpiredTradeInDocuments(app.prisma).catch((err) => {
       app.log.error(err, "Trade-in document purge error");
     }),
+    cleanupExpiredImportLineage(app.prisma).catch((err) => {
+      app.log.error(err, "Import lineage cleanup error");
+    }),
   ]);
 const cleanupHandle = setInterval(runCleanup, CLEANUP_INTERVAL_MS);
 if (cleanupHandle.unref) {
@@ -354,7 +359,7 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
     stopAiInboxLink();
     clearInterval(cleanupHandle);
     mdns?.close();
-    await stopLanHttpsListener();
+    await stopLanHttpsListener({ waitForFirewall: true });
     await app.close();
     process.exit(0);
   });
@@ -364,6 +369,11 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
 // existe um certificado válido/configurado para servir. O registo é feito
 // antes do HTTP abrir para uma instalação/emissão posterior poder abrir o TLS.
 registerLanHttpsApp(app);
+try {
+  await reconcileOficinaHttpFirewall(env.PORT);
+} catch (err) {
+  app.log.warn({ err }, "windows HTTP firewall reconcile failed");
+}
 try {
   await app.listen({ port: env.PORT, host: env.HOST });
   await reapplyLanHttpsCertificate(app.prisma, app.log);

@@ -1,9 +1,29 @@
 ﻿# lan-https-windows-security.test.ps1 — prova real dos scripts de firewall/ACL.
-# Corre com powershell 5.1+ em Windows elevado (windows-latest no CI).
+# Corre com powershell 5.1+; fora do CI o cenario real e ignorado com skip
+# explicito quando faltam elevacao ou SeSecurityPrivilege. No CI essa falta e
+# erro porque a prova real e obrigatoria.
 $ErrorActionPreference = 'Stop'
 $firewallScript = Join-Path $PSScriptRoot 'lan-https-firewall.ps1'
 $aclScript = Join-Path $PSScriptRoot 'harden-lan-https.ps1'
 $failures = [System.Collections.Generic.List[string]]::new()
+
+function Test-Administrator {
+  $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+  $principal = [System.Security.Principal.WindowsPrincipal]$identity
+  return $principal.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+function Test-ProcessPrivilege([string]$name) {
+  $whoami = Join-Path $env:SystemRoot 'System32\whoami.exe'
+  if (-not (Test-Path -LiteralPath $whoami -PathType Leaf)) {
+    return $false
+  }
+  return [bool](& $whoami /priv 2>$null | Select-String -SimpleMatch $name)
+}
+
+function Test-ContinuousIntegration {
+  return $env:CI -eq 'true' -or $env:GITHUB_ACTIONS -eq 'true'
+}
 
 function Assert([bool]$cond, [string]$name) {
   if ($cond) { Write-Host "  PASS $name" } else {
@@ -23,6 +43,23 @@ function SidString($identity) {
   } catch {
     return [string]$identity
   }
+}
+
+$missingRequirements = @()
+if (-not (Test-Administrator)) {
+  $missingRequirements += 'processo elevado'
+}
+if (-not (Test-ProcessPrivilege 'SeSecurityPrivilege')) {
+  $missingRequirements += 'SeSecurityPrivilege'
+}
+if ($missingRequirements.Count -gt 0) {
+  $missingText = $missingRequirements -join ' e '
+  if (Test-ContinuousIntegration) {
+    Write-Host ('FAIL firewall/ACL — falta ' + $missingText + '; em CI a prova real é obrigatória e não pode ser ignorada') -ForegroundColor Red
+    exit 1
+  }
+  Write-Host ('SKIP firewall/ACL — falta ' + $missingText + '; fora do CI a prova real corre apenas numa VM elevada')
+  exit 0
 }
 
 # ---------- Firewall dinamica ----------
@@ -119,5 +156,5 @@ if ($failures.Count -gt 0) {
   Write-Host "`n$($failures.Count) falha(s): $($failures -join '; ')" -ForegroundColor Red
   exit 1
 }
-Write-Host "`nTodos os cenarios passaram"
+Write-Host "`nTodos os cenarios executaveis passaram"
 exit 0

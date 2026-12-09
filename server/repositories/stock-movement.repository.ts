@@ -5,7 +5,12 @@ export function createStockMovement(
   prisma: DbClient,
   data: Prisma.StockMovementUncheckedCreateInput
 ) {
-  return prisma.stockMovement.create({ data });
+  return prisma.stockMovement.create({
+    data: {
+      ...data,
+      partLifetimeId: data.partLifetimeId ?? data.partId ?? null,
+    },
+  });
 }
 
 export function findManyStockMovements(

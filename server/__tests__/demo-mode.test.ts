@@ -362,6 +362,8 @@ describe("route classification — every /api route is decided", () => {
     "GET /api/dashboard/technician",
     "GET /api/demo/status",
     "GET /api/external-repairs/suppliers",
+    "GET /api/import/batches",
+    "GET /api/import/mappings",
     "GET /api/intake-requests",
     "GET /api/invoicing/pending-settlements",
     "GET /api/invoicing/status",
@@ -461,6 +463,8 @@ describe("route classification — every /api route is decided", () => {
     "GET /api/workflow",
     "GET /api/workflow/states",
     "HEAD /api/auth/*",
+    "HEAD /api/import/batches",
+    "HEAD /api/import/mappings",
     "HEAD /api/auth/must-change-password",
     "HEAD /api/brands/:brandId/models/search",
     "HEAD /api/brands/search",
@@ -1142,6 +1146,16 @@ describe("data-io import cap in demo", () => {
     expect(DEMO_IMPORT_MAX_ROWS).toBe(50);
     const { isDemoBlockedPath } = await import("../lib/demo.js");
     expect(isDemoBlockedPath("POST", "/api/import/parts")).toBe(false);
+  });
+
+  it("blocks import batch undo in DEMO_MODE", async () => {
+    process.env.DEMO_MODE = "true";
+    resetEnvForTests();
+    const { isDemoBlockedPath } = await import("../lib/demo.js");
+    expect(isDemoBlockedPath("POST", "/api/import/batches/b1/undo")).toBe(true);
+    expect(isDemoBlockedPath("GET", "/api/import/batches")).toBe(false);
+    expect(isDemoBlockedPath("POST", "/api/import/mappings")).toBe(true);
+    expect(isDemoBlockedPath("GET", "/api/import/mappings")).toBe(false);
   });
 });
 

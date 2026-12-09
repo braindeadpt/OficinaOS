@@ -22,7 +22,8 @@ $pgBin = Join-Path $root "pgsql\bin"
 $bun = Join-Path $root "bun\bun.exe"
 $appDir = Join-Path $root "app"
 $envPath = Join-Path $appDir ".env"
-$winsw = Join-Path $root "tools\OficinaOS.exe"     # WinSW renomeado
+$winsw = Join-Path $root "tools\WinSW.NET4.exe"
+$legacyWinsw = Join-Path $root "tools\OficinaOS.exe"
 $logDir = Join-Path $dataRoot "logs"
 
 New-Item -ItemType Directory -Force $logDir | Out-Null
@@ -43,8 +44,11 @@ function Stop-OurServices {
 }
 
 function Remove-OurServices {
-    if (Test-Path $winsw) {
-        & $winsw uninstall 2>&1 | Out-Null
+    $winswUninstaller = $null
+    if (Test-Path $winsw) { $winswUninstaller = $winsw }
+    elseif (Test-Path $legacyWinsw) { $winswUninstaller = $legacyWinsw }
+    if ($winswUninstaller) {
+        & $winswUninstaller uninstall 2>&1 | Out-Null
     }
     if (Get-Service -Name $svcDb -ErrorAction SilentlyContinue) {
         & "$pgBin\pg_ctl.exe" unregister -N $svcDb 2>&1 | Out-Null
@@ -227,13 +231,28 @@ if ($dbExists -notmatch "1") {
     & "$pgBin\createdb.exe" -h 127.0.0.1 -p 5433 -U postgres oficinaos | Out-Null
 }
 
-# App — WinSW instala OficinaOS.exe + OficinaOS.xml do mesmo diretorio
+# App — WinSW instala WinSW.NET4.exe + WinSW.NET4.xml do mesmo diretorio
 & $winsw install | Out-Null
+if ($LASTEXITCODE -eq 0) {
+    Remove-Item $legacyWinsw, (Join-Path $root "tools\OficinaOS.xml") `
+        -Force -ErrorAction SilentlyContinue
+}
 # Limpar regras antigas antes de arrancar a app: se houver certificado valido,
 # o arranque recria logo "OficinaOS HTTPS LAN" com o escopo dinamico final.
 Remove-NetFirewallRule -DisplayName "OficinaOS" -ErrorAction SilentlyContinue
 Remove-NetFirewallRule -DisplayName "OficinaOS HTTPS LAN" -ErrorAction SilentlyContinue
-# Com EAP=Stop um Start-Service falhado abortava o script — firewall, tarefa
+# Firewall — o HTTP permanente precisa da regra para tablets/telemoveis da
+# loja. A porta 4443 NAO entra aqui: a regra "OficinaOS HTTPS LAN" e criada
+# pela app apenas enquanto ha certificado valido carregado, limitada ao
+# executavel e a Private+Domain, e removida quando o HTTPS e desligado.
+# Este fallback inicial nao usa -Program: o bun aninhado do start:prod pode
+# ser uma copia temporaria. A app reconcilia a regra com process.execPath no
+# arranque; se essa reconciliacao falhar, o acesso LAN continua limitado a
+# Private+Domain. Recriar em cada install/upgrade corrige regras antigas.
+New-NetFirewallRule -DisplayName "OficinaOS" -Direction Inbound -Protocol TCP `
+    -LocalPort 4000 -Action Allow -Profile Private,Domain | Out-Null
+
+# Com EAP=Stop um Start-Service falhado abortava o script — tarefa
 # de backup e seed nunca corriam. O health check abaixo e que decide se a app
 # esta realmente no ar; aqui so se regista a falha e segue.
 try {
@@ -242,19 +261,12 @@ try {
     Write-Output "Start-Service $svcApp falhou: $($_.Exception.Message) — o health check decide"
 }
 
-# Firewall — o HTTP permanente precisa da regra para tablets/telemoveis da
-# loja. A porta 4443 NAO entra aqui: a regra "OficinaOS HTTPS LAN" e criada
-# pela app apenas enquanto ha certificado valido carregado, limitada ao
-# executavel e a Private+Domain, e removida quando o HTTPS e desligado.
-New-NetFirewallRule -DisplayName "OficinaOS" -Direction Inbound -Protocol TCP `
-    -LocalPort 4000 -Action Allow -Profile Any | Out-Null
-
 # Backup diario as 03:30 como SYSTEM (o equivalente ao sidecar do Docker).
 # schtasks /tr partia as aspas no PS 5.1 e a tarefa nunca era criada —
 # os cmdlets agendam o mesmo sem parsing de linha de comando.
 $backupPs1 = Join-Path $root "tools\backup.ps1"
 $backupAction = New-ScheduledTaskAction -Execute "powershell.exe" `
-    -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$backupPs1`""
+    -Argument "-NoProfile -ExecutionPolicy RemoteSigned -File `"$backupPs1`""
 $backupTrigger = New-ScheduledTaskTrigger -Daily -At 03:30
 Register-ScheduledTask -TaskName "OficinaOS Backup" -Action $backupAction `
     -Trigger $backupTrigger -User "SYSTEM" -RunLevel Highest -Force | Out-Null

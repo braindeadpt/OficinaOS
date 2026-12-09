@@ -13,6 +13,7 @@ import {
 } from "../services/import-catalog.service.js";
 import { processCustomerRows } from "../services/import-customers.service.js";
 import { processJobRows } from "../services/import-jobs.service.js";
+import { ImportLineageCollector } from "../services/import-lineage.js";
 import {
   cancelPreview,
   claimPreview,
@@ -48,9 +49,28 @@ function customer(overrides: Partial<CustomerFixture>): CustomerFixture {
   };
 }
 
+function importBatchDbMock() {
+  return {
+    importBatch: {
+      create: vi.fn(async () => ({ id: "batch-1" })),
+      update: vi.fn(async () => ({})),
+      updateMany: vi.fn(async () => ({ count: 1 })),
+    },
+    importBatchRecord: {
+      createMany: vi.fn(async (_args: { data: unknown[] }) => ({ count: 0 })),
+    },
+    partsCatalog: {
+      aggregate: vi.fn(async () => ({
+        _sum: { stockQuantity: 0 },
+      })),
+    },
+  };
+}
+
 function customerDb(existing: CustomerFixture[] = [], countryCode = "PT") {
   let nextId = 1;
   const db = {
+    ...importBatchDbMock(),
     $executeRawUnsafe: vi.fn(async (_sql: string) => 1),
     customer: {
       create: vi.fn(async (args: { data: Record<string, unknown> }) => ({
@@ -204,14 +224,18 @@ describe("customer import", () => {
 
   it("ignore reuses an existing phone match without changing it", async () => {
     const db = customerDb([customer({})]);
+    const collector = new ImportLineageCollector();
     const result = await processCustomerRows(
       db,
       [{ ...VALID_CUSTOMER, phone: "+351 912 345 678" }],
       "en",
       { duplicatePolicy: "ignore" },
-      true
+      true,
+      false,
+      collector
     );
     expect(result.skipped).toBe(1);
+    expect(collector.customersReused).toBe(1);
     expect(result.created).toBe(0);
     expect(
       (db as never as { customer: { updateMany: ReturnType<typeof vi.fn> } })
@@ -674,7 +698,20 @@ function jobDb(existing: CustomerFixture[] = []) {
       update: vi.fn(async () => ({})),
       updateMany: vi.fn(async () => ({ count: 1 })),
     },
-    device: { upsert: vi.fn(async () => ({ id: "d1", category: null })) },
+    device: {
+      findUnique: vi.fn(async () => ({
+        brandId: "b1",
+        category: null,
+        id: "d1",
+        model: "Modelo Fictício",
+      })),
+      upsert: vi.fn(async () => ({
+        brandId: "b1",
+        category: null,
+        id: "d1",
+        model: "Modelo Fictício",
+      })),
+    },
     job: {
       create: vi.fn(async (args: { data: Record<string, unknown> }) => ({
         id: "j-new",
@@ -802,6 +839,44 @@ describe("job import open/history split", () => {
     );
     expect(result.created).toBe(1);
     expect(tx.job.create.mock.calls[0]?.[0].data.status).toBe("INTAKE");
+  });
+
+  it("liga marcas e dispositivos criados como efeito da reparação ao lote", async () => {
+    const { db, tx } = jobDb();
+    tx.brand.findFirst.mockResolvedValue(null as never);
+    tx.brand.create = vi.fn(async (args: { data: { name: string } }) => ({
+      id: "b-new",
+      name: args.data.name,
+    })) as never;
+    tx.device.findUnique.mockResolvedValue(null as never);
+    tx.device.upsert = vi.fn(async (args: { create: { model: string } }) => ({
+      brandId: "b-new",
+      category: null,
+      id: "d-new",
+      model: args.create.model,
+    })) as never;
+    const collector = new ImportLineageCollector();
+    const result = await processJobRows(
+      db,
+      [{ ...VALID_JOB, status: "INTAKE" }],
+      "jobs-open",
+      "en",
+      {},
+      true,
+      "u1",
+      false,
+      collector
+    );
+    expect(result.created).toBe(1);
+    expect(collector.records.map((record) => record.entity)).toEqual([
+      "brand",
+      "device",
+      "customer",
+      "job",
+    ]);
+    expect(collector.records.map((record) => record.sequence)).toEqual([
+      1, 2, 3, 4,
+    ]);
   });
 
   it("a reviewed row does not reserve its jobCode for later rows", async () => {
@@ -1001,6 +1076,29 @@ describe("preview session store", () => {
     expect(() =>
       claimPreview(input.previewId, "customers", staged.generation)
     ).toThrow();
+  });
+
+  it("rejects mismatched physical lines before claiming the preview", () => {
+    const input = {
+      chunkIndex: 0,
+      entity: "customers" as const,
+      options: {},
+      previewId: "preview-lines-1",
+      rows: [VALID_CUSTOMER],
+      totalChunks: 1,
+    };
+    const staged = stagePreviewChunk(input);
+    expect(staged.complete).toBe(true);
+    if (!staged.complete) {
+      throw new Error("preview setup failed");
+    }
+    markPreviewReady(input.previewId, "customers", staged.generation, "fp");
+    expect(() =>
+      claimPreview(input.previewId, "customers", staged.generation, 0)
+    ).toThrow();
+    expect(
+      claimPreview(input.previewId, "customers", staged.generation, 1).status
+    ).toBe("ready");
   });
 
   it("cancellation releases an abandoned preview for a new upload", () => {
@@ -1465,6 +1563,7 @@ describe("two-phase preview API", () => {
 
   it("confirms catalogue previews inside the same serializable transaction", async () => {
     const db = {
+      ...importBatchDbMock(),
       $executeRawUnsafe: vi.fn(async (_sql: string) => 1),
       auditLog: { create: vi.fn(async () => ({})) },
       repairCatalog: {
@@ -1516,6 +1615,73 @@ describe("two-phase preview API", () => {
       "SAVEPOINT import_row_2",
       "RELEASE SAVEPOINT import_row_2",
     ]);
+  });
+
+  it("direct imports write lineage and finalization inside one serializable transaction", async () => {
+    const db = customerDb() as never as Record<string, unknown> & {
+      $transaction: ReturnType<typeof vi.fn>;
+      customer: { create: ReturnType<typeof vi.fn> };
+      importBatchRecord: { createMany: ReturnType<typeof vi.fn> };
+    };
+    db.auditLog = { create: vi.fn(async () => ({})) };
+    const txDb = {
+      ...importBatchDbMock(),
+      $executeRawUnsafe: vi.fn(async () => 1),
+      customer: {
+        create: vi.fn(async (args: { data: Record<string, unknown> }) => ({
+          id: "c-tx-1",
+          ...args.data,
+        })),
+        findMany: vi.fn(async () => []),
+        update: vi.fn(async () => ({})),
+        updateMany: vi.fn(async () => ({ count: 1 })),
+      },
+      shopSettings: {
+        findUnique: vi.fn(async () => ({ countryCode: "PT" })),
+      },
+    };
+    db.$transaction.mockImplementation(async (fn: (tx: unknown) => unknown) =>
+      fn(txDb)
+    );
+    const app = buildApiApp(db);
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/import/customers",
+      payload: { options: {}, rows: [VALID_CUSTOMER] },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().created).toBe(1);
+    expect(txDb.customer.create).toHaveBeenCalledTimes(1);
+    expect(db.customer.create).not.toHaveBeenCalled();
+    expect(txDb.importBatchRecord.createMany).toHaveBeenCalled();
+    const lineageArgs = txDb.importBatchRecord.createMany.mock.calls[0]?.[0];
+    const lineageRows = (lineageArgs?.data ?? []) as Array<{
+      snapshot: Record<string, unknown>;
+    }>;
+    expect(Object.keys(lineageRows[0]?.snapshot ?? {}).sort()).toEqual([
+      "address",
+      "email",
+      "name",
+      "notes",
+      "phone",
+      "taxId",
+    ]);
+    expect(lineageRows[0]?.snapshot).not.toHaveProperty("whatsappConsent");
+    expect(lineageRows[0]?.snapshot).not.toHaveProperty("invoicingClientCode");
+    expect(lineageRows[0]?.snapshot).not.toHaveProperty("lastRemarketingAt");
+    expect(db.importBatchRecord.createMany).not.toHaveBeenCalled();
+    expect(txDb.importBatch.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ status: "COMPLETED" }),
+      })
+    );
+    expect(db.$transaction).toHaveBeenCalledWith(
+      expect.any(Function),
+      expect.objectContaining({
+        isolationLevel: "Serializable",
+        timeout: 120_000,
+      })
+    );
   });
 
   it("rejects a mixed preview/direct-write payload instead of stripping previewId", async () => {

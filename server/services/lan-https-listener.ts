@@ -344,6 +344,7 @@ export function lanHttpsListenerState(): {
 
 export async function stopLanHttpsListener(options?: {
   forgetApp?: boolean;
+  waitForFirewall?: boolean;
 }): Promise<void> {
   const currentTcp = tcpServer;
   const currentParser = parserServer;
@@ -354,14 +355,18 @@ export async function stopLanHttpsListener(options?: {
   if (options?.forgetApp) {
     registeredApp = null;
   }
-  if (!currentTcp) {
-    await reconcileWindowsFirewall(false);
-    return;
+  if (currentTcp) {
+    // close() deixa imediatamente de aceitar handshakes novos. Não se espera
+    // pelo callback: as respostas já em curso terminam primeiro e fecham-se
+    // graciosamente no listener de finish acima.
+    currentTcp.close();
+    currentParser?.removeAllListeners();
   }
-  // close() deixa imediatamente de aceitar handshakes novos. Não se espera
-  // pelo callback: as respostas já em curso terminam primeiro e fecham-se
-  // graciosamente no listener de finish acima.
-  currentTcp.close();
-  currentParser?.removeAllListeners();
-  await reconcileWindowsFirewall(false);
+  // A limpeza da firewall fica em segundo plano por omissão para que uma
+  // reconciliação lenta não segure a resposta que pediu o stop. O shutdown
+  // espera explicitamente para não sair antes da regra ser removida.
+  const firewallReconcile = reconcileWindowsFirewall(false);
+  if (options?.waitForFirewall) {
+    await firewallReconcile;
+  }
 }

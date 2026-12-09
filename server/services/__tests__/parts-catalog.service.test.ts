@@ -4,6 +4,7 @@ import {
   create,
   getById,
   list,
+  remove,
   toggleActive,
   update,
 } from "../parts-catalog.service";
@@ -19,7 +20,8 @@ function mockPrisma() {
       // Field-reference sentinel for column-to-column comparisons
       fields: { reorderLevel: "partsCatalog.reorderLevel" },
     },
-    stockMovement: { create: vi.fn() },
+    jobPart: { count: vi.fn(async () => 0) },
+    stockMovement: { count: vi.fn(async () => 0), create: vi.fn() },
     supplier: { findUnique: vi.fn() },
     $queryRaw: vi.fn(async () => [{ costPrice: null }]),
     $transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn(mock)),
@@ -496,6 +498,7 @@ describe("update", () => {
         balanceAfter: 4,
         createdById: "user-1",
         partId: "part-1",
+        partLifetimeId: "part-1",
         quantity: -6,
         type: "ADJUSTMENT",
       },
@@ -591,5 +594,40 @@ describe("toggleActive", () => {
     const result = await toggleActive(prisma, "part-1", true);
 
     expect(result).toHaveProperty("isActive", true);
+  });
+});
+
+describe("remove", () => {
+  it("locks the part row before counting stock movements", async () => {
+    const prisma = mockPrisma() as PrismaClient & {
+      $queryRaw: ReturnType<typeof vi.fn>;
+      jobPart: { count: ReturnType<typeof vi.fn> };
+      partsCatalog: {
+        findUnique: ReturnType<typeof vi.fn>;
+      };
+      stockMovement: { count: ReturnType<typeof vi.fn> };
+    };
+    prisma.$queryRaw.mockResolvedValue([{ id: "p1", listedOnline: false }]);
+    const deletePart = vi.fn(async () => ({
+      id: "p1",
+      listedOnline: false,
+    }));
+    (prisma.partsCatalog as unknown as { delete: typeof deletePart }).delete =
+      deletePart;
+
+    const result = await remove(prisma, "p1");
+
+    expect(result).toMatchObject({ id: "p1" });
+    expect(prisma.$queryRaw).toHaveBeenCalled();
+    const [strings, ...values] = prisma.$queryRaw.mock.calls[0] as [
+      readonly string[],
+      ...unknown[],
+    ];
+    expect(strings.join(" ")).toContain("FOR UPDATE");
+    expect(values).toContain("p1");
+    expect(prisma.stockMovement.count).toHaveBeenCalled();
+    expect(prisma.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      prisma.stockMovement.count.mock.invocationCallOrder[0]
+    );
   });
 });

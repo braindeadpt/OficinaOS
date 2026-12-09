@@ -300,29 +300,61 @@ export function xlsxUncompressedSize(buf: ArrayBuffer): number {
 // import so a round-trip doesn't corrupt names ("'=CMD()" -> "=CMD()").
 const EXPORTED_GUARD = /^'(?=[=+\-@\t\r])/;
 
+export interface ImportTableColumn {
+  key: string;
+  label: string;
+  sourceIndex: number;
+}
+
 export interface ImportedTable {
+  columns: ImportTableColumn[];
   /** Physical file line of each row — header is 1, first data row is 2. */
   lines: number[];
   rows: Record<string, string>[];
 }
 
+function normalizeHeader(header: string): string {
+  return header.trim().toLowerCase().replace(/\s+/g, "_");
+}
+
 function toObjects(table: ParsedTable): ImportedTable {
   if (table.rows.length < 2) {
-    return { lines: [], rows: [] };
+    return { columns: [], lines: [], rows: [] };
   }
-  const headers = table.rows[0].map((h) =>
-    h.trim().toLowerCase().replace(/\s+/g, "_")
+  const normalizedHeaders = table.rows[0].map((label) =>
+    normalizeHeader(label)
   );
+  const reserved = new Set(normalizedHeaders.filter(Boolean));
+  const seen = new Map<string, number>();
+  const used = new Set<string>();
+  const columns = table.rows[0].flatMap((label, sourceIndex) => {
+    const key = normalizeHeader(label);
+    if (!key) {
+      return [];
+    }
+    let count = (seen.get(key) ?? 0) + 1;
+    let candidate = count === 1 ? key : `${key}__${count}`;
+    while (
+      used.has(candidate) ||
+      (candidate !== key && reserved.has(candidate))
+    ) {
+      count += 1;
+      candidate = `${key}__${count}`;
+    }
+    seen.set(key, count);
+    used.add(candidate);
+    return [{ key: candidate, label: label.trim(), sourceIndex }];
+  });
   const rows = table.rows.slice(1).map((cells) => {
     const obj: Record<string, string> = {};
-    headers.forEach((h, i) => {
-      if (h) {
-        obj[h] = (cells[i] ?? "").trim().replace(EXPORTED_GUARD, "");
-      }
-    });
+    for (const column of columns) {
+      obj[column.key] = (cells[column.sourceIndex] ?? "")
+        .trim()
+        .replace(EXPORTED_GUARD, "");
+    }
     return obj;
   });
-  return { lines: table.lines.slice(1), rows };
+  return { columns, lines: table.lines.slice(1), rows };
 }
 
 async function readXlsx(file: File): Promise<ParsedTable> {
@@ -444,7 +476,7 @@ const JOB_ALIASES: Record<string, string> = {
   fecha_entrega: "deliveredAt",
 };
 
-const ALIASES: Record<string, Record<string, string>> = {
+export const IMPORT_HEADER_ALIASES: Record<string, Record<string, string>> = {
   customers: {
     name: "name",
     nome: "name",
@@ -475,6 +507,11 @@ const ALIASES: Record<string, Record<string, string>> = {
     notas: "notes",
   },
   parts: {
+    ref: "externalRef",
+    referencia: "externalRef",
+    referência: "externalRef",
+    externalref: "externalRef",
+    external_ref: "externalRef",
     name: "name",
     nome: "name",
     nombre: "name",
@@ -527,7 +564,7 @@ const ALIASES: Record<string, Record<string, string>> = {
   "jobs-history": JOB_ALIASES,
 };
 
-export type ImportTarget = keyof typeof ALIASES;
+export type ImportTarget = keyof typeof IMPORT_HEADER_ALIASES;
 
 const NUMERIC_FIELDS = new Set([
   "price",
@@ -548,6 +585,66 @@ function toBoolean(v: string): boolean | null {
   return null;
 }
 
+export type ColumnMapping = Record<string, string>;
+export type ValueMapping = Record<string, string>;
+
+/** Suggests canonical field → file column using the existing PT/ES/EN
+ * aliases. The owner can override every select before previewing. */
+export function suggestColumnMapping(
+  target: ImportTarget,
+  columns: ImportTableColumn[]
+): ColumnMapping {
+  const aliases = IMPORT_HEADER_ALIASES[target];
+  const mapping: ColumnMapping = {};
+  for (const column of columns) {
+    const canonical =
+      aliases[column.key] ?? aliases[normalizeHeader(column.label)];
+    if (canonical && !mapping[canonical]) {
+      mapping[canonical] = column.key;
+    }
+  }
+  return mapping;
+}
+
+function canonicalImportedValue(
+  canonical: string,
+  value: string,
+  valueMapping: ValueMapping | undefined
+): unknown {
+  const mapped =
+    canonical === "status" && valueMapping?.[value]
+      ? valueMapping[value]
+      : value;
+  if (NUMERIC_FIELDS.has(canonical)) {
+    const n = parsePtNumber(mapped);
+    return n ?? mapped;
+  }
+  if (BOOLEAN_FIELDS.has(canonical)) {
+    const b = toBoolean(mapped);
+    return b ?? mapped;
+  }
+  return mapped;
+}
+
+/** Maps rows through an explicit canonical field → column mapping. */
+export function mapRowsWithMapping(
+  rows: Record<string, string>[],
+  mapping: ColumnMapping,
+  valueMapping?: ValueMapping
+): Record<string, unknown>[] {
+  return rows.map((row) => {
+    const out: Record<string, unknown> = {};
+    for (const [canonical, column] of Object.entries(mapping)) {
+      const value = row[column];
+      if (!column || value === "" || value === undefined) {
+        continue;
+      }
+      out[canonical] = canonicalImportedValue(canonical, value, valueMapping);
+    }
+    return out;
+  });
+}
+
 /**
  * Maps imported row objects to canonical field names. Numbers use the PT
  * format; a value that is not a number is passed through untouched so the
@@ -557,7 +654,7 @@ export function mapRows(
   target: ImportTarget,
   rows: Record<string, string>[]
 ): Record<string, unknown>[] {
-  const aliases = ALIASES[target];
+  const aliases = IMPORT_HEADER_ALIASES[target];
   return rows.map((row) => {
     const out: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(row)) {

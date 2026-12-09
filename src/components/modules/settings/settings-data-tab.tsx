@@ -1,3 +1,5 @@
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
 import {
   CUSTOMER_OVERWRITE_FIELDS,
   type CustomerOverwriteField,
@@ -8,8 +10,15 @@ import {
   type ImportPreviewResult,
   type ImportRowError,
   type ImportSummary,
+  JOB_STATUSES,
 } from "@shared/schemas/data-io.schema";
-import { type ChangeEvent, useEffect, useRef, useState } from "react";
+import {
+  type ChangeEvent,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -21,13 +30,17 @@ import InsecureDownloadNote from "@/components/ui/insecure-download-note";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import api from "@/lib/api";
+import api, { getErrorMessage } from "@/lib/api";
 import {
+  type ColumnMapping,
+  type ImportedTable,
   ImportFileError,
-  mapRows,
+  mapRowsWithMapping,
   parseCsv,
   readTableFile,
   remapChunkErrors,
+  suggestColumnMapping,
+  type ValueMapping,
 } from "@/lib/import-table";
 import { useSettingsStore } from "@/stores/settings";
 import SettingsDuplicatesSection from "./settings-duplicates-section";
@@ -40,6 +53,35 @@ const XLSX_NUMERIC_COLUMNS: Record<ExportEntity, Set<string>> = {
   repairs: new Set(["price", "warrantydays", "warranty_days"]),
   jobs: new Set(["estimatedcost"]),
 };
+
+interface MutableRef<T> {
+  current: T;
+}
+
+function beginBatchPageLoad(
+  offset: number,
+  loadGeneration: MutableRef<number>,
+  firstPagePending: MutableRef<boolean>
+): number | null {
+  if (offset !== 0) {
+    return firstPagePending.current ? null : loadGeneration.current;
+  }
+  loadGeneration.current += 1;
+  firstPagePending.current = true;
+  return loadGeneration.current;
+}
+
+function finishBatchFirstPage(
+  offset: number,
+  generation: number,
+  loadGeneration: MutableRef<number>,
+  firstPagePending: MutableRef<boolean>
+) {
+  if (offset !== 0 || generation !== loadGeneration.current) {
+    return;
+  }
+  firstPagePending.current = false;
+}
 
 function downloadBlob(name: string, blob: Blob) {
   const url = URL.createObjectURL(blob);
@@ -92,6 +134,64 @@ const IMPORT_LABELS: Record<ImportEntity, string> = {
   "jobs-open": "data_io.jobs_open",
   "jobs-history": "data_io.jobs_history",
 };
+
+const IMPORT_FIELD_KEYS: Record<ImportEntity, string[]> = {
+  customers: ["name", "phone", "email", "taxId", "address", "notes"],
+  parts: [
+    "externalRef",
+    "name",
+    "category",
+    "price",
+    "stock",
+    "reorderLevel",
+    "supplier",
+    "active",
+  ],
+  repairs: ["name", "category", "price", "warrantyDays", "active"],
+  "jobs-open": [
+    "jobCode",
+    "externalRef",
+    "customerName",
+    "customerPhone",
+    "customerEmail",
+    "customerTaxId",
+    "deviceBrand",
+    "deviceModel",
+    "problem",
+    "status",
+    "createdAt",
+    "deliveredAt",
+  ],
+  "jobs-history": [
+    "jobCode",
+    "externalRef",
+    "customerName",
+    "customerPhone",
+    "customerEmail",
+    "customerTaxId",
+    "deviceBrand",
+    "deviceModel",
+    "problem",
+    "status",
+    "createdAt",
+    "deliveredAt",
+  ],
+};
+
+interface SavedColumnMapping {
+  id: string;
+  mapping: ColumnMapping;
+  name: string;
+  valueMapping?: ValueMapping | null;
+}
+
+interface MappingDraft {
+  columnMapping: ColumnMapping;
+  fileHash: string;
+  fileName: string;
+  table: ImportedTable;
+  valueMapping: ValueMapping;
+}
 
 function ExportCard({ entity }: { entity: ExportEntity }) {
   const { t } = useTranslation();
@@ -278,7 +378,8 @@ function deletePreviewSession(entity: ImportEntity, previewId: string) {
 async function uploadPreviewChunks(
   entity: ImportEntity,
   rows: Record<string, unknown>[],
-  options: ImportOptions
+  options: ImportOptions,
+  fileMetadata: { fileHash: string; fileName: string }
 ): Promise<{
   previewId: string;
   previewToken: string;
@@ -294,6 +395,8 @@ async function uploadPreviewChunks(
       const chunk = rows.slice(start, start + IMPORT_CHUNK_SIZE);
       const res = await api.post(`/import/${entity}/preview`, {
         chunkIndex,
+        fileHash: fileMetadata.fileHash,
+        fileName: fileMetadata.fileName,
         options,
         previewId,
         rows: chunk,
@@ -319,6 +422,65 @@ async function uploadPreviewChunks(
   }
 }
 
+function MappingActionButtons({
+  busy,
+  entity,
+  hasStatuses,
+  mappingStage,
+  setMappingStage,
+  startPreview,
+  t,
+}: {
+  busy: boolean;
+  entity: ImportEntity;
+  hasStatuses: boolean;
+  mappingStage: "columns" | "values";
+  setMappingStage: (stage: "columns" | "values") => void;
+  startPreview: () => void;
+  t: (key: string) => string;
+}) {
+  const previewButton = (
+    <Button
+      icon="table"
+      loading={busy}
+      onClick={startPreview}
+      size="sm"
+      type="button"
+    >
+      {t("data_io.preview_import")}
+    </Button>
+  );
+  if (!(entity.startsWith("jobs-") && hasStatuses)) {
+    return previewButton;
+  }
+  if (mappingStage === "columns") {
+    return (
+      <Button
+        disabled={busy}
+        onClick={() => setMappingStage("values")}
+        size="sm"
+        type="button"
+      >
+        {t("data_io.mapping_next")}
+      </Button>
+    );
+  }
+  return (
+    <>
+      <Button
+        disabled={busy}
+        onClick={() => setMappingStage("columns")}
+        size="sm"
+        type="button"
+        variant="secondary"
+      >
+        {t("data_io.mapping_back")}
+      </Button>
+      {previewButton}
+    </>
+  );
+}
+
 function ImportCard({
   busy,
   entity,
@@ -337,10 +499,19 @@ function ImportCard({
   const [lastReviewRows, setLastReviewRows] = useState<
     ImportPreviewResult["rows"]
   >([]);
+  const [lastReconciliation, setLastReconciliation] = useState<
+    ImportSummary["reconciliation"] | undefined
+  >();
   const [overwriteFields, setOverwriteFields] = useState<
     CustomerOverwriteField[]
   >([]);
   const [preview, setPreview] = useState<PreviewState | null>(null);
+  const [mappingDraft, setMappingDraft] = useState<MappingDraft | null>(null);
+  const [mappingStage, setMappingStage] = useState<"columns" | "values">(
+    "columns"
+  );
+  const [savedMappings, setSavedMappings] = useState<SavedColumnMapping[]>([]);
+  const [mappingName, setMappingName] = useState("");
   const label = t(IMPORT_LABELS[entity]);
   const usesCustomerDuplicates =
     entity === "customers" || entity.startsWith("jobs-");
@@ -359,6 +530,25 @@ function ImportCard({
     },
     [entity]
   );
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .get("/import/mappings", { params: { entity } })
+      .then((res) => {
+        if (!cancelled) {
+          setSavedMappings(res.data as SavedColumnMapping[]);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setSavedMappings([]);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [entity]);
 
   const forgetPreview = () => {
     const current = previewRef.current;
@@ -414,23 +604,81 @@ function ImportCard({
     setBusy(true);
     setLastErrors([]);
     setLastReviewRows([]);
+    setLastReconciliation(undefined);
     forgetPreview();
     try {
       const table = await readTableFile(file);
-      const rows = mapRows(entity, table.rows);
-      if (rows.length === 0) {
+      if (table.rows.length === 0) {
         toast.error(t("data_io.empty_file"));
         return;
       }
-      const uploaded = await uploadPreviewChunks(entity, rows, importOptions());
-      setPreview({
+      const fileHash = bytesToHex(
+        sha256(new Uint8Array(await file.arrayBuffer()))
+      );
+      setMappingStage("columns");
+      setMappingDraft({
+        columnMapping: suggestColumnMapping(entity, table.columns),
+        fileHash,
         fileName: file.name,
-        lines: table.lines,
+        table,
+        valueMapping: {},
+      });
+      toast.success(t("data_io.mapping_ready"));
+    } catch (err) {
+      toast.error(
+        t(err instanceof ImportFileError ? err.key : "data_io.preview_failed")
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const distinctStatuses = (): string[] => {
+    if (!(mappingDraft && entity.startsWith("jobs-"))) {
+      return [];
+    }
+    const statusColumn = mappingDraft.columnMapping.status;
+    if (!statusColumn) {
+      return [];
+    }
+    return Array.from(
+      new Set(
+        mappingDraft.table.rows
+          .map((row) => row[statusColumn])
+          .filter((value): value is string => Boolean(value))
+      )
+    ).slice(0, 100);
+  };
+
+  const startPreview = async () => {
+    if (!mappingDraft || busy) {
+      return;
+    }
+    setBusy(true);
+    try {
+      const rows = mapRowsWithMapping(
+        mappingDraft.table.rows,
+        mappingDraft.columnMapping,
+        mappingDraft.valueMapping
+      );
+      const uploaded = await uploadPreviewChunks(
+        entity,
+        rows,
+        importOptions(),
+        {
+          fileHash: mappingDraft.fileHash,
+          fileName: mappingDraft.fileName,
+        }
+      );
+      setPreview({
+        fileName: mappingDraft.fileName,
+        lines: mappingDraft.table.lines,
         previewId: uploaded.previewId,
         previewToken: uploaded.previewToken,
-        result: remapPreview(uploaded.result, table.lines),
+        result: remapPreview(uploaded.result, mappingDraft.table.lines),
         rowsData: rows,
       });
+      setMappingDraft(null);
       toast.success(t("data_io.preview_ready"));
     } catch (err) {
       toast.error(
@@ -439,6 +687,48 @@ function ImportCard({
     } finally {
       setBusy(false);
     }
+  };
+
+  const saveMapping = async () => {
+    if (!(mappingDraft && mappingName.trim())) {
+      return;
+    }
+    try {
+      await api.post("/import/mappings", {
+        entity,
+        mapping: Object.fromEntries(
+          Object.entries(mappingDraft.columnMapping).filter(([, column]) =>
+            Boolean(column)
+          )
+        ),
+        name: mappingName.trim(),
+        valueMapping:
+          Object.keys(mappingDraft.valueMapping).length > 0
+            ? mappingDraft.valueMapping
+            : undefined,
+      });
+      toast.success(t("data_io.mapping_saved"));
+      const res = await api.get("/import/mappings", { params: { entity } });
+      setSavedMappings(res.data as SavedColumnMapping[]);
+    } catch {
+      toast.error(t("data_io.mapping_save_failed"));
+    }
+  };
+
+  const applySavedMapping = (id: string) => {
+    const saved = savedMappings.find((item) => item.id === id);
+    if (!saved) {
+      return;
+    }
+    setMappingDraft((current) =>
+      current
+        ? {
+            ...current,
+            columnMapping: { ...saved.mapping },
+            valueMapping: { ...(saved.valueMapping ?? {}) },
+          }
+        : current
+    );
   };
 
   const handleConfirmedSummary = (
@@ -452,6 +742,14 @@ function ImportCard({
       }
     ).rows;
     setLastErrors(errors);
+    setLastReconciliation(
+      summary.reconciliation
+        ? {
+            ...summary.reconciliation,
+            sampleRowNumbers: summary.reconciliation.sampleRowNumbers,
+          }
+        : undefined
+    );
     setLastReviewRows(
       (resultRows ?? [])
         .filter((row) => row.action === "review")
@@ -517,10 +815,12 @@ function ImportCard({
     setBusy(true);
     try {
       const res = await api.post(`/import/${entity}`, {
+        lines: preview.lines,
         previewId: preview.previewId,
         previewToken: preview.previewToken,
       });
       handleConfirmedSummary(res.data as ImportSummary, preview);
+      window.dispatchEvent(new Event(IMPORT_BATCHES_REFRESH_EVENT));
     } catch (err) {
       handleConfirmError(err);
     } finally {
@@ -660,6 +960,165 @@ function ImportCard({
         </Label>
       )}
 
+      {mappingDraft && (
+        <div className="mt-4 rounded-lg border border-outline-variant p-4">
+          <p className="font-medium text-on-surface text-xs">
+            {t("data_io.mapping_title", { file: mappingDraft.fileName })}
+          </p>
+          <p className="mt-1 text-on-surface-variant text-xs">
+            {t("data_io.mapping_desc")}
+          </p>
+
+          {savedMappings.length > 0 && (
+            <div className="mt-3 max-w-sm">
+              <Select
+                aria-label={t("data_io.saved_mappings")}
+                disabled={busy}
+                onChange={(e) => applySavedMapping(e.target.value)}
+                value=""
+              >
+                <option disabled value="">
+                  {t("data_io.saved_mappings")}
+                </option>
+                {savedMappings.map((saved) => (
+                  <option key={saved.id} value={saved.id}>
+                    {saved.name}
+                  </option>
+                ))}
+              </Select>
+            </div>
+          )}
+
+          {mappingStage === "columns" && (
+            <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {IMPORT_FIELD_KEYS[entity].map((fieldKey) => (
+                <div key={fieldKey}>
+                  <p className="mb-1 text-on-surface-variant text-xs">
+                    {t(`data_io.import_field_${fieldKey}`, {
+                      defaultValue: fieldKey,
+                    })}
+                  </p>
+                  <Select
+                    aria-label={t(`data_io.import_field_${fieldKey}`, {
+                      defaultValue: fieldKey,
+                    })}
+                    disabled={busy}
+                    onChange={(e) =>
+                      setMappingDraft((current) =>
+                        current
+                          ? {
+                              ...current,
+                              columnMapping: {
+                                ...current.columnMapping,
+                                [fieldKey]: e.target.value,
+                              },
+                            }
+                          : current
+                      )
+                    }
+                    value={mappingDraft.columnMapping[fieldKey] ?? ""}
+                  >
+                    <option value="">{t("data_io.column_not_imported")}</option>
+                    {mappingDraft.table.columns.map((column) => (
+                      <option key={column.key} value={column.key}>
+                        {column.label}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {mappingStage === "values" &&
+            entity.startsWith("jobs-") &&
+            distinctStatuses().length > 0 && (
+              <div className="mt-4 rounded-md bg-surface-container p-3">
+                <p className="font-medium text-on-surface text-xs">
+                  {t("data_io.value_mapping_title")}
+                </p>
+                <p className="mt-1 text-on-surface-variant text-xs">
+                  {t("data_io.value_mapping_desc")}
+                </p>
+                <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {distinctStatuses().map((source) => (
+                    <div key={source}>
+                      <p className="mb-1 truncate text-on-surface-variant text-xs">
+                        {source}
+                      </p>
+                      <Select
+                        aria-label={source}
+                        disabled={busy}
+                        onChange={(e) =>
+                          setMappingDraft((current) =>
+                            current
+                              ? {
+                                  ...current,
+                                  valueMapping: {
+                                    ...current.valueMapping,
+                                    [source]: e.target.value,
+                                  },
+                                }
+                              : current
+                          )
+                        }
+                        value={mappingDraft.valueMapping[source] ?? source}
+                      >
+                        <option value={source}>
+                          {t("data_io.value_keep_raw")}
+                        </option>
+                        {JOB_STATUSES.map((status) => (
+                          <option key={status} value={status}>
+                            {status}
+                          </option>
+                        ))}
+                      </Select>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+          <div className="mt-4 flex flex-wrap items-end gap-2">
+            <div className="w-48">
+              <Input
+                aria-label={t("data_io.mapping_name")}
+                onChange={(e) => setMappingName(e.target.value)}
+                placeholder={t("data_io.mapping_name")}
+                value={mappingName}
+              />
+            </div>
+            <Button
+              disabled={busy || !mappingName.trim()}
+              onClick={saveMapping}
+              size="sm"
+              type="button"
+              variant="secondary"
+            >
+              {t("data_io.save_mapping")}
+            </Button>
+            <MappingActionButtons
+              busy={busy}
+              entity={entity}
+              hasStatuses={distinctStatuses().length > 0}
+              mappingStage={mappingStage}
+              setMappingStage={setMappingStage}
+              startPreview={startPreview}
+              t={t}
+            />
+            <Button
+              disabled={busy}
+              onClick={() => setMappingDraft(null)}
+              size="sm"
+              type="button"
+              variant="secondary"
+            >
+              {t("cancel")}
+            </Button>
+          </div>
+        </div>
+      )}
+
       <Input
         accept=".csv,.xlsx"
         className="hidden"
@@ -701,6 +1160,54 @@ function ImportCard({
           </Button>
         )}
       </div>
+
+      {lastReconciliation && (
+        <div className="mt-4 rounded-lg border border-outline-variant p-4">
+          <p className="font-medium text-on-surface text-xs">
+            {t("data_io.reconciliation_title")}
+          </p>
+          <div className="mt-2 grid gap-2 text-on-surface-variant text-xs sm:grid-cols-2 lg:grid-cols-3">
+            <span>
+              {t("data_io.recon_rows_read", {
+                count: lastReconciliation.rowsRead,
+              })}
+            </span>
+            <span>
+              {t("data_io.recon_customers", {
+                created: lastReconciliation.customersCreated,
+                reused: lastReconciliation.customersReused,
+              })}
+            </span>
+            <span>
+              {t("data_io.recon_stock_units", {
+                count: lastReconciliation.totalStockUnits,
+              })}
+            </span>
+            <span>
+              {t("data_io.recon_error_rows", {
+                count: lastReconciliation.errorRows,
+              })}
+            </span>
+            <span>
+              {t("data_io.recon_skipped", {
+                count: lastReconciliation.skipped,
+              })}
+            </span>
+            <span>
+              {t("data_io.recon_sample_rows", {
+                rows: lastReconciliation.sampleRowNumbers.join(", "),
+              })}
+            </span>
+          </div>
+          {Object.keys(lastReconciliation.openJobsByStatus).length > 0 && (
+            <p className="mt-2 text-on-surface-variant text-xs">
+              {Object.entries(lastReconciliation.openJobsByStatus)
+                .map(([status, count]) => `${status}: ${count}`)
+                .join(" · ")}
+            </p>
+          )}
+        </div>
+      )}
 
       {preview && (
         <div className="mt-5 rounded-lg border border-outline-variant p-4">
@@ -944,6 +1451,278 @@ function EmbedCard() {
   );
 }
 
+interface ImportBatchListItem {
+  createdAt: string;
+  createdCount: number;
+  entity: ImportEntity;
+  errorCount: number;
+  fileName: string;
+  id: string;
+  reconciliation?: ImportSummary["reconciliation"];
+  reviewCount: number;
+  skippedCount: number;
+  status: string;
+  totalRows: number;
+  undoneAt?: string | null;
+  updatedCount: number;
+}
+
+function ImportBatchesCard() {
+  const { t } = useTranslation();
+  const [batches, setBatches] = useState<ImportBatchListItem[]>([]);
+  const [confirmUndo, setConfirmUndo] = useState<ImportBatchListItem | null>(
+    null
+  );
+  const [lastUndoChanged, setLastUndoChanged] = useState<
+    { entity: string; rowNo: number; reason?: string }[]
+  >([]);
+  const [undoingId, setUndoingId] = useState<string | null>(null);
+  const [nextOffset, setNextOffset] = useState<number | null>(null);
+  const loadGeneration = useRef(0);
+  const firstPagePending = useRef(false);
+  const batchesLoadFailedMessage = t("data_io.batches_load_failed");
+
+  const loadBatches = useCallback(
+    async (offset = 0) => {
+      const generation = beginBatchPageLoad(
+        offset,
+        loadGeneration,
+        firstPagePending
+      );
+      if (generation === null) {
+        return;
+      }
+      try {
+        const res = await api.get("/import/batches", { params: { offset } });
+        if (generation !== loadGeneration.current) {
+          return;
+        }
+        const body = res.data as {
+          items: ImportBatchListItem[];
+          nextOffset: number | null;
+        };
+        setBatches((current) => {
+          if (offset === 0) {
+            return body.items;
+          }
+          const knownIds = new Set(current.map((batch) => batch.id));
+          return [
+            ...current,
+            ...body.items.filter((batch) => !knownIds.has(batch.id)),
+          ];
+        });
+        setNextOffset(body.nextOffset);
+      } catch {
+        if (generation !== loadGeneration.current) {
+          return;
+        }
+        if (offset === 0) {
+          setBatches([]);
+          setNextOffset(null);
+        }
+        toast.error(batchesLoadFailedMessage);
+      } finally {
+        finishBatchFirstPage(
+          offset,
+          generation,
+          loadGeneration,
+          firstPagePending
+        );
+      }
+    },
+    [batchesLoadFailedMessage]
+  );
+
+  useEffect(() => {
+    loadBatches();
+    const refresh = () => {
+      loadBatches();
+    };
+    window.addEventListener(IMPORT_BATCHES_REFRESH_EVENT, refresh);
+    return () => {
+      window.removeEventListener(IMPORT_BATCHES_REFRESH_EVENT, refresh);
+    };
+  }, [loadBatches]);
+
+  const undoBatch = async (batch: ImportBatchListItem) => {
+    setConfirmUndo(null);
+    setUndoingId(batch.id);
+    try {
+      const res = await api.post(`/import/batches/${batch.id}/undo`);
+      const result = res.data as {
+        changed: { entity: string; rowNo: number; reason?: string }[];
+        deleted: number;
+        partiallyRestored?: number;
+        restored: number;
+      };
+      setLastUndoChanged(result.changed);
+      const partiallyRestored = result.partiallyRestored ?? 0;
+      toast.success(
+        t(
+          partiallyRestored > 0
+            ? "data_io.undo_done_partial"
+            : "data_io.undo_done",
+          {
+            changed: result.changed.length,
+            deleted: result.deleted,
+            partiallyRestored,
+            restored: result.restored,
+          }
+        )
+      );
+      await loadBatches();
+    } catch (error) {
+      toast.error(getErrorMessage(error, t("data_io.undo_failed")));
+    } finally {
+      setUndoingId(null);
+    }
+  };
+
+  return (
+    <div className="mt-4 rounded-xl bg-surface-container-lowest p-5">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <p className="font-bold text-on-surface text-sm">
+            {t("data_io.batches_title")}
+          </p>
+          <p className="mt-1 text-on-surface-variant text-xs">
+            {t("data_io.batches_desc")}
+          </p>
+        </div>
+        <Button
+          onClick={() => loadBatches()}
+          size="sm"
+          type="button"
+          variant="secondary"
+        >
+          {t("refresh")}
+        </Button>
+      </div>
+      <div className="mt-4 space-y-3">
+        {batches.length === 0 && (
+          <p className="text-on-surface-variant text-xs">
+            {t("data_io.no_batches")}
+          </p>
+        )}
+        {batches.map((batch) => (
+          <div
+            className="rounded-lg border border-outline-variant p-3"
+            key={batch.id}
+          >
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <p className="font-medium text-on-surface text-xs">
+                  {batch.fileName} · {t(IMPORT_LABELS[batch.entity])}
+                </p>
+                <p className="mt-1 text-on-surface-variant text-xs">
+                  {new Date(batch.createdAt).toLocaleString()} ·{" "}
+                  {t(`data_io.batch_status_${batch.status.toLowerCase()}`, {
+                    defaultValue: batch.status,
+                  })}
+                </p>
+                <p className="mt-1 text-on-surface-variant text-xs">
+                  {t("data_io.batch_counts", {
+                    created: batch.createdCount,
+                    errors: batch.errorCount,
+                    read: batch.totalRows,
+                    review: batch.reviewCount,
+                    skipped: batch.skippedCount,
+                    updated: batch.updatedCount,
+                  })}
+                </p>
+                {batch.reconciliation &&
+                  Object.keys(batch.reconciliation.openJobsByStatus).length >
+                    0 && (
+                    <p className="mt-1 text-on-surface-variant text-xs">
+                      {Object.entries(batch.reconciliation.openJobsByStatus)
+                        .map(([status, count]) => `${status}: ${count}`)
+                        .join(" · ")}
+                    </p>
+                  )}
+                {batch.reconciliation && (
+                  <p className="mt-1 text-on-surface-variant text-xs">
+                    {t("data_io.recon_sample_rows", {
+                      rows: batch.reconciliation.sampleRowNumbers.join(", "),
+                    })}
+                  </p>
+                )}
+              </div>
+              {batch.status === "COMPLETED" && (
+                <Button
+                  loading={undoingId === batch.id}
+                  onClick={() => setConfirmUndo(batch)}
+                  size="sm"
+                  type="button"
+                  variant="secondary"
+                >
+                  {t("data_io.undo_batch")}
+                </Button>
+              )}
+            </div>
+          </div>
+        ))}
+        {nextOffset !== null && (
+          <Button
+            onClick={() => loadBatches(nextOffset)}
+            size="sm"
+            type="button"
+            variant="secondary"
+          >
+            {t("load_more")}
+          </Button>
+        )}
+        {lastUndoChanged.length > 0 && (
+          <div className="rounded-lg border border-outline-variant p-3">
+            <p className="font-medium text-on-surface text-xs">
+              {t("data_io.undo_changed_title")}
+            </p>
+            <p className="mt-1 text-on-surface-variant text-xs">
+              {lastUndoChanged
+                .map(
+                  (row) =>
+                    `${row.entity} · ${t("data_io.row")} ${row.rowNo}${
+                      row.reason === "customer-lineage-purged"
+                        ? ` · ${t("data_io.undo_reason_customer_lineage_purged")}`
+                        : ""
+                    }`
+                )
+                .join(" · ")}
+            </p>
+          </div>
+        )}
+        {confirmUndo && (
+          <div className="rounded-lg border border-warning bg-warning/10 p-3">
+            <p className="text-on-surface text-xs">
+              {t("data_io.undo_confirm", { file: confirmUndo.fileName })}
+            </p>
+            <div className="mt-2 flex gap-2">
+              <Button
+                loading={undoingId === confirmUndo.id}
+                onClick={() => undoBatch(confirmUndo)}
+                size="sm"
+                type="button"
+              >
+                {t("data_io.undo_batch")}
+              </Button>
+              <Button
+                disabled={undoingId === confirmUndo.id}
+                onClick={() => setConfirmUndo(null)}
+                size="sm"
+                type="button"
+                variant="secondary"
+              >
+                {t("cancel")}
+              </Button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+const IMPORT_BATCHES_REFRESH_EVENT = "oficinaos:import-batches-refresh";
+
 const EXPORT_ENTITIES: ExportEntity[] = ["parts", "repairs", "jobs"];
 const IMPORT_ENTITIES_ORDER: ImportEntity[] = [
   "customers",
@@ -1003,6 +1782,7 @@ export default function SettingsDataTab() {
           key={importEntity}
           setBusy={setImportBusy}
         />
+        <ImportBatchesCard />
       </section>
 
       <section>

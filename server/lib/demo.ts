@@ -42,6 +42,7 @@ const BLOCKED_ALL_METHODS = [
   // Proxies/boards that live on oficinaos-cloud or the Trade marketplace.
   "/api/part-requests",
   "/api/market-prices",
+  "/api/trade/listings",
   "/api/ponto",
   "/api/storefront",
   // Bulk exports exfiltrate the dataset in one click.
@@ -93,6 +94,12 @@ const BLOCKED_MUTATIONS = [
   // Juntar clientes apaga uma ficha e reatribui histórico — irreversível
   // e sujaria os dados partilhados da demo; o relatório GET fica aberto.
   "/api/customers/merge",
+  // Desfazer um lote apaga/reverte dados partilhados; visitantes da demo
+  // não podem reverter importações uns dos outros. O GET da lista fica aberto.
+  "/api/import/batches",
+  // Mapeamentos guardados são partilhados na identidade única da demo; o GET
+  // fica aberto, mas um visitante não pode substituir as escolhas de outro.
+  "/api/import/mappings",
 ] as const;
 
 // Better-auth exposes its whole surface under /api/auth/* — including the

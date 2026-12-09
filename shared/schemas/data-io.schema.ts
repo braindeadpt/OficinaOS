@@ -163,6 +163,7 @@ export const customerImportRowSchema = z.object({
 });
 
 export const partImportRowSchema = z.object({
+  externalRef: z.string().trim().min(1).max(80).optional(),
   name: z.string().min(1).max(120),
   category: upperEnum(PART_CATEGORY_KEYS).optional(),
   price: importPriceSchema.optional(),
@@ -212,9 +213,33 @@ export const jobImportRowSchema = z.object({
   deliveredAt: importedDate.optional(),
 });
 
+const importColumnKeySchema = z.string().trim().min(1).max(160);
+
+export const importFileMetadataSchema = z.object({
+  fileHash: z
+    .string()
+    .trim()
+    .regex(/^[a-f0-9]{64}$/i)
+    .optional(),
+  fileName: z.string().trim().min(1).max(240).optional(),
+});
+
+export const importColumnMappingWriteSchema = z
+  .object({
+    entity: z.enum(IMPORT_ENTITIES),
+    mapping: z.record(z.string().trim().min(1).max(80), importColumnKeySchema),
+    name: z.string().trim().min(1).max(120),
+    valueMapping: z
+      .record(z.string().trim().max(160), z.string().trim().min(1).max(80))
+      .optional(),
+  })
+  .strict();
+
 const rowsEnvelope = z
   .object({
     rows: z.array(z.unknown()).min(1).max(IMPORT_MAX_ROWS),
+    fileHash: importFileMetadataSchema.shape.fileHash,
+    fileName: importFileMetadataSchema.shape.fileName,
     options: importOptionsSchema.optional(),
   })
   .strict();
@@ -235,6 +260,8 @@ export const importPreviewChunkSchema = z
       .int()
       .min(1)
       .max(Math.ceil(IMPORT_FILE_MAX_ROWS / IMPORT_CHUNK_SIZE)),
+    fileHash: importFileMetadataSchema.shape.fileHash,
+    fileName: importFileMetadataSchema.shape.fileName,
     options: importOptionsSchema.optional(),
   })
   .superRefine((value, ctx) => {
@@ -249,6 +276,10 @@ export const importPreviewChunkSchema = z
 
 export const importConfirmSchema = z.union([
   z.object({
+    lines: z
+      .array(z.number().int().positive().max(2_147_483_647))
+      .max(IMPORT_FILE_MAX_ROWS)
+      .optional(),
     previewId: previewIdSchema,
     previewToken: z.string().trim().min(8).max(80),
   }),
@@ -267,9 +298,22 @@ export interface ImportRowError {
   row: number;
 }
 
+export interface ImportReconciliation {
+  customersCreated: number;
+  customersReused: number;
+  errorRows: number;
+  openJobsByStatus: Record<string, number>;
+  rowsRead: number;
+  sampleRowNumbers: number[];
+  skipped: number;
+  totalStockUnits: number;
+}
+
 export interface ImportSummary {
+  batchId?: string;
   created: number;
   errors: ImportRowError[];
+  reconciliation?: ImportReconciliation;
   /** Rows held for manual review because a duplicate match is ambiguous. */
   review: number;
   skipped: number;
