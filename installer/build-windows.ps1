@@ -290,6 +290,9 @@ foreach ($exe in @((Resolve-Path $trayOut).Path, $setupExe)) {
     $fileNum = "$($vi.FileMajorPart).$($vi.FileMinorPart).$($vi.FileBuildPart).$($vi.FilePrivatePart)"
     $prodNum = "$($vi.ProductMajorPart).$($vi.ProductMinorPart).$($vi.ProductBuildPart).$($vi.ProductPrivatePart)"
     Write-Host "${exe}: ProductName='$($vi.ProductName)' ProductVersion='$($vi.ProductVersion)' FileVersion='$($vi.FileVersion)' CompanyName='$($vi.CompanyName)' numeric=$fileNum/$prodNum"
+    if ([string]::IsNullOrWhiteSpace($vi.FileDescription)) { throw "${exe}: FileDescription vazio" }
+    if ([string]::IsNullOrWhiteSpace($vi.LegalCopyright)) { throw "${exe}: LegalCopyright vazio" }
+    if ([string]::IsNullOrWhiteSpace($vi.OriginalFilename)) { throw "${exe}: OriginalFilename vazio" }
     if ($vi.ProductName -cne "OficinaOS") { throw "${exe}: ProductName='$($vi.ProductName)' (esperado exatamente 'OficinaOS')" }
     if ($vi.CompanyName -cne "OficinaOS") { throw "${exe}: CompanyName='$($vi.CompanyName)' (esperado exatamente 'OficinaOS')" }
     if ($vi.ProductVersion -cne $v) { throw "${exe}: ProductVersion='$($vi.ProductVersion)' (esperado exatamente '$v')" }

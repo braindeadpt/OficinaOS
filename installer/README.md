@@ -12,7 +12,7 @@ em cima do bundle portátil (Bun + PostgreSQL + app já compilados).
 | Binários (app, `bun`, `pgsql`, `tools`) | `C:\Program Files\OficinaOS` — só leitura |
 | Estado (BD, uploads, backups, logs) | `C:\ProgramData\OficinaOS` — mutável |
 | Serviço `OficinaOS-DB` | Postgres via `pg_ctl register`, arranque automático |
-| Serviço `OficinaOS` | app via WinSW (`tools\OficinaOS.exe` + `.xml`), depende do DB |
+| Serviço `OficinaOS` | app via WinSW (`tools\WinSW.NET4.exe` + `WinSW.NET4.xml`), depende do DB |
 | `OficinaOSTray` | ícone na bandeja (HKLM Run): Abrir / Estado / Backup / Recuperar acesso / Parar / Reiniciar |
 | Firewall | TCP 4000 sempre; TCP 4443 só enquanto o HTTPS LAN está ativo, limitado ao executável e a redes Privada/Domínio |
 | Tarefa `OficinaOS Backup` | `backup.ps1` diário às 03:30 como SYSTEM |
@@ -45,12 +45,47 @@ Remove serviços, regras de firewall HTTP/HTTPS, tarefa de backup e ficheiros; p
 apaga `C:\ProgramData\OficinaOS` (BD + backups). "Não" = upgrade posterior
 reaproveita os dados.
 
-## Assinatura de código
+## Assinatura de código, reputação e antivírus
 
-O `.exe` sai não-assinado → SmartScreen avisa "editores desconhecidos".
-Caminho planeado: **SignPath** (assinatura grátis para OSS — o repo é MIT).
-Enquanto não estiver, a página de download no site mostra o SHA-256 e a
-instrução "Mais informações → Executar mesmo assim".
+O `.exe` sai não-assinado → SmartScreen avisa "editor desconhecido". Enquanto
+não houver certificado, a mitigação gratuita é:
+
+- o build falha se `OficinaOS-Setup.exe` ou `OficinaOSTray.exe` ficarem sem
+  produto, empresa, descrição, copyright e versões completas;
+- o WinSW é distribuído com o nome original `WinSW.NET4.exe` — o serviço
+  continua a chamar-se `OficinaOS` porque o `<id>`/`<name>` estão no XML —
+  evitando o sinal de ficheiro renomeado (`OriginalFilename` ≠ nome em disco);
+- o `release.yml` corre `installer\virustotal-scan.ps1` antes da publicação.
+  O passo é visível no resumo do job e **não bloqueia** a release. Para o ativar,
+  o dono cria o segredo `VIRUSTOTAL_API_KEY` no repositório (chave gratuita do
+  VirusTotal); sem segredo o passo só escreve um aviso e continua. O scan cobre o
+  instalador e os executáveis que os serviços/scripts arrancam diretamente —
+  cobrir todos os `.exe` auxiliares do PostgreSQL multiplicaria pedidos contra o
+  limite da chave gratuita;
+- `installer\winget\` tem o manifesto validado e as instruções de submissão ao
+  `microsoft/winget-pkgs` (manual, só depois de aprovação do dono).
+
+### Revisão Microsoft de falsos positivos (passo manual de release)
+
+A Microsoft documenta que a reputação SmartScreen de consumo cresce por volume de
+downloads limpos; não há submissão que "compre" reputação. O portal
+`https://www.microsoft.com/en-us/wdsi/filesubmission` serve para revisão de
+falso positivo/Security Intelligence. Se o Defender ou o resumo VirusTotal
+acusarem uma release, submeter como **Software developer** com o
+`OficinaOS-Setup.exe` da tag e texto como:
+
+> OficinaOS is an open-source repair-shop management application distributed
+> from https://github.com/braindeadpt/OficinaOS. This release installer is
+> currently unsigned. It installs a local web application with bundled Bun and
+> PostgreSQL runtimes, creates two Windows services (`OficinaOS` and
+> `OficinaOS-DB`) and an inbound firewall rule for TCP 4000 so devices in the
+> shop can connect. These service-management actions are legitimate product
+> behavior; we believe the detection is a false positive. Source code and the
+> GitHub Actions build workflow are public.
+
+Guardar o URL/ID da submissão nas notas internas da release. Se a revisão vier
+limpa, referenciá-la na resposta às lojas; se vier como malware, parar a release
+e investigar antes de republicar.
 
 ## Build local (dev)
 
