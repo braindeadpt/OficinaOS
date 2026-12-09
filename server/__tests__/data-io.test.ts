@@ -455,7 +455,10 @@ describe("parts import", () => {
           ...args.data,
         })),
       },
-      stockMovement: { create: vi.fn(async () => ({})) },
+      stockMovement: {
+        count: vi.fn(async () => 0),
+        create: vi.fn(async () => ({})),
+      },
       // First raw call is SELECT ... FOR UPDATE (the real balance), the
       // second is UPDATE ... RETURNING (the absolute write).
       $queryRaw: vi.fn((query: TemplateStringsArray | string) => {

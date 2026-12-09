@@ -2,6 +2,7 @@ import { AuditAction, type Prisma } from "@generated/client";
 import { AppError } from "@shared/errors/app-error.js";
 import type { DbClient } from "../repositories/types.js";
 import { createAuditLog } from "./audit.service.js";
+import { normalizedExternalRef } from "./import-catalog.service.js";
 import { lineageScalar } from "./import-lineage.js";
 import {
   IMPORT_STOCK_SOURCE,
@@ -299,7 +300,25 @@ async function restoreUpdatedRepair(
 interface CurrentPartForUndo {
   name: string;
   stockQuantity: number;
+  updatedAt: Date;
   [key: string]: unknown;
+}
+
+async function anotherPartOwnsExternalRef(
+  db: DbClient,
+  partId: string,
+  externalRef: string
+): Promise<boolean> {
+  const normalized = normalizedExternalRef(externalRef);
+  const refs = await db.partsCatalog.findMany({
+    select: { externalRef: true },
+    where: { id: { not: partId }, externalRef: { not: null } },
+  });
+  return refs.some(
+    (part) =>
+      part.externalRef !== null &&
+      normalizedExternalRef(part.externalRef) === normalized
+  );
 }
 
 async function restorePartScalarFields(
@@ -316,6 +335,15 @@ async function restorePartScalarFields(
     }
     const currentValue = current[field];
     if (sameScalar(currentValue, mutation[field])) {
+      const oldValue = previous[field];
+      if (
+        field === "externalRef" &&
+        typeof oldValue === "string" &&
+        (await anotherPartOwnsExternalRef(db, record.recordId, oldValue))
+      ) {
+        outcome.blocked = true;
+        continue;
+      }
       const result = await db.partsCatalog.updateMany({
         data: { [field]: previous[field] },
         where: { id: record.recordId, [field]: mutation[field] },
@@ -383,7 +411,7 @@ async function restorePartStock(
   const target = Number(previous.stockQuantity ?? 0);
   const quantity = target - current.stockQuantity;
   const updated = await db.partsCatalog.updateMany({
-    data: { stockQuantity: target },
+    data: { stockQuantity: target, updatedAt: current.updatedAt },
     where: {
       id: record.recordId,
       stockQuantity: Number(mutation.stockQuantity ?? 0),
@@ -425,6 +453,7 @@ async function restoreUpdatedPart(
       stockQuantity: true,
       supplier: true,
       supplierId: true,
+      updatedAt: true,
     },
     where: { id: record.recordId },
   });
@@ -449,14 +478,6 @@ async function restoreUpdatedPart(
   if (laterImports.some((owner) => isUndoableLaterOwner(owner, record))) {
     throw new AppError("IMPORT_UNDO_NEWER_FIRST");
   }
-  await restorePartScalarFields(
-    db,
-    record,
-    typedCurrent,
-    previous,
-    mutation,
-    outcome
-  );
   await restorePartStock(
     db,
     record,
@@ -466,6 +487,14 @@ async function restoreUpdatedPart(
     userId,
     outcome,
     laterImports
+  );
+  await restorePartScalarFields(
+    db,
+    record,
+    typedCurrent,
+    previous,
+    mutation,
+    outcome
   );
   return outcome;
 }
@@ -981,18 +1010,18 @@ async function deleteCreatedPart(
     },
     where: { id: record.recordId },
   });
-  if (
-    !current ||
-    changedSinceImport(current, record, context) ||
-    !unchangedSnapshot(current, record.snapshot, PART_FIELDS)
-  ) {
+  if (!current) {
     return false;
   }
   const laterImports = await laterImportedStockMutations(db, record);
   if (laterImports.some((owner) => isUndoableLaterOwner(owner, record))) {
     throw new AppError("IMPORT_UNDO_NEWER_FIRST");
   }
-  if (laterImports.length > 0) {
+  if (
+    laterImports.length > 0 ||
+    changedSinceImport(current, record, context) ||
+    !unchangedSnapshot(current, record.snapshot, PART_FIELDS)
+  ) {
     return false;
   }
   if (await hasPartActivity(db, record.recordId)) {
@@ -1313,6 +1342,18 @@ async function undoBatchRecords(
     await undoCreatedCustomersBatch(db, records, result);
     return;
   }
+  if (
+    records.some(
+      (record) =>
+        record.entity === "part" &&
+        record.action === "update" &&
+        typeof asObject(record.previousValues).externalRef === "string"
+    )
+  ) {
+    // A row lock cannot protect an unclaimed reference (or its normalized
+    // variants). Take the table lock before locking any individual parts.
+    await db.$executeRaw`LOCK TABLE "parts_catalog" IN EXCLUSIVE MODE`;
+  }
   const context: SameBatchUndoContext = {
     reversedUpdates: new Map<string, number>(),
     totalUpdates: countUpdatesByRecord(records),
@@ -1384,6 +1425,6 @@ export async function undoImportBatch(
       await finalizeUndoBatch(txDb, batch, result, userId);
       return result;
     },
-    { timeout: 120_000 }
+    { isolationLevel: "ReadCommitted", timeout: 120_000 }
   );
 }

@@ -366,10 +366,12 @@ async function updatePartFromRow(
   supplierId: string | null,
   rowNo: number,
   inOuterTransaction: boolean,
-  collector?: ImportLineageCollector,
-  matchedByExternalRef = false
+  collector: ImportLineageCollector | undefined,
+  matchedByExternalRef: boolean,
+  movementBaselines: Map<string, number> | undefined
 ): Promise<boolean> {
   let changed = false;
+  let movementCount: number | undefined;
   let lineage:
     | {
         mutationValues: Record<string, unknown>;
@@ -381,13 +383,7 @@ async function updatePartFromRow(
       Array<Record<string, unknown> & { name: string; stockQuantity: unknown }>
     >`
       SELECT "name", "stockQuantity", "category", "defaultPrice",
-             "reorderLevel", "supplier", "supplierId", "externalRef", "isActive",
-             (SELECT COUNT(*)::int FROM "stock_movements" "sm"
-              WHERE "sm"."partId" = "parts_catalog"."id"
-                AND ("sm"."source" IS NULL OR "sm"."source" NOT IN (
-                  ${IMPORT_STOCK_SOURCE}, ${IMPORT_UNDO_STOCK_SOURCE}
-                ))
-             ) AS "nonImportMovementCount"
+             "reorderLevel", "supplier", "supplierId", "externalRef", "isActive"
       FROM "parts_catalog"
       WHERE "id" = ${existing.id}
       FOR UPDATE
@@ -404,11 +400,27 @@ async function updatePartFromRow(
     const patch = changedPatch(lockedRow, partCatalogPatch(row, supplierId));
     const mutationValues: Record<string, unknown> = { ...patch };
     const previousValues = lineagePick(lockedRow, Object.keys(patch));
-    if (row.stock !== undefined) {
-      const movementCount = Number(lockedRow.nonImportMovementCount ?? 0);
-      if (Number.isFinite(movementCount)) {
-        previousValues[NON_IMPORT_MOVEMENT_COUNT_KEY] = movementCount;
-      }
+    if (
+      collector &&
+      row.stock !== undefined &&
+      row.stock !== Number(lockedRow.stockQuantity)
+    ) {
+      movementCount =
+        movementBaselines?.get(existing.id) ??
+        (await tx.stockMovement.count({
+          where: {
+            OR: [
+              { source: null },
+              {
+                source: {
+                  notIn: [IMPORT_STOCK_SOURCE, IMPORT_UNDO_STOCK_SOURCE],
+                },
+              },
+            ],
+            partId: existing.id,
+          },
+        }));
+      previousValues[NON_IMPORT_MOVEMENT_COUNT_KEY] = movementCount;
     }
     const patchChanged = Object.keys(patch).length > 0;
     if (patchChanged) {
@@ -432,6 +444,11 @@ async function updatePartFromRow(
     await prisma.$transaction(async (tx) => {
       await writePart(tx as unknown as DbClient);
     });
+  }
+  // A rollback can release the part lock. Cache only after the savepoint
+  // succeeds, and only when the outer transaction retains that lock.
+  if (movementCount !== undefined) {
+    movementBaselines?.set(existing.id, movementCount);
   }
   if (changed && lineage) {
     Object.assign(existing, lineage.mutationValues);
@@ -535,7 +552,8 @@ async function updateExistingCatalogPart(
   rowNo: number,
   inOuterTransaction: boolean,
   collector: ImportLineageCollector | undefined,
-  matchedByExternalRef: boolean
+  matchedByExternalRef: boolean,
+  movementBaselines: Map<string, number> | undefined
 ): Promise<boolean> {
   const previousRef = existing.externalRef as string | null | undefined;
   const updated = await updatePartFromRow(
@@ -547,7 +565,8 @@ async function updateExistingCatalogPart(
     rowNo,
     inOuterTransaction,
     collector,
-    matchedByExternalRef
+    matchedByExternalRef,
+    movementBaselines
   );
   if (updated) {
     refreshExternalRefIndex(
@@ -568,7 +587,8 @@ async function importPartRow(
   resolveSupplierId: SupplierResolver,
   rowNo: number,
   inOuterTransaction: boolean,
-  collector?: ImportLineageCollector
+  collector: ImportLineageCollector | undefined,
+  movementBaselines: Map<string, number> | undefined
 ): Promise<"created" | "duplicate" | "skipped" | "updated"> {
   // Preview and write share the same trim+case rule, including legacy
   // stored names with surrounding whitespace.
@@ -596,7 +616,8 @@ async function importPartRow(
       rowNo,
       inOuterTransaction,
       collector,
-      Boolean(refMatch)
+      Boolean(refMatch),
+      movementBaselines
     );
     return updated ? "updated" : "skipped";
   }
@@ -661,6 +682,8 @@ export async function importParts(
         row as unknown as Record<string, unknown> & { id: string; name: string }
     )
   );
+  const movementBaselines =
+    inOuterTransaction && collector ? new Map<string, number>() : undefined;
   for (const [index, raw] of rows.entries()) {
     const rowNo = index + 2;
     const parsed = partImportRowSchema.safeParse(raw);
@@ -678,7 +701,8 @@ export async function importParts(
         resolveSupplierId,
         rowNo,
         inOuterTransaction,
-        collector
+        collector,
+        movementBaselines
       );
       if (outcome === "duplicate") {
         pushRowError(

@@ -3,7 +3,10 @@ import { describe, expect, it, vi } from "vitest";
 import { importParts } from "../services/data-io.service.js";
 import { undoImportBatch } from "../services/import-batches.service.js";
 import { previewParts } from "../services/import-catalog.service.js";
-import { failInterruptedImportBatches } from "../services/import-lineage.js";
+import {
+  failInterruptedImportBatches,
+  ImportLineageCollector,
+} from "../services/import-lineage.js";
 import { NON_IMPORT_MOVEMENT_COUNT_KEY } from "../services/import-stock-source.js";
 
 function catalogDb(existing: Record<string, unknown>[]) {
@@ -203,9 +206,64 @@ describe("externalRef no catálogo de artigos", () => {
   });
 });
 
+describe("contagem inicial de movimentos de stock", () => {
+  it.each([
+    false,
+    true,
+  ])("reutiliza apenas contagens protegidas (rollback: %s)", async (rollback) => {
+    const part = { id: "part-1", name: "Artigo A", stockQuantity: 3 };
+    const saved = { stockQuantity: part.stockQuantity };
+    const collector = new ImportLineageCollector();
+    const db = {
+      $executeRawUnsafe: vi.fn((statement: string) => {
+        if (statement.startsWith("ROLLBACK")) {
+          part.stockQuantity = saved.stockQuantity;
+        }
+        return 0;
+      }),
+      $queryRaw: vi.fn((sql: TemplateStringsArray, quantity: number) => {
+        if (sql.join(" ").includes("FOR UPDATE")) {
+          return [{ ...part }];
+        }
+        part.stockQuantity = quantity;
+        return [{ stockQuantity: quantity }];
+      }),
+      partsCatalog: { findMany: vi.fn(async () => [part]) },
+      stockMovement: {
+        count: vi.fn(async () => 8).mockResolvedValueOnce(7),
+        create: vi.fn(async () => ({})),
+      },
+      supplier: { findMany: vi.fn(async () => []) },
+    };
+    if (rollback) {
+      db.stockMovement.create.mockRejectedValueOnce(new Error("row failed"));
+    }
+    const result = await importParts(
+      db as never,
+      [4, 5, 6].map((stock) => ({ name: part.name, stock })),
+      "owner-1",
+      "en",
+      true,
+      collector,
+      false
+    );
+    expect(result.updated).toBe(rollback ? 2 : 3);
+    expect(db.stockMovement.count).toHaveBeenCalledTimes(rollback ? 2 : 1);
+    expect(
+      collector.records.map(
+        (record) => record.previousValues?.[NON_IMPORT_MOVEMENT_COUNT_KEY]
+      )
+    ).toEqual(rollback ? [8, 8] : [7, 7, 7]);
+    expect(db.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      db.stockMovement.count.mock.invocationCallOrder[0] ?? 0
+    );
+  });
+});
+
 function undoDb(options: {
   current: Record<string, unknown>;
   laterImportRecords?: Record<string, unknown>[];
+  otherParts?: { externalRef: string }[];
   record: Record<string, unknown>;
 }) {
   const movements: Record<string, unknown>[] = [];
@@ -229,6 +287,7 @@ function undoDb(options: {
   };
   const zeroCount = vi.fn(async () => 0);
   const db = {
+    $executeRaw: vi.fn(async () => 0),
     $executeRawUnsafe: vi.fn(async () => 0),
     $queryRawUnsafe: vi.fn(async () => []),
     $transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn(db)),
@@ -302,13 +361,14 @@ function undoDb(options: {
         deleted = true;
         return Promise.resolve({ count: 1 });
       }),
+      findMany: vi.fn(async () => options.otherParts ?? []),
       findUnique: vi.fn(async () => (deleted ? null : { ...part })),
       update: vi.fn((args: { data: Record<string, unknown> }) => {
         Object.assign(part, args.data);
         return Promise.resolve({});
       }),
       updateMany: vi.fn((args: { data: Record<string, unknown> }) => {
-        Object.assign(part, args.data);
+        Object.assign(part, { updatedAt: new Date() }, args.data);
         return Promise.resolve({ count: 1 });
       }),
     },
@@ -324,6 +384,7 @@ function undoDb(options: {
     audit,
     batchRecord,
     db: db as never,
+    mocks: db,
     deleted: () => deleted,
     movements,
     part,
@@ -480,7 +541,10 @@ describe("desfazer lotes de importação", () => {
     expect(
       (fixture.db as unknown as { $transaction: ReturnType<typeof vi.fn> })
         .$transaction
-    ).toHaveBeenCalledWith(expect.any(Function), { timeout: 120_000 });
+    ).toHaveBeenCalledWith(expect.any(Function), {
+      isolationLevel: "ReadCommitted",
+      timeout: 120_000,
+    });
     expect(fixture.audit[0]).toMatchObject({
       action: AuditAction.DATA_IMPORT_UNDONE,
       metadata: {
@@ -508,6 +572,36 @@ describe("desfazer lotes de importação", () => {
     ]);
     expect(fixture.deleted()).toBe(false);
     expect(fixture.movements).toHaveLength(0);
+  });
+
+  it.each([
+    "LEG-OLD",
+    " \tleg-old ",
+  ])("preserva uma referência já atribuída (%j) e restaura os restantes campos", async (externalRef) => {
+    const fixture = undoDb({
+      current: { ...createdPartSnapshot, defaultPrice: 20, id: "part-1" },
+      otherParts: [{ externalRef }],
+      record: {
+        action: "update",
+        mutationValues: { defaultPrice: 20, externalRef: "LEG-1" },
+        previousValues: { defaultPrice: 10, externalRef: "LEG-OLD" },
+      },
+    });
+
+    const result = await undoImportBatch(fixture.db, "batch-1", "owner-1");
+
+    expect(result.status).toBe("PARTIALLY_UNDONE");
+    expect(result.partiallyRestored).toBe(1);
+    expect(result.changed).toEqual([
+      { entity: "part", recordId: "part-1", rowNo: 2 },
+    ]);
+    expect(fixture.part).toMatchObject({
+      defaultPrice: 10,
+      externalRef: "LEG-1",
+    });
+    expect(fixture.mocks.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      fixture.mocks.partsCatalog.findMany.mock.invocationCallOrder[0] ?? 0
+    );
   });
 
   it("lista o artigo quando um campo importado foi alterado depois, mesmo restaurando o stock", async () => {
@@ -653,6 +747,7 @@ describe("desfazer lotes de importação", () => {
 
     expect(result.status).toBe("UNDONE");
     expect(fixture.part.stockQuantity).toBe(4);
+    expect(fixture.part.updatedAt).toEqual(new Date("2026-01-02T00:00:00Z"));
     expect(fixture.movements[0]).toMatchObject({ quantity: -6 });
   });
 
@@ -1110,32 +1205,38 @@ describe("proteção de dados posteriores ao lote", () => {
   });
 
   it("exige desfazer primeiro um lote posterior ativo antes de apagar o artigo", async () => {
+    const laterOwner = {
+      action: "update",
+      batchId: "batch-2",
+      batchStatus: "COMPLETED",
+      entity: "part",
+      id: "line-2",
+      mutationValues: { stockQuantity: 15 },
+      recordId: "part-1",
+      sequence: 1,
+      undoState: null as string | null,
+      writtenAt: new Date("2026-01-02T00:00:02Z"),
+    };
     const fixture = undoDb({
       current: {
         ...createdPartSnapshot,
         id: "part-1",
+        stockQuantity: 15,
         updatedAt: new Date("2026-01-01T00:00:00Z"),
       },
-      laterImportRecords: [
-        {
-          action: "update",
-          batchId: "batch-2",
-          batchStatus: "COMPLETED",
-          entity: "part",
-          id: "line-2",
-          mutationValues: { stockQuantity: 15 },
-          recordId: "part-1",
-          sequence: 1,
-          undoState: null,
-          writtenAt: new Date("2026-01-02T00:00:02Z"),
-        },
-      ],
+      laterImportRecords: [laterOwner],
       record: { snapshot: createdPartSnapshot },
     });
 
     await expect(
       undoImportBatch(fixture.db, "batch-1", "owner-1")
     ).rejects.toMatchObject({ code: "IMPORT_UNDO_NEWER_FIRST" });
+    expect(fixture.mocks.importBatch.update).not.toHaveBeenCalled();
+
+    laterOwner.undoState = "undone";
+    fixture.part.stockQuantity = createdPartSnapshot.stockQuantity;
+    const retry = await undoImportBatch(fixture.db, "batch-1", "owner-1");
+    expect(retry).toMatchObject({ deleted: 1, status: "UNDONE" });
   });
 
   it("não apaga um artigo importado que já entrou numa venda ou reparação", async () => {
