@@ -2,7 +2,12 @@ import { timingSafeEqual } from "node:crypto";
 import { AppError } from "@shared/errors/app-error.js";
 import { preCheckSubmitSchema } from "@shared/schemas/intake-request.schema";
 import { quoteRespondSchema } from "@shared/schemas/quote.schema";
-import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
+import type {
+  FastifyInstance,
+  FastifyPluginAsync,
+  FastifyReply,
+  FastifyRequest,
+} from "fastify";
 import { resolveShopTimezone } from "../../shared/timezones";
 import { loadEnv } from "../config/env.js";
 import { accessUrls } from "../lib/mdns.js";
@@ -39,6 +44,53 @@ function tokenMatches(stored: string, provided: string): boolean {
   const a = Buffer.from(stored);
   const b = Buffer.from(provided);
   return a.length === b.length && timingSafeEqual(a, b);
+}
+
+interface SmsWebhookBody {
+  event?: string;
+  payload?: { message?: string; phoneNumber?: string; sender?: string };
+}
+
+/** Pro vs. regra legal gratuita do inbound SMS. Devolve erro para reentrega
+ *  só quando a revogação STOP ficou incompleta; parsing inválido continua 200. */
+async function processSmsReceivedWebhook(
+  app: FastifyInstance,
+  settings: Awaited<ReturnType<typeof getOrCreateShopSettings>>,
+  body: SmsWebhookBody
+): Promise<void> {
+  if (body.event !== "sms:received") {
+    return;
+  }
+  const from = body.payload?.sender ?? body.payload?.phoneNumber;
+  const text = body.payload?.message;
+  if (!(from && text)) {
+    return;
+  }
+  // "ai-inbox" sem "sms" entra também: handleInboundSms grava a mensagem na
+  // caixa de entrada e devolve sem responder (§G.7).
+  const gateOpen =
+    isModuleEnabled(settings, "sms") || isModuleEnabled(settings, "ai-inbox");
+  if (gateOpen) {
+    const retryableStopFailure = await handleInboundSms(
+      app.prisma,
+      app.log,
+      { prisma: app.prisma, wsBroadcast: app.wsBroadcast },
+      from,
+      text
+    );
+    if (retryableStopFailure) {
+      throw new AppError("INTERNAL_ERROR");
+    }
+    return;
+  }
+  if (isStopText(text)) {
+    // Sem resposta ao cliente, mas com a mesma atomicidade do bot: se a
+    // transação falhar o webhook falha e o gateway reentrega.
+    await revokeConsentAndCancelAiSequenceForPhone(app.prisma, {
+      channel: "sms",
+      phone: from,
+    });
+  }
 }
 
 function firstHeader(value: string | string[] | undefined): string | undefined {
@@ -398,46 +450,11 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
       ) {
         throw new AppError("NOT_FOUND");
       }
-      const body = (req.body ?? {}) as {
-        event?: string;
-        payload?: { message?: string; phoneNumber?: string; sender?: string };
-      };
-      // Grátis não envia nada (decisão 2026-11-23): inbound responde
-      // sempre 200 sem processar (sem bot, sem gravar) — EXCETO
-      // PARAR/STOP: o opt-out é legal e não pode depender de pagamento,
-      // por isso a revogação de consentimento corre mesmo sem módulo
-      // (mesma regra do bot Evolution — sem gravar inbox nem responder).
-      // Pro processa aqui quando o device posta à LAN — em modo servidor
-      // é a Cloud que fila e o poller da app trata. isModuleEnabled
-      // exige cloudSyncedAt fresco (<24h): sem ele uma loja desligada da
-      // Cloud respondia para sempre com a lista velha.
-      if (body.event === "sms:received") {
-        const from = body.payload?.sender ?? body.payload?.phoneNumber;
-        const text = body.payload?.message;
-        // "ai-inbox" sem "sms" entra também: handleInboundSms grava a
-        // mensagem na caixa de entrada e devolve sem responder (§G.7).
-        const gateOpen =
-          isModuleEnabled(settings, "sms") ||
-          isModuleEnabled(settings, "ai-inbox");
-        if (from && text) {
-          if (gateOpen) {
-            await handleInboundSms(
-              app.prisma,
-              app.log,
-              { prisma: app.prisma, wsBroadcast: app.wsBroadcast },
-              from,
-              text
-            );
-          } else if (isStopText(text)) {
-            // Sem resposta ao cliente, mas com a mesma atomicidade do bot:
-            // se a transação falhar o webhook falha e o gateway reentrega.
-            await revokeConsentAndCancelAiSequenceForPhone(app.prisma, {
-              channel: "sms",
-              phone: from,
-            });
-          }
-        }
-      }
+      const body = (req.body ?? {}) as SmsWebhookBody;
+      // Grátis não processa inbound — EXCETO PARAR/STOP, cuja revogação é
+      // legal. Pro processa aqui quando o device posta à LAN; em modo
+      // servidor é a Cloud que fila e o poller da app trata.
+      await processSmsReceivedWebhook(app, settings, body);
       // Parsing inválido responde sempre 200; falhas da transação legal de
       // STOP sobem como 500 para o gateway reentregar em vez de confirmar
       // uma revogação meio aplicada.

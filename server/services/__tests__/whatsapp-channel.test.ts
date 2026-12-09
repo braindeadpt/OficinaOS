@@ -251,6 +251,7 @@ describe("sendWhatsAppText", () => {
     expect(res).toEqual({
       error: "a aguardar ligação à cloud",
       success: false,
+      uncertain: true,
     });
   });
 
@@ -394,6 +395,62 @@ describe("sendWhatsAppText", () => {
     );
     expect(res.success).toBe(false);
     expect(mocks.sendWhatsApp).not.toHaveBeenCalled();
+  });
+
+  it("não faz fallback depois de um reset ambíguo do relay", async () => {
+    const reset = Object.assign(new Error("socket reset"), {
+      code: "ECONNRESET",
+    });
+    mocks.cloudFetch.mockRejectedValue(reset);
+    const res = await sendWhatsAppText(
+      prisma,
+      channel,
+      "+351912345678",
+      "olá",
+      "PT",
+      entitled
+    );
+    expect(res).toMatchObject({
+      error: "a aguardar ligação à cloud",
+      success: false,
+      uncertain: true,
+    });
+    expect(mocks.sendWhatsApp).not.toHaveBeenCalled();
+    expect(createMigrationEvent).not.toHaveBeenCalled();
+  });
+
+  it("mantém fallback local para recusa de ligação antes da submissão", async () => {
+    const refused = Object.assign(new Error("connect refused"), {
+      code: "ECONNREFUSED",
+    });
+    const config = { apiToken: "meta", businessId: "b", phoneNumberId: "p" };
+    mocks.cloudFetch.mockRejectedValue(refused);
+    mocks.decryptWhatsAppConfig.mockReturnValue(config);
+    mocks.sendWhatsApp.mockResolvedValue({ success: true });
+    findUniqueSettings.mockResolvedValue({
+      ...entitled,
+      whatsappApiTokenEncrypted: "enc:meta",
+      whatsappCredentialsAtCloud: true,
+      whatsappEnabled: true,
+      whatsappLocalDeprecationStartedAt: new Date(),
+      whatsappTransport: "cloud",
+    });
+    const res = await sendWhatsAppText(
+      prisma,
+      channel,
+      "+351912345678",
+      "olá",
+      "PT",
+      entitled,
+      async () => true
+    );
+    expect(res.success).toBe(true);
+    expect(mocks.sendWhatsApp).toHaveBeenCalledWith(
+      config,
+      "+351912345678",
+      "olá",
+      "PT"
+    );
   });
 
   it("normalizes entitlement refusal", async () => {

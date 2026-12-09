@@ -108,6 +108,21 @@ describe("sendWhatsApp", () => {
     expect(result.error).toContain("WhatsApp API 401");
   });
 
+  it("falha ao ler o corpo não converte uma rejeição HTTP confirmada em incógnita", async () => {
+    mocks.fetch.mockResolvedValue({
+      ok: false,
+      status: 400,
+      text: vi.fn().mockRejectedValue(new Error("body reset")),
+    });
+
+    const result = await sendWhatsApp(validConfig, "0912345678", "Hello");
+
+    expect(result).toEqual({
+      error: "WhatsApp API 400: ",
+      success: false,
+    });
+  });
+
   it("returns error when token is empty", async () => {
     const noTokenConfig = { ...validConfig, apiToken: "" };
 
@@ -131,7 +146,11 @@ describe("sendWhatsApp", () => {
 
     const result = await sendWhatsApp(validConfig, "0912345678", "Hello");
 
-    expect(result).toEqual({ success: false, error: "Network timeout" });
+    expect(result).toEqual({
+      error: "Network timeout",
+      success: false,
+      uncertain: true,
+    });
   });
 
   it("returns error on unknown thrown value", async () => {
@@ -139,7 +158,11 @@ describe("sendWhatsApp", () => {
 
     const result = await sendWhatsApp(validConfig, "0912345678", "Hello");
 
-    expect(result).toEqual({ success: false, error: "Unknown error" });
+    expect(result).toEqual({
+      error: "Unknown error",
+      success: false,
+      uncertain: true,
+    });
   });
 });
 

@@ -425,6 +425,21 @@ describe("POST /api/public/sms/inbound/:token", () => {
     expect(prisma.customer.update).not.toHaveBeenCalled();
   });
 
+  it("Pro: PARAR com revogação incompleta falha o webhook para reentrega", async () => {
+    mocks.handleInboundSms.mockResolvedValueOnce(true);
+    const app = buildApp(fakePrisma());
+    const res = await app.inject({
+      method: "POST",
+      payload: {
+        ...inboundPayload,
+        payload: { ...inboundPayload.payload, message: "PARAR" },
+      },
+      url: "/api/public/sms/inbound/tok-abc",
+    });
+    expect(res.statusCode).toBe(500);
+    expect(mocks.handleInboundSms).toHaveBeenCalledTimes(1);
+  });
+
   it("free mode: texto com «parar» embutido não revoga (exact-match)", async () => {
     const prisma = fakePrisma({ ...SMS_ROW, cloudEntitlements: [] });
     const app = buildApp(prisma);

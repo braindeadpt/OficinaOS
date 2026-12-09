@@ -140,6 +140,7 @@ export async function syncSmsInbound(
   prisma: PrismaClient,
   apiUrl: string,
   token: string,
+  shopId: string | null | undefined,
   log: FastifyBaseLogger,
   notifyCtx: NotifyContext | undefined,
   modules: string[] = []
@@ -149,7 +150,15 @@ export async function syncSmsInbound(
   }
   smsCycleRunning = true;
   try {
-    await syncSmsInboundCycle(prisma, apiUrl, token, log, notifyCtx, modules);
+    await syncSmsInboundCycle(
+      prisma,
+      apiUrl,
+      token,
+      shopId,
+      log,
+      notifyCtx,
+      modules
+    );
   } finally {
     smsCycleRunning = false;
   }
@@ -159,6 +168,7 @@ async function syncSmsInboundCycle(
   prisma: PrismaClient,
   apiUrl: string,
   token: string,
+  shopId: string | null | undefined,
   log: FastifyBaseLogger,
   notifyCtx: NotifyContext | undefined,
   modules: string[] = []
@@ -175,6 +185,17 @@ async function syncSmsInboundCycle(
   }
 
   const settings = await getOrCreateShopSettings(prisma);
+  // A batch foi lida com as credenciais da loja capturadas antes do fetch.
+  // Se o pairing mudou entretanto para outra loja/endpoint, estes itens não
+  // podem ser processados nem confirmados com a identidade nova; uma rotação
+  // de token da MESMA loja continua válida e por isso não entra na comparação.
+  if (
+    !shopId ||
+    settings.cloudShopId !== shopId ||
+    settings.cloudApiUrl !== apiUrl
+  ) {
+    return;
+  }
   const ctx: BotReplyCtx = {
     ai: {
       apiUrl,
@@ -221,13 +242,7 @@ async function syncSmsInboundCycle(
       }
       continue;
     }
-    if (
-      await processReceived(
-        ctx,
-        { apiUrl, shopId: settings.cloudShopId, token },
-        item
-      )
-    ) {
+    if (await processReceived(ctx, { apiUrl, shopId, token }, item)) {
       ackIds.push(item.id);
     }
   }

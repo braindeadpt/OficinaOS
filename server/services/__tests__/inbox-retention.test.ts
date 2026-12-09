@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { cleanupBotInboundReceipts } from "../inbox.service.js";
 
 describe("cleanupBotInboundReceipts", () => {
-  it("aplica a retenção da inbox às sequências DONE e UNCERTAIN", async () => {
+  it("aplica a retenção da inbox às sequências DONE, FAILED e UNCERTAIN", async () => {
     const receiptDeleteMany = vi.fn(async () => ({ count: 0 }));
     const sequenceDeleteMany = vi.fn(async (_args: unknown) => ({ count: 0 }));
     const prisma = {
@@ -23,7 +23,7 @@ describe("cleanupBotInboundReceipts", () => {
         status: { in: string[] };
       };
     };
-    expect(args.where.status).toEqual({ in: ["DONE", "UNCERTAIN"] });
+    expect(args.where.status).toEqual({ in: ["DONE", "FAILED", "UNCERTAIN"] });
     expect(args.where.processedAt.lt).toBeInstanceOf(Date);
   });
 });

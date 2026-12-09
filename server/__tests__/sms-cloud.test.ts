@@ -13,6 +13,8 @@ const mocks = vi.hoisted(() => ({
       botAiEnabled: false,
       botAvgRepairDaysAfterPart: 1,
       botInfoText: null,
+      cloudApiUrl: "https://c",
+      cloudShopId: "shop-1",
       currency: "EUR",
       phone: "210000000",
       shopName: "Loja X",
@@ -129,9 +131,15 @@ describe("syncSmsInbound", () => {
       })
       .mockResolvedValueOnce({ ok: true, status: 200 }) // reply send
       .mockResolvedValueOnce({ ok: true, status: 200 }); // ack
-    await syncSmsInbound(fakePrisma(), "https://c", "tok", log, undefined, [
-      "sms",
-    ]);
+    await syncSmsInbound(
+      fakePrisma(),
+      "https://c",
+      "tok",
+      "shop-1",
+      log,
+      undefined,
+      ["sms"]
+    );
     const replyCall = mocks.cloudFetch.mock.calls[1];
     expect(replyCall[1]).toBe("/sms/send");
     expect(
@@ -166,9 +174,15 @@ describe("syncSmsInbound", () => {
           ok: true,
         })
         .mockResolvedValueOnce({ ok: true, status: 200 });
-      await syncSmsInbound(fakePrisma(), "https://c", "tok", log, undefined, [
-        "sms",
-      ]);
+      await syncSmsInbound(
+        fakePrisma(),
+        "https://c",
+        "tok",
+        "shop-1",
+        log,
+        undefined,
+        ["sms"]
+      );
       return mocks.handleInboundMessage.mock.calls[0]?.[0] as {
         timezone?: string;
       };
@@ -183,6 +197,8 @@ describe("syncSmsInbound", () => {
 
       process.env.TZ = "America/New_York";
       mocks.getOrCreateShopSettings.mockResolvedValueOnce({
+        cloudApiUrl: "https://c",
+        cloudShopId: "shop-1",
         timezone: "Africa/Algiers",
       });
       expect((await runOnce()).timezone).toBe("Africa/Algiers");
@@ -230,7 +246,9 @@ describe("syncSmsInbound", () => {
         ok: true,
       })
       .mockResolvedValueOnce({ ok: true }); // ack
-    await syncSmsInbound(prisma, "https://c", "tok", log, undefined, ["sms"]);
+    await syncSmsInbound(prisma, "https://c", "tok", "shop-1", log, undefined, [
+      "sms",
+    ]);
     const updates = (prisma as { outbox: { update: ReturnType<typeof vi.fn> } })
       .outbox.update.mock.calls;
     expect(updates[0][0].data.status).toBe("SENT");
@@ -246,9 +264,15 @@ describe("syncSmsInbound", () => {
 
   it("fila indisponível → sai sem ack nem erro", async () => {
     mocks.cloudFetch.mockResolvedValueOnce({ ok: false, status: 503 });
-    await syncSmsInbound(fakePrisma(), "https://c", "tok", log, undefined, [
-      "sms",
-    ]);
+    await syncSmsInbound(
+      fakePrisma(),
+      "https://c",
+      "tok",
+      "shop-1",
+      log,
+      undefined,
+      ["sms"]
+    );
     expect(mocks.cloudFetch).toHaveBeenCalledTimes(1);
     expect(mocks.handleInboundMessage).not.toHaveBeenCalled();
   });

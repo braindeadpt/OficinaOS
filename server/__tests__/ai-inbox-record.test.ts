@@ -921,6 +921,14 @@ describe("recordInboundMessage", () => {
     expect(inboxConversationKey("sms", "351912345678")).not.toBe(
       inboxConversationKey("whatsapp", "351912345678")
     );
+    // GB com trunk zero e equivalente internacional convergem no destino
+    // canonical E.164 usado pela resposta diferida.
+    expect(inboxConversationKey("sms", "07911123456", "GB")).toBe(
+      "sms:447911123456"
+    );
+    expect(inboxConversationKey("sms", "+447911123456", "GB")).toBe(
+      "sms:447911123456"
+    );
   });
 });
 

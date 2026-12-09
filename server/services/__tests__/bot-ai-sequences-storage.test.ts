@@ -5,6 +5,7 @@ import {
   claimDueBotAiSequences,
   completeUncertainBotAiSequence,
   enqueueBotAiSequenceMessage,
+  exhaustBotAiSequenceGeneration,
   finishBotAiSequenceSuccess,
 } from "../bot-ai-sequences.js";
 
@@ -514,5 +515,85 @@ describe("bot-ai-sequences — estado persistente", () => {
       new Date("2026-01-01T10:00:09.000Z")
     );
     expect(claimed).toEqual([]);
+  });
+  it("esgotamento com tudo coberto fica terminal FAILED em vez de voltar já a PENDING", async () => {
+    const update = vi.fn(async () => ({}));
+    const deleteMany = vi.fn(async () => ({}));
+    const tx = {
+      $executeRaw: vi.fn(async () => 1),
+      botAiReplySequence: {
+        findUnique: vi.fn(async () => ({
+          claimToken: "token",
+          generation: 2,
+          id: "seq-1",
+          status: "PROCESSING",
+        })),
+        update,
+      },
+      botAiReplySequenceMessage: {
+        count: vi.fn(async () => 0),
+        deleteMany,
+      },
+    };
+    await exhaustBotAiSequenceGeneration(prismaFor(tx), {
+      claimToken: "token",
+      generation: 2,
+      now: NOW,
+      processedMessageIds: ["row-1"],
+      sequenceId: "seq-1",
+    });
+    expect(deleteMany).toHaveBeenCalledWith({
+      where: {
+        OR: [{ id: { in: ["row-1"] } }, { submittedGeneration: { not: null } }],
+        sequenceId: "seq-1",
+      },
+    });
+    expect(update).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        processedAt: NOW,
+        status: "FAILED",
+      }),
+      where: { id: "seq-1" },
+    });
+  });
+
+  it("esgotamento com perguntas descobertas avança uma geração com orçamento próprio", async () => {
+    const update = vi.fn(async () => ({}));
+    const tx = {
+      $executeRaw: vi.fn(async () => 1),
+      botAiReplySequence: {
+        findUnique: vi.fn(async () => ({
+          claimToken: "token",
+          generation: 2,
+          id: "seq-1",
+          status: "PROCESSING",
+        })),
+        update,
+      },
+      botAiReplySequenceMessage: {
+        count: vi.fn(async () => 1),
+        deleteMany: vi.fn(async () => ({})),
+      },
+    };
+    await exhaustBotAiSequenceGeneration(prismaFor(tx), {
+      claimToken: "token",
+      generation: 2,
+      now: NOW,
+      processedMessageIds: ["row-covered"],
+      sequenceId: "seq-1",
+    });
+    expect(update).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        attemptCount: 0,
+        claimToken: null,
+        dueAt: new Date(NOW.getTime() + 30_000),
+        generation: { increment: 1 },
+        processingStartedAt: null,
+        reservedGeneration: null,
+        reservedReply: null,
+        status: "PENDING",
+      }),
+      where: { id: "seq-1" },
+    });
   });
 });

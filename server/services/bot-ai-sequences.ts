@@ -649,6 +649,101 @@ export async function finishBotAiSequenceSuccess(
 }
 
 /**
+ * Esgota o orçamento de retries da geração atual sem a deixar imediatamente
+ * elegível outra vez. Mensagens já submetidas saem da fila; se restarem
+ * perguntas nunca submetidas, a sequência avança uma geração interna com o
+ * seu próprio orçamento (sem resposta nova nem envio duplicado). Sem trabalho
+ * por cobrir, a sequência fica terminal FAILED para reconciliação/limpeza.
+ */
+export async function exhaustBotAiSequenceGeneration(
+  prisma: PrismaClient,
+  input: {
+    claimToken: string;
+    generation: number;
+    now?: Date;
+    processedMessageIds: string[];
+    sequenceId: string;
+  }
+): Promise<void> {
+  const now = input.now ?? new Date();
+  await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT "id" FROM "bot_ai_reply_sequences" WHERE "id" = ${input.sequenceId} FOR UPDATE`;
+    const fresh = await tx.botAiReplySequence.findUnique({
+      select: { id: true, status: true, generation: true, claimToken: true },
+      where: { id: input.sequenceId },
+    });
+    if (
+      !fresh ||
+      fresh.status !== "PROCESSING" ||
+      fresh.claimToken !== input.claimToken
+    ) {
+      return;
+    }
+
+    if (fresh.generation !== input.generation) {
+      // Texto novo já substituiu esta geração e tem o seu próprio orçamento;
+      // apenas larga o claim velho sem apagar cobertura ambígua.
+      await tx.botAiReplySequence.update({
+        data: {
+          claimToken: null,
+          processingStartedAt: null,
+          status: "PENDING",
+        },
+        where: { id: fresh.id },
+      });
+      return;
+    }
+
+    await tx.botAiReplySequenceMessage.deleteMany({
+      where: {
+        OR: [
+          { id: { in: input.processedMessageIds } },
+          { submittedGeneration: { not: null } },
+        ],
+        sequenceId: fresh.id,
+      },
+    });
+    const remaining = await tx.botAiReplySequenceMessage.count({
+      where: { sequenceId: fresh.id },
+    });
+    if (remaining === 0) {
+      await tx.botAiReplySequence.update({
+        data: {
+          aiReplySlotClaimedAt: null,
+          pendingAiReplySlotClaimedAt: null,
+          pendingAiReplySlotGeneration: null,
+          reservedGeneration: null,
+          reservedReply: null,
+          claimToken: null,
+          processedAt: now,
+          processingStartedAt: null,
+          status: "FAILED",
+        },
+        where: { id: fresh.id },
+      });
+      return;
+    }
+
+    // As perguntas nunca submetidas continuam elegíveis, mas não herdam o
+    // orçamento já esgotado: a geração interna nova recomeça em backoff e a
+    // resposta é recomposta (o rascunho reservado pertencia à geração velha).
+    await tx.botAiReplySequence.update({
+      data: {
+        attemptCount: 0,
+        dueAt: new Date(now.getTime() + 30_000),
+        generation: { increment: 1 },
+        reservedGeneration: null,
+        reservedReply: null,
+        claimToken: null,
+        processingStartedAt: null,
+        status: "PENDING",
+      },
+      where: { id: fresh.id },
+    });
+  });
+}
+
+/**
  * Fecha uma submissão incerta sem a reenviar. O texto da resposta fica
  * arquivado para reconciliação humana mesmo quando a gravação na inbox falha
  * ou o módulo está desligado; as mensagens transitórias saem como no sucesso.

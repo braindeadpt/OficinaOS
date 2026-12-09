@@ -363,3 +363,47 @@ it("encaminha a rota pinned mesmo quando a conta Meta não tem identidade", asyn
     await stop();
   }
 });
+
+it.each([
+  ["sms_cloud", false, true],
+  ["sms_lan", false, false],
+] as const)("gate SMS respeita o transporte pinned: %s", async (replyTransport, smsEnabled, expectedEnabled) => {
+  vi.useFakeTimers();
+  const settings = {
+    botAiEnabled: true,
+    cloudApiUrl: "http://cloud",
+    cloudEntitlements: ["sms"],
+    cloudShopTokenEncrypted: "test",
+    cloudSyncedAt: new Date(),
+    smsEnabled,
+  };
+  const sequence = {
+    channel: "sms",
+    claimToken: "claim",
+    conversationKey: "sms:123",
+    generation: 1,
+    id: "row-transport",
+    messages: [],
+    phone: "123",
+    replyAccount: "account",
+    replyTransport,
+  };
+  const app = {
+    prisma: { botAiReplySequence: { updateMany: vi.fn() } },
+    log: { warn: vi.fn() },
+  } as unknown as FastifyInstance;
+  let enabled: boolean | undefined;
+  mock.claim.mockResolvedValueOnce([sequence]).mockResolvedValue([]);
+  mock.settings.mockResolvedValue(settings);
+  mock.process.mockImplementation((ctx) => {
+    enabled = ctx.ai?.enabled;
+    return Promise.resolve();
+  });
+  const stop = startBotAiSequenceWorker(app);
+  try {
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(enabled).toBe(expectedEnabled);
+  } finally {
+    await stop();
+  }
+});

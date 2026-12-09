@@ -521,6 +521,7 @@ export async function syncCloudEntitlements(
           prisma,
           settings.cloudApiUrl ?? "",
           token,
+          settings.cloudShopId,
           log,
           notifyCtx,
           modules

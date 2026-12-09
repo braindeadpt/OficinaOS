@@ -190,7 +190,11 @@ describe("sendSms", () => {
       vi.fn(() => Promise.reject(new Error("ECONNREFUSED")))
     );
     const res = await sendSms(config, "912345678", "hi");
-    expect(res).toEqual({ error: "ECONNREFUSED", success: false });
+    expect(res).toEqual({
+      error: "ECONNREFUSED",
+      success: false,
+      uncertain: true,
+    });
   });
 });
 
@@ -262,5 +266,24 @@ describe("handleInboundSms", () => {
     expect(body.textMessage.text).toContain("Nao encontrei reparacoes");
     // Escalated: staff was looked up
     expect(mocks.findManyUsers).toHaveBeenCalled();
+  });
+  it("PARAR com transação de revogação falhada devolve falha reentregável", async () => {
+    const fetchMock = fetchOk();
+    vi.stubGlobal("fetch", fetchMock);
+    const prisma = fakePrisma(ENABLED_ROW) as unknown as {
+      $transaction: ReturnType<typeof vi.fn>;
+    };
+    prisma.$transaction.mockRejectedValueOnce(new Error("db down"));
+
+    const result = await handleInboundSms(
+      prisma as never,
+      log,
+      undefined,
+      "351912345678",
+      "PARAR"
+    );
+
+    expect(result).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

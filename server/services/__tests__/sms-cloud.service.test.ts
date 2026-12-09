@@ -26,8 +26,10 @@ describe("syncSmsInbound", () => {
     vi.clearAllMocks();
     mocks.getOrCreateShopSettings.mockResolvedValue({
       botAiEnabled: true,
+      cloudApiUrl: "https://cloud.example",
       cloudEntitlements: ["sms", "ai-inbox"],
       cloudShopId: "shop-1",
+      cloudShopTokenEncrypted: "enc:token-novo",
       cloudSyncedAt: new Date(),
       countryCode: "PT",
       currency: "EUR",
@@ -57,6 +59,7 @@ describe("syncSmsInbound", () => {
       {} as never,
       "https://cloud.example",
       "tok",
+      "shop-1",
       { error: vi.fn(), info: vi.fn(), warn: vi.fn() } as never,
       undefined,
       ["sms"]
@@ -72,6 +75,43 @@ describe("syncSmsInbound", () => {
         },
       })
     );
+  });
+
+  it("descarta uma batch lida pela loja antiga quando o pairing mudou a meio do poll", async () => {
+    mocks.getOrCreateShopSettings.mockResolvedValue({
+      cloudApiUrl: "https://cloud.example",
+      cloudEntitlements: ["sms"],
+      cloudShopId: "shop-2",
+      cloudSyncedAt: new Date(),
+    });
+    mocks.cloudFetch.mockResolvedValueOnce({
+      body: {
+        messages: [
+          {
+            createdAt: "2026-01-01T10:00:00.000Z",
+            fromPhone: "351900000000",
+            id: "sms-in-shop-change",
+            kind: "RECEIVED",
+            text: "olá",
+          },
+        ],
+      },
+      ok: true,
+    });
+
+    await syncSmsInbound(
+      {} as never,
+      "https://cloud.example",
+      "tok-loja-1",
+      "shop-1",
+      { error: vi.fn(), info: vi.fn(), warn: vi.fn() } as never,
+      undefined,
+      ["sms"]
+    );
+
+    expect(mocks.handleInboundMessage).not.toHaveBeenCalled();
+    // Sem ack: a fila da loja antiga não é confirmada com a identidade nova.
+    expect(mocks.cloudFetch).toHaveBeenCalledTimes(1);
   });
 });
 

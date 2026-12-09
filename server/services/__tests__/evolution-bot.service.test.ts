@@ -25,6 +25,7 @@ const mocks = vi.hoisted(() => ({
     })
   ),
   updateSettings: vi.fn(async () => ({})),
+  updateManySettings: vi.fn(async () => ({ count: 1 })),
 }));
 
 vi.mock("../../lib/crypto.js", () => ({
@@ -51,9 +52,16 @@ vi.mock("../evolution.service.js", () => ({
 import {
   handleEvolutionInbound,
   sendViaEvolutionAntiBan,
+  suspendEvolutionBotIfSessionClosed,
 } from "../evolution-bot.service.js";
 
-const prisma = { shopSettings: { update: mocks.updateSettings } } as never;
+const prisma = {
+  botInboundReceipt: { findUnique: vi.fn(async () => null) },
+  shopSettings: {
+    update: mocks.updateSettings,
+    updateMany: mocks.updateManySettings,
+  },
+} as never;
 const log = { warn: vi.fn(), error: vi.fn(), info: vi.fn() } as never;
 
 const SETTINGS = {
@@ -520,6 +528,66 @@ describe("handleEvolutionInbound — proteções anti-ban", () => {
     expect(mocks.handleInboundMessage).toHaveBeenCalledTimes(1);
   });
 
+  it("reentrega com submissão incerta recupera o recibo antes do teto diário", async () => {
+    vi.resetModules();
+    const fresh = await import("../evolution-bot.service.js");
+    mocks.getOrCreateShopSettings.mockResolvedValue({
+      ...SETTINGS,
+      whatsappBotDailyCap: 0,
+    });
+    const lookup = (
+      prisma as unknown as {
+        botInboundReceipt: { findUnique: ReturnType<typeof vi.fn> };
+      }
+    ).botInboundReceipt.findUnique;
+    lookup.mockResolvedValueOnce({
+      handoffPendingAt: null,
+      replyDoneAt: null,
+      replyStartedAt: new Date(),
+    });
+    mocks.handleInboundMessage.mockImplementationOnce(
+      async () =>
+        ({
+          reply: { text: "" },
+          sent: true,
+        }) as never
+    );
+
+    await expect(
+      fresh.handleEvolutionInbound(prisma, log, undefined, envelope())
+    ).resolves.toBe(false);
+
+    // Mesmo com cap=0 a reparação do recibo correu; não houve nova vaga
+    // nem nova tentativa no transporte.
+    expect(mocks.handleInboundMessage).toHaveBeenCalledTimes(1);
+    expect(mocks.sendEvolutionText).not.toHaveBeenCalled();
+  });
+
+  it("handoff incompleto na recuperação continua a pedir reentrega", async () => {
+    const lookup = (
+      prisma as unknown as {
+        botInboundReceipt: { findUnique: ReturnType<typeof vi.fn> };
+      }
+    ).botInboundReceipt.findUnique;
+    lookup.mockResolvedValueOnce({
+      handoffPendingAt: new Date(),
+      replyDoneAt: new Date(),
+      replyStartedAt: null,
+    });
+    mocks.handleInboundMessage.mockImplementationOnce(
+      async () =>
+        ({
+          handoffIncomplete: true,
+          reply: { text: "" },
+          sent: false,
+        }) as never
+    );
+
+    await expect(
+      handleEvolutionInbound(prisma, log, undefined, envelope())
+    ).resolves.toBe(true);
+  });
+
   it("PARAR de número dual-role (staff ponto + cliente) → ponto responde E consentimento revoga", async () => {
     // O ponto corre antes do pipeline de clientes: sem a revogação
     // transversal o PARAR morria como "comando desconhecido" e os
@@ -599,6 +667,31 @@ describe("handleEvolutionInbound — proteções anti-ban", () => {
     expect(mocks.handleInboundMessage).not.toHaveBeenCalled();
   });
 
+  it("sessão fechada da conta antiga não suspende a conta Evolution substituta", async () => {
+    mocks.getEvolutionState.mockResolvedValue("close");
+    mocks.getOrCreateShopSettings.mockResolvedValue({
+      ...SETTINGS,
+      evolutionInstance: "instancia-nova",
+    });
+
+    const applied = await suspendEvolutionBotIfSessionClosed({
+      config: {
+        apiKey: "evo-key",
+        baseUrl: "http://evo:8080",
+        instance: "oficinaos",
+      },
+      log,
+      phone: "351912345678",
+      prisma,
+      text: "texto",
+    });
+
+    expect(applied).toBe(false);
+    expect(mocks.updateManySettings).not.toHaveBeenCalled();
+    expect(mocks.updateSettings).not.toHaveBeenCalled();
+    expect(mocks.escalateToStaff).not.toHaveBeenCalled();
+  });
+
   it("sessão fechada no envio → suspende o bot e avisa o staff", async () => {
     mocks.sendEvolutionText.mockResolvedValue({
       error: "Connection Closed",
@@ -608,7 +701,7 @@ describe("handleEvolutionInbound — proteções anti-ban", () => {
     const p = handleEvolutionInbound(prisma, log, undefined, envelope());
     await vi.runAllTimersAsync();
     await p;
-    expect(mocks.updateSettings).toHaveBeenCalledWith(
+    expect(mocks.updateManySettings).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
           whatsappBotSuspendedAt: expect.any(Date),

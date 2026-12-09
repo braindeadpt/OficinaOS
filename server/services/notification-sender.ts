@@ -16,6 +16,8 @@ interface SendResult {
   /** wamid da mensagem aceite — correlação de reply-quote (ponto). */
   messageId?: string;
   success: boolean;
+  /** A Graph pode ter aceite a mensagem antes de a resposta se perder. */
+  uncertain?: boolean;
 }
 
 /** wamid da resposta Graph (`messages[0].id`) — best-effort: corpo
@@ -58,14 +60,24 @@ export async function sendWhatsApp(
       const messageId = await graphMessageId(response);
       return { ...(messageId ? { messageId } : {}), success: true };
     }
-    const body = await response.text();
+    let body = "";
+    try {
+      body = await response.text();
+    } catch {
+      // O status já confirma a rejeição; uma falha a ler o corpo não a
+      // converte em entrega incerta.
+      body = "";
+    }
     return {
       success: false,
       error: `WhatsApp API ${response.status}: ${body.slice(0, 200)}`,
     };
   } catch (err) {
+    // Timeout/reset depois do POST sair não prova não-submissão — a
+    // resposta diferida não pode repetir este texto como falha confirmada.
     return {
       success: false,
+      uncertain: true,
       error: err instanceof Error ? err.message : "Unknown error",
     };
   }

@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   claimDueBotAiSequences: vi.fn(),
   completeUncertainBotAiSequence: vi.fn(async () => undefined),
   enqueueBotAiSequenceMessage: vi.fn(async () => "enqueued" as const),
+  exhaustBotAiSequenceGeneration: vi.fn(async () => undefined),
   finishBotAiSequenceSuccess: vi.fn(async () => undefined),
   probeBotRules: vi.fn(),
   recordInboundMessage: vi.fn(async () => ({
@@ -32,6 +33,7 @@ vi.mock("../bot-ai-sequences.js", () => ({
   claimDueBotAiSequences: mocks.claimDueBotAiSequences,
   completeUncertainBotAiSequence: mocks.completeUncertainBotAiSequence,
   enqueueBotAiSequenceMessage: mocks.enqueueBotAiSequenceMessage,
+  exhaustBotAiSequenceGeneration: mocks.exhaustBotAiSequenceGeneration,
   finishBotAiSequenceSuccess: mocks.finishBotAiSequenceSuccess,
   requeueBotAiSequence: mocks.requeueBotAiSequence,
   requeueInterruptedBotAiSequence: mocks.requeueInterruptedBotAiSequence,
@@ -159,6 +161,7 @@ function makePrisma() {
           id: "conv-1",
         })
       ),
+      update: vi.fn(async () => ({})),
       updateMany: vi.fn(async () => ({ count: 1 })),
     },
     job: { findMany: vi.fn(async () => []) },
@@ -638,13 +641,13 @@ describe("espera da IA por sequências", () => {
 
     await retryClaimedBotAiSequence({} as never, sequence);
 
-    expect(mocks.finishBotAiSequenceSuccess).toHaveBeenCalledWith(
+    expect(mocks.exhaustBotAiSequenceGeneration).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({
-        failed: true,
         processedMessageIds: ["row-covered"],
       })
     );
+    expect(mocks.finishBotAiSequenceSuccess).not.toHaveBeenCalled();
   });
 
   it("PARAR em modo só-ponto cancela a sequência sem confirmar ao cliente", async () => {
@@ -1301,6 +1304,47 @@ describe("espera da IA por sequências", () => {
     expect(input.userText).toBe("pergunta nova");
     expect(input.history).toEqual([]);
     expect(send).toHaveBeenCalledWith("só a pergunta nova");
+  });
+
+  it("com tudo coberto recupera só o handoff pendente — sem nova resposta nem IA", async () => {
+    const prisma = makePrisma();
+    const key = "whatsapp:bot-ai-sequence:seq-1:1";
+    prisma.receipts.set(key, {
+      handoffCompletedAt: null,
+      handoffPendingAt: new Date("2026-01-01T10:00:09.500Z"),
+      jobCode: null,
+      jobId: null,
+      replyDoneAt: new Date("2026-01-01T10:00:09.400Z"),
+      replyFailedAt: null,
+      replyStartedAt: null,
+      replySubmittedAt: new Date("2026-01-01T10:00:09.200Z"),
+      silentReply: false,
+    });
+    prisma.inboxConversation.findUnique.mockResolvedValue({
+      aiPausedAt: null,
+      aiReplyCount: 0,
+      escalatedAt: new Date("2026-01-01T10:00:10.000Z"),
+      id: "conv-1",
+    });
+    const sequence = claimedSequence(["pergunta já respondida"]);
+    sequence.messages[0].submittedExternalId = "bot-ai-sequence:seq-1:1";
+    sequence.messages[0].submittedGeneration = 1;
+    const send = vi.fn(async () => true);
+
+    await processClaimedBotAiSequence(makeCtx(prisma), sequence, {
+      channelLabel: "WhatsApp",
+      send,
+    });
+
+    expect(send).not.toHaveBeenCalled();
+    expect(mocks.askBotAi).not.toHaveBeenCalled();
+    const recoveredReceipt = prisma.receipts.get(key);
+    expect(recoveredReceipt?.handoffPendingAt).toBeNull();
+    expect(recoveredReceipt?.handoffCompletedAt).toBeInstanceOf(Date);
+    expect(mocks.finishBotAiSequenceSuccess).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ processedMessageIds: [] })
+    );
   });
 
   it("conversa assumida a meio da espera cancela sem resposta", async () => {

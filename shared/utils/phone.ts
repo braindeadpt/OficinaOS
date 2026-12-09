@@ -132,6 +132,9 @@ export function internationalPhoneDigits(
     digits = digits.slice(2);
   }
   if (!international) {
+    // O zero inicial é trunk nacional (GB/FR), nunca parte do formato
+    // internacional — sem retirá-lo "07911…" virava "+07911…" no envio.
+    digits = digits.replace(LEADING_ZEROS, "");
     const nationalLen = NATIONAL_NUMBER_LENGTHS[countryCode] ?? 15;
     if (digits.length <= nationalLen) {
       digits = `${COUNTRY_DIAL_CODES[countryCode] ?? COUNTRY_DIAL_CODES.PT}${digits}`;

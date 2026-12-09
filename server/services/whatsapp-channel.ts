@@ -220,7 +220,6 @@ type LegacyLocalSender = (config: WhatsAppConfig) => Promise<SendResult>;
 const FALLBACK_SAFE_NETWORK_CODES = new Set([
   "EAI_AGAIN",
   "ECONNREFUSED",
-  "ECONNRESET",
   "ENOTFOUND",
 ]);
 
@@ -284,17 +283,14 @@ async function sendViaCloud(
     return null;
   });
   if (!res) {
-    const timedOut =
-      typeof networkFailure === "object" &&
-      networkFailure !== null &&
-      "name" in networkFailure &&
-      (networkFailure as { name?: unknown }).name === "AbortError";
+    const fallbackSafe = canFallbackAfterNetworkError(networkFailure);
     return {
       error: "a aguardar ligação à cloud",
-      ...(canFallbackAfterNetworkError(networkFailure)
+      ...(fallbackSafe
         ? { fallbackReason: "cloud_network_error" as const }
-        : {}),
-      ...(timedOut ? { uncertain: true } : {}),
+        : // Sem prova de falha antes da submissão, a Cloud pode já ter
+          // aceite o texto — nunca fallback nem retry como rejeição.
+          { uncertain: true }),
       success: false,
     };
   }
@@ -382,14 +378,14 @@ async function tryLegacyLocalFallback(
   ) {
     return null;
   }
+  if (beforeSend && !(await beforeSend().catch(() => false))) {
+    return { error: "cancelado", success: false };
+  }
   try {
     await recordWhatsAppMigrationEvent(prisma, "LOCAL_FALLBACK", reason);
   } catch {
     // Sem evento persistido não há fallback: a auditoria é parte do uso.
     return null;
-  }
-  if (beforeSend && !(await beforeSend().catch(() => false))) {
-    return { error: "cancelado", success: false };
   }
   return await sendLocal(config);
 }

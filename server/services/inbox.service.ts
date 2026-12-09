@@ -920,7 +920,7 @@ export async function cleanupBotInboundReceipts(
   const removedSequences = await prisma.botAiReplySequence.deleteMany({
     where: {
       processedAt: { lt: cutoff },
-      status: { in: ["DONE", "UNCERTAIN"] },
+      status: { in: ["DONE", "FAILED", "UNCERTAIN"] },
     },
   });
   if (removedSequences.count > 0) {

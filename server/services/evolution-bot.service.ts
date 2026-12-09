@@ -227,12 +227,27 @@ function dailyCapExceeded(cap: number): boolean {
 async function suspendBot(
   prisma: PrismaClient,
   ctx: BotReplyCtx,
-  msg: InboundMessage
-): Promise<void> {
-  await prisma.shopSettings.update({
+  msg: InboundMessage,
+  config: EvolutionConfig
+): Promise<boolean> {
+  // Escrita condicional na mesma conta que devolveu `close`: se o operador
+  // trocou de instância/endpoint entretanto, count=0 e não se suspende nem
+  // se alerta a conta substituta. O null cobre a instância default legada.
+  const instanceWhere =
+    config.instance === "oficinaos"
+      ? [{ evolutionInstance: "oficinaos" }, { evolutionInstance: null }]
+      : [{ evolutionInstance: config.instance }];
+  const suspended = await prisma.shopSettings.updateMany({
     data: { whatsappBotSuspendedAt: new Date() },
-    where: { id: "default" },
+    where: {
+      id: "default",
+      evolutionUrl: config.baseUrl,
+      OR: instanceWhere,
+    },
   });
+  if (suspended.count !== 1) {
+    return false;
+  }
   ctx.log.warn(
     "evolution-bot: sessão fechada — bot suspenso até re-aceite do termo"
   );
@@ -243,6 +258,7 @@ async function suspendBot(
     null,
     null
   );
+  return true;
 }
 
 /** Confirma uma falha de sessão Evolution e aplica a mesma suspensão do
@@ -265,6 +281,22 @@ export async function suspendEvolutionBotIfSessionClosed(args: {
   if (!SESSION_STATES.has(state)) {
     return false;
   }
+  // A config usada no envio é um snapshot. Se o operador trocou para outra
+  // instância/conta entretanto, o `close` da antiga não pode suspender a
+  // substituta — só se a conta ativa ainda for a mesma é que a suspensão
+  // (e o alerta ao staff) se aplicam.
+  const currentSettings = await getOrCreateShopSettings(prisma).catch(
+    () => null
+  );
+  const activeConfig = currentSettings
+    ? evolutionConfigOf(currentSettings)
+    : null;
+  if (
+    !activeConfig ||
+    evolutionReplyAccount(activeConfig) !== evolutionReplyAccount(config)
+  ) {
+    return false;
+  }
   const msg = {
     createdAt: new Date().toISOString(),
     fromPhone: phone,
@@ -272,8 +304,12 @@ export async function suspendEvolutionBotIfSessionClosed(args: {
     messageType: "text",
     text,
   } satisfies InboundMessage;
-  await suspendBot(prisma, { log, notifyCtx, prisma } as BotReplyCtx, msg);
-  return true;
+  return await suspendBot(
+    prisma,
+    { log, notifyCtx, prisma } as BotReplyCtx,
+    msg,
+    config
+  );
 }
 
 type Settings = Awaited<ReturnType<typeof getOrCreateShopSettings>>;
@@ -749,6 +785,52 @@ async function processParsed(
   );
 }
 
+/** Recuperação de recibo/handoff numa reentrega: true/false é o resultado
+ *  final; null significa que não há recuperação aceite/incerta pendente. */
+async function recoverEvolutionReceiptIfPending(
+  prisma: PrismaClient,
+  ctx: BotReplyCtx,
+  config: EvolutionConfig,
+  msg: InboundMessage
+): Promise<boolean | null> {
+  const priorReceipt = await prisma.botInboundReceipt
+    .findUnique({
+      select: {
+        handoffPendingAt: true,
+        replyDoneAt: true,
+        replyStartedAt: true,
+      },
+      where: {
+        channel_externalId: {
+          channel: ctx.ai?.channel ?? "evolution",
+          externalId: msg.id,
+        },
+      },
+    })
+    .catch(() => null);
+  const pending = Boolean(
+    priorReceipt &&
+      (priorReceipt.handoffPendingAt != null ||
+        (priorReceipt.replyStartedAt != null &&
+          priorReceipt.replyDoneAt == null))
+  );
+  if (!pending) {
+    return null;
+  }
+  const out = await handleInboundMessage(ctx, msg, {
+    channelLabel: "WhatsApp",
+    rateLimitPerHour: RATE_LIMIT_PER_HOUR,
+    replyRoute: {
+      account: evolutionReplyAccount(config),
+      transport: "evolution",
+    },
+    // O estado do recibo suprime um novo envio; este callback é só a
+    // garantia fail-closed se esse estado estiver corrompido.
+    send: () => Promise.resolve(false),
+  });
+  return Boolean(out?.receiptIncomplete || out?.handoffIncomplete);
+}
+
 async function processOne(
   prisma: PrismaClient,
   ctx: BotReplyCtx,
@@ -778,6 +860,15 @@ async function processOne(
     }
     return false;
   }
+  const recovery = await recoverEvolutionReceiptIfPending(
+    prisma,
+    ctx,
+    config,
+    msg
+  );
+  if (recovery !== null) {
+    return recovery;
+  }
   if (dailyCapExceeded(cap)) {
     if (!dayCapNotified) {
       dayCapNotified = true;
@@ -805,7 +896,7 @@ async function processOne(
       send: () => Promise.resolve(true),
       silentSend: true,
     });
-    return Boolean(out?.receiptIncomplete);
+    return Boolean(out?.receiptIncomplete || out?.handoffIncomplete);
   }
 
   // Reserva o slot diário ANTES da resposta (inclui o atraso "a
@@ -832,5 +923,5 @@ async function processOne(
     // antes da submissão: a reserva diária não foi usada e volta atrás.
     dayCount -= 1;
   }
-  return Boolean(out?.receiptIncomplete);
+  return Boolean(out?.receiptIncomplete || out?.handoffIncomplete);
 }

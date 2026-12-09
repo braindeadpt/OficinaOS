@@ -16,6 +16,7 @@ import {
   cancelBotAiSequenceInTransaction,
   completeUncertainBotAiSequence,
   enqueueBotAiSequenceMessage,
+  exhaustBotAiSequenceGeneration,
   finishBotAiSequenceSuccess,
   readCancellationVersion,
   requeueBotAiSequence,
@@ -2820,7 +2821,16 @@ export async function processClaimedBotAiSequence(
     finishClaimedSequence(ctx, sequence, processedMessageIds, uncertainReply);
   const settle = (result: InboundResult) =>
     settleClaimedSequenceResult(ctx, sequence, result, processedMessageIds);
-  const latest = activeMessages.at(-1);
+  // Quando todas as mensagens já foram submetidas mas o handoff ao staff
+  // ficou pendente, a reentrega/recuperação tem de usar a última mensagem
+  // coberta como contexto — sem compor nem enviar outra resposta ao cliente.
+  const coveredMessages = sequence.messages.filter(
+    (message) =>
+      message.submittedGeneration != null || message.submittedExternalId != null
+  );
+  const contextMessages =
+    activeMessages.length > 0 ? activeMessages : coveredMessages;
+  const latest = contextMessages.at(-1);
   if (!latest) {
     await finish();
     return;
@@ -2868,6 +2878,12 @@ export async function processClaimedBotAiSequence(
   });
   if (gate.result) {
     await settle(gate.result);
+    return;
+  }
+  if (activeMessages.length === 0) {
+    // Sem trabalho por responder e sem recuperação reconhecida pelo recibo,
+    // nunca se recompõe texto a partir de mensagens já cobertas.
+    await finish();
     return;
   }
   await assertPriorSequenceSubmissionResolved({
@@ -2940,7 +2956,7 @@ export async function retryClaimedBotAiSequence(
   sequence: ClaimedBotAiSequence
 ) {
   if (sequence.attemptCount >= 5) {
-    await finishBotAiSequenceSuccess(prisma, {
+    await exhaustBotAiSequenceGeneration(prisma, {
       claimToken: sequence.claimToken,
       generation: sequence.generation,
       sequenceId: sequence.id,
@@ -2951,7 +2967,6 @@ export async function retryClaimedBotAiSequence(
             message.submittedExternalId != null
         )
         .map((message) => message.id),
-      failed: true,
     });
     return;
   }

@@ -145,7 +145,7 @@ function sequenceTransport(
           (conversation?.aiPausedAt &&
             conversation.aiPausedAt.getTime() !== allowedPause?.getTime()) ||
           !(
-            canReply(current, sequence.channel) &&
+            canReply(current, sequence.channel, sequence.replyTransport) &&
             (sequence.channel === "sms" ||
               current.whatsappTransport === settings.whatsappTransport)
           )
@@ -192,7 +192,11 @@ function sequenceTransport(
 
 type WorkerSettings = Awaited<ReturnType<typeof getOrCreateShopSettings>>;
 
-function canReply(settings: WorkerSettings, channel: string): boolean {
+function canReply(
+  settings: WorkerSettings,
+  channel: string,
+  replyTransport: string | null
+): boolean {
   if (
     !settings.botAiEnabled ||
     settings.shopMode === "ponto_only" ||
@@ -202,6 +206,11 @@ function canReply(settings: WorkerSettings, channel: string): boolean {
     return false;
   }
   if (channel === "sms") {
+    if (replyTransport === "sms_cloud") {
+      // O switch smsEnabled governa o gateway LAN; um device Cloud SMS
+      // continua elegível pelo entitlement e pela validação da conta pinned.
+      return isModuleEnabled(settings, "sms");
+    }
     return settings.smsEnabled && isModuleEnabled(settings, "sms");
   }
   return (
@@ -229,7 +238,11 @@ function botCtxForSequence(
           avgRepairDaysAfterPart: settings.botAvgRepairDaysAfterPart,
           botInfoText: settings.botInfoText,
           channel: sequence.channel as "evolution" | "sms" | "whatsapp",
-          enabled: canReply(settings, sequence.channel),
+          enabled: canReply(
+            settings,
+            sequence.channel,
+            sequence.replyTransport
+          ),
           maxRepliesPerConv: settings.botAiMaxRepliesPerConv,
           module: sequence.channel === "sms" ? "sms" : "whatsapp-bot",
           modules,
@@ -275,7 +288,11 @@ async function processSequence(
     sequenceTransport(app, settings, sequence),
     async () => {
       if (
-        !canReply(await getOrCreateShopSettings(app.prisma), sequence.channel)
+        !canReply(
+          await getOrCreateShopSettings(app.prisma),
+          sequence.channel,
+          sequence.replyTransport
+        )
       ) {
         throw new Error("Deferred AI call no longer authorized");
       }
