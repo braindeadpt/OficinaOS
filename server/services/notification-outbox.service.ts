@@ -155,6 +155,7 @@ interface WhatsAppFailureResult {
 
 const POLL_INTERVAL_MS = 5000;
 const FAILURE_RECONCILE_BATCH_SIZE = 10;
+const DEFAULT_INBOX_RETENTION_DAYS = 365;
 const MAX_RETRIES = 3;
 const BACKOFF_MS = [60_000, 300_000, 900_000];
 // A status notification sent a day late is worse than none — stale
@@ -785,31 +786,25 @@ async function processEntry(
   }
 }
 
-function resolveFailureInboxChannel(
-  entry: OutboxEntry,
-  settings: ShopSettingsRow | null
-): string {
+function terminalFailureInboxChannel(entry: OutboxEntry): string | null {
   if (
     entry.failureInboxChannel === INBOX_CHANNEL_EVOLUTION ||
     entry.failureInboxChannel === INBOX_CHANNEL_WHATSAPP
   ) {
     return entry.failureInboxChannel;
   }
-  // Entradas FAILED anteriores a esta correlação não sabiam o transporte.
-  // A configuração atual é a melhor aproximação local; entradas novas
-  // gravam o canal exato na transição terminal.
-  return settings?.whatsappTransport === "evolution"
-    ? INBOX_CHANNEL_EVOLUTION
-    : INBOX_CHANNEL_WHATSAPP;
+  return null;
 }
 
 async function reconcileFailedOutboxEntry(
   prisma: DbClient,
-  settings: ShopSettingsRow | null,
   entry: OutboxEntry
 ): Promise<void> {
-  const inboxMessageId = entry.inboxMessageId ?? randomUUID();
-  const inboxChannel = resolveFailureInboxChannel(entry, settings);
+  const inboxMessageId = entry.inboxMessageId;
+  const inboxChannel = terminalFailureInboxChannel(entry);
+  if (!(inboxMessageId && inboxChannel)) {
+    return;
+  }
   const recorded = await recordOutboundMessage(prisma, logger, {
     businessMessageId: inboxMessageId,
     channel: inboxChannel,
@@ -858,9 +853,13 @@ async function reconcileFailedOutboxEntry(
 }
 
 /** Repara falhas terminais cuja escrita na conversa se perdeu (crash entre
- * a transição FAILED e a gravação da inbox). A chave externalId=`outbox:<id>`
- * mantém a operação idempotente; mensagens entretanto reenviadas com sucesso
- * ficam SENT porque recordOutboundMessage nunca as faz regressar a FAILED. */
+ * a transição FAILED e a gravação da inbox). Só entram falhas gravadas
+ * depois desta migração — com inboxMessageId pré-atribuído e canal conhecido —
+ * e dentro da janela de retenção; fora dela a reparação nunca recria uma
+ * conversa ou mensagem que já possa ter sido apagada. A chave
+ * externalId=`outbox:<id>` mantém a operação idempotente; mensagens
+ * entretanto reenviadas com sucesso ficam SENT porque recordOutboundMessage
+ * nunca as faz regressar a FAILED. */
 export async function reconcileFailedOutboxEntries(
   prisma: DbClient
 ): Promise<void> {
@@ -869,25 +868,32 @@ export async function reconcileFailedOutboxEntries(
   }
   isReconcilingFailures = true;
   try {
+    const settings = await findShopSettingsUnique(prisma);
+    if (!isModuleEnabled(settings, "ai-inbox")) {
+      return;
+    }
+    const retentionDays =
+      settings?.inboxRetentionDays ?? DEFAULT_INBOX_RETENTION_DAYS;
+    const retentionCutoff = new Date(
+      Date.now() - retentionDays * 24 * 3600 * 1000
+    );
     const entries = await findManyOutboxEntries(
       prisma,
       {
         channel: NotifyChannel.WHATSAPP,
+        createdAt: { gte: retentionCutoff },
+        failureInboxChannel: {
+          in: [INBOX_CHANNEL_EVOLUTION, INBOX_CHANNEL_WHATSAPP],
+        },
         inboxFailureRecordedAt: null,
+        inboxMessageId: { not: null },
         status: OutboxStatus.FAILED,
       },
       { createdAt: "asc" },
       FAILURE_RECONCILE_BATCH_SIZE
     );
-    if (entries.length === 0) {
-      return;
-    }
-    const settings = await findShopSettingsUnique(prisma);
-    if (!isModuleEnabled(settings, "ai-inbox")) {
-      return;
-    }
     for (const entry of entries) {
-      await reconcileFailedOutboxEntry(prisma, settings, entry);
+      await reconcileFailedOutboxEntry(prisma, entry);
     }
   } finally {
     isReconcilingFailures = false;

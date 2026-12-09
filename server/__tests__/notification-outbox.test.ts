@@ -1084,6 +1084,7 @@ describe("reconcileFailedOutboxEntries", () => {
     mocks.findShopSettingsUnique.mockResolvedValue({
       cloudEntitlements: ["ai-inbox"],
       cloudSyncedAt: new Date(),
+      inboxRetentionDays: 30,
       whatsappTransport: "meta",
     });
     mocks.markOutboxFailureReconciled.mockResolvedValue(1);
@@ -1103,7 +1104,10 @@ describe("reconcileFailedOutboxEntries", () => {
       prisma,
       {
         channel: "WHATSAPP",
+        createdAt: { gte: expect.any(Date) },
+        failureInboxChannel: { in: ["evolution", "whatsapp"] },
         inboxFailureRecordedAt: null,
+        inboxMessageId: { not: null },
         status: OutboxStatus.FAILED,
       },
       { createdAt: "asc" },
@@ -1129,6 +1133,29 @@ describe("reconcileFailedOutboxEntries", () => {
       "msg-crash",
       expect.any(Date)
     );
+  });
+
+  it("limita a seleção à janela de retenção da inbox", async () => {
+    mocks.findManyOutboxEntries.mockResolvedValue([]);
+    const cutoffBefore = Date.now() - 30 * 24 * 3600 * 1000;
+
+    await reconcileFailedOutboxEntries(prisma);
+
+    const cutoffAfter = Date.now() - 30 * 24 * 3600 * 1000;
+    const where = mocks.findManyOutboxEntries.mock.calls[0][1];
+    expect(where.createdAt.gte.getTime()).toBeGreaterThanOrEqual(cutoffBefore);
+    expect(where.createdAt.gte.getTime()).toBeLessThanOrEqual(cutoffAfter);
+  });
+
+  it("não repara uma falha sem inboxMessageId pré-atribuído", async () => {
+    mocks.findManyOutboxEntries.mockResolvedValue([
+      { ...failedEntry, inboxMessageId: null },
+    ]);
+
+    await reconcileFailedOutboxEntries(prisma);
+
+    expect(mocks.recordOutboundMessage).not.toHaveBeenCalled();
+    expect(mocks.markOutboxFailureReconciled).not.toHaveBeenCalled();
   });
 
   it("uma segunda passagem já reconciliada não volta a gravar a conversa", async () => {
