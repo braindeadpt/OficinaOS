@@ -252,7 +252,7 @@ async function handleRetry(
   recordFailure?: (tx: DbClient) => Promise<RecordedMessage | null>,
   settlement?: {
     businessMessageId: string;
-    freezeConversation: () => Promise<string | null>;
+    conversationId: string | null;
   }
 ): Promise<void> {
   if (currentRetries < MAX_RETRIES) {
@@ -281,12 +281,6 @@ async function handleRetry(
     return;
   }
 
-  // A identidade da conversa é congelada ANTES da tentativa atómica: se
-  // ela falhar, a liquidação adiada usa este id e nunca rederiva o
-  // destinatário a partir do telefone/configuração atuais (#330).
-  const frozenConversationId = settlement
-    ? await settlement.freezeConversation().catch(() => null)
-    : null;
   try {
     await prisma.$transaction(async (tx) => {
       // Win the guarded transition before creating a message. Both writes
@@ -320,9 +314,9 @@ async function handleRetry(
     await transitionOutboxEntry(prisma, entryId, OutboxStatus.QUEUED, {
       ...terminalMetadata,
       error: errorMessage,
-      ...(settlement && frozenConversationId
+      ...(settlement?.conversationId
         ? {
-            failureConversationId: frozenConversationId,
+            failureConversationId: settlement.conversationId,
             inboxMessageId: settlement.businessMessageId,
             inboxRecordNextAttemptAt: now,
             inboxRecordPendingAt: now,
@@ -569,6 +563,33 @@ async function sendWhatsAppAndSettle(
   countryCode: string,
   settings: ShopSettingsRow | null
 ): Promise<void> {
+  const retries = entry.retryCount ?? 0;
+  const settlesInbox =
+    retries >= MAX_RETRIES && isModuleEnabled(settings, "ai-inbox");
+  let conversationId: string | null = null;
+  if (settlesInbox) {
+    // Congela a conversa antes do envio final para a liquidação adiada
+    // nunca rederivar o destinatário do telefone/configuração atuais (#330).
+    try {
+      conversationId = await findConversationIdForOutboundFailure(
+        prisma,
+        whatsappInboxChannel(channel),
+        entry.recipientPhone
+      );
+    } catch (err) {
+      logger.warn(
+        { err, entryId: entry.id },
+        "Outbox: conversation lookup failed"
+      );
+      // Ainda não houve envio: adia sem gastar a última tentativa.
+      await transitionOutboxEntry(prisma, entry.id, OutboxStatus.QUEUED, {
+        error: "Inbox conversation lookup failed",
+        nextRetryAt: new Date(Date.now() + BACKOFF_MS[MAX_RETRIES - 1]),
+        status: OutboxStatus.QUEUED,
+      });
+      return;
+    }
+  }
   const result =
     channel.mode !== "evolution" && metaParams !== null
       ? await sendWhatsAppTemplateVia(
@@ -604,15 +625,14 @@ async function sendWhatsAppAndSettle(
     return;
   }
   try {
-    const inboxEnabled = isModuleEnabled(settings, "ai-inbox");
     const businessMessageId = randomUUID();
     await handleRetry(
       prisma,
       entry.id,
-      entry.retryCount ?? 0,
+      retries,
       result.error ?? "Unknown error",
       terminalFailureMetadata(channel, result),
-      inboxEnabled
+      settlesInbox
         ? (tx) =>
             recordSystemSendFailure(
               tx,
@@ -622,17 +642,7 @@ async function sendWhatsAppAndSettle(
               businessMessageId
             )
         : undefined,
-      inboxEnabled
-        ? {
-            businessMessageId,
-            freezeConversation: () =>
-              findConversationIdForOutboundFailure(
-                prisma,
-                whatsappInboxChannel(channel),
-                entry.recipientPhone
-              ),
-          }
-        : undefined
+      settlesInbox ? { businessMessageId, conversationId } : undefined
     );
   } catch (retryDbErr) {
     logger.error(

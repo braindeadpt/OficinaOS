@@ -402,6 +402,7 @@ describe("processOutbox", () => {
     "recorded",
     "write rejected",
     "no message",
+    "lookup rejected then write rejected",
     "inbox disabled",
   ] as const)("settles a terminal failure atomically when the inbox result is %s", async (inboxResult) => {
     mocks.findManyOutboxEntries.mockResolvedValue([
@@ -448,15 +449,47 @@ describe("processOutbox", () => {
     if (inboxResult === "no message") {
       mocks.recordOutboundMessage.mockReset();
       mocks.recordOutboundMessage.mockResolvedValue(null);
-    } else if (inboxResult === "write rejected") {
+    } else if (
+      inboxResult === "write rejected" ||
+      inboxResult === "lookup rejected then write rejected"
+    ) {
       mocks.recordOutboundMessage.mockReset();
       mocks.recordOutboundMessage.mockRejectedValue(
         new Error("inbox write failed")
       );
     }
 
+    if (inboxResult === "lookup rejected then write rejected") {
+      mocks.findConversationIdForOutboundFailure.mockRejectedValueOnce(
+        new Error("conversation lookup failed")
+      );
+
+      await processOutbox(prisma);
+
+      expect(mocks.sendWhatsApp).not.toHaveBeenCalled();
+      expect(transaction).not.toHaveBeenCalled();
+      expect(mocks.transitionOutboxEntry).toHaveBeenCalledExactlyOnceWith(
+        prisma,
+        "out-terminal-failed",
+        OutboxStatus.QUEUED,
+        expect.objectContaining({
+          nextRetryAt: expect.any(Date),
+          status: OutboxStatus.QUEUED,
+        })
+      );
+      expect(
+        mocks.transitionOutboxEntry.mock.calls[0]?.[3].nextRetryAt.getTime()
+      ).toBeGreaterThan(Date.now());
+      expect(mocks.transitionOutboxEntry.mock.calls[0]?.[3]).not.toHaveProperty(
+        "retryCount"
+      );
+      mocks.transitionOutboxEntry.mockClear();
+      mocks.findConversationIdForOutboundFailure.mockClear();
+    }
+
     await processOutbox(prisma);
 
+    expect(mocks.sendWhatsApp).toHaveBeenCalledTimes(1);
     if (inboxResult === "inbox disabled") {
       expect(mocks.transitionOutboxEntry).toHaveBeenCalledExactlyOnceWith(
         prisma,
@@ -479,12 +512,12 @@ describe("processOutbox", () => {
       return;
     }
 
-    // A identidade da conversa é congelada com o telefone/canal do momento
-    // da falha — nunca rederivada mais tarde (#330).
-    expect(mocks.findConversationIdForOutboundFailure).toHaveBeenCalledWith(
-      prisma,
-      "whatsapp",
-      "05551234567"
+    // A liquidação adiada usa a conversa resolvida antes do envio (#330).
+    expect(
+      mocks.findConversationIdForOutboundFailure
+    ).toHaveBeenCalledExactlyOnceWith(prisma, "whatsapp", "05551234567");
+    expect(mocks.findConversationIdForOutboundFailure).toHaveBeenCalledBefore(
+      mocks.sendWhatsApp
     );
     expect(transaction).toHaveBeenCalledTimes(1);
     expect(mocks.recordOutboundMessage).toHaveBeenCalledWith(
@@ -585,6 +618,7 @@ describe("processOutbox", () => {
 
     await processOutbox(prisma);
 
+    expect(mocks.sendWhatsApp).toHaveBeenCalledTimes(1);
     const independent = mocks.transitionOutboxEntry.mock.calls[1];
     expect(independent?.[0]).toBe(prisma);
     expect(independent?.[3]).toMatchObject({
