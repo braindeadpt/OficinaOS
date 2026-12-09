@@ -42,6 +42,24 @@ const JOB_ROW = vi.hoisted(() => ({
   repairs: [],
 }));
 
+const MERGE_PREVIEW_ROW = vi.hoisted(() => ({
+  address: "Rua das Flores 10, Lisboa",
+  addressFrom: "merged",
+  consentConflict: false,
+  email: "cliente@example.test",
+  emailFrom: "keep",
+  jobCount: 0,
+  keep: { id: "keep", name: "Cliente", phone: "+351912345678" },
+  merged: { id: "gone", name: "Cliente", phone: "912345678" },
+  mergedNotesLost: false,
+  notes: "Prefere contacto ao final do dia",
+  notesFrom: "merged",
+  saleCount: 0,
+  taxId: null,
+  taxIdFrom: null,
+  whatsappConsent: false,
+}));
+
 // Simple mock factory - we only need to verify auth, not service logic
 const mocks = vi.hoisted(() => ({
   getSession: vi.fn(),
@@ -104,6 +122,12 @@ vi.mock("../services/customers.service.js", () => ({
   getById: vi.fn().mockResolvedValue({ ...CUSTOMER_ROW, jobs: [] }),
   search: vi.fn().mockResolvedValue([]),
   update: vi.fn().mockResolvedValue({ ...CUSTOMER_ROW }),
+}));
+
+vi.mock("../services/customer-duplicates.service.js", () => ({
+  findDuplicateGroups: vi.fn().mockResolvedValue([]),
+  mergeCustomers: vi.fn().mockResolvedValue({ ...MERGE_PREVIEW_ROW }),
+  previewMerge: vi.fn().mockResolvedValue({ ...MERGE_PREVIEW_ROW }),
 }));
 
 vi.mock("../services/parts-catalog.service.js", () => ({
@@ -818,6 +842,45 @@ describe("RBAC Matrix", () => {
   });
 
   describe("Customer Routes", () => {
+    describe("POST /api/customers/merge/preview", () => {
+      it.each([
+        Role.OWNER,
+        Role.FRONT_DESK,
+      ])("%s sees address and notes in the merge preview", async (role) => {
+        const app = buildApp("user-1", role);
+        const res = await app.inject({
+          method: "POST",
+          url: "/api/customers/merge/preview",
+          payload: { keepId: "keep", mergedId: "gone" },
+        });
+        expect(res.statusCode).toBe(200);
+        expect(res.json().address).toBe(MERGE_PREVIEW_ROW.address);
+        expect(res.json().notes).toBe(MERGE_PREVIEW_ROW.notes);
+      });
+
+      it("TECHNICIAN can preview the merge without address or notes", async () => {
+        const app = buildApp("user-1", Role.TECHNICIAN);
+        const res = await app.inject({
+          method: "POST",
+          url: "/api/customers/merge/preview",
+          payload: { keepId: "keep", mergedId: "gone" },
+        });
+        expect(res.statusCode).toBe(200);
+        expect(res.json()).not.toHaveProperty("address");
+        expect(res.json()).not.toHaveProperty("notes");
+      });
+
+      it("TECHNICIAN still cannot execute the merge", async () => {
+        const app = buildApp("user-1", Role.TECHNICIAN);
+        const res = await app.inject({
+          method: "POST",
+          url: "/api/customers/merge",
+          payload: { keepId: "keep", mergedId: "gone" },
+        });
+        expect(res.statusCode).toBe(403);
+      });
+    });
+
     describe("GET /api/customers", () => {
       it("OWNER can list customers", async () => {
         const app = buildApp("user-1", Role.OWNER);
