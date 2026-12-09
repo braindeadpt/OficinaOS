@@ -40,6 +40,7 @@ import { supplierRmasRoutes, suppliersRoutes } from "./routes/suppliers.js";
 import { tasksRoutes } from "./routes/tasks.js";
 import { tradeRoutes } from "./routes/trade.js";
 import { tradeInsRoutes } from "./routes/trade-ins.js";
+import { tradeListingsRoutes } from "./routes/trade-listings.js";
 import { usersRoutes } from "./routes/users.js";
 import { workflowRoutes } from "./routes/workflow.js";
 import { registerPontoOnlyApiGuard } from "./services/shop-mode.js";
@@ -74,6 +75,7 @@ export async function registerApiRoutes(app: FastifyInstance): Promise<void> {
   app.register(intakeTermsRoutes, { prefix: "/api/settings" });
   app.register(settingsRoutes, { prefix: "/api/settings" });
   app.register(tradeRoutes, { prefix: "/api/settings/trade" });
+  app.register(tradeListingsRoutes, { prefix: "/api/trade/listings" });
   app.register(signatureSessionRoutes, { prefix: "/api/sign-sessions" });
   app.register(dashboardRoutes, { prefix: "/api/dashboard" });
   app.register(aiRoutes, { prefix: "/api/ai" });

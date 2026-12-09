@@ -75,7 +75,7 @@ function tradeApiUrl(): string {
   return loadEnv().TRADE_API_URL.replace(TRAILING_SLASHES, "");
 }
 
-async function tradeFetch(
+export async function tradeFetch(
   path: string,
   init: {
     body?: unknown;
@@ -171,6 +171,20 @@ async function readTradeAccount(token: string): Promise<{
     nifLast4: me.nifLast4 ?? me.taxIdLast4 ?? maskedDigits ?? null,
     sellerName: me.name ?? null,
   };
+}
+
+export async function getTradeCredentials(prisma: DbClient): Promise<{
+  clientId: string | null;
+  token: string;
+}> {
+  const settings = await getOrCreateShopSettings(prisma);
+  const token = settings.tradeTokenEncrypted
+    ? decryptSecret(settings.tradeTokenEncrypted)
+    : "";
+  if (!token) {
+    throw new AppError("TRADE_NOT_LINKED");
+  }
+  return { clientId: settings.tradeClientId, token };
 }
 
 export async function getTradeStatus(prisma: DbClient): Promise<TradeStatus> {

@@ -1714,6 +1714,32 @@ enum TradeInCondition {
   POOR
 }
 
+
+enum TradeListingSourceType {
+  JOB
+  TRADE_IN
+}
+
+// Ligação local a um anúncio OficinaOS Trade criado a partir de uma ficha
+// ou retoma. A chave externa é polimórfica de propósito: o Trade é a fonte
+// de verdade do anúncio; esta row só conserva a correspondência idempotente
+// e o último estado conhecido para a ficha continuar legível se o Trade falhar.
+model TradeListingLink {
+  id           String                  @id @default(cuid())
+  sourceType   TradeListingSourceType
+  sourceId     String
+  externalRef  String                  @unique @db.VarChar(120)
+  listingId    String
+  status       String
+  createdAt    DateTime                @default(now()) @db.Timestamptz
+  updatedAt    DateTime                @updatedAt @db.Timestamptz
+  lastSyncedAt DateTime?               @db.Timestamptz
+
+  @@unique([sourceType, sourceId])
+  @@index([listingId])
+  @@map("trade_listing_links")
+}
+
 enum TradeInPaymentMethod {
   CASH
   TRANSFER
