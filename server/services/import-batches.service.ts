@@ -1,4 +1,4 @@
-import { AuditAction, type Prisma } from "@generated/client";
+import { AuditAction, Prisma } from "@generated/client";
 import { AppError } from "@shared/errors/app-error.js";
 import type { DbClient } from "../repositories/types.js";
 import { createAuditLog } from "./audit.service.js";
@@ -1336,6 +1336,16 @@ async function finalizeUndoBatch(
   result: ImportUndoResult,
   userId: string
 ): Promise<void> {
+  // Terminal undo results no longer need reversible payloads. Keep the audit
+  // counts and row outcome, but clear copied customer/catalog free-text data.
+  await db.importBatchRecord.updateMany({
+    data: {
+      mutationValues: Prisma.DbNull,
+      previousValues: Prisma.DbNull,
+      snapshot: Prisma.DbNull,
+    },
+    where: { batchId: batch.id },
+  });
   await db.importBatch.update({
     data: {
       status: result.status,

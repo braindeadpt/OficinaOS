@@ -1,4 +1,4 @@
-import { AuditAction } from "@generated/client";
+import { AuditAction, Prisma } from "@generated/client";
 import { describe, expect, it, vi } from "vitest";
 import { importParts } from "../services/data-io.service.js";
 import { undoImportBatch } from "../services/import-batches.service.js";
@@ -347,6 +347,7 @@ function undoDb(options: {
         );
       }),
       update: vi.fn(async () => ({})),
+      updateMany: vi.fn(async () => ({ count: 1 })),
     },
     businessMessage: { count: zeroCount },
     commercialAgreement: { count: zeroCount },
@@ -513,7 +514,10 @@ function customerCreatesUndoDb(options: { active?: boolean } = {}) {
       update: vi.fn(async () => ({})),
       updateMany: vi.fn(async () => ({ count: 1 })),
     },
-    importBatchRecord: { update: vi.fn(async () => ({})) },
+    importBatchRecord: {
+      update: vi.fn(async () => ({})),
+      updateMany: vi.fn(async () => ({ count: 1 })),
+    },
   };
   for (const model of activityModels) {
     db[model] = {
@@ -587,6 +591,14 @@ describe("desfazer lotes de importação", () => {
     ).toHaveBeenCalledWith(expect.any(Function), {
       isolationLevel: "ReadCommitted",
       timeout: 120_000,
+    });
+    expect(fixture.mocks.importBatchRecord.updateMany).toHaveBeenCalledWith({
+      data: {
+        mutationValues: Prisma.DbNull,
+        previousValues: Prisma.DbNull,
+        snapshot: Prisma.DbNull,
+      },
+      where: { batchId: "batch-1" },
     });
     expect(fixture.audit[0]).toMatchObject({
       action: AuditAction.DATA_IMPORT_UNDONE,
@@ -1159,6 +1171,7 @@ function sameBatchCreateUpdateUndoDb() {
     importBatchRecord: {
       findMany: vi.fn(async () => []),
       update: vi.fn(async () => ({})),
+      updateMany: vi.fn(async () => ({ count: 1 })),
     },
     businessMessage: { count: zeroCount },
     commercialAgreement: { count: zeroCount },
@@ -1264,6 +1277,7 @@ function jobUndoDb(
     },
     importBatchRecord: {
       update: vi.fn(async () => ({})),
+      updateMany: vi.fn(async () => ({ count: 1 })),
     },
     job: {
       count: vi.fn(async () => warrantyReturnCount),
