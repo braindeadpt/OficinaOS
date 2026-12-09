@@ -42,6 +42,14 @@ function fakePrisma(initial: Partial<SettingsRow> = {}) {
   };
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
 function jsonResponse(body: unknown, status = 200) {
   return Promise.resolve(Response.json(body, { status }));
 }
@@ -98,27 +106,45 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 
+const deviceCode = "dc_test_device_code";
+
+function mockDeviceCode() {
+  fetchMock.mockReturnValueOnce(
+    jsonResponse(
+      {
+        deviceCode,
+        userCode: "ABCD2345",
+        verificationUri: "https://trade.oficinaos.app/ligar",
+        expiresIn: 600,
+        interval: 5,
+      },
+      201
+    )
+  );
+}
+
+function startPairing(app: ReturnType<typeof buildApp>) {
+  return app.inject({
+    method: "POST",
+    url: "/api/settings/trade/connect/start",
+  });
+}
+
+function pollPairing(app: ReturnType<typeof buildApp>) {
+  return app.inject({
+    method: "POST",
+    url: "/api/settings/trade/connect/poll",
+    payload: { deviceCode },
+  });
+}
+
 describe("Trade — device-code link", () => {
   it("starts linking with only the read/publish scopes", async () => {
-    fetchMock.mockReturnValueOnce(
-      jsonResponse(
-        {
-          deviceCode: "dc_test_device_code",
-          userCode: "ABCD2345",
-          verificationUri: "https://trade.oficinaos.app/ligar",
-          expiresIn: 600,
-          interval: 5,
-        },
-        201
-      )
-    );
+    mockDeviceCode();
     const prisma = fakePrisma();
     const app = buildApp(prisma);
 
-    const res = await app.inject({
-      method: "POST",
-      url: "/api/settings/trade/connect/start",
-    });
+    const res = await startPairing(app);
 
     expect(res.statusCode).toBe(200);
     expect(res.json()).toMatchObject({
@@ -137,15 +163,13 @@ describe("Trade — device-code link", () => {
   });
 
   it("keeps polling pending without storing a token", async () => {
-    fetchMock.mockReturnValueOnce(tradeError("authorization_pending"));
     const prisma = fakePrisma();
     const app = buildApp(prisma);
 
-    const res = await app.inject({
-      method: "POST",
-      url: "/api/settings/trade/connect/poll",
-      payload: { deviceCode: "dc_test_device_code" },
-    });
+    mockDeviceCode();
+    await startPairing(app);
+    fetchMock.mockReturnValueOnce(tradeError("authorization_pending"));
+    const res = await pollPairing(app);
 
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({ state: "pending" });
@@ -153,6 +177,11 @@ describe("Trade — device-code link", () => {
   });
 
   it("stores the mc token encrypted, caches the account and never returns the token", async () => {
+    const prisma = fakePrisma();
+    const app = buildApp(prisma);
+
+    mockDeviceCode();
+    await startPairing(app);
     fetchMock
       .mockReturnValueOnce(
         jsonResponse({
@@ -165,14 +194,7 @@ describe("Trade — device-code link", () => {
       .mockReturnValueOnce(
         jsonResponse({ name: "Loja Trade", nifLast4: "1234" })
       );
-    const prisma = fakePrisma();
-    const app = buildApp(prisma);
-
-    const res = await app.inject({
-      method: "POST",
-      url: "/api/settings/trade/connect/poll",
-      payload: { deviceCode: "dc_test_device_code" },
-    });
+    const res = await pollPairing(app);
 
     expect(res.statusCode).toBe(200);
     const body = res.json();
@@ -195,14 +217,12 @@ describe("Trade — device-code link", () => {
   });
 
   it("reports expired or refused device codes as expired", async () => {
-    fetchMock.mockReturnValueOnce(tradeError("expired_token"));
     const app = buildApp(fakePrisma());
 
-    const res = await app.inject({
-      method: "POST",
-      url: "/api/settings/trade/connect/poll",
-      payload: { deviceCode: "dc_test_device_code" },
-    });
+    mockDeviceCode();
+    await startPairing(app);
+    fetchMock.mockReturnValueOnce(tradeError("expired_token"));
+    const res = await pollPairing(app);
 
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({ state: "expired" });
@@ -246,6 +266,54 @@ describe("Trade — device-code link", () => {
 });
 
 describe("Trade — disconnect", () => {
+  it("expires unused pairing codes on disconnect", async () => {
+    const app = buildApp(fakePrisma());
+    mockDeviceCode();
+    expect((await startPairing(app)).statusCode).toBe(200);
+
+    const disconnect = await app.inject({
+      method: "DELETE",
+      url: "/api/settings/trade",
+    });
+
+    expect(disconnect.statusCode).toBe(200);
+    expect((await pollPairing(app)).json()).toEqual({ state: "expired" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not persist a token when disconnect completes during an approved poll", async () => {
+    const prisma = fakePrisma();
+    const app = buildApp(prisma);
+    const account = deferred<Response>();
+    const accountRequested = deferred<void>();
+    mockDeviceCode();
+    await startPairing(app);
+    fetchMock
+      .mockReturnValueOnce(
+        jsonResponse({
+          token: "mc_fake_token",
+          scopes: ["read"],
+          clientId: "client-1",
+        })
+      )
+      .mockImplementationOnce(() => {
+        accountRequested.resolve();
+        return account.promise;
+      });
+
+    const poll = pollPairing(app);
+    await accountRequested.promise;
+    const disconnect = await app.inject({
+      method: "DELETE",
+      url: "/api/settings/trade",
+    });
+    account.resolve(Response.json({ name: "Loja Trade" }));
+
+    expect(disconnect.statusCode).toBe(200);
+    expect((await poll).json()).toEqual({ state: "expired" });
+    expect(prisma.row.tradeTokenEncrypted).toBeNull();
+  });
+
   it("revokes remotely when the API accepts it and always clears local state", async () => {
     fetchMock.mockReturnValueOnce(jsonResponse({ ok: true }));
     const prisma = fakePrisma({

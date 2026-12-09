@@ -1,5 +1,11 @@
 import QRCode from "qrcode";
-import { useCallback, useEffect, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -53,14 +59,24 @@ export default function SettingsTradeTab({
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
 
+  const statusGeneration = useRef(0);
+  const cancelPoll = useRef<(() => void) | null>(null);
+
   const refresh = useCallback(async () => {
+    const generation = ++statusGeneration.current;
     try {
       const res = await api.get<TradeStatus>("/settings/trade");
-      setStatus(res.data);
+      if (generation === statusGeneration.current) {
+        setStatus(res.data);
+      }
     } catch (err) {
-      onToast(getErrorMessage(err, t("errors.generic")), "error");
+      if (generation === statusGeneration.current) {
+        onToast(getErrorMessage(err, t("errors.generic")), "error");
+      }
     } finally {
-      setLoading(false);
+      if (generation === statusGeneration.current) {
+        setLoading(false);
+      }
     }
   }, [onToast, t]);
 
@@ -92,55 +108,87 @@ export default function SettingsTradeTab({
     };
   }, [pairing]);
 
+  const announceLinked = useEffectEvent(() => {
+    onToast(t("trade_connect_success"), "success");
+  });
+  const reportPollFailure = useEffectEvent((err?: unknown) => {
+    setPairingError(
+      err === undefined
+        ? t("trade_pairing_expired")
+        : getErrorMessage(err, t("trade_connect_failed"))
+    );
+  });
+
   useEffect(() => {
     if (!pairing) {
       return;
     }
     let stopped = false;
+    let cancelling = false;
+    let polling = false;
     let timer: number | undefined;
 
-    async function poll() {
-      if (!pairing || stopped) {
-        return;
-      }
-      try {
-        const res = await api.post<PollResult>("/settings/trade/connect/poll", {
-          deviceCode: pairing.deviceCode,
-        });
-        if (stopped) {
-          return;
+    const { deviceCode, interval } = pairing;
+    function applyPollResult(result: PollResult) {
+      if (result.state === "linked") {
+        statusGeneration.current += 1;
+        setStatus(result.status);
+        setPairing(null);
+        setPairingError(null);
+        announceLinked();
+      } else if (cancelling || result.state === "expired") {
+        setPairing(null);
+        if (!cancelling) {
+          reportPollFailure();
         }
-        if (res.data.state === "linked") {
-          setStatus(res.data.status);
-          setPairing(null);
-          setPairingError(null);
-          onToast(t("trade_connect_success"), "success");
-          return;
-        }
-        if (res.data.state === "expired") {
-          setPairing(null);
-          setPairingError(t("trade_pairing_expired"));
-          return;
-        }
-        timer = window.setTimeout(poll, pairing.interval * 1000);
-      } catch (err) {
-        if (!stopped) {
-          setPairing(null);
-          setPairingError(getErrorMessage(err, t("trade_connect_failed")));
-        }
+      } else {
+        timer = window.setTimeout(poll, interval * 1000);
       }
     }
 
-    timer = window.setTimeout(poll, pairing.interval * 1000);
-    return () => {
-      stopped = true;
-      if (timer !== undefined) {
-        window.clearTimeout(timer);
+    async function poll() {
+      if (stopped || cancelling) {
+        return;
+      }
+      polling = true;
+      try {
+        const res = await api.post<PollResult>("/settings/trade/connect/poll", {
+          deviceCode,
+        });
+        if (!stopped) {
+          applyPollResult(res.data);
+        }
+      } catch (err) {
+        if (!stopped) {
+          setPairing(null);
+          if (!cancelling) {
+            reportPollFailure(err);
+          }
+        }
+      } finally {
+        polling = false;
+      }
+    }
+
+    cancelPoll.current = () => {
+      cancelling = true;
+      window.clearTimeout(timer);
+      setPairingError(null);
+      // A poll already sent can still commit on the server.
+      if (!polling) {
+        setPairing(null);
       }
     };
-  }, [pairing, onToast, t]);
+    timer = window.setTimeout(poll, interval * 1000);
+    return () => {
+      stopped = true;
+      cancelPoll.current = null;
+      window.clearTimeout(timer);
+    };
+  }, [pairing]);
 
   async function handleStart() {
+    statusGeneration.current += 1;
     setBusy(true);
     setPairingError(null);
     try {
@@ -154,11 +202,13 @@ export default function SettingsTradeTab({
   }
 
   async function handleDisconnect() {
+    statusGeneration.current += 1;
     setBusy(true);
     try {
       const res = await api.delete<{ ok: true; remoteRevoked: boolean }>(
         "/settings/trade"
       );
+      statusGeneration.current += 1;
       setStatus({
         clientId: null,
         connectedAt: null,
@@ -268,10 +318,7 @@ export default function SettingsTradeTab({
                     {t("trade_waiting_approval")}
                   </p>
                   <Button
-                    onClick={() => {
-                      setPairing(null);
-                      setPairingError(null);
-                    }}
+                    onClick={() => cancelPoll.current?.()}
                     variant="secondary"
                   >
                     {t("trade_cancel_pairing")}

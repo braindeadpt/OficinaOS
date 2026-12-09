@@ -52,6 +52,25 @@ export interface TradeStatus {
   sellerName: string | null;
 }
 
+interface PairingSession {
+  expiresAt: number;
+  generation: number;
+}
+
+const pairingSessions = new Map<string, PairingSession>();
+let pairingGeneration = 0;
+let tradeWrite = Promise.resolve();
+
+// Keep the generation check and asynchronous token write ordered with disconnect.
+function serializeTradeWrite<T>(write: () => Promise<T>): Promise<T> {
+  const result = tradeWrite.then(write);
+  tradeWrite = result.then(
+    () => undefined,
+    () => undefined
+  );
+  return result;
+}
+
 function tradeApiUrl(): string {
   return loadEnv().TRADE_API_URL.replace(TRAILING_SLASHES, "");
 }
@@ -167,6 +186,7 @@ export async function startTradeLink(prisma: DbClient): Promise<{
   verificationUri: string;
 }> {
   assertNotDemoMode();
+  const generation = pairingGeneration;
   const settings = await getOrCreateShopSettings(prisma);
   const tradeInstanceId = settings.tradeInstanceId ?? randomUUID();
   if (!settings.tradeInstanceId) {
@@ -197,6 +217,19 @@ export async function startTradeLink(prisma: DbClient): Promise<{
   if (!parsed.success) {
     throw new AppError("TRADE_PAIRING_FAILED");
   }
+  if (generation !== pairingGeneration) {
+    throw new AppError("TRADE_PAIRING_FAILED");
+  }
+  const now = Date.now();
+  for (const [code, session] of pairingSessions) {
+    if (session.expiresAt <= now) {
+      pairingSessions.delete(code);
+    }
+  }
+  pairingSessions.set(parsed.data.deviceCode, {
+    expiresAt: now + parsed.data.expiresIn * 1000,
+    generation,
+  });
   return parsed.data;
 }
 
@@ -210,6 +243,10 @@ export async function completeTradeLink(
   deviceCode: string
 ): Promise<TradePollResult> {
   assertNotDemoMode();
+  const session = pairingSessions.get(deviceCode);
+  if (!session || session.expiresAt <= Date.now()) {
+    return { state: "expired" };
+  }
   const res = await tradeFetch("/connect/token", {
     method: "POST",
     body: { deviceCode },
@@ -238,20 +275,25 @@ export async function completeTradeLink(
   const payload = parsed.data;
   const account = await readTradeAccount(payload.token);
 
-  await prisma.shopSettings.update({
-    where: { id: "default" },
-    data: {
-      tradeTokenEncrypted: encryptSecret(payload.token),
-      tradeClientId: payload.clientId,
-      tradeSellerName: account.sellerName,
-      tradeNifLast4: account.nifLast4,
-      tradeScopes: payload.scopes,
-      tradeConnectedAt: new Date(),
-    },
+  return serializeTradeWrite(async () => {
+    if (session.generation !== pairingGeneration) {
+      return { state: "expired" };
+    }
+    const settings = await prisma.shopSettings.update({
+      where: { id: "default" },
+      data: {
+        tradeTokenEncrypted: encryptSecret(payload.token),
+        tradeClientId: payload.clientId,
+        tradeSellerName: account.sellerName,
+        tradeNifLast4: account.nifLast4,
+        tradeScopes: payload.scopes,
+        tradeConnectedAt: new Date(),
+      },
+    });
+    return session.generation === pairingGeneration
+      ? { state: "linked", status: toTradeStatus(settings) }
+      : { state: "expired" };
   });
-
-  const settings = await getOrCreateShopSettings(prisma);
-  return { state: "linked", status: toTradeStatus(settings) };
 }
 
 export async function disconnectTrade(prisma: DbClient): Promise<{
@@ -259,6 +301,15 @@ export async function disconnectTrade(prisma: DbClient): Promise<{
   remoteRevoked: boolean;
 }> {
   assertNotDemoMode();
+  pairingGeneration += 1;
+  pairingSessions.clear();
+  return await serializeTradeWrite(() => clearTradeConnection(prisma));
+}
+
+async function clearTradeConnection(prisma: DbClient): Promise<{
+  ok: true;
+  remoteRevoked: boolean;
+}> {
   const settings = await getOrCreateShopSettings(prisma);
   const token = settings.tradeTokenEncrypted
     ? decryptSecret(settings.tradeTokenEncrypted)

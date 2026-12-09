@@ -132,6 +132,99 @@ describe("SettingsTradeTab", () => {
     expect(onToast).toHaveBeenCalledWith("trade_connect_success", "success");
   });
 
+  it.each([
+    "linked",
+    "pending",
+  ] as const)("waits on Cancel and reconciles a %s poll", async (state) => {
+    const poll = deferred<{
+      data: { state: typeof state; status: typeof linkedStatus };
+    }>();
+    vi.mocked(api.get).mockResolvedValue({ data: disconnectedStatus });
+    vi.mocked(api.post)
+      .mockResolvedValueOnce({ data: pairing })
+      .mockReturnValueOnce(poll.promise);
+    const { rerender } = render(<SettingsTradeTab onToast={vi.fn()} />);
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "trade_connect_button" })
+    );
+    await waitFor(() => {
+      expect(api.post).toHaveBeenCalledTimes(2);
+    });
+    rerender(<SettingsTradeTab onToast={vi.fn()} />);
+    fireEvent.click(
+      screen.getByRole("button", { name: "trade_cancel_pairing" })
+    );
+
+    expect(
+      screen.queryByRole("button", { name: "trade_connect_button" })
+    ).not.toBeInTheDocument();
+    await act(async () => {
+      poll.resolve({ data: { state, status: linkedStatus } });
+      await poll.promise;
+    });
+
+    expect(
+      screen.getByRole("button", {
+        name: state === "linked" ? "trade_disconnect" : "trade_connect_button",
+      })
+    ).toBeInTheDocument();
+    expect(api.post).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the newest status when reads finish out of order", async () => {
+    const stale = deferred<{ data: typeof disconnectedStatus }>();
+    vi.mocked(api.get)
+      .mockReturnValueOnce(stale.promise)
+      .mockResolvedValueOnce({ data: linkedStatus });
+    const { rerender } = render(<SettingsTradeTab onToast={vi.fn()} />);
+    rerender(<SettingsTradeTab onToast={vi.fn()} />);
+
+    expect(await screen.findByText("trade_connected")).toBeInTheDocument();
+    await act(async () => {
+      stale.resolve({ data: disconnectedStatus });
+      await stale.promise;
+    });
+
+    expect(screen.getByText("trade_connected")).toBeInTheDocument();
+  });
+
+  it("ignores a status read that predates a disconnect", async () => {
+    const stale = deferred<{ data: typeof linkedStatus }>();
+    const disconnect = deferred<{
+      data: { ok: true; remoteRevoked: boolean };
+    }>();
+    vi.mocked(api.get)
+      .mockResolvedValueOnce({ data: linkedStatus })
+      .mockReturnValueOnce(stale.promise);
+    vi.mocked(api.delete).mockReturnValueOnce(disconnect.promise);
+    const { rerender } = render(<SettingsTradeTab onToast={vi.fn()} />);
+    const button = await screen.findByRole("button", {
+      name: "trade_disconnect",
+    });
+    rerender(<SettingsTradeTab onToast={vi.fn()} />);
+
+    fireEvent.click(button);
+    fireEvent.click(
+      within(screen.getByRole("alertdialog")).getByRole("button", {
+        name: "trade_disconnect",
+      })
+    );
+    await act(async () => {
+      stale.resolve({ data: { ...linkedStatus, sellerName: "Stale seller" } });
+      await stale.promise;
+    });
+    expect(screen.queryByText("Stale seller")).not.toBeInTheDocument();
+
+    await act(async () => {
+      disconnect.resolve({ data: { ok: true, remoteRevoked: false } });
+      await disconnect.promise;
+    });
+    expect(
+      screen.getByRole("button", { name: "trade_connect_button" })
+    ).toBeInTheDocument();
+  });
+
   it("shows the expired message when the Trade refuses the device code", async () => {
     vi.mocked(api.get).mockResolvedValue({ data: disconnectedStatus });
     vi.mocked(api.post).mockImplementation((url: string) => {
