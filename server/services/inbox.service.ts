@@ -819,10 +819,13 @@ export async function cleanupBotInboundReceipts(
   const removed = await prisma.botInboundReceipt.deleteMany({
     where: { createdAt: { lt: cutoff } },
   });
-  // Sequências terminadas já não têm texto (apagado no fecho); o telefone
-  // e a chave também envelhecem com a mesma retenção da inbox.
+  // Nas sequências concluídas, o telefone, a chave e o eventual texto
+  // arquivado para reconciliação envelhecem com a retenção da inbox.
   const removedSequences = await prisma.botAiReplySequence.deleteMany({
-    where: { processedAt: { lt: cutoff }, status: "DONE" },
+    where: {
+      processedAt: { lt: cutoff },
+      status: { in: ["DONE", "UNCERTAIN"] },
+    },
   });
   if (removedSequences.count > 0) {
     log.info(
