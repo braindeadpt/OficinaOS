@@ -1513,6 +1513,27 @@ model ShopSettings {
   cloudShopName               String?
   cloudEntitlements           Json?
   cloudSyncedAt               DateTime? @db.Timestamptz
+  // HTTPS na LAN — o certificado público pode ficar na BD; a chave privada
+  // fica apenas em ficheiros locais fora das pastas servidas/exportadas.
+  // mode: off | manual | cloud. Em modo Pro o cache de entitlements manda;
+  // um certificado manual guardado volta a valer se o módulo for perdido.
+  lanHttpsMode                String    @default("off")
+  lanHttpsHostname            String?
+  lanHttpsCertificatePem      String?   @db.Text
+  lanHttpsIssuedAt            DateTime? @db.Timestamptz
+  lanHttpsExpiresAt           DateTime? @db.Timestamptz
+  lanHttpsRenewAfter          DateTime? @db.Timestamptz
+  lanHttpsLastIp              String?
+  lanHttpsDnsStatus           String    @default("unknown")
+  lanHttpsDnsCheckedAt        DateTime? @db.Timestamptz
+  lanHttpsDnsDetail           String?
+  lanHttpsLastError           String?
+  lanHttpsLastAttemptAt       DateTime? @db.Timestamptz
+  lanHttpsManualUpdatedAt     DateTime? @db.Timestamptz
+  // Hostname concreto escolhido na instalação manual. As colunas públicas
+  // lanHttps* são reutilizadas pelo modo Cloud, por isso este valor tem de
+  // sobreviver ao ciclo Pro para restaurar o fallback correto.
+  lanHttpsManualHostname      String?
   // Loja online (Pro module "storefront") — public page on the cloud.
   storePublished              Boolean   @default(false)
   storeDescription            String?   @db.Text

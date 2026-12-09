@@ -9,6 +9,11 @@ on:
       - scripts/update-apply.ps1
       - scripts/update-launch.ps1
       - scripts/update-apply.test.ps1
+      - scripts/lan-https-firewall.ps1
+      - scripts/harden-lan-https.ps1
+      - scripts/lan-https-windows-security.test.ps1
+      - server/services/windows-lan-security.ts
+      - installer/setup-service.ps1
       - installer/oficinaos.iss
       - installer/tray/OficinaOSTray.cs
       - installer/build-windows.ps1
@@ -25,6 +30,9 @@ jobs:
 
       - name: update-apply.ps1 — ficheiro bloqueado + rollback (PS 5.1, como em producao)
         run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\update-apply.test.ps1
+
+      - name: LAN HTTPS — firewall dinamica + ACL da chave (PS 5.1)
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\lan-https-windows-security.test.ps1
 
       - name: Install Inno Setup 6
         run: choco install innosetup --no-progress -y

@@ -68,6 +68,9 @@ const BLOCKED_MUTATIONS = [
   // InvoiceXpress account — all carry secrets or trigger outside calls.
   "/api/settings/whatsapp",
   "/api/settings/sms",
+  // HTTPS LAN instala/apaga certificados e contacta a Cloud — no demo
+  // partilhado só o GET de estado pode renderizar a secção.
+  "/api/settings/lan-https",
   "/api/settings/ai",
   "/api/settings/invoicing",
   // Opens a raw TCP socket to a LAN printer.

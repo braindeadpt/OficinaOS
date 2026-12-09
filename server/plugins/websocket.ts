@@ -27,9 +27,24 @@ const trustedOrigins = new Set(
  * /ws — the Origin header must match a trusted origin when present
  * (browsers always send it; non-browser clients may omit it).
  */
-export function originAllowed(origin: string | undefined): boolean {
+export function originAllowed(
+  origin: string | undefined,
+  requestHost?: string
+): boolean {
   if (!origin) {
     return true;
+  }
+  // Same-origin websocket: aceita o hostname LAN HTTPS exato mesmo antes de
+  // qualquer configuração extra. Comparar com Host impede usar isto como um
+  // wildcard CSRF — a origem tem de ser precisamente a página servida.
+  if (requestHost) {
+    try {
+      if (new URL(origin).host === requestHost) {
+        return true;
+      }
+    } catch {
+      return false;
+    }
   }
   return trustedOrigins.has(origin.replace(TRAILING_SLASHES_RE, ""));
 }
@@ -111,7 +126,7 @@ export const websocketPlugin: FastifyPluginAsync = async (app) => {
   });
 
   app.get("/ws", { websocket: true }, async (socket, req) => {
-    if (!originAllowed(req.headers.origin)) {
+    if (!originAllowed(req.headers.origin, req.headers.host)) {
       app.log.warn({ origin: req.headers.origin }, "WS rejected — origin");
       socket.close(4003, "Forbidden origin");
       return;

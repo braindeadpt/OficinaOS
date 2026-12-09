@@ -274,6 +274,40 @@ export const ERRORS = {
     message: "errors.cloud_module_required",
   },
 
+  // ── HTTPS na rede local ──────────────────────────────────────────────────
+  LAN_HTTPS_INVALID_CERTIFICATE: {
+    status: 400,
+    message: "errors.lan_https_invalid_certificate",
+  },
+  LAN_HTTPS_KEY_MISMATCH: {
+    status: 400,
+    message: "errors.lan_https_key_mismatch",
+  },
+  LAN_HTTPS_CERTIFICATE_EXPIRED: {
+    status: 400,
+    message: "errors.lan_https_certificate_expired",
+  },
+  LAN_HTTPS_HOSTNAME_REQUIRED: {
+    status: 400,
+    message: "errors.lan_https_hostname_required",
+  },
+  LAN_HTTPS_HOSTNAME_MISMATCH: {
+    status: 400,
+    message: "errors.lan_https_hostname_mismatch",
+  },
+  LAN_HTTPS_PRO_ACTIVE: {
+    status: 409,
+    message: "errors.lan_https_pro_active",
+  },
+  LAN_HTTPS_DELETE_FAILED: {
+    status: 500,
+    message: "errors.lan_https_delete_failed",
+  },
+  LAN_HTTPS_TLS_REQUIRED: {
+    status: 400,
+    message: "errors.lan_https_tls_required",
+  },
+
   // ── Intake requests (public pre-check) ───────────────────────────────────
   INTAKE_REQUEST_NOT_FOUND: {
     status: 404,
