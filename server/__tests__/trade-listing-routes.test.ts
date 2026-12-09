@@ -59,6 +59,7 @@ const validPayload = {
   photoIds: [],
   priceCents: 19_000,
   region: "Lisboa",
+  tradeSellerId: "seller-1",
 };
 
 beforeEach(() => {
