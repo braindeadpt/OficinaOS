@@ -1516,6 +1516,16 @@ model ShopSettings {
   cloudShopName               String?
   cloudEntitlements           Json?
   cloudSyncedAt               DateTime? @db.Timestamptz
+  // OficinaOS Trade device-code link — free/core, independent of the Cloud.
+  // The mc_* token stays encrypted and is never returned by the API; the
+  // remaining fields are only the non-secret account/display state.
+  tradeTokenEncrypted         String?
+  tradeClientId               String?
+  tradeInstanceId             String?
+  tradeSellerName             String?
+  tradeNifLast4               String?
+  tradeScopes                 Json?
+  tradeConnectedAt            DateTime? @db.Timestamptz
   // HTTPS na LAN — o certificado público pode ficar na BD; a chave privada
   // fica apenas em ficheiros locais fora das pastas servidas/exportadas.
   // mode: off | manual | cloud. Em modo Pro o cache de entitlements manda;

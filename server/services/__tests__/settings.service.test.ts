@@ -139,16 +139,20 @@ describe("getShopSettings", () => {
       prisma.shopSettings.findUnique as ReturnType<typeof vi.fn>
     ).mockResolvedValue({
       address: "123 Main St",
+      cloudShopTokenEncrypted: "v1:cloud:ciphertext",
       currency: "EUR",
       id: "default",
       phone: "+351912345678",
       shopName: "TechFix Repair",
+      tradeTokenEncrypted: "v1:trade:ciphertext",
     });
 
     const result = await getShopSettings(prisma);
 
     expect(result).toHaveProperty("shopName", "TechFix Repair");
     expect(result).toHaveProperty("currency", "EUR");
+    expect(result).not.toHaveProperty("cloudShopTokenEncrypted");
+    expect(result).not.toHaveProperty("tradeTokenEncrypted");
   });
 });
 
@@ -159,15 +163,19 @@ describe("upsertShopSettings", () => {
     prisma = mockPrisma();
   });
 
-  it("upserts shop settings", async () => {
+  it("upserts shop settings without returning encrypted integration tokens", async () => {
     (prisma.shopSettings.upsert as ReturnType<typeof vi.fn>).mockResolvedValue({
+      cloudShopTokenEncrypted: "v1:cloud:ciphertext",
       id: "default",
       shopName: "New Shop",
+      tradeTokenEncrypted: "v1:trade:ciphertext",
     });
 
     const result = await upsertShopSettings(prisma, { shopName: "New Shop" });
 
     expect(result).toHaveProperty("shopName", "New Shop");
+    expect(result).not.toHaveProperty("cloudShopTokenEncrypted");
+    expect(result).not.toHaveProperty("tradeTokenEncrypted");
   });
 
   it("grava o fuso horário no update e no create — ler de volta devolve-o", async () => {

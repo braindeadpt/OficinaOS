@@ -96,6 +96,10 @@ export const ERRORS = {
     status: 409,
     message: "errors.import_preview_stale",
   },
+  MERGE_PREVIEW_STALE: {
+    status: 409,
+    message: "errors.merge_preview_stale",
+  },
   IMPORT_WRITE_FAILED: {
     status: 409,
     message: "errors.import_write_failed",
@@ -272,6 +276,13 @@ export const ERRORS = {
   CLOUD_MODULE_REQUIRED: {
     status: 402,
     message: "errors.cloud_module_required",
+  },
+
+  // ── OficinaOS Trade ─────────────────────────────────────────────────────
+  TRADE_UNREACHABLE: { status: 502, message: "errors.trade_unreachable" },
+  TRADE_PAIRING_FAILED: {
+    status: 502,
+    message: "errors.trade_pairing_failed",
   },
 
   // ── HTTPS na rede local ──────────────────────────────────────────────────

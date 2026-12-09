@@ -27,6 +27,8 @@ import {
 import { getRole } from "../utils/request.js";
 import { resolveZodErrors } from "../utils/resolve-validation-messages.js";
 
+const NOTES_FINGERPRINT_RE = /^[a-f0-9]{64}$/;
+
 // biome-ignore lint/suspicious/useAwait: FastifyPluginAsync requires async
 export const customersRoutes: FastifyPluginAsync = async (app) => {
   app.addHook("preHandler", requirePermission({ customers: ["view"] }));
@@ -95,10 +97,19 @@ export const customersRoutes: FastifyPluginAsync = async (app) => {
         confirmConsent?: boolean;
         keepId?: string;
         mergedId?: string;
+        notesFingerprint?: string;
       };
       if (!(body.keepId && body.mergedId)) {
         throw new AppError("VALIDATION_ERROR", {
           message: "keepId e mergedId são obrigatórios",
+        });
+      }
+      if (
+        typeof body.notesFingerprint !== "string" ||
+        !NOTES_FINGERPRINT_RE.test(body.notesFingerprint)
+      ) {
+        throw new AppError("VALIDATION_ERROR", {
+          message: "a confirmação exige uma pré-visualização atual das notas",
         });
       }
       if (!req.user) {
@@ -109,7 +120,10 @@ export const customersRoutes: FastifyPluginAsync = async (app) => {
         body.keepId,
         body.mergedId,
         req.user.id,
-        { confirmConsent: body.confirmConsent === true }
+        {
+          confirmConsent: body.confirmConsent === true,
+          expectedNotesFingerprint: body.notesFingerprint,
+        }
       );
       return reply.send(
         projectCustomerPersonalData(

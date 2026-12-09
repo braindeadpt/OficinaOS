@@ -30,6 +30,7 @@ interface MergePreview {
   jobCount: number;
   mergedNotesLost: boolean;
   notes?: string | null;
+  notesFingerprint: string;
   notesFrom: "keep" | "merged" | "combined" | null;
   saleCount: number;
   taxId: string | null;
@@ -178,6 +179,7 @@ export default function SettingsDuplicatesSection() {
         confirmConsent,
         keepId: preview.keepId,
         mergedId: preview.mergedId,
+        notesFingerprint: preview.data.notesFingerprint,
       });
       toast.success(t("duplicates.merged"));
       setPreview(null);

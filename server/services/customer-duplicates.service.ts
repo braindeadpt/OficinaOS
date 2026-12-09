@@ -1,3 +1,4 @@
+import { createHmac, randomBytes } from "node:crypto";
 import type { Prisma, PrismaClient } from "@generated/client";
 import { effectiveDialCode } from "@shared/constants/countries.js";
 import { AppError } from "@shared/errors/app-error.js";
@@ -87,6 +88,7 @@ export interface MergePreview {
   merged: { id: string; name: string; phone: string };
   mergedNotesLost: boolean;
   notes: string | null;
+  notesFingerprint: string;
   notesFrom: "keep" | "merged" | "combined" | null;
   saleCount: number;
   taxId: string | null;
@@ -163,6 +165,32 @@ function resolveMergeNotes(
   return { mergedLost: true, notes: keepNotes, source: "keep" };
 }
 
+type MergeNotesResolution = ReturnType<typeof resolveMergeNotes>;
+
+// A chave vive só em memória: o selo identifica a decisão mostrada sem
+// expor as notas a perfis que não podem ler dados pessoais. Se o servidor
+// reiniciar, a pré-visualização expira e o operador pede outra.
+const NOTES_PREVIEW_HMAC_KEY = randomBytes(32);
+
+function fingerprintResolvedNotes(resolution: MergeNotesResolution): string {
+  return createHmac("sha256", NOTES_PREVIEW_HMAC_KEY)
+    .update(
+      JSON.stringify({
+        mergedLost: resolution.mergedLost,
+        notes: resolution.notes,
+        source: resolution.source,
+      })
+    )
+    .digest("hex");
+}
+
+export function mergeNotesOutcomeFingerprint(
+  keepNotes: string | null,
+  mergedNotes: string | null
+): string {
+  return fingerprintResolvedNotes(resolveMergeNotes(keepNotes, mergedNotes));
+}
+
 function buildPreview(
   keep: {
     id: string;
@@ -203,6 +231,7 @@ function buildPreview(
     merged: { id: merged.id, name: merged.name, phone: merged.phone },
     mergedNotesLost: notesResolution.mergedLost,
     notes: notesResolution.notes,
+    notesFingerprint: fingerprintResolvedNotes(notesResolution),
     notesFrom: notesResolution.source,
     saleCount: counts.sales,
     taxId: keep.taxId ?? merged.taxId,
@@ -470,6 +499,7 @@ function buildMergeResult(
     emailFrom: fieldSource(freshKeep.email, freshMerged.email),
     mergedNotesLost: fields.notesResolution.mergedLost,
     notes: fields.notesResolution.notes,
+    notesFingerprint: fingerprintResolvedNotes(fields.notesResolution),
     notesFrom: fields.notesResolution.source,
     taxId: fields.taxId,
     taxIdFrom: fieldSource(freshKeep.taxId, freshMerged.taxId),
@@ -531,7 +561,7 @@ export function mergeCustomers(
   keepId: string,
   mergedId: string,
   userId: string,
-  opts?: { confirmConsent?: boolean }
+  opts?: { confirmConsent?: boolean; expectedNotesFingerprint?: string }
 ): Promise<MergePreview> {
   return prisma.$transaction(async (tx) => {
     // Duas junções do mesmo par em sentidos opostos serializam aqui. O
@@ -613,6 +643,13 @@ export function mergeCustomers(
     // lock — uma edição gravada entretanto na ficha mantida nunca é
     // sobrescrita pelos valores lidos no início.
     const fields = resolveMergedFields(freshKeep, freshMerged);
+    if (
+      opts?.expectedNotesFingerprint !== undefined &&
+      opts.expectedNotesFingerprint !==
+        fingerprintResolvedNotes(fields.notesResolution)
+    ) {
+      throw new AppError("MERGE_PREVIEW_STALE");
+    }
     await tx.customer.update({
       data: buildCustomerMergeUpdate(fields, consent),
       where: { id: keepId },

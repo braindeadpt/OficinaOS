@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   findDuplicateGroups,
   mergeCustomers,
+  mergeNotesOutcomeFingerprint,
 } from "../customer-duplicates.service";
 
 function customerRow(over: Record<string, unknown>) {
@@ -264,7 +265,12 @@ describe("mergeCustomers", () => {
       { address: "Rua Juntada 2", notes: "Nota do juntado" }
     );
 
-    const result = await mergeCustomers(prisma, "keep", "gone", "user-1");
+    const result = await mergeCustomers(prisma, "keep", "gone", "user-1", {
+      expectedNotesFingerprint: mergeNotesOutcomeFingerprint(
+        "Nota do mantido",
+        "Nota do juntado"
+      ),
+    });
 
     expect(updateData(tx).address).toBe("Rua Mantida 1");
     expect(updateData(tx).notes).toBe(
@@ -289,6 +295,46 @@ describe("mergeCustomers", () => {
     expect(result.notesFrom).toBe("keep");
     expect(result.mergedNotesLost).toBe(true);
     expect(auditData(tx).metadata.fieldsFromMerged).toEqual([]);
+  });
+
+  it("recusa a junção quando as notas já não correspondem à pré-visualização", async () => {
+    const { prisma, tx } = txMock();
+    usePair(
+      tx,
+      { notes: "Nota mantida atual" },
+      { notes: "Nota juntada fictícia" }
+    );
+
+    await expect(
+      mergeCustomers(prisma, "keep", "gone", "user-1", {
+        expectedNotesFingerprint: mergeNotesOutcomeFingerprint(
+          "Nota mantida antiga",
+          "Nota juntada fictícia"
+        ),
+      })
+    ).rejects.toMatchObject({ code: "MERGE_PREVIEW_STALE" });
+    expect(tx.customer.update).not.toHaveBeenCalled();
+    expect(tx.customer.delete).not.toHaveBeenCalled();
+    expect(tx.auditLog.create).not.toHaveBeenCalled();
+  });
+
+  it("aceita a junção quando o selo das notas corresponde à pré-visualização", async () => {
+    const { prisma, tx } = txMock();
+    usePair(
+      tx,
+      { notes: "Nota mantida atual" },
+      { notes: "Nota juntada fictícia" }
+    );
+
+    const result = await mergeCustomers(prisma, "keep", "gone", "user-1", {
+      expectedNotesFingerprint: mergeNotesOutcomeFingerprint(
+        "Nota mantida atual",
+        "Nota juntada fictícia"
+      ),
+    });
+
+    expect(result.notesFrom).toBe("combined");
+    expect(tx.customer.delete).toHaveBeenCalledWith({ where: { id: "gone" } });
   });
 
   it("audita os campos herdados pelos nomes, nunca pelos valores", async () => {

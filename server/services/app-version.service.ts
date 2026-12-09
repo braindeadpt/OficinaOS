@@ -14,6 +14,7 @@ const RELEASES_API =
 const OK_TTL_MS = 24 * 60 * 60 * 1000;
 const ERR_TTL_MS = 3 * 60 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 5000;
+const FRESH_CONFIRMATION_CACHE_WAIT_MS = 500;
 const CACHE_ID = "github-latest";
 const V_PREFIX_RE = /^v/i;
 const RETRY_AFTER_SECONDS_RE = /^\d+$/;
@@ -36,6 +37,19 @@ export interface AppVersionInfo {
 
 let memoryCache: LatestCache | null = null;
 let loadAndRefreshInFlight: Promise<LatestCache> | null = null;
+let cacheOperationQueue: Promise<void> = Promise.resolve();
+
+// Keep cache reads/writes ordered inside this process. In particular, a slow
+// failed refresh must not finish after a fresh install confirmation and put
+// the older outcome back into memory or the database.
+function enqueueCacheOperation<T>(operation: () => Promise<T>): Promise<T> {
+  const run = cacheOperationQueue.then(operation, operation);
+  cacheOperationQueue = run.then(
+    () => undefined,
+    () => undefined
+  );
+  return run;
+}
 
 function cacheFresh(cache: LatestCache, now: number): boolean {
   return cache.nextCheckAt.getTime() > now;
@@ -157,13 +171,38 @@ export async function storeFreshLatestRelease(
   release: FreshLatestRelease
 ): Promise<void> {
   const checkedAt = new Date();
-  await storeCache(prisma, {
-    checkedAt,
-    etag: release.etag,
-    latest: release.latest,
-    nextCheckAt: new Date(checkedAt.getTime() + OK_TTL_MS),
-    releaseUrl: release.releaseUrl,
+  const write = enqueueCacheOperation(() =>
+    storeCache(prisma, {
+      checkedAt,
+      etag: release.etag,
+      latest: release.latest,
+      nextCheckAt: new Date(checkedAt.getTime() + OK_TTL_MS),
+      releaseUrl: release.releaseUrl,
+    })
+  ).catch((err) => {
+    logger.warn({ err }, "update check: fresh release cache write failed");
   });
+
+  // Cache persistence is useful, but the installer has already confirmed the
+  // release with GitHub. Never hold the exclusive update admission behind an
+  // older refresh or a database write that does not settle. The queued write
+  // still finishes in the background and keeps writes ordered.
+  let timeout: NodeJS.Timeout | undefined;
+  const completed = await Promise.race([
+    write.then(() => true),
+    new Promise<false>((resolve) => {
+      timeout = setTimeout(
+        () => resolve(false),
+        FRESH_CONFIRMATION_CACHE_WAIT_MS
+      );
+    }),
+  ]);
+  if (timeout) {
+    clearTimeout(timeout);
+  }
+  if (!completed) {
+    logger.warn("update check: fresh release cache write still pending");
+  }
 }
 
 function validDate(value: Date | null): Date | null {
@@ -326,7 +365,9 @@ export async function getAppVersionInfo(
     return asVersionInfo(memoryCache);
   }
 
-  loadAndRefreshInFlight ??= loadAndRefresh(prisma, fetchImpl).finally(() => {
+  loadAndRefreshInFlight ??= enqueueCacheOperation(() =>
+    loadAndRefresh(prisma, fetchImpl)
+  ).finally(() => {
     loadAndRefreshInFlight = null;
   });
   return asVersionInfo(await loadAndRefreshInFlight);
@@ -336,4 +377,5 @@ export async function getAppVersionInfo(
 export function resetAppVersionCache(): void {
   memoryCache = null;
   loadAndRefreshInFlight = null;
+  cacheOperationQueue = Promise.resolve();
 }

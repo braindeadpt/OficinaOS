@@ -47,3 +47,30 @@ describe("TRUST_PROXY env parsing", () => {
     expect(loadEnv().TRUST_PROXY).toBe("10.0.0.2,172.18.0.0/16");
   });
 });
+
+describe("TRADE_API_URL validation", () => {
+  it("accepts the HTTPS default and HTTP loopback for a simulated Trade", () => {
+    setBaseEnv();
+    delete process.env.TRADE_API_URL;
+    resetEnvForTests();
+    expect(loadEnv().TRADE_API_URL).toBe("https://trade.oficinaos.app");
+
+    process.env.TRADE_API_URL = "http://localhost:4100";
+    resetEnvForTests();
+    expect(loadEnv().TRADE_API_URL).toBe("http://localhost:4100");
+  });
+
+  it("rejects HTTP beyond loopback", () => {
+    setBaseEnv();
+    process.env.TRADE_API_URL = "http://192.168.1.20:4100";
+    resetEnvForTests();
+    expect(() => loadEnv()).toThrow("TRADE_API_URL");
+  });
+
+  it("rejects non-HTTP(S) origins", () => {
+    setBaseEnv();
+    process.env.TRADE_API_URL = "ftp://localhost:4100";
+    resetEnvForTests();
+    expect(() => loadEnv()).toThrow("TRADE_API_URL");
+  });
+});
