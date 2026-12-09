@@ -96,6 +96,19 @@ export async function updateOutboxEntry(
   return await prisma.notificationOutbox.update({ where, data });
 }
 
+export async function markOutboxFailureReconciled(
+  prisma: DbClient,
+  entryId: string,
+  inboxMessageId: string,
+  recordedAt: Date
+) {
+  const result = await prisma.notificationOutbox.updateMany({
+    data: { inboxFailureRecordedAt: recordedAt, inboxMessageId },
+    where: { id: entryId, status: "FAILED" as never },
+  });
+  return result.count;
+}
+
 /**
  * Atomic outbox state transition — only applies `data` while the entry
  * is still in `fromStatus`. Returns the affected row count: 0 means a

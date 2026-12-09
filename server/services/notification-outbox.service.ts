@@ -1,4 +1,4 @@
-import { OutboxStatus } from "@generated/client";
+import { NotifyChannel, OutboxStatus } from "@generated/client";
 import { AppError } from "@shared/errors/app-error.js";
 import { resolveShopTimezone } from "../../shared/timezones";
 import { decryptSecret } from "../lib/crypto.js";
@@ -8,7 +8,9 @@ import {
   findManyOutboxEntries,
   findNotificationTemplateUnique,
   findOutboxEntryById,
+  markOutboxFailureReconciled,
   transitionOutboxEntry,
+  updateOutboxEntry,
 } from "../repositories/notification.repository.js";
 import { findShopSettingsUnique } from "../repositories/settings.repository.js";
 import type { DbClient } from "../repositories/types.js";
@@ -19,7 +21,9 @@ import {
   INBOX_CHANNEL_SMS,
   INBOX_CHANNEL_WHATSAPP,
   INBOX_HANDLED_SYSTEM,
+  type RecordedMessage,
   recordOutboundMessage,
+  updateExistingOutboundFailure,
 } from "./inbox.service.js";
 import { formatTemplateVars, renderTemplate } from "./notification-renderer.js";
 import { formatPhone } from "./notification-sender.js";
@@ -112,7 +116,15 @@ interface OutboxEntry {
   createdAt: Date;
   deliverBy: Date | null;
   error: string | null;
+  failureCategory?: string | null;
+  failureCode?: number | null;
+  failureFbtraceId?: string | null;
+  failureInboxChannel?: string | null;
+  failureRetryable?: boolean | null;
+  failureSubcode?: number | null;
   id: string;
+  inboxFailureRecordedAt?: Date | null;
+  inboxMessageId?: string | null;
   jobId: string | null;
   nextRetryAt: Date | null;
   recipientPhone: string;
@@ -123,7 +135,27 @@ interface OutboxEntry {
   templateParams: unknown;
 }
 
+interface TerminalFailureMetadata {
+  failureCategory: string | null;
+  failureCode: number | null;
+  failureFbtraceId: string | null;
+  failureInboxChannel: string;
+  failureRetryable: boolean | null;
+  failureSubcode: number | null;
+}
+
+interface WhatsAppFailureResult {
+  metaError?: {
+    category?: string;
+    code?: number;
+    fbtraceId?: string;
+    retryable?: boolean;
+    subcode?: number;
+  };
+}
+
 const POLL_INTERVAL_MS = 5000;
+const FAILURE_RECONCILE_BATCH_SIZE = 10;
 const MAX_RETRIES = 3;
 const BACKOFF_MS = [60_000, 300_000, 900_000];
 // A status notification sent a day late is worse than none — stale
@@ -132,6 +164,28 @@ const BACKOFF_MS = [60_000, 300_000, 900_000];
 const MAX_ENTRY_AGE_MS = 24 * 60 * 60 * 1000;
 let intervalRef: ReturnType<typeof setInterval> | null = null;
 let isProcessing = false;
+let isReconcilingFailures = false;
+
+function whatsappInboxChannel(channel: WhatsAppChannel): string {
+  return channel.mode === "evolution"
+    ? INBOX_CHANNEL_EVOLUTION
+    : INBOX_CHANNEL_WHATSAPP;
+}
+
+function terminalFailureMetadata(
+  channel: WhatsAppChannel,
+  result: WhatsAppFailureResult
+): TerminalFailureMetadata {
+  const metaError = channel.mode === "evolution" ? undefined : result.metaError;
+  return {
+    failureCategory: metaError ? (metaError.category ?? "unknown") : null,
+    failureCode: metaError?.code ?? null,
+    failureFbtraceId: metaError?.fbtraceId ?? null,
+    failureInboxChannel: whatsappInboxChannel(channel),
+    failureRetryable: metaError?.retryable ?? null,
+    failureSubcode: metaError?.subcode ?? null,
+  };
+}
 
 export async function queueNotification(
   prisma: DbClient,
@@ -190,8 +244,10 @@ async function handleRetry(
   prisma: DbClient,
   entryId: string,
   currentRetries: number,
-  errorMessage: string
-): Promise<boolean> {
+  errorMessage: string,
+  terminalMetadata?: TerminalFailureMetadata,
+  recordFailure?: (tx: DbClient) => Promise<RecordedMessage | null>
+): Promise<void> {
   if (currentRetries < MAX_RETRIES) {
     const nextRetry = new Date(
       Date.now() + BACKOFF_MS[Math.min(currentRetries, BACKOFF_MS.length - 1)]
@@ -203,19 +259,39 @@ async function handleRetry(
       retryCount: currentRetries + 1,
       status: OutboxStatus.QUEUED,
     });
-    return false;
+    return;
   }
-  const transitioned = await transitionOutboxEntry(
-    prisma,
-    entryId,
-    OutboxStatus.QUEUED,
-    {
+
+  const fail = (db: DbClient) =>
+    transitionOutboxEntry(db, entryId, OutboxStatus.QUEUED, {
+      ...terminalMetadata,
       error: errorMessage,
       nextRetryAt: null,
       status: OutboxStatus.FAILED,
+    });
+  if (!recordFailure) {
+    await fail(prisma);
+    return;
+  }
+
+  await prisma.$transaction(async (tx) => {
+    // Win the guarded transition before creating a message. Both writes
+    // commit together, so reconciliation cannot see a half-written failure.
+    if ((await fail(tx)) === 0) {
+      return;
     }
-  );
-  return transitioned === 1;
+    const recorded = await recordFailure(tx);
+    if (!recorded) {
+      throw new AppError("INTERNAL_ERROR", { entryId });
+    }
+    await updateOutboxEntry(
+      tx,
+      { id: entryId },
+      {
+        inboxMessageId: recorded.messageId,
+      }
+    );
+  });
 }
 
 async function markSent(prisma: DbClient, entryId: string): Promise<void> {
@@ -224,6 +300,14 @@ async function markSent(prisma: DbClient, entryId: string): Promise<void> {
     // was in flight, CANCELLED wins over SENT.
     await transitionOutboxEntry(prisma, entryId, OutboxStatus.QUEUED, {
       error: null,
+      failureCategory: null,
+      failureCode: null,
+      failureFbtraceId: null,
+      failureInboxChannel: null,
+      failureRetryable: null,
+      failureSubcode: null,
+      inboxFailureRecordedAt: null,
+      inboxMessageId: null,
       sentAt: new Date(),
       status: OutboxStatus.SENT,
     });
@@ -477,15 +561,16 @@ async function sendWhatsAppAndSettle(
     return;
   }
   try {
-    const terminal = await handleRetry(
+    await handleRetry(
       prisma,
       entry.id,
       entry.retryCount ?? 0,
-      result.error ?? "Unknown error"
+      result.error ?? "Unknown error",
+      terminalFailureMetadata(channel, result),
+      isModuleEnabled(settings, "ai-inbox")
+        ? (tx) => recordSystemSendFailure(tx, channel, entry, result)
+        : undefined
     );
-    if (terminal) {
-      await recordSystemSendFailure(prisma, settings, channel, entry, result);
-    }
   } catch (retryDbErr) {
     logger.error(
       { err: retryDbErr, entryId: entry.id },
@@ -516,34 +601,22 @@ async function recordSystemSend(
 }
 
 /** O outbox só chega à conversa no fim das retries: falhas transitórias
- * continuam no painel operacional sem encher a conversa com duplicados. */
-async function recordSystemSendFailure(
+ * continuam no painel operacional sem encher a conversa com duplicados.
+ * A gravação terminal é atómica com a transição para FAILED — se uma das
+ * escritas falhar, ambas revertem e a entrada pode ser liquidada novamente. */
+function recordSystemSendFailure(
   prisma: DbClient,
-  settings: ShopSettingsRow | null,
   channel: WhatsAppChannel,
   entry: OutboxEntry,
-  result: {
-    metaError?: {
-      category?: string;
-      code?: number;
-      fbtraceId?: string;
-      retryable?: boolean;
-      subcode?: number;
-    };
-  }
-): Promise<void> {
-  if (!isModuleEnabled(settings, "ai-inbox")) {
-    return;
-  }
-  const inboxChannel =
-    channel.mode === "evolution"
-      ? INBOX_CHANNEL_EVOLUTION
-      : INBOX_CHANNEL_WHATSAPP;
-  await recordOutboundMessage(prisma, logger, {
+  result: WhatsAppFailureResult
+): Promise<RecordedMessage | null> {
+  const inboxChannel = whatsappInboxChannel(channel);
+  return recordOutboundMessage(prisma, logger, {
     channel: inboxChannel,
     deliveryStatus: "FAILED",
     externalId: `outbox:${entry.id}`,
     handledBy: INBOX_HANDLED_SYSTEM,
+    inTransaction: true,
     phone: entry.recipientPhone,
     text: entry.renderedBody,
     ...(inboxChannel === INBOX_CHANNEL_WHATSAPP && result.metaError
@@ -555,9 +628,7 @@ async function recordSystemSendFailure(
           waErrorSubcode: result.metaError.subcode ?? null,
         }
       : {}),
-  }).catch((err) =>
-    logger.warn({ err }, "inbox: system failure record falhou")
-  );
+  });
 }
 
 async function processSmsEntry(
@@ -717,6 +788,87 @@ async function processEntry(
   }
 }
 
+async function reconcileFailedOutboxEntry(
+  prisma: DbClient,
+  entry: OutboxEntry
+): Promise<void> {
+  const inboxMessageId = entry.inboxMessageId;
+  if (!inboxMessageId) {
+    return;
+  }
+  try {
+    await updateExistingOutboundFailure(prisma, {
+      businessMessageId: inboxMessageId,
+      waErrorCategory: entry.failureCategory,
+      waErrorCode: entry.failureCode,
+      waErrorFbtraceId: entry.failureFbtraceId,
+      waErrorRetryable: entry.failureRetryable,
+      waErrorSubcode: entry.failureSubcode,
+    });
+  } catch (err) {
+    logger.warn(
+      { err, entryId: entry.id },
+      "outbox: failed to reconcile terminal failure in inbox"
+    );
+    return;
+  }
+  const marked = await markOutboxFailureReconciled(
+    prisma,
+    entry.id,
+    inboxMessageId,
+    new Date()
+  ).catch((err) => {
+    logger.warn(
+      { err, entryId: entry.id },
+      "outbox: failed to mark terminal failure as reconciled"
+    );
+    return 0;
+  });
+  if (marked === 0) {
+    logger.warn(
+      { entryId: entry.id },
+      "outbox: terminal failure no longer failed while reconciling"
+    );
+  }
+}
+
+/** Reconcilia falhas terminais atualizando apenas a mensagem já existente
+ * com o inboxMessageId registado. Nunca insere mensagens/conversas, não
+ * escreve o texto da notificação e não procura o destinatário pelo telefone;
+ * se a mensagem já não existir, a entrada fica tratada sem recriar nada.
+ * Mensagens entretanto reenviadas com sucesso ficam SENT porque a atualização
+ * as exclui explicitamente. */
+export async function reconcileFailedOutboxEntries(
+  prisma: DbClient
+): Promise<void> {
+  if (isReconcilingFailures) {
+    return;
+  }
+  isReconcilingFailures = true;
+  try {
+    const settings = await findShopSettingsUnique(prisma);
+    if (!isModuleEnabled(settings, "ai-inbox")) {
+      return;
+    }
+    const entries = await findManyOutboxEntries(
+      prisma,
+      {
+        channel: NotifyChannel.WHATSAPP,
+        inboxFailureRecordedAt: null,
+        inboxMessageId: { not: null },
+        status: OutboxStatus.FAILED,
+      },
+      { createdAt: "asc" },
+      FAILURE_RECONCILE_BATCH_SIZE
+    );
+    for (const entry of entries) {
+      await reconcileFailedOutboxEntry(prisma, entry);
+    }
+  } finally {
+    isReconcilingFailures = false;
+  }
+}
+
 export async function processOutbox(prisma: DbClient): Promise<void> {
   if (isProcessing) {
     return;
@@ -767,6 +919,9 @@ export function startOutboxWorker(prisma: DbClient): () => void {
   intervalRef = setInterval(() => {
     processOutbox(prisma).catch((err) => {
       logger.error("Outbox worker error:", err);
+    });
+    reconcileFailedOutboxEntries(prisma).catch((err) => {
+      logger.error({ err }, "Outbox failure reconciler error");
     });
   }, POLL_INTERVAL_MS);
   if (intervalRef.unref) {
