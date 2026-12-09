@@ -137,6 +137,7 @@ it("pinned SMS replies fail closed when the LAN gateway account changed", async 
   const result = await sendConversationText(...args);
   expect(result).toMatchObject({
     error: "conta SMS de origem indisponível",
+    preSendFailure: true,
     success: false,
   });
   expect(mocks.sendSmsViaCloud).not.toHaveBeenCalled();
@@ -164,6 +165,7 @@ it("pinned Cloud SMS replies fail closed when the Cloud account changed", async 
   const result = await sendConversationText(...args);
   expect(result).toMatchObject({
     error: "conta SMS Cloud de origem indisponível",
+    preSendFailure: true,
     success: false,
   });
   expect(mocks.sendSmsViaCloud).not.toHaveBeenCalled();
@@ -207,6 +209,7 @@ it("pinned Meta replies do not switch to Evolution", async () => {
   const result = await sendConversationText(...args);
   expect(result).toMatchObject({
     error: "canal Meta de origem indisponível",
+    preSendFailure: true,
     success: false,
   });
   expect(mocks.sendWhatsAppText).not.toHaveBeenCalled();

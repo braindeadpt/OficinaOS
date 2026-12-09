@@ -20,6 +20,7 @@ import {
   finishBotAiSequenceSuccess,
   readCancellationVersion,
   requeueBotAiSequence,
+  requeueBotAiSequenceAwaitingHandoff,
   requeueInterruptedBotAiSequence,
 } from "./bot-ai-sequences.js";
 import type { BotToolCtx } from "./bot-tools.js";
@@ -233,8 +234,28 @@ async function upsertBotReceipt(
   }
 ): Promise<boolean> {
   const channel = botReceiptChannel(ctx, t);
+  const restoreRejectedCoverage = Boolean(
+    data.replyFailedAt instanceof Date &&
+      data.replySubmittedAt === null &&
+      msg.submissionMessageIds?.length
+  );
   try {
     await ctx.prisma.$transaction(async (tx) => {
+      if (restoreRejectedCoverage) {
+        // O fecho terminal também bloqueia a linha da sequência. Serializar
+        // aqui a rejeição definitiva impede que o esgotamento apague uma
+        // mensagem enquanto a prova da rejeição está a ser gravada.
+        const rows = await tx.botAiReplySequenceMessage.findMany({
+          select: { sequenceId: true },
+          where: { id: { in: msg.submissionMessageIds ?? [] } },
+        });
+        const sequenceIds = [
+          ...new Set(rows.map((row) => row.sequenceId)),
+        ].sort();
+        for (const sequenceId of sequenceIds) {
+          await tx.$executeRaw`SELECT "id" FROM "bot_ai_reply_sequences" WHERE "id" = ${sequenceId} FOR UPDATE`;
+        }
+      }
       await tx.botInboundReceipt.upsert({
         create: { channel, externalId: msg.id, ...data },
         update: data,
@@ -250,11 +271,7 @@ async function upsertBotReceipt(
           where: { channel_externalId: { channel, externalId } },
         });
       }
-      if (
-        data.replyFailedAt instanceof Date &&
-        data.replySubmittedAt === null &&
-        msg.submissionMessageIds?.length
-      ) {
+      if (restoreRejectedCoverage) {
         // Rejeição confirmada e reposição da cobertura são uma só
         // transação: se esta escrita falhar, o recibo também não fica
         // persistido e a reentrega recomeça sem deixar mensagens órfãs.
@@ -981,8 +998,11 @@ export async function composeReply(
       ? [...(persistedHistory ?? []), ...sequenceHistory]
       : undefined;
 
+  // Mesmo com `ai.enabled` falso a Cloud recebe o texto para correr as
+  // regras determinísticas; a autorização tem de ser revalidada antes de
+  // qualquer pedido Cloud, não só quando a IA generativa está ligada.
+  await opts.beforeAiCall?.();
   if (ai.enabled) {
-    await opts.beforeAiCall?.();
     opts.onAiStart?.();
   }
   const res = await askBotAi(toolCtx, ai, {
@@ -1640,6 +1660,23 @@ async function finalizeLimitedHandoffFailure(args: {
   };
 }
 
+async function rollbackLimitHandoffPause(args: {
+  ctx: BotReplyCtx;
+  inboxRecord: { conversationId: string } | null;
+  limitHandled: boolean;
+  limitPausedAt: Date | undefined;
+}): Promise<void> {
+  const { ctx, inboxRecord, limitHandled, limitPausedAt } = args;
+  if (!(limitHandled && inboxRecord && limitPausedAt)) {
+    return;
+  }
+  await rollbackFailedLimitHandoff(
+    ctx.prisma,
+    inboxRecord.conversationId,
+    limitPausedAt
+  );
+}
+
 async function finalizeInboundReply(args: {
   aiRepliesForSummary: number;
   ctx: BotReplyCtx;
@@ -1678,13 +1715,12 @@ async function finalizeInboundReply(args: {
         t,
       });
   if (!attemptMarked) {
-    if (limitHandled && inboxRecord && limitPausedAt) {
-      await rollbackFailedLimitHandoff(
-        ctx.prisma,
-        inboxRecord.conversationId,
-        limitPausedAt
-      );
-    }
+    await rollbackLimitHandoffPause({
+      ctx,
+      inboxRecord,
+      limitHandled,
+      limitPausedAt,
+    });
     return {
       preSendFailure: true,
       receiptIncomplete: true,
@@ -1704,6 +1740,16 @@ async function finalizeInboundReply(args: {
         inboxRecord?.conversationId
       );
   if (sendResult.preSendFailure) {
+    // A pausa AT2 só pode ficar ativa se a confirmação obrigatória chegar
+    // ao transporte. Uma recusa antes da submissão não é entrega ao
+    // cliente, por isso o handoff de limite volta ao estado anterior com
+    // o mesmo timestamp-guarda da falha de transporte.
+    await rollbackLimitHandoffPause({
+      ctx,
+      inboxRecord,
+      limitHandled,
+      limitPausedAt,
+    });
     return {
       preSendFailure: true,
       reply: out,
@@ -2499,11 +2545,11 @@ async function assertPriorSequenceSubmissionResolved(args: {
   inboxRecord: { conversationId: string } | null;
   sequence: ClaimedBotAiSequence;
   t: InboundTransport;
-}): Promise<void> {
+}): Promise<"handoff" | null> {
   const { conversation, ctx, inboxRecord, sequence, t } = args;
   const generation = latestPriorSubmittedGeneration(sequence);
   if (generation == null) {
-    return;
+    return null;
   }
   const externalId = `bot-ai-sequence:${sequence.id}:${generation}`;
   const receipt = await ctx.prisma.botInboundReceipt.findUnique({
@@ -2525,7 +2571,7 @@ async function assertPriorSequenceSubmissionResolved(args: {
     },
   });
   if (!receipt) {
-    return;
+    return null;
   }
   const handoffPending = receipt.handoffPendingAt != null;
   const submissionInFlight = Boolean(
@@ -2534,7 +2580,7 @@ async function assertPriorSequenceSubmissionResolved(args: {
       receipt.replyFailedAt == null
   );
   if (!(handoffPending || submissionInFlight)) {
-    return;
+    return null;
   }
   if (handoffPending && receipt?.replyDoneAt != null) {
     const recovered = await recoverPriorSequenceSubmission({
@@ -2549,12 +2595,12 @@ async function assertPriorSequenceSubmissionResolved(args: {
       t,
     });
     if (!recovered) {
-      throw new Error("Previous sequence handoff is unresolved");
+      return "handoff";
     }
-    return;
+    return null;
   }
   if (!(submissionInFlight && receipt.replySubmittedAt)) {
-    return;
+    return null;
   }
   const recovered = await recoverPriorSequenceSubmission({
     conversation,
@@ -2567,7 +2613,7 @@ async function assertPriorSequenceSubmissionResolved(args: {
     t,
   });
   if (recovered) {
-    return;
+    return null;
   }
   const abandoned =
     receipt.replySubmittedAt.getTime() <=
@@ -2581,7 +2627,7 @@ async function assertPriorSequenceSubmissionResolved(args: {
       t
     ))
   ) {
-    return;
+    return null;
   }
   throw new Error("Previous sequence submission is unresolved");
 }
@@ -2833,15 +2879,28 @@ async function consumeRejectedSubmissionRetries(
     if (!sequenceClaimMatches(fresh, sequence)) {
       return;
     }
-    await tx.botAiReplySequenceMessage.updateMany({
-      data: { submissionRejectedAt: null },
-      where: {
-        sequenceId: sequence.id,
-        submissionRejectedAt: { not: null },
-        submittedExternalId: null,
-        submittedGeneration: null,
-      },
-    });
+    // Cada marcador é consumido pela sua versão exata: uma rejeição que
+    // chegue depois do snapshot reclamado pertence à passagem seguinte e
+    // não pode ser apagada por esta limpeza.
+    const consumedAt = new Date();
+    for (const message of sequence.messages) {
+      if (!message.submissionRejectedAt) {
+        continue;
+      }
+      await tx.botAiReplySequenceMessage.updateMany({
+        data: {
+          submissionRejectedAt: null,
+          submissionRecoveryAt: message.submissionRecoveryAt ?? consumedAt,
+        },
+        where: {
+          id: message.id,
+          sequenceId: sequence.id,
+          submissionRejectedAt: message.submissionRejectedAt,
+          submittedExternalId: null,
+          submittedGeneration: null,
+        },
+      });
+    }
   });
 }
 
@@ -3045,13 +3104,26 @@ export async function processClaimedBotAiSequence(
     await finish();
     return;
   }
-  await assertPriorSequenceSubmissionResolved({
+  const priorBlocker = await assertPriorSequenceSubmissionResolved({
     conversation: conversation ?? null,
     ctx,
     inboxRecord,
     sequence,
     t,
   });
+  if (priorBlocker === "handoff") {
+    // Um handoff por concluir não é uma tentativa nova de resposta ao
+    // cliente: a pergunta nova fica pendente em backoff e não entra no
+    // orçamento de esgotamento que apagaria o trabalho por responder.
+    const retryMs = Math.min(60_000, 10_000 * sequence.attemptCount);
+    await requeueBotAiSequenceAwaitingHandoff(ctx.prisma, {
+      claimToken: sequence.claimToken,
+      generation: sequence.generation,
+      retryAt: new Date(Date.now() + retryMs),
+      sequenceId: sequence.id,
+    });
+    return;
+  }
   // Uma decisão commitada envia primeiro a confirmação obrigatória e só
   // cobre as mensagens da geração dessa decisão; perguntas mais novas ficam
   // pendentes para a passagem seguinte da sequência.

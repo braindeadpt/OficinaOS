@@ -708,6 +708,22 @@ describe("composeReply — transporte WP0.4 (regras na Cloud)", () => {
     expect(mocks.askBotAi.mock.calls[0]?.[2].context.aiEnabled).toBe(false);
   });
 
+  it("revalida a autorização antes da Cloud mesmo com a IA desligada", async () => {
+    const beforeAiCall = vi.fn(() =>
+      Promise.reject(new Error("pairing changed"))
+    );
+    const { ctx } = makeCtx({
+      ai: { ...aiCfg, enabled: false },
+      customers: [cust],
+      jobs: [job()],
+    });
+    await expect(
+      composeReply(ctx, msg("olá"), false, { beforeAiCall })
+    ).rejects.toThrow("pairing changed");
+    expect(beforeAiCall).toHaveBeenCalledOnce();
+    expect(mocks.askBotAi).not.toHaveBeenCalled();
+  });
+
   it("plainText tira o negrito WhatsApp da resposta", async () => {
     mocks.askBotAi.mockResolvedValueOnce({
       escalate: false,

@@ -733,11 +733,12 @@ async function sendPinnedSmsForConversation(args: {
     if (wrongAccount) {
       return {
         error: "conta SMS Cloud de origem indisponível",
+        preSendFailure: true,
         success: false,
       };
     }
     if (beforeSend && !(await beforeSend().catch(() => false))) {
-      return { error: "cancelado", success: false };
+      return { error: "cancelado", preSendFailure: true, success: false };
     }
     // Sem fallback LAN numa resposta pinned: o cliente tem de receber pelo
     // mesmo transporte por onde escreveu, mesmo que a Cloud falhe.
@@ -754,10 +755,14 @@ async function sendPinnedSmsForConversation(args: {
     !local ||
     smsLanReplyAccount(local) !== replyRoute.account;
   if (wrongAccount) {
-    return { error: "conta SMS de origem indisponível", success: false };
+    return {
+      error: "conta SMS de origem indisponível",
+      preSendFailure: true,
+      success: false,
+    };
   }
   if (beforeSend && !(await beforeSend().catch(() => false))) {
-    return { error: "cancelado", success: false };
+    return { error: "cancelado", preSendFailure: true, success: false };
   }
   return sendSms(local, to, text, settings.countryCode ?? undefined);
 }
@@ -774,7 +779,11 @@ async function sendSmsForConversation(
   // SEC #164 — o gateway LAN também é Pro: com o módulo sms revogado a
   // resposta da caixa de entrada não sai por transporte nenhum.
   if (!isModuleEnabled(settings, "sms")) {
-    return { error: "SMS indisponível: módulo sms inativo", success: false };
+    return {
+      error: "SMS indisponível: módulo sms inativo",
+      preSendFailure: true,
+      success: false,
+    };
   }
   const local = decryptSmsConfig({
     gatewayPasswordEncrypted: settings.smsGatewayPasswordEncrypted,
@@ -1095,7 +1104,12 @@ async function pinnedWhatsAppRouteResult(args: {
   settings: Awaited<ReturnType<typeof getOrCreateShopSettings>>;
   signal?: AbortSignal;
   text: string;
-}): Promise<{ error?: string; success: boolean; uncertain?: boolean } | null> {
+}): Promise<{
+  error?: string;
+  preSendFailure?: boolean;
+  success: boolean;
+  uncertain?: boolean;
+} | null> {
   const {
     beforeSend,
     draftId,
@@ -1118,6 +1132,7 @@ async function pinnedWhatsAppRouteResult(args: {
     if (wrongAccount) {
       return Promise.resolve({
         error: "conta Evolution de origem indisponível",
+        preSendFailure: true,
         success: false,
       });
     }
@@ -1149,22 +1164,31 @@ async function pinnedWhatsAppRouteResult(args: {
   if (replyRoute.transport !== "whatsapp_meta") {
     return Promise.resolve({
       error: "transporte de origem desconhecido",
+      preSendFailure: true,
       success: false,
     });
   }
   if (resolved.mode === "evolution") {
     return Promise.resolve({
       error: "canal Meta de origem indisponível",
+      preSendFailure: true,
       success: false,
     });
   }
   if (!pinnedMetaAccountMatches(settings, resolved, replyRoute)) {
     return Promise.resolve({
       error: "conta Meta de origem indisponível",
+      preSendFailure: true,
       success: false,
     });
   }
   return Promise.resolve(null);
+}
+
+function preSendFailureResult(result: { preSendFailure?: boolean }): {
+  preSendFailure?: boolean;
+} {
+  return result.preSendFailure === true ? { preSendFailure: true } : {};
 }
 
 /** Escolhe o transporte da conversa com as regras do canal (§G.5). */
@@ -1190,6 +1214,7 @@ export async function sendConversationText(
     retryable?: boolean;
     subcode?: number;
   };
+  preSendFailure?: boolean;
   success: boolean;
   uncertain?: boolean;
 }> {
@@ -1205,7 +1230,11 @@ export async function sendConversationText(
   }
   const resolved = resolveWhatsAppChannel(settings);
   if (!resolved) {
-    return { error: "WhatsApp não configurado", success: false };
+    return {
+      error: "WhatsApp não configurado",
+      preSendFailure: true,
+      success: false,
+    };
   }
   if (replyRoute) {
     const pinned = await pinnedWhatsAppRouteResult({
@@ -1227,7 +1256,11 @@ export async function sendConversationText(
   if (resolved.mode === "evolution") {
     const config = evolutionConfigFor(settings);
     if (!config) {
-      return { error: "Evolution não configurada", success: false };
+      return {
+        error: "Evolution não configurada",
+        preSendFailure: true,
+        success: false,
+      };
     }
     // Anti-ban Evolution: presença + atraso + limites partilhados do bot.
     return sendViaEvolutionAntiBan(
@@ -1250,6 +1283,7 @@ export async function sendConversationText(
     return {
       error:
         "fora da janela de 24h da Meta — só templates podem reabrir a conversa",
+      preSendFailure: true,
       success: false,
     };
   }
@@ -1268,6 +1302,7 @@ export async function sendConversationText(
     ...(res.messageId ? { messageId: res.messageId } : {}),
     ...(res.metaError ? { metaError: res.metaError } : {}),
     success: res.success,
+    ...preSendFailureResult(res),
     ...("uncertain" in res && res.uncertain ? { uncertain: true } : {}),
   };
 }

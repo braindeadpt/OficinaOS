@@ -74,6 +74,8 @@ export interface SendResult {
   messageId?: string;
   /** Diagnóstico estruturado devolvido pela Cloud numa rejeição Meta. */
   metaError?: WhatsAppMetaError;
+  /** Falha conhecida antes de qualquer submissão ao provider. */
+  preSendFailure?: boolean;
   success: boolean;
   /** O relay/provider pode ter aceite a mensagem mas a resposta perdeu-se. */
   uncertain?: boolean;
@@ -379,7 +381,7 @@ async function tryLegacyLocalFallback(
     return null;
   }
   if (beforeSend && !(await beforeSend().catch(() => false))) {
-    return { error: "cancelado", success: false };
+    return { error: "cancelado", preSendFailure: true, success: false };
   }
   try {
     await recordWhatsAppMigrationEvent(prisma, "LOCAL_FALLBACK", reason);
@@ -399,7 +401,7 @@ async function sendCloudWithLegacyFallback(
   expectedAccount?: string
 ): Promise<SendResult> {
   if (beforeSend && !(await beforeSend().catch(() => false))) {
-    return { error: "cancelado", success: false };
+    return { error: "cancelado", preSendFailure: true, success: false };
   }
   const cloudResult = await sendViaCloud(channel, body);
   const { fallbackReason, ...publicCloudResult } = cloudResult;
@@ -434,22 +436,23 @@ export async function sendWhatsAppText(
   if (!isModuleEnabled(settings, "whatsapp-bot")) {
     return {
       error: "Módulo whatsapp-bot não está ativo (OficinaOS Pro)",
+      preSendFailure: true,
       success: false,
     };
   }
   const sunsetBlock = metaSunsetBlock(channel, settings);
   if (sunsetBlock) {
-    return sunsetBlock;
+    return { ...sunsetBlock, preSendFailure: true };
   }
   if (channel.mode === "local") {
     if (beforeSend && !(await beforeSend().catch(() => false))) {
-      return { error: "cancelado", success: false };
+      return { error: "cancelado", preSendFailure: true, success: false };
     }
     return sendWhatsApp(channel.config, to, message, countryCode);
   }
   if (channel.mode === "evolution") {
     if (beforeSend && !(await beforeSend().catch(() => false))) {
-      return { error: "cancelado", success: false };
+      return { error: "cancelado", preSendFailure: true, success: false };
     }
     return sendEvolutionText(
       channel.config,

@@ -2394,6 +2394,9 @@ model BotAiReplySequenceMessage {
   // Última rejeição definitiva do provider: a cobertura é reposta sem
   // perder a prova de que esta mensagem não deve ir para o fecho terminal.
   submissionRejectedAt DateTime? @db.Timestamptz
+  // Momento em que uma rejeição já consumiu a única recuperação extra da
+  // mensagem; impede que rejeições persistentes reciclem orçamentos.
+  submissionRecoveryAt DateTime? @db.Timestamptz
   text             String    @db.Text
   messageCreatedAt DateTime  @db.Timestamptz
   createdAt        DateTime  @default(now()) @db.Timestamptz

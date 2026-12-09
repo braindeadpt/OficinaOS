@@ -40,6 +40,9 @@ export interface SmsConfig {
 
 export interface SendResult {
   error?: string;
+  /** Falha conhecida antes de qualquer submissão ao provider — nunca pode
+   *  apagar a prova de submissão de outra tentativa. */
+  preSendFailure?: boolean;
   success: boolean;
   /** O transporte pode ter aceite a mensagem mas a confirmação perdeu-se. */
   uncertain?: boolean;

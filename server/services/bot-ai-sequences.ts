@@ -702,12 +702,32 @@ export async function exhaustBotAiSequenceGeneration(
       return;
     }
 
+    const rejectedBeforeRetry = await tx.botAiReplySequenceMessage.findMany({
+      select: {
+        id: true,
+        submissionRejectedAt: true,
+        submissionRecoveryAt: true,
+      },
+      where: {
+        sequenceId: fresh.id,
+        submissionRejectedAt: { not: null },
+        submittedExternalId: null,
+        submittedGeneration: null,
+      },
+    });
+    const recoverableRejections = rejectedBeforeRetry.filter(
+      (message) => message.submissionRecoveryAt == null
+    );
     await tx.botAiReplySequenceMessage.deleteMany({
       where: {
         OR: [
           {
             id: { in: input.exhaustedMessageIds },
             submissionRejectedAt: null,
+          },
+          {
+            id: { in: input.exhaustedMessageIds },
+            submissionRecoveryAt: { not: null },
           },
           {
             submissionRejectedAt: null,
@@ -738,9 +758,29 @@ export async function exhaustBotAiSequenceGeneration(
       return;
     }
 
-    // Apenas mensagens chegadas depois do snapshot esgotado continuam
-    // elegíveis. Não herdam o orçamento já gasto: a geração interna nova
-    // recomeça em backoff e a resposta é recomposta.
+    // Apenas trabalho distinto continua elegível. Não herda o orçamento já
+    // gasto: a geração interna nova recomeça em backoff e a resposta é
+    // recomposta. A rejeição que justificou esta nova tentativa é consumida
+    // na mesma transação em que o orçamento é concedido; uma mensagem só
+    // recebe esta recuperação extra uma vez, mesmo que o provider continue
+    // a rejeitá-la definitivamente.
+    for (const message of recoverableRejections) {
+      if (!message.submissionRejectedAt) {
+        continue;
+      }
+      await tx.botAiReplySequenceMessage.updateMany({
+        data: {
+          submissionRejectedAt: null,
+          submissionRecoveryAt: now,
+        },
+        where: {
+          id: message.id,
+          sequenceId: fresh.id,
+          submissionRejectedAt: message.submissionRejectedAt,
+          submissionRecoveryAt: null,
+        },
+      });
+    }
     await tx.botAiReplySequence.update({
       data: {
         attemptCount: 0,
@@ -850,6 +890,35 @@ export async function requeueInterruptedBotAiSequence(
   await prisma.botAiReplySequence.updateMany({
     data: { claimToken: null, processingStartedAt: null, status: "PENDING" },
     where: { id: sequenceId, claimToken, status: "PROCESSING" },
+  });
+}
+
+/** Espera por um handoff anterior: não houve tentativa de resposta ao
+ *  cliente nesta passagem, por isso o orçamento de tentativas é reposto e a
+ *  sequência volta a PENDING em backoff. */
+export async function requeueBotAiSequenceAwaitingHandoff(
+  prisma: PrismaClient,
+  input: {
+    claimToken: string;
+    generation: number;
+    retryAt: Date;
+    sequenceId: string;
+  }
+): Promise<void> {
+  await prisma.botAiReplySequence.updateMany({
+    data: {
+      attemptCount: 0,
+      claimToken: null,
+      dueAt: input.retryAt,
+      processingStartedAt: null,
+      status: "PENDING",
+    },
+    where: {
+      generation: input.generation,
+      claimToken: input.claimToken,
+      id: input.sequenceId,
+      status: "PROCESSING",
+    },
   });
 }
 

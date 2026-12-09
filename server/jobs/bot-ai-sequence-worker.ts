@@ -16,6 +16,7 @@ import {
   processClaimedBotAiSequence,
   retryClaimedBotAiSequence,
 } from "../services/bot-intents.js";
+import { smsCloudReplyAccount } from "../services/sms-cloud.service.js";
 import { sendConversationText } from "../services/staff-inbox-tools.js";
 import { isModuleEnabled } from "../utils/modules.js";
 
@@ -121,6 +122,7 @@ function sequenceTransport(
       submissionExternalIds[0] ??
       `bot-ai-sequence:${sequence.id}:${sequence.generation}`;
     const auxiliaryExternalIds = submissionExternalIds.slice(1);
+    const outboundText = sequence.channel === "sms" ? toSmsText(text) : text;
     const sendResult = await sendConversationText(
       app.prisma,
       app.log,
@@ -128,7 +130,7 @@ function sequenceTransport(
       sequence.channel,
       sequence.phone,
       sequence.lastMessageAt,
-      sequence.channel === "sms" ? toSmsText(text) : text,
+      outboundText,
       primaryExternalId,
       undefined,
       async () => {
@@ -158,7 +160,21 @@ function sequenceTransport(
           return false;
         }
         if (submissionMarkedForThisSend) {
-          return true;
+          // O fallback Meta chama o hook outra vez depois da primeira
+          // submissão Cloud. Mesmo com a fronteira já marcada, um STOP ou
+          // texto novo entretanto commitado invalida uma NOVA chamada ao
+          // provider; a recusa não significa que a chamada anterior tenha
+          // sido rejeitada.
+          const owned = await app.prisma.botAiReplySequence.findUnique({
+            select: { claimToken: true, generation: true, status: true },
+            where: { id: sequence.id },
+          });
+          return Boolean(
+            owned &&
+              owned.claimToken === sequence.claimToken &&
+              owned.generation === sequence.generation &&
+              owned.status === "PROCESSING"
+          );
         }
         // Marca a fronteira preparação/submissão no mesmo lock que valida a
         // geração: o enqueue só decide transferir/consumir a reserva AT2
@@ -171,7 +187,7 @@ function sequenceTransport(
               sequence,
               primaryExternalId,
               auxiliaryExternalIds,
-              text,
+              outboundText,
               submissionMessageIds
             )
           )
@@ -187,7 +203,9 @@ function sequenceTransport(
           }
         : undefined
     );
-    return submissionRejectedBeforeProvider && !sendResult.success
+    return (submissionRejectedBeforeProvider ||
+      sendResult.preSendFailure === true) &&
+      !sendResult.success
       ? { ...sendResult, preSendFailure: true }
       : sendResult;
   };
@@ -201,6 +219,21 @@ function sequenceTransport(
 }
 
 type WorkerSettings = Awaited<ReturnType<typeof getOrCreateShopSettings>>;
+
+function compositionPairingMatches(
+  settings: WorkerSettings,
+  sequence: ClaimedBotAiSequence
+): boolean {
+  if (sequence.replyTransport !== "sms_cloud") {
+    return true;
+  }
+  return Boolean(
+    settings.cloudApiUrl &&
+      settings.cloudShopId &&
+      smsCloudReplyAccount(settings.cloudApiUrl, settings.cloudShopId) ===
+        (sequence.replyAccount ?? "")
+  );
+}
 
 function canReply(
   settings: WorkerSettings,
@@ -297,13 +330,11 @@ async function processSequence(
     sequence,
     sequenceTransport(app, settings, sequence),
     async () => {
-      if (
-        !canReply(
-          await getOrCreateShopSettings(app.prisma),
-          sequence.channel,
-          sequence.replyTransport
-        )
-      ) {
+      const current = await getOrCreateShopSettings(app.prisma);
+      if (!compositionPairingMatches(current, sequence)) {
+        throw new Error("Deferred Cloud SMS pairing changed");
+      }
+      if (!canReply(current, sequence.channel, sequence.replyTransport)) {
         throw new Error("Deferred AI call no longer authorized");
       }
     }

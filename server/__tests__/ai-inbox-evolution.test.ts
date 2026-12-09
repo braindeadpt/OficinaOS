@@ -219,6 +219,7 @@ describe("sendViaEvolutionAntiBan — cancelamento pré-commit", () => {
       controller.abort();
       await expect(promise).resolves.toEqual({
         error: "cancelado",
+        preSendFailure: true,
         success: false,
       });
       expect(mocks.sendEvolutionText).not.toHaveBeenCalled();
@@ -247,6 +248,7 @@ describe("sendViaEvolutionAntiBan — cancelamento pré-commit", () => {
       await vi.advanceTimersByTimeAsync(10_000);
       await expect(promise).resolves.toEqual({
         error: "cancelado",
+        preSendFailure: true,
         success: false,
       });
       expect(mocks.sendEvolutionText).not.toHaveBeenCalled();

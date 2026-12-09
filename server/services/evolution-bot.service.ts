@@ -400,15 +400,28 @@ export async function sendViaEvolutionAntiBan(
   signal?: AbortSignal,
   beforeSend?: BeforeSendHook,
   rateLimitBucket = "staff"
-): Promise<{ error?: string; success: boolean; uncertain?: boolean }> {
+): Promise<{
+  error?: string;
+  preSendFailure?: boolean;
+  success: boolean;
+  uncertain?: boolean;
+}> {
   if (signal?.aborted) {
-    return { error: "cancelado", success: false };
+    return { error: "cancelado", preSendFailure: true, success: false };
   }
   if (dailyCapExceeded(cap)) {
-    return { error: "teto_diario_evolution", success: false };
+    return {
+      error: "teto_diario_evolution",
+      preSendFailure: true,
+      success: false,
+    };
   }
   if (!rateOk(phone, RATE_LIMIT_PER_HOUR, rateLimitBucket)) {
-    return { error: "limite_horario_evolution", success: false };
+    return {
+      error: "limite_horario_evolution",
+      preSendFailure: true,
+      success: false,
+    };
   }
   dayCount += 1;
   const delay = REPLY_DELAY_MIN_MS + Math.random() * REPLY_DELAY_SPREAD_MS;
@@ -417,21 +430,21 @@ export async function sendViaEvolutionAntiBan(
     await abortableSleep(delay, signal);
   } catch {
     dayCount -= 1;
-    return { error: "cancelado", success: false };
+    return { error: "cancelado", preSendFailure: true, success: false };
   }
   if (signal?.aborted) {
     dayCount -= 1;
-    return { error: "cancelado", success: false };
+    return { error: "cancelado", preSendFailure: true, success: false };
   }
   const settings = await getOrCreateShopSettings(prisma);
   // O prazo pode expirar durante a leitura — a Evolution ainda não tem o texto.
   if (signal?.aborted) {
     dayCount -= 1;
-    return { error: "cancelado", success: false };
+    return { error: "cancelado", preSendFailure: true, success: false };
   }
   if (beforeSend && !(await beforeSend().catch(() => false))) {
     dayCount -= 1;
-    return { error: "cancelado", success: false };
+    return { error: "cancelado", preSendFailure: true, success: false };
   }
   const res = await sendEvolutionText(config, phone, text, settings);
   if (!res.success) {

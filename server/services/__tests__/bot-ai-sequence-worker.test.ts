@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { afterEach, expect, it, vi } from "vitest";
 import { startBotAiSequenceWorker } from "../../jobs/bot-ai-sequence-worker.js";
 import type { InboundTransport } from "../bot-intents.js";
+import { smsCloudReplyAccount } from "../sms-cloud.service.js";
 
 const mock = vi.hoisted(() => ({
   claim: vi.fn(),
@@ -10,8 +11,10 @@ const mock = vi.hoisted(() => ({
   settings: vi.fn(),
   send: vi.fn(),
 }));
-vi.mock("../bot-ai-sequences.js", () => ({
+vi.mock("../bot-ai-sequences.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../bot-ai-sequences.js")>()),
   claimDueBotAiSequences: mock.claim,
+  requeueInterruptedBotAiSequence: vi.fn(async () => undefined),
 }));
 vi.mock("../bot-intents.js", () => ({
   processClaimedBotAiSequence: mock.process,
@@ -111,6 +114,7 @@ it.each([
   "new text",
   "paused",
   "disabled",
+  "route missing",
 ])("authorizes SMS when the transport takes ownership: %s", async (state) => {
   vi.useFakeTimers();
   const settings = {
@@ -133,6 +137,7 @@ it.each([
     replyTransport: "sms_lan",
   };
   const sequenceMessageUpdateMany = vi.fn(async () => ({ count: 0 }));
+  const receiptUpdateMany = vi.fn(async () => ({ count: 1 }));
   const app = {
     prisma: {
       $executeRaw: vi.fn(async () => 1),
@@ -153,7 +158,7 @@ it.each([
       },
       botInboundReceipt: {
         findUnique: vi.fn(async () => null),
-        updateMany: vi.fn(async () => ({ count: 1 })),
+        updateMany: receiptUpdateMany,
       },
       inboxConversation: {
         findUnique: vi.fn(async () => ({
@@ -191,7 +196,12 @@ it.each([
       _id,
       _signal,
       beforeSend
-    ) => ((await beforeSend()) ? provider() : { success: false })
+    ) => {
+      if (state === "route missing") {
+        return { preSendFailure: true, success: false };
+      }
+      return (await beforeSend()) ? provider() : { success: false };
+    }
   );
   const stop = startBotAiSequenceWorker(app);
   try {
@@ -217,7 +227,118 @@ it.each([
         },
         where: { id: { in: ["msg-1"] }, sequenceId: "row" },
       });
+      expect(receiptUpdateMany).toHaveBeenCalledWith({
+        data: { replySubmittedAt: expect.any(Date), replyText: "ola ??" },
+        where: {
+          channel: "sms",
+          externalId: "bot-ai-sequence:row:1",
+          replySubmittedAt: null,
+        },
+      });
     }
+  } finally {
+    await stop();
+  }
+});
+
+it("revalida a autoridade da geração antes de um fallback depois da submissão", async () => {
+  vi.useFakeTimers();
+  const settings = {
+    botAiEnabled: true,
+    cloudApiUrl: "http://cloud",
+    cloudEntitlements: ["whatsapp-bot"],
+    cloudShopTokenEncrypted: "test",
+    cloudSyncedAt: new Date(),
+    whatsappBotDisclaimerAt: new Date(),
+    whatsappEnabled: true,
+    whatsappTransport: "meta",
+  };
+  const sequence = {
+    channel: "whatsapp",
+    claimToken: "claim",
+    conversationKey: "whatsapp:123",
+    generation: 1,
+    id: "row-fallback",
+    inboxConversationKey: "whatsapp:123",
+    lastMessageAt: new Date(),
+    messages: [{ id: "msg-1" }],
+    phone: "123",
+    replyAccount: "phone-1",
+    replyTransport: "whatsapp_meta",
+  };
+  const sequenceFindUnique = vi
+    .fn()
+    .mockResolvedValueOnce({
+      claimToken: "claim",
+      generation: 1,
+      status: "PROCESSING",
+    })
+    .mockResolvedValueOnce({
+      claimToken: "claim",
+      generation: 1,
+      status: "CANCELED",
+    });
+  const sequenceMessageUpdateMany = vi.fn(async () => ({ count: 1 }));
+  const receiptUpdateMany = vi.fn(async () => ({ count: 1 }));
+  const app = {
+    prisma: {
+      $executeRaw: vi.fn(async () => 1),
+      $transaction: vi.fn(async (fn: (tx: unknown) => unknown) =>
+        fn(app.prisma)
+      ),
+      botAiReplySequence: {
+        findUnique: sequenceFindUnique,
+        updateMany: vi.fn(async () => ({ count: 1 })),
+      },
+      botAiReplySequenceMessage: {
+        updateMany: sequenceMessageUpdateMany,
+      },
+      botInboundReceipt: {
+        findUnique: vi.fn(async () => null),
+        updateMany: receiptUpdateMany,
+      },
+      inboxConversation: {
+        findUnique: vi.fn(async () => ({ aiPausedAt: null })),
+      },
+      shopSettings: {
+        findUnique: vi.fn(async () => settings),
+      },
+    },
+    log: { warn: vi.fn() },
+  } as unknown as FastifyInstance;
+  mock.claim.mockResolvedValueOnce([sequence]).mockResolvedValue([]);
+  mock.settings.mockResolvedValue(settings);
+  mock.process.mockImplementation((_ctx, _claim, t: InboundTransport) =>
+    t.sendWithId?.("resposta")
+  );
+  mock.send.mockImplementation(
+    async (
+      _db,
+      _log,
+      _settings,
+      _channel,
+      _phone,
+      _at,
+      _text,
+      _id,
+      _signal,
+      beforeSend
+    ) => {
+      const first = await beforeSend();
+      const second = await beforeSend();
+      return {
+        error: first && !second ? "cancelado" : "hook inesperado",
+        preSendFailure: true,
+        success: false,
+      };
+    }
+  );
+  const stop = startBotAiSequenceWorker(app);
+  try {
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(sequenceFindUnique).toHaveBeenCalledTimes(2);
+    expect(receiptUpdateMany).toHaveBeenCalledTimes(1);
+    expect(sequenceMessageUpdateMany).toHaveBeenCalledTimes(1);
   } finally {
     await stop();
   }
@@ -306,7 +427,7 @@ it("usa o recibo primário da confirmação como chave de envio e cobertura", as
     await vi.advanceTimersByTimeAsync(1000);
     expect(mock.send.mock.calls[0][7]).toBe("bot-ai-quote-decision:quote-1");
     expect(receiptUpdateMany).toHaveBeenCalledWith({
-      data: { replySubmittedAt: expect.any(Date), replyText: "confirmação" },
+      data: { replySubmittedAt: expect.any(Date), replyText: "confirmacao" },
       where: {
         channel: "sms",
         externalId: "bot-ai-quote-decision:quote-1",
@@ -412,6 +533,64 @@ it.each([
   try {
     await vi.advanceTimersByTimeAsync(1000);
     expect(enabled).toBe(expectedEnabled);
+  } finally {
+    await stop();
+  }
+});
+
+it.each([
+  ["shop-1", false],
+  ["shop-2", true],
+] as const)("vincula a composição SMS Cloud ao pairing original: %s", async (currentShopId, rejected) => {
+  vi.useFakeTimers();
+  const settings = {
+    botAiEnabled: true,
+    cloudApiUrl: "http://cloud",
+    cloudEntitlements: ["sms"],
+    cloudShopId: currentShopId,
+    cloudShopTokenEncrypted: "test",
+    cloudSyncedAt: new Date(),
+  };
+  const sequence = {
+    channel: "sms",
+    claimToken: "claim",
+    conversationKey: "sms:123",
+    generation: 1,
+    id: "row-cloud-pairing",
+    messages: [],
+    phone: "123",
+    replyAccount: smsCloudReplyAccount("http://cloud", "shop-1"),
+    replyTransport: "sms_cloud",
+  };
+  const app = {
+    prisma: { botAiReplySequence: { updateMany: vi.fn() } },
+    log: { warn: vi.fn() },
+  } as unknown as FastifyInstance;
+  let beforeAiCall: (() => Promise<void>) | undefined;
+  mock.claim.mockResolvedValueOnce([sequence]).mockResolvedValue([]);
+  mock.settings.mockResolvedValue(settings);
+  mock.process.mockImplementation(
+    (
+      _ctx,
+      _claim,
+      _transport: InboundTransport,
+      beforeAi: () => Promise<void>
+    ) => {
+      beforeAiCall = beforeAi;
+      return Promise.resolve();
+    }
+  );
+  const stop = startBotAiSequenceWorker(app);
+  try {
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(beforeAiCall).toBeTypeOf("function");
+    if (rejected) {
+      await expect(beforeAiCall?.()).rejects.toThrow(
+        "Deferred Cloud SMS pairing changed"
+      );
+    } else {
+      await expect(beforeAiCall?.()).resolves.toBeUndefined();
+    }
   } finally {
     await stop();
   }
