@@ -1191,6 +1191,16 @@ model NotificationOutbox {
   templateParams Json?
   status         OutboxStatus  @default(QUEUED)
   error          String?       @db.Text
+  // Metadados mínimos de uma falha terminal, gravados na mesma transição
+  // para FAILED para o reconciliador da inbox conseguir reparar um crash.
+  failureCategory       String?
+  failureCode           Int?
+  failureSubcode        Int?
+  failureRetryable      Boolean?
+  failureFbtraceId      String?
+  failureInboxChannel   String?
+  inboxMessageId        String?
+  inboxFailureRecordedAt DateTime? @db.Timestamptz
   retryCount     Int           @default(0)
   nextRetryAt    DateTime?     @db.Timestamptz
   // Hard send deadline for time-sensitive payloads (e.g. a signing link

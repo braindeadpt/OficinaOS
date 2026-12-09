@@ -389,6 +389,9 @@ async function refreshFailedOutbound(
 }
 
 type OutboundRecordOptions = RecordBase & {
+  /** Id local pré-atribuído — usado pelo outbox para gravar a correlação
+   *  antes da transição terminal e para o reconciliador retomar a mesma linha. */
+  businessMessageId?: string | null;
   conversationId?: string | null;
   createdById?: string | null;
   deliveryStatus?: string;
@@ -484,6 +487,7 @@ export async function recordOutboundMessage(
       });
       const msg = await tx.businessMessage.create({
         data: {
+          ...(opts.businessMessageId ? { id: opts.businessMessageId } : {}),
           body: opts.text,
           channel: opts.channel,
           conversationId: conv.id,

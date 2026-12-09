@@ -432,6 +432,40 @@ describe("recordInboundMessage", () => {
     expect(conv?.lastOutboundAt ?? null).toBeNull();
   });
 
+  it("reconciliação atrasada não faz regressar um reenvio com sucesso", async () => {
+    const { tx, messages } = fakePrisma();
+    const base = {
+      businessMessageId: "msg-outbox-fake",
+      channel: "whatsapp",
+      externalId: "outbox:entry-fake",
+      handledBy: "SYSTEM",
+      phone: "+351912345678",
+      text: "mensagem de serviço",
+    };
+    await recordOutboundMessage(tx, log, {
+      ...base,
+      deliveryStatus: "SENT",
+      waMessageId: "wamid.fake.sent",
+    });
+
+    const reconciled = await recordOutboundMessage(tx, log, {
+      ...base,
+      deliveryStatus: "FAILED",
+      waErrorCategory: "recipient_not_on_whatsapp",
+      waErrorFbtraceId: "trace-fake",
+    });
+
+    expect(reconciled?.created).toBe(false);
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toMatchObject({
+      deliveryStatus: "SENT",
+      id: "msg-outbox-fake",
+      waErrorCategory: null,
+      waErrorFbtraceId: null,
+      waMessageId: "wamid.fake.sent",
+    });
+  });
+
   it("retry falhado atualiza diagnóstico; retry com sucesso limpa-o e conta resposta", async () => {
     const { tx, messages } = fakePrisma();
     const firstAt = new Date("2026-12-01T10:00:00.000Z");

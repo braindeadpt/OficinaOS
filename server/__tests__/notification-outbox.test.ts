@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   findCustomerByPhone: vi.fn(),
   findManyOutboxEntries: vi.fn(),
   findShopSettingsUnique: vi.fn(),
+  markOutboxFailureReconciled: vi.fn(),
   transitionOutboxEntry: vi.fn(),
   recordOutboundMessage: vi.fn(),
   sendWhatsApp: vi.fn(),
@@ -56,6 +57,7 @@ vi.mock("../repositories/notification.repository.js", () => ({
   createOutboxEntry: mocks.createOutboxEntry,
   findManyOutboxEntries: mocks.findManyOutboxEntries,
   findOutboxEntryById: vi.fn(),
+  markOutboxFailureReconciled: mocks.markOutboxFailureReconciled,
   transitionOutboxEntry: mocks.transitionOutboxEntry,
 }));
 
@@ -88,6 +90,7 @@ import {
   getOutboxLogs,
   processOutbox,
   queueNotification,
+  reconcileFailedOutboxEntries,
 } from "../services/notification-outbox.service.js";
 
 describe("queueNotification", () => {
@@ -265,6 +268,14 @@ describe("processOutbox", () => {
       OutboxStatus.QUEUED,
       {
         error: null,
+        failureCategory: null,
+        failureCode: null,
+        failureFbtraceId: null,
+        failureInboxChannel: null,
+        failureRetryable: null,
+        failureSubcode: null,
+        inboxFailureRecordedAt: null,
+        inboxMessageId: null,
         sentAt: expect.any(Date),
         status: OutboxStatus.SENT,
       }
@@ -409,6 +420,21 @@ describe("processOutbox", () => {
         waErrorCategory: "meta_unavailable",
         waErrorFbtraceId: "trace-fake",
       })
+    );
+    const terminalTransition = mocks.transitionOutboxEntry.mock.calls.find(
+      (call) => call[1] === "out-terminal-failed"
+    );
+    expect(terminalTransition?.[3]).toEqual(
+      expect.objectContaining({
+        failureCategory: "meta_unavailable",
+        failureFbtraceId: "trace-fake",
+        failureInboxChannel: "whatsapp",
+        inboxMessageId: expect.any(String),
+        status: OutboxStatus.FAILED,
+      })
+    );
+    expect(mocks.recordOutboundMessage.mock.calls[0][2].businessMessageId).toBe(
+      terminalTransition?.[3].inboxMessageId
     );
   });
 
@@ -1031,6 +1057,116 @@ describe("processOutbox", () => {
     await processOutbox(prisma);
 
     expect(mocks.sendWhatsApp).toHaveBeenCalledOnce();
+  });
+});
+
+describe("reconcileFailedOutboxEntries", () => {
+  const failedEntry = {
+    channel: "WHATSAPP",
+    createdAt: new Date("2026-12-01T10:00:00.000Z"),
+    failureCategory: "recipient_not_on_whatsapp",
+    failureCode: 131_030,
+    failureFbtraceId: "trace-fake",
+    failureInboxChannel: "whatsapp",
+    failureRetryable: false,
+    failureSubcode: null,
+    id: "out-crash",
+    inboxFailureRecordedAt: null,
+    inboxMessageId: "msg-crash",
+    recipientPhone: "05551234567",
+    renderedBody: "Hello",
+    retryCount: 3,
+    status: OutboxStatus.FAILED,
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.findShopSettingsUnique.mockResolvedValue({
+      cloudEntitlements: ["ai-inbox"],
+      cloudSyncedAt: new Date(),
+      whatsappTransport: "meta",
+    });
+    mocks.markOutboxFailureReconciled.mockResolvedValue(1);
+    mocks.recordOutboundMessage.mockResolvedValue({
+      conversationId: "conv-1",
+      created: true,
+      messageId: "msg-crash",
+    });
+  });
+
+  it("repara uma falha terminal perdida depois da transição FAILED", async () => {
+    mocks.findManyOutboxEntries.mockResolvedValue([failedEntry]);
+
+    await reconcileFailedOutboxEntries(prisma);
+
+    expect(mocks.findManyOutboxEntries).toHaveBeenCalledWith(
+      prisma,
+      {
+        channel: "WHATSAPP",
+        inboxFailureRecordedAt: null,
+        status: OutboxStatus.FAILED,
+      },
+      { createdAt: "asc" },
+      10
+    );
+    expect(mocks.recordOutboundMessage).toHaveBeenCalledWith(
+      prisma,
+      expect.anything(),
+      expect.objectContaining({
+        businessMessageId: "msg-crash",
+        channel: "whatsapp",
+        deliveryStatus: "FAILED",
+        externalId: "outbox:out-crash",
+        waErrorCategory: "recipient_not_on_whatsapp",
+        waErrorCode: 131_030,
+        waErrorFbtraceId: "trace-fake",
+        waErrorRetryable: false,
+      })
+    );
+    expect(mocks.markOutboxFailureReconciled).toHaveBeenCalledWith(
+      prisma,
+      "out-crash",
+      "msg-crash",
+      expect.any(Date)
+    );
+  });
+
+  it("uma segunda passagem já reconciliada não volta a gravar a conversa", async () => {
+    mocks.findManyOutboxEntries
+      .mockResolvedValueOnce([failedEntry])
+      .mockResolvedValueOnce([]);
+
+    await reconcileFailedOutboxEntries(prisma);
+    await reconcileFailedOutboxEntries(prisma);
+
+    expect(mocks.recordOutboundMessage).toHaveBeenCalledTimes(1);
+    expect(mocks.markOutboxFailureReconciled).toHaveBeenCalledTimes(1);
+  });
+
+  it("mantém uma mensagem reenviada com sucesso quando reconcilia a mesma chave", async () => {
+    mocks.findManyOutboxEntries.mockResolvedValue([failedEntry]);
+    mocks.recordOutboundMessage.mockResolvedValue({
+      conversationId: "conv-1",
+      created: false,
+      messageId: "msg-crash",
+    });
+
+    await reconcileFailedOutboxEntries(prisma);
+
+    expect(mocks.recordOutboundMessage).toHaveBeenCalledWith(
+      prisma,
+      expect.anything(),
+      expect.objectContaining({
+        deliveryStatus: "FAILED",
+        externalId: "outbox:out-crash",
+      })
+    );
+    expect(mocks.markOutboxFailureReconciled).toHaveBeenCalledWith(
+      prisma,
+      "out-crash",
+      "msg-crash",
+      expect.any(Date)
+    );
   });
 });
 
