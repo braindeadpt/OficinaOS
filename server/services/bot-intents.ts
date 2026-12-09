@@ -2413,6 +2413,62 @@ async function recoverSequenceQuoteDecision(args: {
   return { processedMessageIds: coveredIds, result };
 }
 
+/** Repõe cobertura cujo transporte rejeitou confirmadamente antes de um
+ * restart. Sem este passo, uma falha entre a gravação da rejeição e a limpeza
+ * local deixava essas mensagens invisíveis para a geração seguinte. */
+async function restoreRejectedSequenceCoverage(
+  ctx: BotReplyCtx,
+  sequence: ClaimedBotAiSequence
+): Promise<Set<number>> {
+  const submittedGenerations = [
+    ...new Set(
+      sequence.messages
+        .map((message) => message.submittedGeneration)
+        .filter(
+          (generation): generation is number =>
+            typeof generation === "number" && generation <= sequence.generation
+        )
+    ),
+  ].sort((a, b) => a - b);
+  const rejectedGenerations: number[] = [];
+  for (const generation of submittedGenerations) {
+    const receipt = await ctx.prisma.botInboundReceipt.findUnique({
+      select: { replyFailedAt: true, replySubmittedAt: true },
+      where: {
+        channel_externalId: {
+          channel: sequence.channel,
+          externalId: `bot-ai-sequence:${sequence.id}:${generation}`,
+        },
+      },
+    });
+    if (receipt?.replyFailedAt && receipt.replySubmittedAt == null) {
+      rejectedGenerations.push(generation);
+    }
+  }
+  if (rejectedGenerations.length === 0) {
+    return new Set();
+  }
+  const restored = await ctx.prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT "id" FROM "bot_ai_reply_sequences" WHERE "id" = ${sequence.id} FOR UPDATE`;
+    const fresh = await tx.botAiReplySequence.findUnique({
+      select: { claimToken: true, generation: true, status: true },
+      where: { id: sequence.id },
+    });
+    if (!sequenceClaimMatches(fresh, sequence)) {
+      return false;
+    }
+    await tx.botAiReplySequenceMessage.updateMany({
+      data: { submittedGeneration: null },
+      where: {
+        sequenceId: sequence.id,
+        submittedGeneration: { in: rejectedGenerations },
+      },
+    });
+    return true;
+  });
+  return restored ? new Set(rejectedGenerations) : new Set();
+}
+
 /**
  * Processa uma sequência já reclamada pelo worker. A resposta conta UMA
  * vez no limite AT2 e passa pelo mesmo finalize/recibos das respostas
@@ -2424,8 +2480,11 @@ export async function processClaimedBotAiSequence(
   t: InboundTransport,
   beforeAiCall?: () => Promise<void>
 ): Promise<void> {
+  const restoredCoverage = await restoreRejectedSequenceCoverage(ctx, sequence);
   const activeMessages = sequence.messages.filter(
-    (message) => message.submittedGeneration == null
+    (message) =>
+      message.submittedGeneration == null ||
+      restoredCoverage.has(message.submittedGeneration)
   );
   let processedMessageIds = activeMessages.map((message) => message.id);
   const finish = (uncertainReply?: string) =>
