@@ -526,6 +526,7 @@
     "insufficient_stock": "Stock insuffisant pour cette pièce",
     "import_preview_stale": "Les données ont changé après cet aperçu. Préparez un nouvel aperçu avant d'importer.",
     "import_write_failed": "Impossible d'écrire la ligne {{row}} ; l'importation a été arrêtée avant de modifier des décisions non vérifiées. Corrigez la cause et préparez un nouvel aperçu.",
+    "merge_preview_stale": "Les notes ont changé après cet aperçu. Prévisualisez à nouveau la fusion avant de la confirmer.",
     "internal_error": "Une erreur inattendue s'est produite",
     "invalid_claimed_line": "La réparation ou la pièce sélectionnée n'appartient pas à la tâche d'origine",
     "invalid_cursor": "Curseur invalide",

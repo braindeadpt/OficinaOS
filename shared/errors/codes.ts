@@ -96,6 +96,10 @@ export const ERRORS = {
     status: 409,
     message: "errors.import_preview_stale",
   },
+  MERGE_PREVIEW_STALE: {
+    status: 409,
+    message: "errors.merge_preview_stale",
+  },
   IMPORT_WRITE_FAILED: {
     status: 409,
     message: "errors.import_write_failed",
