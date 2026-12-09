@@ -8,7 +8,10 @@ function repoFile(name: string): string {
 describe("scripts Windows do HTTPS LAN", () => {
   it("o instalador cria só a regra HTTP e limpa a HTTPS antes do arranque", () => {
     const setup = repoFile("installer/setup-service.ps1");
-    expect(setup).toContain("-LocalPort 4000 -Action Allow -Profile Any");
+    expect(setup).toContain(
+      "-LocalPort 4000 -Program $bun -Action Allow -Profile Private,Domain"
+    );
+    expect(setup).not.toContain("-LocalPort 4000 -Action Allow -Profile Any");
     expect(setup).not.toContain("-LocalPort 4000,4443");
 
     const install = setup.slice(setup.indexOf("& $winsw install"));
@@ -20,6 +23,16 @@ describe("scripts Windows do HTTPS LAN", () => {
     expect(removals).toHaveLength(1);
     expect(removals[0]?.index).toBeLessThan(
       install.indexOf("Start-Service -Name $svcApp")
+    );
+
+    const httpRemovals = [
+      ...install.matchAll(
+        /^Remove-NetFirewallRule -DisplayName "OficinaOS" -ErrorAction/gm
+      ),
+    ];
+    expect(httpRemovals).toHaveLength(1);
+    expect(httpRemovals[0]?.index).toBeLessThan(
+      install.indexOf('New-NetFirewallRule -DisplayName "OficinaOS"')
     );
   });
 

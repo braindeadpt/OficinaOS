@@ -37,6 +37,22 @@ Se descarregou `OficinaOS-Setup.exe` da página oficial de releases do OficinaOS
 Se o nome do ficheiro ou a origem não forem estes, cancele e descarregue outra
 vez a partir da release oficial. Não desative o SmartScreen nem o Defender.
 
+### Os outros dispositivos não chegam à app?
+
+A firewall do Windows só deixa entrar ligações ao OficinaOS em redes marcadas
+como **«Privada»** ou **«Domínio»**. Se a rede da loja estiver marcada como
+**«Pública»**, o próprio PC continua a abrir a app, mas tablets, telemóveis e
+outros computadores não conseguem ligar-se.
+
+No PC onde o OficinaOS está instalado:
+
+1. abra **Definições → Rede e Internet**;
+2. escolha **Wi-Fi** (ou **Ethernet**, se usar cabo) e abra a rede ligada;
+3. em **Tipo de perfil de rede**, selecione **Privada**.
+
+Faça isto apenas na rede da loja, que controla e em que confia. Não é preciso
+reinstalar o OficinaOS; a alteração é imediata.
+
 ### Instalar com winget
 
 Depois de o pacote ser aceite no catálogo público, a alternativa é:
@@ -79,6 +95,22 @@ page:
 
 If the file name or source is different, cancel and download it again from the
 official release. Do not disable SmartScreen or Defender.
+
+### Other devices cannot reach the app?
+
+The Windows firewall only allows inbound connections to OficinaOS on networks
+marked as **Private** or **Domain**. If the shop network is marked as
+**Public**, the PC itself can still open the app, but tablets, phones and other
+computers cannot connect to it.
+
+On the PC where OficinaOS is installed:
+
+1. open **Settings → Network & internet**;
+2. choose **Wi-Fi** (or **Ethernet**, if wired) and open the connected network;
+3. under **Network profile type**, select **Private**.
+
+Do this only on the shop network that you control and trust. You do not need
+to reinstall OficinaOS; the change takes effect immediately.
 
 ### Install with winget
 
@@ -124,6 +156,22 @@ OficinaOS:
 
 Si el nombre del archivo o el origen no coinciden, cancele y descárguelo otra
 vez desde la release oficial. No desactive SmartScreen ni Defender.
+
+### ¿Otros dispositivos no llegan a la aplicación?
+
+El firewall de Windows solo permite conexiones entrantes a OficinaOS en redes
+marcadas como **Privada** o **Dominio**. Si la red de la tienda está marcada
+como **Pública**, el propio PC puede seguir abriendo la aplicación, pero las
+tabletas, los teléfonos y otros ordenadores no consiguen conectarse.
+
+En el PC donde está instalado OficinaOS:
+
+1. abra **Configuración → Red e Internet**;
+2. elija **Wi-Fi** (o **Ethernet**, si usa cable) y abra la red conectada;
+3. en **Tipo de perfil de red**, seleccione **Privada**.
+
+Haga esto solo en la red de la tienda que controla y en la que confía. No es
+necesario reinstalar OficinaOS; el cambio surte efecto inmediatamente.
 
 ### Instalar con winget
 
