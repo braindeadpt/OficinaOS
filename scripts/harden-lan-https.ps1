@@ -11,25 +11,59 @@ if (-not (Test-Path $Path -PathType Container)) {
     throw "Diretorio lan-https nao existe: $Path"
 }
 
-$user = (& whoami.exe).Trim()
-if (-not $user) {
-    throw "whoami nao devolveu o utilizador atual"
+# SIDs em vez de nomes localizados: utilizador atual, SYSTEM, NETWORK SERVICE
+# e Administrators. No modo portatil o utilizador atual precisa de ler a chave;
+# em modo servico a app corre como SYSTEM.
+$principals = @(
+    [System.Security.Principal.WindowsIdentity]::GetCurrent().User,
+    [System.Security.Principal.SecurityIdentifier]"S-1-5-18",
+    [System.Security.Principal.SecurityIdentifier]"S-1-5-19",
+    [System.Security.Principal.SecurityIdentifier]"S-1-5-32-544"
+)
+
+$inherit = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor
+    [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
+$none = [System.Security.AccessControl.PropagationFlags]::None
+$allow = [System.Security.AccessControl.AccessControlType]::Allow
+$full = [System.Security.AccessControl.FileSystemRights]::FullControl
+
+function New-LanHttpsRule(
+    [System.Security.Principal.IdentityReference]$Identity,
+    [System.Security.AccessControl.InheritanceFlags]$InheritanceFlags
+) {
+    return [System.Security.AccessControl.FileSystemAccessRule]::new(
+        $Identity, $full, $InheritanceFlags, $none, $allow
+    )
 }
 
-# SIDs em vez de nomes localizados: SYSTEM, NETWORK SERVICE e Administrators.
-# O utilizador atual entra porque no modo portatil a app corre fora de SYSTEM.
-# /reset descarta ACEs explicitos antigos (ex.: Users:R adicionados por
-# extracoes/updates); /inheritance:r remove depois os ACEs herdados e /t aplica
-# a mesma protecao a chaves ja existentes antes da primeira migracao.
-& icacls.exe $Path /reset /t /c | Out-Null
-if ($LASTEXITCODE -ne 0) {
-    throw "icacls /reset falhou para ${Path}: exit $LASTEXITCODE"
+function Protect-LanHttpsDirectory([string]$Target) {
+    # ACL exata: protegida de heranca e sem copiar ACEs antigos. Sem inherit-only,
+    # estes ACEs valem para o proprio diretorio e propagam-se a novos ficheiros.
+    $acl = [System.Security.AccessControl.DirectorySecurity]::new()
+    $acl.SetAccessRuleProtection($true, $false)
+    foreach ($principal in $principals) {
+        $acl.AddAccessRule((New-LanHttpsRule $principal $inherit))
+    }
+    Set-Acl -LiteralPath $Target -AclObject $acl
 }
-& icacls.exe $Path /inheritance:r /grant:r `
-    "${user}:(OI)(CI)F" `
-    "*S-1-5-18:(OI)(CI)F" `
-    "*S-1-5-19:(OI)(CI)F" `
-    "*S-1-5-32-544:(OI)(CI)F" /t /c | Out-Null
-if ($LASTEXITCODE -ne 0) {
-    throw "icacls falhou para ${Path}: exit $LASTEXITCODE"
+
+function Protect-LanHttpsFile([string]$Target) {
+    # Ficheiros existentes precisam de ACEs diretos: as flags OI/CI do diretorio
+    # protegem ficheiros futuros, mas nao substituem uma DACL permissiva ja gravada.
+    $acl = [System.Security.AccessControl.FileSecurity]::new()
+    $acl.SetAccessRuleProtection($true, $false)
+    foreach ($principal in $principals) {
+        $acl.AddAccessRule((New-LanHttpsRule $principal `
+            [System.Security.AccessControl.InheritanceFlags]::None))
+    }
+    Set-Acl -LiteralPath $Target -AclObject $acl
+}
+
+Protect-LanHttpsDirectory $Path
+Get-ChildItem -LiteralPath $Path -Recurse -Force | ForEach-Object {
+    if ($_.PSIsContainer) {
+        Protect-LanHttpsDirectory $_.FullName
+    } else {
+        Protect-LanHttpsFile $_.FullName
+    }
 }

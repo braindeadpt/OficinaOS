@@ -25,11 +25,11 @@ describe("scripts Windows do HTTPS LAN", () => {
 
   it("a ACL portátil remove herança/alargamentos antes da chave ser escrita", () => {
     const script = repoFile("scripts/harden-lan-https.ps1");
-    expect(script).toContain("/reset /t /c");
-    expect(script).toContain("/inheritance:r /grant:r");
-    expect(script).toContain(`"\${user}:(OI)(CI)F"`);
-    expect(script).toContain('"*S-1-5-18:(OI)(CI)F"');
-    expect(script).toContain('"*S-1-5-32-544:(OI)(CI)F"');
+    expect(script).toContain("SetAccessRuleProtection($true, $false)");
+    expect(script).toContain("FileSystemAccessRule");
+    expect(script).toContain("WindowsIdentity]::GetCurrent().User");
+    expect(script).toContain('SecurityIdentifier]"S-1-5-18"');
+    expect(script).toContain('SecurityIdentifier]"S-1-5-32-544"');
     expect(script).not.toContain("Users:(OI)(CI)");
   });
 

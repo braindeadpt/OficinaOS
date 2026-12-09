@@ -95,7 +95,7 @@ try {
     Assert ($ids -contains 'S-1-5-32-544') "${label}: Administrators com acesso"
   }
   Assert-KeyAcl $aclRoot 'B: diretorio' $true
-  Assert-KeyAcl (Join-Path $aclRoot 'manual-key.pem') 'B: chave existente' $false
+  Assert-KeyAcl (Join-Path $aclRoot 'manual-key.pem') 'B: chave existente' $true
 
   $rc = Invoke-ScriptFile $aclScript @('-Path', $aclRoot)
   Assert ($rc -eq 0) "B: harden repetido e idempotente (era $rc)"
