@@ -2364,6 +2364,12 @@ export async function undoImportBatch(
           createdAt: true,
           entity: true,
           id: true,
+          records: {
+            select: {
+              entity: true,
+              recordId: true,
+            },
+          },
           status: true,
           undoResult: true,
         },
@@ -2396,6 +2402,18 @@ export async function undoImportBatch(
         }
         throw new AppError("CONFLICT");
       }
+      // Customer lifecycle operations lock the customer row before purging
+      // lineage. Read only non-personal ids above, then use the same order
+      // here; locking the batch lineage first would invert it and could
+      // deadlock with a merge of one of these customers.
+      const customerIds = [
+        ...new Set(
+          batch.records
+            .filter((record) => record.entity === "customer")
+            .map((record) => record.recordId)
+        ),
+      ];
+      await lockUndoRows(txDb, "customers", customerIds);
       await lockImportBatchLineageRows(txDb, batchId);
       assertImportUndoNotExpired(batch.createdAt);
       const lineageBatch = await txDb.importBatch.findUnique({

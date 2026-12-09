@@ -225,6 +225,23 @@ describe("mergeCustomers", () => {
       where: { entity: "customer", recordId: "gone", undoState: null },
     });
 
+    const purgeOrder =
+      tx.importBatchRecord.updateMany.mock.invocationCallOrder[0];
+    const customerLockIndex = tx.$queryRaw.mock.calls.findIndex(
+      ([strings]) =>
+        Array.isArray(strings) &&
+        strings.some(
+          (part) => typeof part === "string" && part.includes("FOR UPDATE")
+        )
+    );
+    expect(customerLockIndex).toBeGreaterThanOrEqual(0);
+    expect(
+      tx.$queryRaw.mock.invocationCallOrder[customerLockIndex]
+    ).toBeLessThan(purgeOrder);
+    expect(tx.customer.delete.mock.invocationCallOrder[0]).toBeLessThan(
+      purgeOrder
+    );
+
     // NIF veio do juntado; email ficou o do destino
     const updateArgs = tx.customer.update.mock.calls[0][0] as {
       data: Record<string, unknown>;

@@ -648,6 +648,27 @@ describe("desfazer lotes de importação", () => {
     expect(fixture.customerDeleteMany).toHaveBeenCalledWith({
       where: { id: { in: ["customer-1"] } },
     });
+    const calls = fixture.queryRawUnsafe.mock.calls;
+    const customerLockIndex = calls.findIndex(
+      ([query]) =>
+        typeof query === "string" &&
+        query.includes('FROM "customers"') &&
+        query.includes("FOR UPDATE")
+    );
+    const lineageLockIndex = calls.findIndex(
+      ([query]) =>
+        typeof query === "string" &&
+        query.includes('FROM "import_batch_records"') &&
+        query.includes('WHERE "batchId" = $1') &&
+        query.includes("FOR UPDATE")
+    );
+    expect(customerLockIndex).toBeGreaterThanOrEqual(0);
+    expect(lineageLockIndex).toBeGreaterThanOrEqual(0);
+    expect(
+      fixture.queryRawUnsafe.mock.invocationCallOrder[customerLockIndex]
+    ).toBeLessThan(
+      fixture.queryRawUnsafe.mock.invocationCallOrder[lineageLockIndex]
+    );
   });
 
   it("não desfaz um cliente cuja linhagem foi purgada e explica o motivo", async () => {
