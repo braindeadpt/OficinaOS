@@ -81,7 +81,7 @@ foreach ($d in @($pgData, "$dataRoot\uploads", "$dataRoot\backups", $logDir)) {
 function New-Secret([int]$len = 48) {
     $chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_'
     # CSPRNG compatível com PowerShell 5.1 e 7+ (GetInt32 só existe no .NET Core)
-    $rng = [System.Security.Cryptography.RandomNumberGenerator]::new()
+    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
     $bytes = [byte[]]::new($len)
     $rng.GetBytes($bytes)
     $rng.Dispose()
