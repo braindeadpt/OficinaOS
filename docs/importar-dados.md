@@ -11,7 +11,7 @@ phone, email).
 |---|---|
 | `.csv` | UTF-8; if UTF-8 decoding fails, falls back to **Windows-1252** (what Portuguese Excel produces) |
 | `.xlsx` | Modern Excel, read by `read-excel-file` |
-| `.xls` | **Not supported** — the old Excel binary isn't read; save as `.xlsx` or `.csv` |
+| `.xls` | **Not supported** — the old Excel binary isn't read; use **Save as** in Excel/LibreOffice to convert it to `.xlsx` or `.csv` first |
 
 ## Limits
 
@@ -21,6 +21,78 @@ phone, email).
   cannot exceed **50 MB** (zip-bomb protection).
 - The server POST accepts **5 MB** per request; the client automatically sends
   in blocks of **500 rows**.
+
+## Migration step by step
+
+A safe migration is a sequence of small, reversible batches — not one large
+file. Nothing is written during mapping or preview; writes happen only after
+the owner confirms the preview.
+
+1. **Count the stock physically.** Before exporting anything, count the units
+   on the shelves and keep that list. Import files are often stale, so the
+   physical count is the reference used in the final reconciliation.
+2. **Export the old program.** Export customers, open repairs and
+   articles/services to CSV or XLSX where the old program allows it. If it only
+   produces an old binary `.xls`, open it in Excel or LibreOffice and use
+   **Save as** to convert it to `.xlsx` or CSV first. Old invoices are not
+   imported.
+3. **Download a template when useful.** Settings → Data has CSV and XLSX
+   templates for each import entity, with Portuguese, Spanish or English
+   headers and two fictional example rows. They are examples, not mandatory
+   layouts — existing columns can be mapped manually.
+4. **Import customers first.** Upload the customer file, choose the migration
+   profile or adjust the column mapping, inspect the preview and only then
+   confirm. Download the error/review CSVs when rows need correction in the
+   source file.
+5. **Import open repairs.** Use the **open repairs** entity, never the
+   historical one. Every row must have a known status; an unknown or empty
+   status is a row error because the importer never guesses the operational
+   state of a live repair.
+6. **Import articles and services.** Import the parts/articles file and the
+   service catalogue. Stock writes create normal adjustment movements, so the
+   inventory ledger remains auditable.
+7. **Import history only if needed.** Historical repairs are optional. Use the
+   **repair history** entity and confirm the delivered-history checkbox only
+   when rows without status really belong to delivered history. Rows with a
+   terminal imported status keep that status and its final date; the importer
+   does not invent a delivery transition.
+8. **Reconcile before using the shop.** Compare the batch reconciliation with
+   the old program and the physical count: rows read, customers created/reused,
+   open jobs by status, total stock units and the sample source rows shown in
+   the batch. Correct the source file and import the missing/error rows.
+9. **Undo a wrong batch.** If an import was wrong, undo that batch from the
+   batches list within 30 days. Undo removes or restores only what the batch
+   wrote and still owns; stock is reversed with inverse adjustment movements,
+   never by deleting ledger rows. Then fix the file and import again.
+
+## Templates and migration profiles
+
+Each import entity has downloadable **CSV** and **XLSX** templates. The header
+language can be Portuguese, Spanish or English; every template has two rows of
+fictitious data. Template categories and job statuses use OficinaOS enum values
+(for example `SCREEN`, `HARDWARE`, `IN_REPAIR` or `DELIVERED`) so the examples
+are valid if imported as-is.
+
+The mapping step also has built-in source profiles:
+
+- **Excel/CSV generic** — the normal PT/ES/EN alias-based suggestion, available
+  for every entity;
+- **Moloni — customers** and **Moloni — articles** — partial mappings using
+  only customer/article column names published in Moloni's public import/export
+  documentation and example files;
+- **Vendus — articles** — a partial mapping using the product CSV column names
+  documented by Vendus for export/edit/reimport.
+
+A source profile is a starting point, not a guarantee that the export contains
+every optional column. Moloni list exports are configurable: enable the relevant
+customer/article columns before exporting, and for articles prefer the CSV
+option described by Moloni as suitable for reimport. Missing columns stay
+unmapped and can be assigned by hand; undocumented extra columns are ignored
+unless the owner maps them. No
+InvoiceXpress profile is built in: the public documentation confirms customer
+and item exports but does not publish their CSV/XLS column headers. The public
+Vendus customer documentation likewise documents a migration import layout but
+not the customer export headers, so there is no Vendus customer profile.
 
 ## Separator and numbers
 

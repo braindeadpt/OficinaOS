@@ -3126,7 +3126,7 @@
     "file_too_large": "O ficheiro é demasiado grande (máx. 10 MB)",
     "too_many_rows": "O ficheiro tem muitas linhas (máx. 20.000)",
     "xlsx_too_large": "O ficheiro Excel é muito grande",
-    "xls_unsupported": "O formato . xls não é suportado. Guarde o ficheiro como . xlsx ou . csv primeiro",
+    "xls_unsupported": "O formato antigo .xls não é suportado. Abra o ficheiro no Excel ou no LibreOffice, use Guardar como para o converter em .xlsx ou CSV e depois carregue o ficheiro convertido.",
     "embed_section": "Incorporar no seu site",
     "embed_title": "Widget de pedidos de reparação",
     "embed_desc": "Deixe os clientes pedirem reparações a partir do seu próprio site. Cole este excerto onde quiser que o formulário apareça.",
@@ -3249,7 +3249,16 @@
     "mapping_back": "Voltar às colunas",
     "undo_changed_title": "Registos alterados depois da importação — mantidos sem alterações",
     "undo_reason_customer_lineage_purged": "linhagem do cliente apagada",
-    "undo_done_partial": "Lote desfeito: {{deleted}} eliminados, {{restored}} repostos, {{partiallyRestored}} parcialmente repostos, {{changed}} mantidos por terem sido alterados."
+    "undo_done_partial": "Lote desfeito: {{deleted}} eliminados, {{restored}} repostos, {{partiallyRestored}} parcialmente repostos, {{changed}} mantidos por terem sido alterados.",
+    "templates_title": "Modelos de exemplo",
+    "templates_desc": "Descarregue um modelo CSV ou XLSX com cabeçalhos no idioma escolhido e duas linhas fictícias de exemplo.",
+    "template_language": "Idioma do modelo",
+    "profiles_label": "Perfil de migração",
+    "profile_generic": "Excel/CSV genérico",
+    "profile_moloni_customers": "Moloni — clientes",
+    "profile_moloni_parts": "Moloni — artigos",
+    "profile_vendus_parts": "Vendus — artigos",
+    "template_download_failed": "Não foi possível descarregar o modelo."
   },
   "tasks": {
     "title": "Tarefas",
