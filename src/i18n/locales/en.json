@@ -526,6 +526,7 @@
     "insufficient_stock": "Not enough stock for this part",
     "import_preview_stale": "The data changed after this preview. Prepare a new preview before importing.",
     "import_write_failed": "Row {{row}} could not be written, so the import was stopped before changing unreviewed decisions. Correct the cause and prepare a new preview.",
+    "merge_preview_stale": "The notes changed after this preview. Preview the merge again before confirming it.",
     "internal_error": "An unexpected error occurred",
     "invalid_claimed_line": "Selected repair or part doesn't belong to the original job",
     "invalid_cursor": "Invalid cursor",
