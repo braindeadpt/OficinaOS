@@ -20,6 +20,7 @@ import { logger } from "../utils/logger.js";
 import {
   fetchFreshLatestRelease,
   getAppVersionInfo,
+  storeFreshLatestRelease,
 } from "./app-version.service.js";
 
 // In-app updater (service & portable modes). The server can't replace its own
@@ -84,6 +85,8 @@ const IN_PROGRESS: ReadonlySet<UpdatePhase> = new Set([
 // file is this old and still "in progress" the script died with the server.
 const STALE_MS = 45 * 60 * 1000;
 const DOWNLOAD_TIMEOUT_MS = 15 * 60 * 1000;
+
+let updateAdmissionHeld = false;
 
 const IDLE: UpdateStatus = {
   state: "idle",
@@ -396,67 +399,105 @@ async function applyUpdate(
 
 export async function startUpdate(
   prisma: DbClient,
+  expectedVersion?: string,
   fetchImpl: typeof fetch = fetch,
   deps: UpdateDeps = {}
 ): Promise<UpdateState> {
   // Self-update spawns a PowerShell that swaps the install — never on a
   // shared public demo.
   assertNotDemoMode();
-  const state = await getUpdateState(prisma, deps);
-  const targetVersion = state.latest;
-  if (!(state.updateAvailable && targetVersion)) {
-    throw new AppError("VALIDATION_ERROR", { reason: "no update available" });
-  }
-  if (!state.canSelfUpdate) {
-    throw new AppError("VALIDATION_ERROR", {
-      reason: `self-update not supported in ${state.installMode} mode`,
-    });
-  }
-  if (isUpdateInProgress(state.status)) {
+  // Confirmação ao GitHub é uma espera longa: a admissão exclusiva impede
+  // que dois pedidos autorizados pisem o mesmo staging/status.
+  if (updateAdmissionHeld) {
     throw new AppError("CONFLICT", { reason: "update already running" });
   }
+  updateAdmissionHeld = true;
+  try {
+    if (!expectedVersion) {
+      throw new AppError("VALIDATION_ERROR", {
+        reason: "expected version required",
+      });
+    }
+    const state = await getUpdateState(prisma, deps);
+    const targetVersion = state.latest;
+    if (!(state.updateAvailable && targetVersion)) {
+      throw new AppError("VALIDATION_ERROR", { reason: "no update available" });
+    }
+    if (!state.canSelfUpdate) {
+      throw new AppError("VALIDATION_ERROR", {
+        reason: `self-update not supported in ${state.installMode} mode`,
+      });
+    }
+    if (isUpdateInProgress(state.status)) {
+      throw new AppError("CONFLICT", { reason: "update already running" });
+    }
+    if (expectedVersion !== targetVersion) {
+      logger.warn(
+        { expected: expectedVersion, actual: targetVersion },
+        "update install: selected release changed"
+      );
+      throw new AppError("UPDATE_CONFIRMATION_UNAVAILABLE", {
+        reason: "selected release changed",
+      });
+    }
 
-  const freshRelease = await fetchFreshLatestRelease(fetchImpl);
-  const sameRelease =
-    freshRelease !== null &&
-    freshRelease.latest === targetVersion &&
-    (state.releaseUrl === null || freshRelease.releaseUrl === state.releaseUrl);
-  if (!sameRelease) {
-    logger.warn(
-      { expected: targetVersion, actual: freshRelease?.latest ?? null },
-      "update install: fresh release confirmation failed"
+    const freshRelease = await fetchFreshLatestRelease(fetchImpl);
+    if (freshRelease) {
+      await storeFreshLatestRelease(prisma, freshRelease);
+    }
+    const sameRelease =
+      freshRelease !== null &&
+      freshRelease.latest === targetVersion &&
+      (state.releaseUrl === null ||
+        freshRelease.releaseUrl === state.releaseUrl);
+    if (!sameRelease) {
+      logger.warn(
+        { expected: targetVersion, actual: freshRelease?.latest ?? null },
+        "update install: fresh release confirmation failed"
+      );
+      throw new AppError("UPDATE_CONFIRMATION_UNAVAILABLE", {
+        reason: "fresh release confirmation failed",
+      });
+    }
+
+    const buildUpdatePaths = deps.buildPathsImpl ?? buildPaths;
+    const paths = buildUpdatePaths(
+      state.installMode,
+      process.cwd(),
+      process.env.ProgramData ?? ""
     );
-    throw new AppError("UPDATE_CONFIRMATION_UNAVAILABLE", {
-      reason: "fresh release confirmation failed",
+    // A espera da confirmação pode ter coincidido com um arranque externo;
+    // relê o estado imediatamente antes de apagar o staging.
+    if (isUpdateInProgress(readUpdateStatus(paths.statusFile))) {
+      throw new AppError("CONFLICT", { reason: "update already running" });
+    }
+    // Apagar e recriar: um utilizador local que criasse a pasta antes ficava
+    // dono dela — e o owner pode sempre reescrever a ACL (WRITE_DAC implicito).
+    // Recriada em cada update, o dono e a conta da instalacao.
+    rmSync(paths.stagingDir, { recursive: true, force: true });
+    mkdirSync(paths.stagingDir, { recursive: true });
+    secureStagingDir(paths.stagingDir, state.installMode === "service");
+    const setStatus = (s: UpdateStatus) =>
+      writeFileSync(paths.statusFile, JSON.stringify(s));
+    const now = () => new Date().toISOString();
+
+    setStatus({
+      state: "downloading",
+      detail: targetVersion,
+      updatedAt: now(),
     });
+
+    // O download (~90 MB) corre em background — a rota responde logo e o
+    // cliente acompanha via GET /settings/update/status (o timeout de 15 s
+    // do axios cortava o POST a meio do download). Erros vão para o status
+    // file; o catch aqui só impede um unhandled rejection.
+    const applyUpdateImpl = deps.applyUpdateImpl ?? applyUpdate;
+    applyUpdateImpl(state, targetVersion, paths, setStatus, fetchImpl).catch(
+      (err) => logger.error({ err }, "update apply failed")
+    );
+
+    return { ...state, status: readUpdateStatus(paths.statusFile) };
+  } finally {
+    updateAdmissionHeld = false;
   }
-
-  const buildUpdatePaths = deps.buildPathsImpl ?? buildPaths;
-  const paths = buildUpdatePaths(
-    state.installMode,
-    process.cwd(),
-    process.env.ProgramData ?? ""
-  );
-  // Apagar e recriar: um utilizador local que criasse a pasta antes ficava
-  // dono dela — e o owner pode sempre reescrever a ACL (WRITE_DAC implicito).
-  // Recriada em cada update, o dono e a conta da instalacao.
-  rmSync(paths.stagingDir, { recursive: true, force: true });
-  mkdirSync(paths.stagingDir, { recursive: true });
-  secureStagingDir(paths.stagingDir, state.installMode === "service");
-  const setStatus = (s: UpdateStatus) =>
-    writeFileSync(paths.statusFile, JSON.stringify(s));
-  const now = () => new Date().toISOString();
-
-  setStatus({ state: "downloading", detail: targetVersion, updatedAt: now() });
-
-  // O download (~90 MB) corre em background — a rota responde logo e o
-  // cliente acompanha via GET /settings/update/status (o timeout de 15 s
-  // do axios cortava o POST a meio do download). Erros vão para o status
-  // file; o catch aqui só impede um unhandled rejection.
-  const applyUpdateImpl = deps.applyUpdateImpl ?? applyUpdate;
-  applyUpdateImpl(state, targetVersion, paths, setStatus, fetchImpl).catch(
-    (err) => logger.error({ err }, "update apply failed")
-  );
-
-  return { ...state, status: readUpdateStatus(paths.statusFile) };
 }

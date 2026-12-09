@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   utimesSync,
@@ -163,12 +164,19 @@ function fakeUpdateCachePrisma() {
     nextCheckAt: new Date(Date.now() + 60_000),
     releaseUrl: "https://example.com/release/v99.0.0",
   };
+  const upsert = vi.fn(
+    async (_args: { update: { etag: string | null; latest: string } }) => row
+  );
   return {
-    appUpdateCache: {
-      findUnique: async () => row,
-      upsert: async () => row,
-    },
-  } as never;
+    prisma: {
+      appUpdateCache: {
+        findUnique: async () => row,
+        upsert,
+      },
+    } as never,
+    row,
+    upsert,
+  };
 }
 
 function updateTestDeps(dir: string) {
@@ -206,7 +214,8 @@ describe("startUpdate fresh release confirmation", () => {
 
     await expect(
       startUpdate(
-        fakeUpdateCachePrisma(),
+        fakeUpdateCachePrisma().prisma,
+        "99.0.0",
         freshDenied as unknown as typeof fetch,
         deps as never
       )
@@ -222,7 +231,8 @@ describe("startUpdate fresh release confirmation", () => {
 
     await expect(
       startUpdate(
-        fakeUpdateCachePrisma(),
+        fakeUpdateCachePrisma().prisma,
+        "99.0.0",
         offline as unknown as typeof fetch,
         deps as never
       )
@@ -247,7 +257,8 @@ describe("startUpdate fresh release confirmation", () => {
 
     await expect(
       startUpdate(
-        fakeUpdateCachePrisma(),
+        fakeUpdateCachePrisma().prisma,
+        "99.0.0",
         olderRelease as unknown as typeof fetch,
         deps as never
       )
@@ -270,7 +281,8 @@ describe("startUpdate fresh release confirmation", () => {
     );
 
     const result = await startUpdate(
-      fakeUpdateCachePrisma(),
+      fakeUpdateCachePrisma().prisma,
+      "99.0.0",
       freshOk as unknown as typeof fetch,
       deps as never
     );
@@ -280,6 +292,159 @@ describe("startUpdate fresh release confirmation", () => {
     expect(result.status.state).toBe("downloading");
     expect(JSON.parse(readFileSync(paths.statusFile, "utf-8")).detail).toBe(
       "99.0.0"
+    );
+  });
+
+  it("refuses a start for a version different from the one shown", async () => {
+    const dir = mkTmp();
+    const { applyUpdateImpl, deps } = updateTestDeps(dir);
+    const freshOk = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            html_url: "https://example.com/release/v99.0.0",
+            tag_name: "v99.0.0",
+          }),
+          { status: 200 }
+        )
+    );
+
+    await expect(
+      startUpdate(
+        fakeUpdateCachePrisma().prisma,
+        "98.0.0",
+        freshOk as unknown as typeof fetch,
+        deps as never
+      )
+    ).rejects.toMatchObject({ code: "UPDATE_CONFIRMATION_UNAVAILABLE" });
+    expect(freshOk).not.toHaveBeenCalled();
+    expect(applyUpdateImpl).not.toHaveBeenCalled();
+  });
+
+  it("stores the newer fresh release after rejecting a stale cached target", async () => {
+    const dir = mkTmp();
+    const { applyUpdateImpl, deps } = updateTestDeps(dir);
+    const cache = fakeUpdateCachePrisma();
+    const newerRelease = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            html_url: "https://example.com/release/v100.0.0",
+            tag_name: "v100.0.0",
+          }),
+          {
+            status: 200,
+            headers: { etag: '"fresh-etag"' },
+          }
+        )
+    );
+
+    await expect(
+      startUpdate(
+        cache.prisma,
+        "99.0.0",
+        newerRelease as unknown as typeof fetch,
+        deps as never
+      )
+    ).rejects.toMatchObject({ code: "UPDATE_CONFIRMATION_UNAVAILABLE" });
+
+    expect(applyUpdateImpl).not.toHaveBeenCalled();
+    expect(cache.upsert).toHaveBeenCalled();
+    const write = cache.upsert.mock.calls.at(-1)?.[0];
+    expect(write?.update.latest).toBe("100.0.0");
+    expect(write?.update.etag).toBe('"fresh-etag"');
+  });
+
+  it("rejects a second start while the first is awaiting confirmation", async () => {
+    const dir = mkTmp();
+    const { applyUpdateImpl, deps, paths } = updateTestDeps(dir);
+    let resolveFresh!: (response: Response) => void;
+    const freshGate = new Promise<Response>((resolve) => {
+      resolveFresh = resolve;
+    });
+    const controlledFetch = vi.fn(() => freshGate);
+
+    const first = startUpdate(
+      fakeUpdateCachePrisma().prisma,
+      "99.0.0",
+      controlledFetch as unknown as typeof fetch,
+      deps as never
+    );
+    for (let i = 0; i < 20 && controlledFetch.mock.calls.length === 0; i += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    expect(controlledFetch).toHaveBeenCalledTimes(1);
+
+    await expect(
+      startUpdate(
+        fakeUpdateCachePrisma().prisma,
+        "99.0.0",
+        controlledFetch as unknown as typeof fetch,
+        deps as never
+      )
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(controlledFetch).toHaveBeenCalledTimes(1);
+
+    resolveFresh(
+      new Response(
+        JSON.stringify({
+          html_url: "https://example.com/release/v99.0.0",
+          tag_name: "v99.0.0",
+        }),
+        { status: 200 }
+      )
+    );
+    await expect(first).resolves.toMatchObject({
+      status: { state: "downloading" },
+    });
+    expect(applyUpdateImpl).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(readFileSync(paths.statusFile, "utf-8")).detail).toBe(
+      "99.0.0"
+    );
+  });
+
+  it("rechecks the on-disk status before replacing staging", async () => {
+    const dir = mkTmp();
+    const { applyUpdateImpl, deps, paths } = updateTestDeps(dir);
+    let resolveFresh!: (response: Response) => void;
+    const freshGate = new Promise<Response>((resolve) => {
+      resolveFresh = resolve;
+    });
+    const controlledFetch = vi.fn(() => freshGate);
+
+    const first = startUpdate(
+      fakeUpdateCachePrisma().prisma,
+      "99.0.0",
+      controlledFetch as unknown as typeof fetch,
+      deps as never
+    );
+    for (let i = 0; i < 20 && controlledFetch.mock.calls.length === 0; i += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    mkdirSync(paths.stagingDir, { recursive: true });
+    writeFileSync(
+      paths.statusFile,
+      JSON.stringify({
+        state: "downloading",
+        detail: "external",
+        updatedAt: new Date().toISOString(),
+      })
+    );
+
+    resolveFresh(
+      new Response(
+        JSON.stringify({
+          html_url: "https://example.com/release/v99.0.0",
+          tag_name: "v99.0.0",
+        }),
+        { status: 200 }
+      )
+    );
+
+    await expect(first).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(applyUpdateImpl).not.toHaveBeenCalled();
+    expect(JSON.parse(readFileSync(paths.statusFile, "utf-8")).detail).toBe(
+      "external"
     );
   });
 });

@@ -106,6 +106,7 @@ function preservedCache(
 }
 
 export interface FreshLatestRelease {
+  etag: string | null;
   latest: string;
   releaseUrl: string | null;
 }
@@ -140,12 +141,29 @@ export async function fetchFreshLatestRelease(
       return null;
     }
     return {
+      etag: responseHeader(res, "etag"),
       latest,
       releaseUrl: typeof data.html_url === "string" ? data.html_url : null,
     };
   } catch {
     return null;
   }
+}
+
+// A successful install confirmation is also fresh release knowledge: keep it
+// for display/rate-limit purposes even when it contradicts the older cache.
+export async function storeFreshLatestRelease(
+  prisma: DbClient,
+  release: FreshLatestRelease
+): Promise<void> {
+  const checkedAt = new Date();
+  await storeCache(prisma, {
+    checkedAt,
+    etag: release.etag,
+    latest: release.latest,
+    nextCheckAt: new Date(checkedAt.getTime() + OK_TTL_MS),
+    releaseUrl: release.releaseUrl,
+  });
 }
 
 function validDate(value: Date | null): Date | null {

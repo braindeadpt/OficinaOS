@@ -121,7 +121,7 @@ export default function UpdateBanner() {
   const startUpdate = () => {
     setBusy(true);
     api
-      .post("/settings/update")
+      .post("/settings/update", { expectedVersion: latest })
       .then(() => startPolling())
       .catch((err) => {
         setBusy(false);

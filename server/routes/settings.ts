@@ -531,9 +531,22 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
       schema: {
         tags: ["settings"],
         summary: "Start a lightweight in-app update (backup + rollback)",
+        body: {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            expectedVersion: { type: "string", minLength: 1 },
+          },
+          required: ["expectedVersion"],
+        },
       },
     },
-    async (_req, reply) => reply.code(202).send(await startUpdate(app.prisma))
+    async (req, reply) => {
+      const { expectedVersion } = req.body as { expectedVersion: string };
+      return reply
+        .code(202)
+        .send(await startUpdate(app.prisma, expectedVersion));
+    }
   );
 
   app.put(
