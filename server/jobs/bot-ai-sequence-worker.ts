@@ -6,6 +6,7 @@ import { decryptSecret } from "../lib/crypto.js";
 import { documentLocaleForCountry } from "../lib/document-locale.js";
 import { getOrCreateShopSettings } from "../repositories/settings.repository.js";
 import {
+  botAiCloudPairingAccount,
   type ClaimedBotAiSequence,
   claimDueBotAiSequences,
   requeueInterruptedBotAiSequence,
@@ -220,6 +221,19 @@ function sequenceTransport(
 
 type WorkerSettings = Awaited<ReturnType<typeof getOrCreateShopSettings>>;
 
+function aiPairingMatches(
+  settings: WorkerSettings,
+  sequence: ClaimedBotAiSequence
+): boolean {
+  return Boolean(
+    sequence.aiCloudAccount &&
+      settings.cloudApiUrl &&
+      settings.cloudShopId &&
+      botAiCloudPairingAccount(settings.cloudApiUrl, settings.cloudShopId) ===
+        sequence.aiCloudAccount
+  );
+}
+
 function compositionPairingMatches(
   settings: WorkerSettings,
   sequence: ClaimedBotAiSequence
@@ -278,6 +292,7 @@ function botCtxForSequence(
     settings.cloudApiUrl && cloudToken
       ? {
           apiUrl: settings.cloudApiUrl,
+          cloudShopId: settings.cloudShopId,
           avgRepairDaysAfterPart: settings.botAvgRepairDaysAfterPart,
           botInfoText: settings.botInfoText,
           channel: sequence.channel as "evolution" | "sms" | "whatsapp",
@@ -330,9 +345,26 @@ async function processSequence(
     sequence,
     sequenceTransport(app, settings, sequence),
     async () => {
+      const owned = await app.prisma.botAiReplySequence.findUnique({
+        select: { claimToken: true, generation: true, status: true },
+        where: { id: sequence.id },
+      });
+      if (
+        !owned ||
+        owned.claimToken !== sequence.claimToken ||
+        owned.generation !== sequence.generation ||
+        owned.status !== "PROCESSING"
+      ) {
+        throw new Error("Deferred AI sequence no longer owned");
+      }
       const current = await getOrCreateShopSettings(app.prisma);
-      if (!compositionPairingMatches(current, sequence)) {
-        throw new Error("Deferred Cloud SMS pairing changed");
+      const pairingStillMatches =
+        aiPairingMatches(settings, sequence) &&
+        aiPairingMatches(current, sequence) &&
+        compositionPairingMatches(settings, sequence) &&
+        compositionPairingMatches(current, sequence);
+      if (!pairingStillMatches) {
+        throw new Error("Deferred Cloud pairing changed");
       }
       if (!canReply(current, sequence.channel, sequence.replyTransport)) {
         throw new Error("Deferred AI call no longer authorized");

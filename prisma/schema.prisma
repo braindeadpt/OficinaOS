@@ -2331,6 +2331,9 @@ model BotInboundReceipt {
   sequenceCancelledAt DateTime? @db.Timestamptz
   handoffPendingAt   DateTime? @db.Timestamptz
   handoffCompletedAt DateTime? @db.Timestamptz
+  // Recuperações locais falhadas deste handoff. Fica no recibo para não
+  // ser reposto pelas tentativas normais de resposta da sequência.
+  handoffRetryCount  Int       @default(0)
   silentReply        Boolean   @default(false)
   jobId              String?
   jobCode            String?
@@ -2354,6 +2357,9 @@ model BotAiReplySequence {
   reservedReply       String?
   replyTransport      String?
   replyAccount        String?
+  // Fingerprint endpoint+shopId da pairing Cloud que classificou a
+  // sequência; o worker falha fechado se a pairing atual for outra.
+  aiCloudAccount      String?
   uncertainReply      String?
   uncertainReplyAt    DateTime? @db.Timestamptz
   id                  String    @id @default(cuid())

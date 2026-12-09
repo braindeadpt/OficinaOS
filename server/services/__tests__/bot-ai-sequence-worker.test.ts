@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { afterEach, expect, it, vi } from "vitest";
 import { startBotAiSequenceWorker } from "../../jobs/bot-ai-sequence-worker.js";
+import { botAiCloudPairingAccount } from "../bot-ai-sequences.js";
 import type { InboundTransport } from "../bot-intents.js";
 import { smsCloudReplyAccount } from "../sms-cloud.service.js";
 
@@ -326,8 +327,10 @@ it("revalida a autoridade da geração antes de um fallback depois da submissão
     ) => {
       const first = await beforeSend();
       const second = await beforeSend();
+      expect(first).toBe(true);
+      expect(second).toBe(false);
       return {
-        error: first && !second ? "cancelado" : "hook inesperado",
+        error: "cancelado",
         preSendFailure: true,
         success: false,
       };
@@ -552,6 +555,7 @@ it.each([
     cloudSyncedAt: new Date(),
   };
   const sequence = {
+    aiCloudAccount: botAiCloudPairingAccount("http://cloud", "shop-1"),
     channel: "sms",
     claimToken: "claim",
     conversationKey: "sms:123",
@@ -563,7 +567,16 @@ it.each([
     replyTransport: "sms_cloud",
   };
   const app = {
-    prisma: { botAiReplySequence: { updateMany: vi.fn() } },
+    prisma: {
+      botAiReplySequence: {
+        findUnique: vi.fn(async () => ({
+          claimToken: "claim",
+          generation: 1,
+          status: "PROCESSING",
+        })),
+        updateMany: vi.fn(),
+      },
+    },
     log: { warn: vi.fn() },
   } as unknown as FastifyInstance;
   let beforeAiCall: (() => Promise<void>) | undefined;
@@ -586,11 +599,195 @@ it.each([
     expect(beforeAiCall).toBeTypeOf("function");
     if (rejected) {
       await expect(beforeAiCall?.()).rejects.toThrow(
-        "Deferred Cloud SMS pairing changed"
+        "Deferred Cloud pairing changed"
       );
     } else {
       await expect(beforeAiCall?.()).resolves.toBeUndefined();
     }
+  } finally {
+    await stop();
+  }
+});
+
+it("rejeita composição quando a pairing Cloud atual deixa de ser a origem, mesmo fora de SMS Cloud", async () => {
+  vi.useFakeTimers();
+  const settings = {
+    botAiEnabled: true,
+    cloudApiUrl: "http://cloud",
+    cloudEntitlements: ["whatsapp-bot"],
+    cloudShopId: "shop-2",
+    cloudShopTokenEncrypted: "test",
+    cloudSyncedAt: new Date(),
+    whatsappEnabled: true,
+  };
+  const sequence = {
+    aiCloudAccount: botAiCloudPairingAccount("http://cloud", "shop-1"),
+    channel: "whatsapp",
+    claimToken: "claim",
+    conversationKey: "whatsapp:123",
+    generation: 1,
+    id: "row-ai-pairing",
+    messages: [],
+    phone: "123",
+    replyAccount: "phone-1",
+    replyTransport: "whatsapp_meta",
+  };
+  const app = {
+    prisma: {
+      botAiReplySequence: {
+        findUnique: vi.fn(async () => ({
+          claimToken: "claim",
+          generation: 1,
+          status: "PROCESSING",
+        })),
+        updateMany: vi.fn(),
+      },
+    },
+    log: { warn: vi.fn() },
+  } as unknown as FastifyInstance;
+  let beforeAiCall: (() => Promise<void>) | undefined;
+  mock.claim.mockResolvedValueOnce([sequence]).mockResolvedValue([]);
+  mock.settings.mockResolvedValue(settings);
+  mock.process.mockImplementation(
+    (
+      _ctx,
+      _claim,
+      _transport: InboundTransport,
+      beforeAi: () => Promise<void>
+    ) => {
+      beforeAiCall = beforeAi;
+      return Promise.resolve();
+    }
+  );
+  const stop = startBotAiSequenceWorker(app);
+  try {
+    await vi.advanceTimersByTimeAsync(1000);
+    await expect(beforeAiCall?.()).rejects.toThrow(
+      "Deferred Cloud pairing changed"
+    );
+  } finally {
+    await stop();
+  }
+});
+
+it("rejeita composição se o snapshot capturado usou outra pairing Cloud", async () => {
+  vi.useFakeTimers();
+  const base = {
+    botAiEnabled: true,
+    cloudApiUrl: "http://cloud",
+    cloudEntitlements: ["whatsapp-bot"],
+    cloudShopTokenEncrypted: "test",
+    cloudSyncedAt: new Date(),
+    whatsappEnabled: true,
+  };
+  const sequence = {
+    aiCloudAccount: botAiCloudPairingAccount("http://cloud", "shop-1"),
+    channel: "whatsapp",
+    claimToken: "claim",
+    conversationKey: "whatsapp:123",
+    generation: 1,
+    id: "row-ai-captured-pairing",
+    messages: [],
+    phone: "123",
+    replyAccount: "phone-1",
+    replyTransport: "whatsapp_meta",
+  };
+  const app = {
+    prisma: {
+      botAiReplySequence: {
+        findUnique: vi.fn(async () => ({
+          claimToken: "claim",
+          generation: 1,
+          status: "PROCESSING",
+        })),
+        updateMany: vi.fn(),
+      },
+    },
+    log: { warn: vi.fn() },
+  } as unknown as FastifyInstance;
+  let beforeAiCall: (() => Promise<void>) | undefined;
+  mock.claim.mockResolvedValueOnce([sequence]).mockResolvedValue([]);
+  mock.settings
+    .mockResolvedValueOnce({ ...base, cloudShopId: "shop-2" })
+    .mockResolvedValue({ ...base, cloudShopId: "shop-1" });
+  mock.process.mockImplementation(
+    (
+      _ctx,
+      _claim,
+      _transport: InboundTransport,
+      beforeAi: () => Promise<void>
+    ) => {
+      beforeAiCall = beforeAi;
+      return Promise.resolve();
+    }
+  );
+  const stop = startBotAiSequenceWorker(app);
+  try {
+    await vi.advanceTimersByTimeAsync(1000);
+    await expect(beforeAiCall?.()).rejects.toThrow(
+      "Deferred Cloud pairing changed"
+    );
+  } finally {
+    await stop();
+  }
+});
+
+it("não inicia o pedido Cloud se a sequência foi cancelada durante a preparação", async () => {
+  vi.useFakeTimers();
+  const settings = {
+    botAiEnabled: true,
+    cloudApiUrl: "http://cloud",
+    cloudEntitlements: ["whatsapp-bot"],
+    cloudShopId: "shop-1",
+    cloudShopTokenEncrypted: "test",
+    cloudSyncedAt: new Date(),
+    whatsappEnabled: true,
+  };
+  const sequence = {
+    aiCloudAccount: botAiCloudPairingAccount("http://cloud", "shop-1"),
+    channel: "whatsapp",
+    claimToken: "claim",
+    conversationKey: "whatsapp:123",
+    generation: 1,
+    id: "row-ai-cancelled",
+    messages: [],
+    phone: "123",
+    replyAccount: "phone-1",
+    replyTransport: "whatsapp_meta",
+  };
+  const app = {
+    prisma: {
+      botAiReplySequence: {
+        findUnique: vi.fn(async () => ({
+          claimToken: null,
+          generation: 2,
+          status: "DONE",
+        })),
+        updateMany: vi.fn(),
+      },
+    },
+    log: { warn: vi.fn() },
+  } as unknown as FastifyInstance;
+  let beforeAiCall: (() => Promise<void>) | undefined;
+  mock.claim.mockResolvedValueOnce([sequence]).mockResolvedValue([]);
+  mock.settings.mockResolvedValue(settings);
+  mock.process.mockImplementation(
+    (
+      _ctx,
+      _claim,
+      _transport: InboundTransport,
+      beforeAi: () => Promise<void>
+    ) => {
+      beforeAiCall = beforeAi;
+      return Promise.resolve();
+    }
+  );
+  const stop = startBotAiSequenceWorker(app);
+  try {
+    await vi.advanceTimersByTimeAsync(1000);
+    await expect(beforeAiCall?.()).rejects.toThrow(
+      "Deferred AI sequence no longer owned"
+    );
   } finally {
     await stop();
   }

@@ -12,6 +12,7 @@ import type { DbClient } from "../repositories/types.js";
 import { askBotAi, type BotAiRulesContext, probeBotRules } from "./bot-ai.js";
 import {
   type BotAiReplyRoute,
+  botAiCloudPairingAccount,
   type ClaimedBotAiSequence,
   cancelBotAiSequenceInTransaction,
   completeUncertainBotAiSequence,
@@ -121,6 +122,8 @@ export interface BotAiChannelConfig {
   avgRepairDaysAfterPart: number;
   botInfoText: string | null;
   channel: "evolution" | "sms" | "whatsapp";
+  /** Id estável da loja na pairing Cloud usada para classificar o inbound. */
+  cloudShopId?: string | null;
   /** settings.botAiEnabled — flag de rollout; off → só regras. */
   enabled: boolean;
   maxRepliesPerConv?: number;
@@ -2428,7 +2431,7 @@ async function recoverPriorSequenceSubmission(args: {
   };
   sequence: ClaimedBotAiSequence;
   t: InboundTransport;
-}): Promise<boolean> {
+}): Promise<"handoff-failed" | "no-proof" | "recovered"> {
   const {
     conversation,
     ctx,
@@ -2442,7 +2445,7 @@ async function recoverPriorSequenceSubmission(args: {
   } = args;
   if (!deliveryProven) {
     if (!ctx.inbox?.enabled) {
-      return false;
+      return "no-proof";
     }
     const outbound = await ctx.prisma.businessMessage.findFirst({
       select: { id: true },
@@ -2454,7 +2457,7 @@ async function recoverPriorSequenceSubmission(args: {
       },
     });
     if (!outbound) {
-      return false;
+      return "no-proof";
     }
   }
   const coveredMessages = sequence.messages.filter(
@@ -2504,10 +2507,39 @@ async function recoverPriorSequenceSubmission(args: {
     },
     t,
   });
-  return !(result.receiptIncomplete || result.handoffIncomplete);
+  return result.receiptIncomplete || result.handoffIncomplete
+    ? "handoff-failed"
+    : "recovered";
 }
 
 const PRIOR_SUBMISSION_RECOVERY_GRACE_MS = 60_000;
+const PRIOR_HANDOFF_MAX_RETRIES = 5;
+
+/** Marca uma recuperação de handoff falhada. O contador vive no recibo e
+ *  não é reposto pelo orçamento normal de resposta; quando esgota, a prova
+ *  fica pendente para reconciliação sem bloquear perguntas novas. */
+async function markPriorHandoffRetry(
+  ctx: BotReplyCtx,
+  sequence: ClaimedBotAiSequence,
+  externalId: string
+): Promise<"exhausted" | "retry" | "write-failed"> {
+  const result = await ctx.prisma.botInboundReceipt
+    .updateMany({
+      data: { handoffRetryCount: { increment: 1 } },
+      where: {
+        channel: sequence.channel,
+        externalId,
+        handoffCompletedAt: null,
+        handoffPendingAt: { not: null },
+        handoffRetryCount: { lt: PRIOR_HANDOFF_MAX_RETRIES },
+      },
+    })
+    .catch(() => null);
+  if (!result) {
+    return "write-failed";
+  }
+  return result.count === 1 ? "retry" : "exhausted";
+}
 
 /** Fecha uma submissão abandonada como incógnita: `replyFailedAt` sai do
  *  estado em voo, mas `replySubmittedAt` fica preservado porque o provider
@@ -2539,6 +2571,41 @@ async function resolveAbandonedPriorSequenceSubmission(
   return result.count === 1;
 }
 
+async function recoverHandoffOrCountRetry(args: {
+  conversation: { aiReplyCount: number; escalatedAt?: Date | null } | null;
+  ctx: BotReplyCtx;
+  deliveryProven?: boolean;
+  externalId: string;
+  generation: number;
+  inboxRecord: { conversationId: string } | null;
+  receipt: {
+    handoffCompletedAt: Date | null;
+    handoffPendingAt: Date | null;
+    jobCode: string | null;
+    jobId: string | null;
+    replyDoneAt: Date | null;
+    replyFailedAt: Date | null;
+    replySubmittedAt: Date | null;
+    silentReply: boolean;
+  };
+  sequence: ClaimedBotAiSequence;
+  t: InboundTransport;
+}): Promise<"handoff" | null> {
+  const recovered = await recoverPriorSequenceSubmission(args);
+  if (recovered === "recovered") {
+    return null;
+  }
+  if (recovered === "no-proof") {
+    return "handoff";
+  }
+  const retry = await markPriorHandoffRetry(
+    args.ctx,
+    args.sequence,
+    args.externalId
+  );
+  return retry === "exhausted" ? null : "handoff";
+}
+
 async function assertPriorSequenceSubmissionResolved(args: {
   conversation: { aiReplyCount: number; escalatedAt?: Date | null } | null;
   ctx: BotReplyCtx;
@@ -2556,6 +2623,7 @@ async function assertPriorSequenceSubmissionResolved(args: {
     select: {
       handoffCompletedAt: true,
       handoffPendingAt: true,
+      handoffRetryCount: true,
       jobCode: true,
       jobId: true,
       replyDoneAt: true,
@@ -2582,8 +2650,14 @@ async function assertPriorSequenceSubmissionResolved(args: {
   if (!(handoffPending || submissionInFlight)) {
     return null;
   }
+  if (
+    handoffPending &&
+    receipt.handoffRetryCount >= PRIOR_HANDOFF_MAX_RETRIES
+  ) {
+    return null;
+  }
   if (handoffPending && receipt?.replyDoneAt != null) {
-    const recovered = await recoverPriorSequenceSubmission({
+    return recoverHandoffOrCountRetry({
       conversation,
       ctx,
       deliveryProven: true,
@@ -2594,10 +2668,6 @@ async function assertPriorSequenceSubmissionResolved(args: {
       sequence,
       t,
     });
-    if (!recovered) {
-      return "handoff";
-    }
-    return null;
   }
   if (!(submissionInFlight && receipt.replySubmittedAt)) {
     return null;
@@ -2612,8 +2682,12 @@ async function assertPriorSequenceSubmissionResolved(args: {
     sequence,
     t,
   });
-  if (recovered) {
+  if (recovered === "recovered") {
     return null;
+  }
+  if (recovered === "handoff-failed") {
+    const retry = await markPriorHandoffRetry(ctx, sequence, externalId);
+    return retry === "exhausted" ? null : "handoff";
   }
   const abandoned =
     receipt.replySubmittedAt.getTime() <=
@@ -3308,6 +3382,10 @@ async function classifyMessageForAiSequence(args: {
         ? sentAt
         : new Date(msg.createdAt);
     await enqueueBotAiSequenceMessage(ctx.prisma, {
+      aiCloudAccount:
+        ai.apiUrl && ai.cloudShopId
+          ? botAiCloudPairingAccount(ai.apiUrl, ai.cloudShopId)
+          : null,
       channel: ai.channel,
       countryCode,
       cancelVersion,

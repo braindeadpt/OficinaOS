@@ -52,6 +52,7 @@ describe("bot-ai-sequences — estado persistente", () => {
   it("mensagem sozinha fica devida ao fim de N segundos e com teto de 60 s", async () => {
     const { createdMessage, createdSequence, tx } = txForNewSequence();
     const result = await enqueueBotAiSequenceMessage(prismaFor(tx), {
+      aiCloudAccount: "cloud-a",
       channel: "whatsapp",
       cancelVersion: 0,
       debounceSeconds: 8,
@@ -64,11 +65,13 @@ describe("bot-ai-sequences — estado persistente", () => {
     });
     expect(result).toBe("enqueued");
     const data = createdSequence.mock.calls[0][0].data as {
+      aiCloudAccount?: string;
       dueAt: Date;
       maxWaitUntil: Date;
       replyAccount?: string;
       replyTransport?: string;
     };
+    expect(data.aiCloudAccount).toBe("cloud-a");
     expect(data.replyAccount).toBe("account-1");
     expect(data.replyTransport).toBe("whatsapp_meta");
     expect(data.dueAt.getTime() - NOW.getTime()).toBe(8000);
@@ -117,6 +120,62 @@ describe("bot-ai-sequences — estado persistente", () => {
     expect(firstData.conversationKey).toContain(
       "whatsapp:351900000000#bot-ai-route:"
     );
+  });
+
+  it("pairing Cloud da sequência ativa é preservada e uma linha terminal adopta a nova", async () => {
+    const run = async (status: string) => {
+      const existing = {
+        aiCloudAccount: "cloud-a",
+        attemptCount: 0,
+        cancelVersion: 0,
+        dueAt: new Date("2026-01-01T10:00:08.000Z"),
+        firstMessageAt: NOW,
+        generation: 1,
+        id: "seq-1",
+        maxWaitUntil: new Date("2026-01-01T10:01:00.000Z"),
+        processingStartedAt: null,
+        status,
+      };
+      const update = vi.fn(
+        async ({ data }: { data: Record<string, unknown> }) => ({
+          ...existing,
+          ...data,
+        })
+      );
+      const tx = {
+        botInboundReceipt: { findUnique: vi.fn(), upsert: vi.fn() },
+        $executeRaw: vi.fn(async () => 1),
+        botAiReplySequence: {
+          create: vi.fn(),
+          findMany: vi.fn(async () => []),
+          findFirst: vi.fn(async () => null),
+          findUnique: vi.fn(async () => existing),
+          findUniqueOrThrow: vi.fn(async () => existing),
+          update,
+        },
+        botAiReplySequenceMessage: {
+          create: vi.fn(async () => ({ id: "row-2" })),
+          findUnique: vi.fn(async () => null),
+        },
+      };
+      await enqueueBotAiSequenceMessage(prismaFor(tx), {
+        aiCloudAccount: "cloud-b",
+        channel: "whatsapp",
+        cancelVersion: 0,
+        debounceSeconds: 8,
+        externalId: `m-${status}`,
+        messageCreatedAt: NOW,
+        now: NOW,
+        phone: "900000000",
+        text: "texto de teste",
+      });
+      return update.mock.calls[0][0].data as Record<string, unknown>;
+    };
+
+    const activeData = await run("PENDING");
+    const inactiveData = await run("FAILED");
+    expect(activeData).not.toHaveProperty("aiCloudAccount");
+    expect(inactiveData.aiCloudAccount).toBe("cloud-b");
   });
 
   it("reentrega da mesma mensagem é inócua", async () => {
@@ -544,6 +603,26 @@ describe("bot-ai-sequences — estado persistente", () => {
         id: "seq-1",
         status: "PROCESSING",
       },
+    });
+  });
+
+  it("se a geração avançar durante a espera do handoff, o claim é libertado sem mudar o prazo", async () => {
+    const updateMany = vi
+      .fn()
+      .mockResolvedValueOnce({ count: 0 })
+      .mockResolvedValueOnce({ count: 1 });
+    await requeueBotAiSequenceAwaitingHandoff(
+      { botAiReplySequence: { updateMany } } as never,
+      {
+        claimToken: "token",
+        generation: 2,
+        retryAt: new Date(NOW.getTime() + 10_000),
+        sequenceId: "seq-1",
+      }
+    );
+    expect(updateMany).toHaveBeenNthCalledWith(2, {
+      data: { claimToken: null, processingStartedAt: null, status: "PENDING" },
+      where: { id: "seq-1", claimToken: "token", status: "PROCESSING" },
     });
   });
 

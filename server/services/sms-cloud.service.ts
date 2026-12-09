@@ -199,6 +199,7 @@ async function syncSmsInboundCycle(
   const ctx: BotReplyCtx = {
     ai: {
       apiUrl,
+      cloudShopId: shopId,
       avgRepairDaysAfterPart: settings.botAvgRepairDaysAfterPart,
       botInfoText: settings.botInfoText,
       channel: "sms",

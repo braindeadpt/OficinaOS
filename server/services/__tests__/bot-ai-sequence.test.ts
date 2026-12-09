@@ -29,6 +29,7 @@ vi.mock("../bot-ai.js", () => ({
   probeBotRules: mocks.probeBotRules,
 }));
 vi.mock("../bot-ai-sequences.js", () => ({
+  botAiCloudPairingAccount: vi.fn(() => "cloud-account"),
   readCancellationVersion: vi.fn(async () => 0),
   cancelBotAiSequenceInTransaction: mocks.cancelBotAiSequenceInTransaction,
   claimDueBotAiSequences: mocks.claimDueBotAiSequences,
@@ -113,6 +114,28 @@ function makePrisma() {
         }) => {
           const key = `${where.channel}:${where.externalId}`;
           const current = receipts.get(key);
+          if (
+            data.handoffRetryCount &&
+            typeof data.handoffRetryCount === "object"
+          ) {
+            const retryCount =
+              typeof current?.handoffRetryCount === "number"
+                ? current.handoffRetryCount
+                : 0;
+            const matchesRetry = Boolean(
+              current &&
+                current.handoffPendingAt != null &&
+                current.handoffCompletedAt == null &&
+                retryCount < 5
+            );
+            if (matchesRetry) {
+              receipts.set(key, {
+                ...current,
+                handoffRetryCount: retryCount + 1,
+              });
+            }
+            return Promise.resolve({ count: matchesRetry ? 1 : 0 });
+          }
           const matches = Boolean(
             current &&
               current.replyDoneAt == null &&
@@ -183,6 +206,7 @@ function makeCtx(prisma: ReturnType<typeof makePrisma>, debounce = 8) {
   const ctx: BotReplyCtx = {
     ai: {
       apiUrl: "http://cloud",
+      cloudShopId: "shop-1",
       avgRepairDaysAfterPart: 1,
       botInfoText: null,
       channel: "whatsapp",
@@ -220,6 +244,7 @@ const transport = () => ({
 
 function claimedSequence(texts: string[]) {
   return {
+    aiCloudAccount: null,
     aiReplySlotClaimedAt: null,
     pendingAiReplySlotClaimedAt: null,
     pendingAiReplySlotGeneration: null,
@@ -286,6 +311,12 @@ describe("espera da IA por sequências", () => {
       expect(result?.reply.text).toBe("");
     }
     expect(mocks.enqueueBotAiSequenceMessage).toHaveBeenCalledTimes(3);
+    const firstEnqueueInput = (
+      mocks.enqueueBotAiSequenceMessage.mock.calls[0] as unknown[]
+    )[1] as Record<string, unknown>;
+    expect(firstEnqueueInput).toMatchObject({
+      aiCloudAccount: expect.any(String),
+    });
     expect(mocks.askBotAi).not.toHaveBeenCalled();
   });
 
@@ -405,6 +436,110 @@ describe("espera da IA por sequências", () => {
     expect(mocks.askBotAi).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
     expect(mocks.finishBotAiSequenceSuccess).not.toHaveBeenCalled();
+  });
+
+  it("prova outbound SENT com handoff falhado usa o caminho de retry do handoff", async () => {
+    const prisma = makePrisma();
+    prisma.receipts.set("whatsapp:bot-ai-sequence:seq-1:1", {
+      handoffCompletedAt: null,
+      handoffPendingAt: new Date("2026-01-01T10:00:20.000Z"),
+      handoffRetryCount: 0,
+      jobCode: null,
+      jobId: null,
+      replyDoneAt: null,
+      replyFailedAt: null,
+      replySubmittedAt: new Date("2026-01-01T10:00:18.000Z"),
+      silentReply: false,
+    });
+    prisma.businessMessage.findFirst.mockResolvedValueOnce({ id: "out-1" });
+    prisma.inboxConversation.update.mockRejectedValue(new Error("inbox down"));
+    const sequence = claimedSequence(["pergunta antiga", "pergunta nova"]);
+    sequence.generation = 2;
+    sequence.messages[0].submittedGeneration = 1;
+
+    await processClaimedBotAiSequence(makeCtx(prisma), sequence, {
+      channelLabel: "WhatsApp",
+      send: vi.fn(async () => true),
+    });
+
+    expect(mocks.requeueBotAiSequenceAwaitingHandoff).toHaveBeenCalledTimes(1);
+    expect(mocks.exhaustBotAiSequenceGeneration).not.toHaveBeenCalled();
+    expect(mocks.askBotAi).not.toHaveBeenCalled();
+  });
+
+  it("depois de cinco recuperações o handoff fica para reconciliação sem prender perguntas novas", async () => {
+    const prisma = makePrisma();
+    prisma.receipts.set("whatsapp:bot-ai-sequence:seq-1:1", {
+      handoffCompletedAt: null,
+      handoffPendingAt: new Date("2026-01-01T10:00:20.000Z"),
+      handoffRetryCount: 0,
+      jobCode: null,
+      jobId: null,
+      replyDoneAt: new Date("2026-01-01T10:00:19.000Z"),
+      replyFailedAt: null,
+      replySubmittedAt: new Date("2026-01-01T10:00:18.000Z"),
+      silentReply: false,
+    });
+    prisma.inboxConversation.update.mockRejectedValue(new Error("inbox down"));
+    prisma.botAiReplySequence.findUnique.mockImplementation(async () => ({
+      aiReplySlotClaimedAt: null as Date | null,
+      pendingAiReplySlotClaimedAt: null as Date | null,
+      pendingAiReplySlotGeneration: null as number | null,
+      claimToken: "token",
+      generation: 2,
+      status: "PROCESSING",
+    }));
+    mocks.askBotAi.mockResolvedValueOnce({
+      escalate: false,
+      reply: "resposta à pergunta nova",
+      via: "ia",
+    });
+    const sequence = claimedSequence(["pergunta antiga", "pergunta nova"]);
+    sequence.generation = 2;
+    sequence.messages[0].submittedGeneration = 1;
+    const send = vi.fn(async () => true);
+
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      await processClaimedBotAiSequence(makeCtx(prisma), sequence, {
+        channelLabel: "WhatsApp",
+        send,
+      });
+    }
+    expect(mocks.requeueBotAiSequenceAwaitingHandoff).toHaveBeenCalledTimes(5);
+    expect(mocks.askBotAi).not.toHaveBeenCalled();
+
+    await processClaimedBotAiSequence(makeCtx(prisma), sequence, {
+      channelLabel: "WhatsApp",
+      send,
+    });
+
+    expect(mocks.requeueBotAiSequenceAwaitingHandoff).toHaveBeenCalledTimes(5);
+    expect(mocks.askBotAi).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(mocks.exhaustBotAiSequenceGeneration).not.toHaveBeenCalled();
+  });
+
+  it("um cancelamento antes da chamada Cloud impede o arranque do pedido", async () => {
+    const prisma = makePrisma();
+    const sequence = claimedSequence(["pergunta nova"]);
+    const beforeAiCall = vi.fn(() =>
+      Promise.reject(new Error("Deferred AI sequence no longer owned"))
+    );
+
+    await expect(
+      processClaimedBotAiSequence(
+        makeCtx(prisma),
+        sequence,
+        {
+          channelLabel: "WhatsApp",
+          send: vi.fn(async () => true),
+        },
+        beforeAiCall
+      )
+    ).rejects.toThrow("Deferred AI sequence no longer owned");
+
+    expect(beforeAiCall).toHaveBeenCalledTimes(1);
+    expect(mocks.askBotAi).not.toHaveBeenCalled();
   });
 
   it("reutiliza uma reserva AT2 transferida sem cobrar a conversa outra vez", async () => {

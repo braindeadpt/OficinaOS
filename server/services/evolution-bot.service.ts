@@ -475,6 +475,7 @@ function buildCtx(
       cloudToken && settings.cloudApiUrl
         ? {
             apiUrl: settings.cloudApiUrl,
+            cloudShopId: settings.cloudShopId,
             avgRepairDaysAfterPart: settings.botAvgRepairDaysAfterPart,
             botInfoText: settings.botInfoText,
             channel: "evolution",

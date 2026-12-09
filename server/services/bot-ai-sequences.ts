@@ -21,6 +21,15 @@ export function botAiReplyAccountKey(...parts: string[]): string {
   return createHash("sha256").update(parts.join("\0")).digest("hex");
 }
 
+/** Fingerprint da pairing Cloud que classificou a sequência. Não usa o
+ *  token — endpoint+shopId identificam a loja sem persistir segredos. */
+export function botAiCloudPairingAccount(
+  apiUrl: string,
+  shopId: string
+): string {
+  return botAiReplyAccountKey("ai_cloud", apiUrl, shopId);
+}
+
 /** Uma sequência é por conversa E por rota de receção. O sufixo é só um
  *  fingerprint estável — não contém URL, instância nem id Meta em claro. */
 export function botAiSequenceConversationKey(
@@ -103,6 +112,7 @@ async function currentConversationCancelVersion(
 }
 
 export interface BotAiSequenceEnqueueInput {
+  aiCloudAccount?: string | null;
   cancelVersion: number;
   channel: string;
   countryCode?: string;
@@ -199,6 +209,42 @@ function supersededAiSlotState(sequence: {
   };
 }
 
+async function sequenceRefreshRouteData(
+  tx: Prisma.TransactionClient,
+  sequence: NonNullable<
+    Awaited<
+      ReturnType<Prisma.TransactionClient["botAiReplySequence"]["findUnique"]>
+    >
+  >,
+  input: BotAiSequenceEnqueueInput,
+  active: boolean
+): Promise<Record<string, unknown>> {
+  const supersededReceipt = await tx.botInboundReceipt.findUnique({
+    select: { replySubmittedAt: true },
+    where: {
+      channel_externalId: {
+        channel: input.channel,
+        externalId: `bot-ai-sequence:${sequence.id}:${sequence.generation}`,
+      },
+    },
+  });
+  // Sem submissão da geração anterior o transporte ainda não foi chamado:
+  // a reserva AT2 passa para a geração substituta. A marcação de submissão
+  // é escrita com o lock da sequência, por isso esta leitura é linearizável;
+  // uma submissão registada é entrega incerta/aceite e consome a reserva.
+  const transferSlot = supersededReceipt?.replySubmittedAt == null;
+  return {
+    ...(transferSlot
+      ? {
+          aiReplySlotClaimedAt: sequence.aiReplySlotClaimedAt,
+          pendingAiReplySlotClaimedAt: null,
+          pendingAiReplySlotGeneration: null,
+        }
+      : supersededAiSlotState(sequence)),
+    ...(active ? {} : { aiCloudAccount: input.aiCloudAccount ?? null }),
+  };
+}
+
 async function enqueueInTransaction(
   tx: Prisma.TransactionClient,
   input: BotAiSequenceEnqueueInput,
@@ -274,29 +320,9 @@ async function enqueueInTransaction(
   const dueAt = dueAtFor(now, input.debounceSeconds, maxWaitUntil);
 
   if (sequence) {
-    const supersededReceipt = await tx.botInboundReceipt.findUnique({
-      select: { replySubmittedAt: true },
-      where: {
-        channel_externalId: {
-          channel: input.channel,
-          externalId: `bot-ai-sequence:${sequence.id}:${sequence.generation}`,
-        },
-      },
-    });
-    // Sem submissão da geração anterior o transporte ainda não foi chamado:
-    // a reserva AT2 passa para a geração substituta. A marcação de submissão
-    // é escrita com o lock da sequência, por isso esta leitura é linearizável;
-    // uma submissão registada é entrega incerta/aceite e consome a reserva.
-    const transferSlot = supersededReceipt?.replySubmittedAt == null;
     sequence = await tx.botAiReplySequence.update({
       data: {
-        ...(transferSlot
-          ? {
-              aiReplySlotClaimedAt: sequence.aiReplySlotClaimedAt,
-              pendingAiReplySlotClaimedAt: null,
-              pendingAiReplySlotGeneration: null,
-            }
-          : supersededAiSlotState(sequence)),
+        ...(await sequenceRefreshRouteData(tx, sequence, input, active)),
         attemptCount: 0,
         conversationKey: sequenceConversationKey,
         reservedGeneration: null,
@@ -320,6 +346,7 @@ async function enqueueInTransaction(
   } else {
     sequence = await tx.botAiReplySequence.create({
       data: {
+        aiCloudAccount: input.aiCloudAccount ?? null,
         cancelVersion: conversationCancelVersion,
         channel: input.channel,
         conversationKey: sequenceConversationKey,
@@ -905,7 +932,7 @@ export async function requeueBotAiSequenceAwaitingHandoff(
     sequenceId: string;
   }
 ): Promise<void> {
-  await prisma.botAiReplySequence.updateMany({
+  const updated = await prisma.botAiReplySequence.updateMany({
     data: {
       attemptCount: 0,
       claimToken: null,
@@ -920,6 +947,15 @@ export async function requeueBotAiSequenceAwaitingHandoff(
       status: "PROCESSING",
     },
   });
+  if (updated.count === 0) {
+    // Texto novo pode ter avançado a geração mantendo o mesmo claim: sem
+    // libertar esse token a pergunta nova esperava pelo reset de 120 s.
+    await requeueInterruptedBotAiSequence(
+      prisma,
+      input.sequenceId,
+      input.claimToken
+    );
+  }
 }
 
 /** Falha transitória: volta a PENDING para nova tentativa sem perder a sequência. */

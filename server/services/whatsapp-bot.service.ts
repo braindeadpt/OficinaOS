@@ -384,6 +384,7 @@ async function pollWhatsAppInboundCycle(
   const ctx: BotCtx = {
     ai: {
       apiUrl,
+      cloudShopId: settings.cloudShopId,
       avgRepairDaysAfterPart: settings.botAvgRepairDaysAfterPart,
       botInfoText: settings.botInfoText,
       channel: "whatsapp",
