@@ -122,6 +122,37 @@ it.each([
   expect(mocks.sendEvolutionText).toHaveBeenCalledTimes(valid ? 1 : 0);
 });
 
+it("usa baldes horários separados para staff e respostas automáticas", async () => {
+  const phone = `351${Math.floor(Math.random() * 1_000_000_000)
+    .toString()
+    .padStart(9, "0")}`;
+  const sendOnce = async (bucket: "bot" | "staff") => {
+    const pending = sendViaEvolutionAntiBan(
+      prisma,
+      log,
+      { apiKey: "test", baseUrl: "http://evo", instance: "test" },
+      phone,
+      "reply",
+      200,
+      undefined,
+      async () => true,
+      bucket
+    );
+    await vi.runAllTimersAsync();
+    return pending;
+  };
+  for (let index = 0; index < 10; index++) {
+    await expect(sendOnce("staff")).resolves.toMatchObject({
+      success: true,
+    });
+  }
+  await expect(sendOnce("staff")).resolves.toMatchObject({
+    error: "limite_horario_evolution",
+    success: false,
+  });
+  await expect(sendOnce("bot")).resolves.toMatchObject({ success: true });
+});
+
 describe("handleEvolutionInbound — gates", () => {
   it("sem termo do bot aceite → não processa", async () => {
     mocks.getOrCreateShopSettings.mockResolvedValue({
@@ -160,7 +191,14 @@ describe("handleEvolutionInbound — gates", () => {
   });
 });
 
-it("devolve retry quando um PARAR fica com cancelamento incompleto", async () => {
+it("devolve retry quando um PARAR fica com cancelamento incompleto e aceita a reentrega", async () => {
+  const env = envelope({
+    key: {
+      fromMe: false,
+      id: "stop-cancel-retry",
+      remoteJid: "351912345678@s.whatsapp.net",
+    },
+  });
   mocks.handleInboundMessage.mockImplementationOnce(
     async () =>
       ({
@@ -170,8 +208,12 @@ it("devolve retry quando um PARAR fica com cancelamento incompleto", async () =>
       }) as never
   );
   await expect(
-    handleEvolutionInbound(prisma, log, undefined, envelope())
+    handleEvolutionInbound(prisma, log, undefined, env)
   ).resolves.toBe(true);
+  const redelivery = handleEvolutionInbound(prisma, log, undefined, env);
+  await vi.runAllTimersAsync();
+  await expect(redelivery).resolves.toBe(false);
+  expect(mocks.handleInboundMessage).toHaveBeenCalledTimes(2);
 });
 
 describe("handleEvolutionInbound — proteções anti-ban", () => {

@@ -1469,7 +1469,17 @@ async function persistInboundReceipt(args: {
   };
   const replyState = replyDone
     ? { replyDoneAt: now, replyFailedAt: null, replyStartedAt: null }
-    : { replyFailedAt: now, replyStartedAt: null };
+    : {
+        replyFailedAt: now,
+        replyStartedAt: null,
+        // Uma falha persistida é o resultado conhecido desta tentativa:
+        // a próxima preparação não pode herdar a submissão anterior.
+        // Sem esta limpeza, um crash antes da nova submissão parecia
+        // incerto e a recuperação fechava a sequência sem enviar. Um
+        // crash depois da submissão nunca chega aqui — esse caso fica
+        // com o marcador e continua suprimido como entrega incerta.
+        replySubmittedAt: null,
+      };
   if (handoffRequired && !handoffComplete) {
     return await upsertBotReceipt(ctx, msg, t, {
       ...metadata,

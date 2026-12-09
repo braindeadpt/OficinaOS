@@ -321,6 +321,40 @@ describe("espera da IA por sequências", () => {
     expect(mocks.finishBotAiSequenceSuccess).toHaveBeenCalledOnce();
   });
 
+  it("falha persistida limpa a submissão anterior sem esconder crash incerto", async () => {
+    const prisma = makePrisma();
+    prisma.botInboundReceipt.findUnique.mockResolvedValueOnce({
+      replyFailedAt: new Date("2026-01-01T10:00:20.000Z"),
+      replyDoneAt: null,
+      replyStartedAt: null,
+      replySubmittedAt: new Date("2026-01-01T10:00:19.000Z"),
+    });
+    const send = vi.fn(async () => false);
+    await processClaimedBotAiSequence(
+      makeCtx(prisma),
+      {
+        ...claimedSequence(["hello"]),
+        aiReplySlotClaimedAt: new Date("2026-01-01T10:00:07.000Z"),
+        reservedGeneration: 1,
+        reservedReply: JSON.stringify({
+          customerName: null,
+          escalate: false,
+          jobId: null,
+          text: "resposta reservada",
+          via: "ia",
+        }),
+      },
+      { channelLabel: "WhatsApp", send }
+    );
+    expect(send).toHaveBeenCalledWith("resposta reservada");
+    const failureWrite = prisma.botInboundReceipt.upsert.mock.calls
+      .map(([args]) => args.update as Record<string, unknown>)
+      .filter((update) => update.replyFailedAt instanceof Date)
+      .at(-1);
+    expect(failureWrite).toMatchObject({ replySubmittedAt: null });
+    expect(mocks.requeueBotAiSequence).toHaveBeenCalledOnce();
+  });
+
   it("uses the synthetic receipt after a crash even with the inbox disabled", async () => {
     const prisma = makePrisma();
     const ctx = makeCtx(prisma);

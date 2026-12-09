@@ -332,7 +332,7 @@ export async function sendViaEvolutionAntiBan(
   if (dailyCapExceeded(cap)) {
     return { error: "teto_diario_evolution", success: false };
   }
-  if (!rateOk(`${rateLimitBucket}:${phone}`, RATE_LIMIT_PER_HOUR)) {
+  if (!rateOk(phone, RATE_LIMIT_PER_HOUR, rateLimitBucket)) {
     return { error: "limite_horario_evolution", success: false };
   }
   dayCount += 1;
@@ -486,8 +486,9 @@ export async function handleEvolutionInbound(
   const cap = settings.whatsappBotDailyCap ?? DEFAULT_DAILY_CAP;
   let retryNeeded = false;
   for (const parsed of parseUpserts(envelope)) {
-    retryNeeded =
-      (await processParsed(
+    let messageRetryNeeded = false;
+    try {
+      messageRetryNeeded = await processParsed(
         prisma,
         log,
         ctx,
@@ -498,7 +499,17 @@ export async function handleEvolutionInbound(
         cap,
         settings,
         evoConfig
-      )) || retryNeeded;
+      );
+    } catch (err) {
+      log.warn({ err }, "evolution inbound processing failed");
+      messageRetryNeeded = true;
+    }
+    if (messageRetryNeeded) {
+      // O 5xx faz a Evolution reentregar o envelope; sem retirar este id
+      // do dedupe a reentrega era ignorada antes de repetir o cancelamento.
+      seenMessageIds.delete(parsed.id);
+    }
+    retryNeeded = messageRetryNeeded || retryNeeded;
   }
   return retryNeeded;
 }
