@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DbClient } from "../repositories/types.js";
 import {
   getAppVersionInfo,
@@ -24,9 +24,10 @@ function fakeCachePrisma(initialRow?: {
   releaseUrl: string | null;
 }) {
   let row = initialRow ? { id: "github-latest", ...initialRow } : null;
+  const findUnique = vi.fn(async () => row);
   const prisma = {
     appUpdateCache: {
-      findUnique: async () => row,
+      findUnique,
       upsert: ({
         create,
         update,
@@ -41,6 +42,7 @@ function fakeCachePrisma(initialRow?: {
   } as unknown as DbClient;
   return {
     prisma,
+    findUnique,
     row: () => row,
   };
 }
@@ -77,6 +79,7 @@ describe("isNewerVersion", () => {
 describe("getAppVersionInfo", () => {
   afterEach(() => {
     resetAppVersionCache();
+    vi.useRealTimers();
   });
 
   it("reports an update when GitHub has a newer tag", async () => {
@@ -158,6 +161,47 @@ describe("getAppVersionInfo", () => {
     expect(calls).toBe(1);
   });
 
+  it("reuses a refresh when an overlapping caller could read a stale row", async () => {
+    const store = fakeCachePrisma(expiredSuccessfulRow());
+    const initialRow = store.row();
+    const release = vi.fn(fakeReleaseFetch("v100.0.0"));
+    const first = getAppVersionInfo(store.prisma, release);
+    store.findUnique.mockImplementationOnce(async () => {
+      await first;
+      return initialRow;
+    });
+    const second = getAppVersionInfo(store.prisma, release);
+    const info = await first;
+
+    expect(await second).toEqual(info);
+    expect(info.latest).toBe("100.0.0");
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(store.findUnique).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves a newer in-memory release on failure after a cache write fails", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-01-02T00:00:00Z"));
+    const store = fakeCachePrisma(expiredSuccessfulRow());
+    vi.spyOn(store.prisma.appUpdateCache, "upsert").mockRejectedValueOnce(
+      new Error("database write failed")
+    );
+    const info = await getAppVersionInfo(
+      store.prisma,
+      fakeReleaseFetch("v100.0.0", "https://example.com/new")
+    );
+    expect(info.latest).toBe("100.0.0");
+
+    vi.setSystemTime(new Date("2026-01-03T00:00:00Z"));
+    const offline = vi
+      .fn<typeof fetch>()
+      .mockRejectedValue(new Error("offline"));
+
+    expect(await getAppVersionInfo(store.prisma, offline)).toEqual(info);
+    expect(offline).toHaveBeenCalledTimes(1);
+    expect(store.row()?.latest).toBe("100.0.0");
+  });
+
   it("survives a process restart with the persisted cache", async () => {
     const store = fakeCachePrisma();
     let calls = 0;
@@ -199,6 +243,25 @@ describe("getAppVersionInfo", () => {
     expect(conditionalHeader).toBe('"release-etag"');
     expect(info.latest).toBe("99.0.0");
     expect(info.updateAvailable).toBe(true);
+  });
+
+  it.each([
+    ["retry-after", "120", "2026-01-02T00:02:04Z"],
+    ["retry-after", "Fri, 02 Jan 2026 00:02:00 GMT", "2026-01-02T00:02:00Z"],
+    ["x-ratelimit-reset", "1767312120", "2026-01-02T00:02:00Z"],
+  ])("honors %s: %s after a slow response", async (header, value, deadline) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-01-02T00:00:00Z"));
+    const store = fakeCachePrisma(expiredSuccessfulRow());
+    const limited = vi.fn<typeof fetch>().mockImplementation(async () => {
+      await Promise.resolve();
+      vi.setSystemTime(new Date("2026-01-02T00:00:04Z"));
+      return new Response(null, { status: 429, headers: { [header]: value } });
+    });
+
+    await getAppVersionInfo(store.prisma, limited);
+
+    expect(store.row()?.nextCheckAt).toEqual(new Date(deadline));
   });
 
   it("honors x-ratelimit-reset before retrying", async () => {

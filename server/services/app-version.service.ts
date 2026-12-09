@@ -44,22 +44,22 @@ function responseHeader(res: Response, name: string): string | null {
   return (res.headers as Headers | undefined)?.get(name) ?? null;
 }
 
-function retryDelayMs(res: Response, now: number): number {
+function retryDeadline(res: Response, now: number): number {
   const retryAfter = responseHeader(res, "retry-after");
   if (retryAfter) {
     if (RETRY_AFTER_SECONDS_RE.test(retryAfter)) {
-      return Number(retryAfter) * 1000;
+      return Date.now() + Number(retryAfter) * 1000;
     }
     const retryAt = Date.parse(retryAfter);
     if (!Number.isNaN(retryAt)) {
-      return Math.max(0, retryAt - now);
+      return Math.max(now, retryAt);
     }
   }
   const reset = Number(responseHeader(res, "x-ratelimit-reset"));
   if (Number.isFinite(reset) && reset > 0) {
-    return Math.max(0, reset * 1000 - now);
+    return Math.max(now, reset * 1000);
   }
-  return ERR_TTL_MS;
+  return now + ERR_TTL_MS;
 }
 
 function asVersionInfo(cache: LatestCache | null): AppVersionInfo {
@@ -153,17 +153,17 @@ async function fetchAndStore(
     }
 
     if (!res.ok) {
-      const delayMs =
+      const deadline =
         res.status === 403 || res.status === 429
-          ? retryDelayMs(res, now)
-          : ERR_TTL_MS;
+          ? retryDeadline(res, now)
+          : now + ERR_TTL_MS;
       logger.warn(
         { status: res.status },
         "update check: GitHub releases lookup failed"
       );
       return await storeCache(
         prisma,
-        preservedCache(previous, new Date(now + delayMs))
+        preservedCache(previous, new Date(deadline))
       );
     }
 
@@ -190,15 +190,23 @@ async function fetchAndStore(
   }
 }
 
-function refreshCache(
+async function loadAndRefreshCache(
   prisma: DbClient,
-  fetchImpl: typeof fetch,
-  previous: LatestCache | null
+  fetchImpl: typeof fetch
 ): Promise<LatestCache> {
-  refreshInFlight ??= fetchAndStore(prisma, fetchImpl, previous).finally(() => {
-    refreshInFlight = null;
-  });
-  return refreshInFlight;
+  const stored = await loadCache(prisma);
+  if (
+    stored &&
+    (!memoryCache ||
+      (stored.checkedAt?.getTime() ?? Number.NEGATIVE_INFINITY) >=
+        (memoryCache.checkedAt?.getTime() ?? Number.NEGATIVE_INFINITY))
+  ) {
+    memoryCache = stored;
+  }
+  if (memoryCache && cacheFresh(memoryCache, Date.now())) {
+    return memoryCache;
+  }
+  return fetchAndStore(prisma, fetchImpl, memoryCache);
 }
 
 export async function getAppVersionInfo(
@@ -221,16 +229,10 @@ export async function getAppVersionInfo(
   if (memoryCache && cacheFresh(memoryCache, now)) {
     return asVersionInfo(memoryCache);
   }
-  const stored = await loadCache(prisma);
-  if (stored) {
-    memoryCache = stored;
-    if (cacheFresh(stored, now)) {
-      return asVersionInfo(stored);
-    }
-  }
-
-  const refreshed = await refreshCache(prisma, fetchImpl, memoryCache);
-  return asVersionInfo(refreshed);
+  refreshInFlight ??= loadAndRefreshCache(prisma, fetchImpl).finally(() => {
+    refreshInFlight = null;
+  });
+  return asVersionInfo(await refreshInFlight);
 }
 
 // Tests stub the cache through this instead of waiting on TTLs.
