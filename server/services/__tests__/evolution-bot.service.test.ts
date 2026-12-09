@@ -112,16 +112,8 @@ it.each([
     "reply",
     200,
     undefined,
-    (dispatch) => {
-      if (!authorized) {
-        throw new Error("cancelled");
-      }
-      return dispatch();
-    }
-  ).then(
-    () => true,
-    () => false
-  );
+    async () => authorized
+  ).then((result) => result.success);
   expect(mocks.sendEvolutionPresence).toHaveBeenCalledOnce();
   expect(mocks.sendEvolutionText).not.toHaveBeenCalled();
   authorized = valid;

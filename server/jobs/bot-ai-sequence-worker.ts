@@ -41,38 +41,39 @@ function sequenceTransport(
       sequence.channel === "sms" ? toSmsText(text) : text,
       `bot-ai-sequence:${sequence.id}:${sequence.generation}`,
       undefined,
-      async (dispatch) => {
-        // Hand the send to the transport under the same row lock as STOP.
-        // The provider response can arrive after we release the lock.
-        const { delivery } = await app.prisma.$transaction(async (tx) => {
-          await tx.$executeRaw`SELECT id FROM bot_ai_reply_sequences WHERE id = ${sequence.id} FOR UPDATE`;
-          const fresh = await tx.botAiReplySequence.findUniqueOrThrow({
+      async () => {
+        // O atraso anti-ban da Evolution pode durar vários segundos; por
+        // isso a autorização é relida mesmo no limite do envio ao provider.
+        const [fresh, current, conversation] = await Promise.all([
+          app.prisma.botAiReplySequence.findUnique({
+            select: { claimToken: true, generation: true, status: true },
             where: { id: sequence.id },
-          });
-          const current = await tx.shopSettings.findUniqueOrThrow({
-            where: { id: "default" },
-          });
-          const [conversation] = await tx.$queryRaw<
-            { aiPausedAt: Date | null }[]
-          >`SELECT "aiPausedAt" FROM inbox_conversations WHERE "conversationKey" = ${sequence.conversationKey} FOR SHARE`;
-          if (
-            fresh.claimToken !== sequence.claimToken ||
-            fresh.generation !== sequence.generation ||
-            fresh.status !== "PROCESSING" ||
-            (conversation?.aiPausedAt &&
-              conversation.aiPausedAt.getTime() !== allowedPause?.getTime()) ||
-            !canReply(current, sequence.channel) ||
-            (current.whatsappTransport !== settings.whatsappTransport &&
-              sequence.channel !== "sms")
-          ) {
-            throw new Error("Deferred reply no longer authorized");
-          }
-          const delivery = dispatch();
-          // Attach a handler before waiting for the transaction to commit.
-          delivery.catch(() => undefined);
-          return { delivery };
-        });
-        return delivery;
+          }),
+          app.prisma.shopSettings.findUnique({ where: { id: "default" } }),
+          app.prisma.inboxConversation.findUnique({
+            select: { aiPausedAt: true },
+            where: { conversationKey: sequence.conversationKey },
+          }),
+        ]).catch(() => [null, null, null] as const);
+        if (
+          !(fresh && current) ||
+          fresh.claimToken !== sequence.claimToken ||
+          fresh.generation !== sequence.generation ||
+          fresh.status !== "PROCESSING"
+        ) {
+          return false;
+        }
+        if (
+          conversation?.aiPausedAt &&
+          conversation.aiPausedAt.getTime() !== allowedPause?.getTime()
+        ) {
+          return false;
+        }
+        return (
+          canReply(current, sequence.channel) &&
+          (sequence.channel === "sms" ||
+            current.whatsappTransport === settings.whatsappTransport)
+        );
       }
     );
   return {

@@ -86,28 +86,28 @@ it.each([
     generation: 1,
     claimToken: "claim",
   };
-  const tx = {
-    $executeRaw: vi.fn(),
-    $queryRaw: vi.fn(async () => [
-      { aiPausedAt: state === "paused" ? new Date() : null },
-    ]),
-    botAiReplySequence: {
-      findUniqueOrThrow: vi.fn(async () => ({
-        ...sequence,
-        status: "PROCESSING",
-        generation: state === "new text" ? 2 : 1,
-        claimToken: state === "reclaimed" ? "other" : "claim",
-      })),
-    },
-    shopSettings: {
-      findUniqueOrThrow: vi.fn(async () => ({
-        ...settings,
-        botAiEnabled: state !== "disabled",
-      })),
-    },
-  };
   const app = {
-    prisma: { $transaction: (fn: (client: typeof tx) => unknown) => fn(tx) },
+    prisma: {
+      botAiReplySequence: {
+        findUnique: vi.fn(async () => ({
+          status: "PROCESSING",
+          generation: state === "new text" ? 2 : 1,
+          claimToken: state === "reclaimed" ? "other" : "claim",
+        })),
+        updateMany: vi.fn(async () => ({ count: 1 })),
+      },
+      inboxConversation: {
+        findUnique: vi.fn(async () => ({
+          aiPausedAt: state === "paused" ? new Date() : null,
+        })),
+      },
+      shopSettings: {
+        findUnique: vi.fn(async () => ({
+          ...settings,
+          botAiEnabled: state !== "disabled",
+        })),
+      },
+    },
     log: { warn: vi.fn() },
   } as unknown as FastifyInstance;
   const provider = vi.fn(async () => ({ success: true }));
@@ -117,7 +117,7 @@ it.each([
     t.send("olá 🏎️")
   );
   mock.send.mockImplementation(
-    (
+    async (
       _db,
       _log,
       _settings,
@@ -127,8 +127,8 @@ it.each([
       _text,
       _id,
       _signal,
-      dispatch
-    ) => dispatch(provider)
+      beforeSend
+    ) => ((await beforeSend()) ? provider() : { success: false })
   );
   const stop = startBotAiSequenceWorker(app);
   try {

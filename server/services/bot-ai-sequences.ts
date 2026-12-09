@@ -214,11 +214,13 @@ export async function cancelBotAiSequence(
   prisma: PrismaClient,
   input: { channel: string; countryCode?: string; phone: string }
 ): Promise<void> {
+  const countryCode = input.countryCode ?? "PT";
   const conversationKey = inboxConversationKey(
     input.channel,
     input.phone,
-    input.countryCode ?? "PT"
+    countryCode
   );
+  const phone = internationalPhoneDigits(input.phone, countryCode);
   await prisma.$transaction(async (tx) => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${conversationKey}, 0))`;
     const now = new Date();
@@ -237,7 +239,7 @@ export async function cancelBotAiSequence(
       },
       create: {
         channel: input.channel,
-        phone: input.phone,
+        phone,
         conversationKey,
         firstMessageAt: now,
         lastMessageAt: now,

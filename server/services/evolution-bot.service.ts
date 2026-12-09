@@ -28,7 +28,7 @@ import {
 import type { NotifyContext } from "./job.service.js";
 import { tryHandlePontoStaff } from "./ponto/handler.js";
 import { rateOk } from "./rate-limit.js";
-import type { DispatchGuard } from "./whatsapp-channel.js";
+import type { BeforeSendHook } from "./whatsapp-channel.js";
 
 /**
  * §5.7 — bot WhatsApp sobre Evolution API (transporte não-oficial).
@@ -322,7 +322,7 @@ export async function sendViaEvolutionAntiBan(
   text: string,
   cap: number,
   signal?: AbortSignal,
-  dispatch: DispatchGuard = (send) => send()
+  beforeSend?: BeforeSendHook
 ): Promise<{ error?: string; success: boolean }> {
   if (signal?.aborted) {
     return { error: "cancelado", success: false };
@@ -352,15 +352,11 @@ export async function sendViaEvolutionAntiBan(
     dayCount -= 1;
     return { error: "cancelado", success: false };
   }
-  let res: Awaited<ReturnType<typeof sendEvolutionText>>;
-  try {
-    res = await dispatch(() =>
-      sendEvolutionText(config, phone, text, settings)
-    );
-  } catch (err) {
+  if (beforeSend && !(await beforeSend().catch(() => false))) {
     dayCount -= 1;
-    throw err;
+    return { error: "cancelado", success: false };
   }
+  const res = await sendEvolutionText(config, phone, text, settings);
   if (!res.success) {
     dayCount -= 1;
     log.warn({ err: res.error }, "evolution staff send failed");

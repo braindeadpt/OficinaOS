@@ -3665,5 +3665,5 @@
   "customer_edit_address": "Address",
   "customer_edit_notes": "Notes",
   "bot_reply_debounce_label": "Wait for the customer to finish writing (seconds)",
-  "bot_reply_debounce_help": "The AI waits this long without new messages and then sends one reply for the whole sequence (0–30; 0 replies immediately, as before)."
+  "bot_reply_debounce_help": "The AI waits this many seconds without new messages and then sends one reply for the whole sequence (0–30; with 0, it replies immediately, as before)."
 }

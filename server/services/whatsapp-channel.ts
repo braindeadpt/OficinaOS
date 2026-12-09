@@ -64,7 +64,7 @@ export interface WhatsAppMetaError {
   subcode?: number;
 }
 
-export type DispatchGuard = <T>(dispatch: () => Promise<T>) => Promise<T>;
+export type BeforeSendHook = () => Promise<boolean>;
 export interface SendResult {
   error?: string;
   /** Id da mensagem aceite quando o provider o devolve (key.id da

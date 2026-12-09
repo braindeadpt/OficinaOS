@@ -28,7 +28,7 @@ import {
   sendSmsViaCloud,
 } from "./sms-cloud.service.js";
 import {
-  type DispatchGuard,
+  type BeforeSendHook,
   resolveWhatsAppChannel,
   sendWhatsAppText,
 } from "./whatsapp-channel.js";
@@ -987,7 +987,7 @@ export async function sendConversationText(
   text: string,
   draftId: string,
   signal?: AbortSignal,
-  dispatch: DispatchGuard = (send) => send()
+  beforeSend?: BeforeSendHook
 ): Promise<{
   error?: string;
   messageId?: string;
@@ -1001,13 +1001,14 @@ export async function sendConversationText(
   success: boolean;
 }> {
   if (channel === INBOX_CHANNEL_SMS) {
-    return dispatch(() =>
-      sendSmsForConversation(
-        settings,
-        `+${phone.replace(LEADING_PLUS_RE, "")}`,
-        text,
-        draftId
-      )
+    if (beforeSend && !(await beforeSend().catch(() => false))) {
+      return { error: "cancelado", success: false };
+    }
+    return sendSmsForConversation(
+      settings,
+      `+${phone.replace(LEADING_PLUS_RE, "")}`,
+      text,
+      draftId
     );
   }
   const resolved = resolveWhatsAppChannel(settings);
@@ -1028,7 +1029,7 @@ export async function sendConversationText(
       text,
       settings.whatsappBotDailyCap ?? 200,
       signal,
-      dispatch
+      beforeSend
     );
   }
   // Meta oficial: texto livre só dentro da janela de 24h — fora dela o
@@ -1042,15 +1043,16 @@ export async function sendConversationText(
       success: false,
     };
   }
-  const res = await dispatch(() =>
-    sendWhatsAppText(
-      prisma,
-      resolved,
-      phone,
-      text,
-      settings.countryCode ?? undefined,
-      settings
-    )
+  if (beforeSend && !(await beforeSend().catch(() => false))) {
+    return { error: "cancelado", success: false };
+  }
+  const res = await sendWhatsAppText(
+    prisma,
+    resolved,
+    phone,
+    text,
+    settings.countryCode ?? undefined,
+    settings
   );
   return {
     error: res.error,
