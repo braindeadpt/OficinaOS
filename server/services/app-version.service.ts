@@ -105,6 +105,49 @@ function preservedCache(
   };
 }
 
+export interface FreshLatestRelease {
+  latest: string;
+  releaseUrl: string | null;
+}
+
+// Installing an update must not trust the cache: ask GitHub for the current
+// latest release payload and let the caller refuse the install unless this
+// fresh confirmation succeeds.
+export async function fetchFreshLatestRelease(
+  fetchImpl: typeof fetch = fetch
+): Promise<FreshLatestRelease | null> {
+  assertNotDemoMode();
+  try {
+    const res = await fetchImpl(RELEASES_API, {
+      headers: {
+        Accept: "application/vnd.github+json",
+        "User-Agent": "oficinaos-update-check",
+      },
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    });
+    if (!res.ok) {
+      return null;
+    }
+    const data = (await res.json()) as {
+      html_url?: string;
+      tag_name?: string;
+    };
+    if (typeof data.tag_name !== "string") {
+      return null;
+    }
+    const latest = data.tag_name.replace(V_PREFIX_RE, "");
+    if (!latest) {
+      return null;
+    }
+    return {
+      latest,
+      releaseUrl: typeof data.html_url === "string" ? data.html_url : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
 function validDate(value: Date | null): Date | null {
   return value && Number.isFinite(value.getTime()) ? value : null;
 }

@@ -17,7 +17,10 @@ import { AppError } from "@shared/errors/app-error.js";
 import { assertNotDemoMode } from "../lib/demo.js";
 import type { DbClient } from "../repositories/types.js";
 import { logger } from "../utils/logger.js";
-import { getAppVersionInfo } from "./app-version.service.js";
+import {
+  fetchFreshLatestRelease,
+  getAppVersionInfo,
+} from "./app-version.service.js";
 
 // In-app updater (service & portable modes). The server can't replace its own
 // files while running, so it downloads the light app-update zip, verifies the
@@ -194,11 +197,26 @@ export function releaseDownloadBase(version: string): string {
   return `${RELEASES_DOWNLOAD}/v${encodeURIComponent(version)}`;
 }
 
-export async function getUpdateState(prisma: DbClient): Promise<UpdateState> {
+interface UpdateDeps {
+  applyUpdateImpl?: typeof applyUpdate;
+  buildPathsImpl?: typeof buildPaths;
+  detectInstallModeImpl?: typeof detectInstallMode;
+}
+
+export async function getUpdateState(
+  prisma: DbClient,
+  deps: UpdateDeps = {}
+): Promise<UpdateState> {
   const info = await getAppVersionInfo(prisma);
-  const installMode = detectInstallMode();
+  const detectInstall = deps.detectInstallModeImpl ?? detectInstallMode;
+  const buildUpdatePaths = deps.buildPathsImpl ?? buildPaths;
+  const installMode = detectInstall();
   const appDir = process.cwd();
-  const paths = buildPaths(installMode, appDir, process.env.ProgramData ?? "");
+  const paths = buildUpdatePaths(
+    installMode,
+    appDir,
+    process.env.ProgramData ?? ""
+  );
   const scriptShips =
     existsSync(path.join(appDir, "scripts", "update-apply.ps1")) &&
     existsSync(path.join(appDir, "scripts", "update-launch.ps1"));
@@ -378,12 +396,13 @@ async function applyUpdate(
 
 export async function startUpdate(
   prisma: DbClient,
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = fetch,
+  deps: UpdateDeps = {}
 ): Promise<UpdateState> {
   // Self-update spawns a PowerShell that swaps the install — never on a
   // shared public demo.
   assertNotDemoMode();
-  const state = await getUpdateState(prisma);
+  const state = await getUpdateState(prisma, deps);
   const targetVersion = state.latest;
   if (!(state.updateAvailable && targetVersion)) {
     throw new AppError("VALIDATION_ERROR", { reason: "no update available" });
@@ -397,7 +416,23 @@ export async function startUpdate(
     throw new AppError("CONFLICT", { reason: "update already running" });
   }
 
-  const paths = buildPaths(
+  const freshRelease = await fetchFreshLatestRelease(fetchImpl);
+  const sameRelease =
+    freshRelease !== null &&
+    freshRelease.latest === targetVersion &&
+    (state.releaseUrl === null || freshRelease.releaseUrl === state.releaseUrl);
+  if (!sameRelease) {
+    logger.warn(
+      { expected: targetVersion, actual: freshRelease?.latest ?? null },
+      "update install: fresh release confirmation failed"
+    );
+    throw new AppError("UPDATE_CONFIRMATION_UNAVAILABLE", {
+      reason: "fresh release confirmation failed",
+    });
+  }
+
+  const buildUpdatePaths = deps.buildPathsImpl ?? buildPaths;
+  const paths = buildUpdatePaths(
     state.installMode,
     process.cwd(),
     process.env.ProgramData ?? ""
@@ -418,8 +453,9 @@ export async function startUpdate(
   // cliente acompanha via GET /settings/update/status (o timeout de 15 s
   // do axios cortava o POST a meio do download). Erros vão para o status
   // file; o catch aqui só impede um unhandled rejection.
-  applyUpdate(state, targetVersion, paths, setStatus, fetchImpl).catch((err) =>
-    logger.error({ err }, "update apply failed")
+  const applyUpdateImpl = deps.applyUpdateImpl ?? applyUpdate;
+  applyUpdateImpl(state, targetVersion, paths, setStatus, fetchImpl).catch(
+    (err) => logger.error({ err }, "update apply failed")
   );
 
   return { ...state, status: readUpdateStatus(paths.statusFile) };

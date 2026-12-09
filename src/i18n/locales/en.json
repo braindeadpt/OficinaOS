@@ -592,6 +592,7 @@
     "unexpected_body": "An unexpected error occurred. Please reload the page.",
     "unexpected_reload": "Reload",
     "unexpected_title": "Something went wrong",
+    "update_confirmation_unavailable": "Could not confirm the update with GitHub. Please try again later.",
     "update_customer": "Failed to update customer",
     "update_job": "Failed to update job",
     "update_notification_template": "Failed to update notification template",

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
 import { Icon } from "@/components/ui/icon";
-import api from "@/lib/api";
+import api, { getErrorMessage } from "@/lib/api";
 import { useAuthStore } from "@/stores/auth";
 
 interface UpdateStatus {
@@ -122,8 +123,11 @@ export default function UpdateBanner() {
     api
       .post("/settings/update")
       .then(() => startPolling())
-      .catch(() => {
+      .catch((err) => {
         setBusy(false);
+        toast.error(
+          getErrorMessage(err, t("errors.update_confirmation_unavailable"))
+        );
       });
   };
 
