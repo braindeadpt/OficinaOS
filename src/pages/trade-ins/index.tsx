@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { RecordWorkflow } from "@/components/modules/tasks/record-workflow";
+import { TradeListingAction } from "@/components/modules/trade/trade-listing-action";
 import TradeInDocumentsModal from "@/components/modules/trade-ins/trade-in-documents-modal";
 import TradeInModal from "@/components/modules/trade-ins/trade-in-modal";
 import TradeInResalePriceModal from "@/components/modules/trade-ins/trade-in-resale-price-modal";
@@ -300,7 +301,12 @@ export default function TradeInsPage() {
                       </span>
                     </td>
                     <td className="px-5 py-4">
-                      <div className="flex justify-end gap-1">
+                      <div className="flex flex-wrap justify-end gap-1">
+                        <TradeListingAction
+                          canCreate={item.status === "PURCHASED"}
+                          source="tradein"
+                          sourceId={item.id}
+                        />
                         {(item.status === "OFFERED" ||
                           item.status === "PURCHASED") &&
                           canEdit && (
