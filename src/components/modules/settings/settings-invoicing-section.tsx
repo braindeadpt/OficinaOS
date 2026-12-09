@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import SettingsInvoicingPendingSettlements from "@/components/modules/settings/settings-invoicing-pending-settlements";
+import SettingsInvoicingVendusPanel, {
+  type VendusOptions,
+} from "@/components/modules/settings/settings-invoicing-vendus-panel";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -13,7 +16,7 @@ import api, {
 } from "@/lib/api";
 import { useDemoMode } from "@/lib/demo";
 
-type InvoicingProviderId = "invoicexpress" | "moloni";
+type InvoicingProviderId = "invoicexpress" | "moloni" | "vendus";
 
 interface InvoicingStatus {
   account: string | null;
@@ -175,6 +178,16 @@ function statusKey(status: InvoicingStatus["status"]): string {
     return "invoicing.status_unknown";
   }
   return "invoicing.status_disconnected";
+}
+
+function serviceDisplayName(provider: InvoicingProviderId | undefined) {
+  if (provider === "moloni") {
+    return "Moloni";
+  }
+  if (provider === "vendus") {
+    return "Vendus";
+  }
+  return "InvoiceXpress";
 }
 
 function apiKeyErrorFrom(err: unknown): string | null {
@@ -383,6 +396,92 @@ function MoloniPanel({
   );
 }
 
+function useVendusLookup({
+  apiKey,
+  moloniErrorMessage,
+  onDirtyChange,
+  setVendusBusy,
+  setVendusError,
+  setVendusOptions,
+  setVendusPaymentMethodId,
+  setVendusRegisterId,
+  t,
+}: {
+  apiKey: string;
+  moloniErrorMessage: (err: unknown, fallback: string) => string;
+  onDirtyChange?: (dirty: boolean) => void;
+  setVendusBusy: (busy: boolean) => void;
+  setVendusError: (error: string | null) => void;
+  setVendusOptions: (options: VendusOptions | null) => void;
+  setVendusPaymentMethodId: (value: string) => void;
+  setVendusRegisterId: (value: string) => void;
+  t: (key: string) => string;
+}) {
+  return useCallback(async () => {
+    setVendusBusy(true);
+    setVendusError(null);
+    try {
+      const res = await api.post<VendusOptions>(
+        "/settings/invoicing/vendus/options",
+        { apiKey: apiKey.trim() }
+      );
+      setVendusOptions(res.data);
+      setVendusRegisterId(
+        singleOptionId(res.data.registers.filter((row) => row.type === "api"))
+      );
+      setVendusPaymentMethodId(
+        singleOptionId(
+          res.data.paymentMethods.filter((row) => row.status !== "off")
+        )
+      );
+      onDirtyChange?.(true);
+    } catch (err) {
+      setVendusOptions(null);
+      setVendusError(
+        moloniErrorMessage(err, t("invoicing.vendus_lookup_failed"))
+      );
+    } finally {
+      setVendusBusy(false);
+    }
+  }, [
+    apiKey,
+    moloniErrorMessage,
+    onDirtyChange,
+    setVendusBusy,
+    setVendusError,
+    setVendusOptions,
+    setVendusPaymentMethodId,
+    setVendusRegisterId,
+    t,
+  ]);
+}
+
+function singleOptionId(rows: { id: string }[]) {
+  return rows.length === 1 ? rows[0].id : "";
+}
+
+function InvoicingStatusLine({
+  status,
+  t,
+}: {
+  status: InvoicingStatus | null;
+  t: (key: string) => string;
+}) {
+  if (!status) {
+    return null;
+  }
+  return (
+    <div className="flex items-center justify-between gap-3">
+      <p className="font-medium text-on-surface text-sm">
+        {t("invoicing.status")}
+      </p>
+      <span className="text-on-surface-variant text-sm">
+        {t(statusKey(status.status))}
+      </span>
+    </div>
+  );
+}
+
 export default function SettingsInvoicingSection({
   onDirtyChange,
   onToast,
@@ -426,6 +525,14 @@ export default function SettingsInvoicingSection({
   );
   const [moloniDocumentSetId, setMoloniDocumentSetId] = useState("");
   const [moloniPaymentMethodId, setMoloniPaymentMethodId] = useState("");
+  const [vendusBusy, setVendusBusy] = useState(false);
+  const [vendusError, setVendusError] = useState<string | null>(null);
+  const [vendusOptions, setVendusOptions] = useState<VendusOptions | null>(
+    null
+  );
+  const [vendusRegisterId, setVendusRegisterId] = useState("");
+  const [vendusPaymentMethodId, setVendusPaymentMethodId] = useState("");
+  const [vendusMode, setVendusMode] = useState<"normal" | "tests">("normal");
 
   const moloniErrorMessage = useCallback(
     (err: unknown, fallback: string) => {
@@ -663,7 +770,6 @@ export default function SettingsInvoicingSection({
   }, [moloniCompanyId, moloniErrorMessage, moloniNeedsCompany, t]);
 
   function handleProviderChange(next: InvoicingProviderId) {
-    const currentProvider = status?.provider ?? "invoicexpress";
     const connectedLike =
       status &&
       status.provider !== next &&
@@ -671,14 +777,11 @@ export default function SettingsInvoicingSection({
         status.status === "needs_company" ||
         status.status === "needs_reauth");
     setProvider(next);
-    if (connectedLike) {
-      setPendingSwitchProvider(next);
-    } else {
-      setPendingSwitchProvider(null);
-    }
-    if (next === currentProvider) {
-      setPendingSwitchProvider(null);
-    }
+    setVendusError(null);
+    setVendusOptions(null);
+    setVendusRegisterId("");
+    setVendusPaymentMethodId("");
+    setPendingSwitchProvider(connectedLike ? next : null);
   }
 
   async function handleSave() {
@@ -692,9 +795,18 @@ export default function SettingsInvoicingSection({
         taxName,
         tradeInAutoPurgeYears:
           autoPurgeYears.trim() === "" ? null : Number(autoPurgeYears),
+        provider,
         ...(provider === "invoicexpress" &&
         (apiKey.trim() || account.trim() !== (status?.account ?? ""))
           ? { account: account.trim(), apiKey: apiKey.trim() }
+          : {}),
+        ...(provider === "vendus" && apiKey.trim()
+          ? {
+              apiKey: apiKey.trim(),
+              vendusMode,
+              vendusPaymentMethodId,
+              vendusRegisterId,
+            }
           : {}),
       });
       await refresh();
@@ -702,14 +814,24 @@ export default function SettingsInvoicingSection({
       onToast(t("invoicing.saved"), "success");
     } catch (err) {
       const fieldError = apiKeyErrorFrom(err);
-      if (fieldError) {
-        setApiKeyError(t(fieldError));
-      }
+      setApiKeyError(fieldError ? t(fieldError) : null);
       onToast(moloniErrorMessage(err, t("invoicing.save_failed")), "error");
     } finally {
       setBusy(false);
     }
   }
+
+  const handleVendusLookup = useVendusLookup({
+    apiKey,
+    moloniErrorMessage,
+    onDirtyChange,
+    setVendusBusy,
+    setVendusError,
+    setVendusOptions,
+    setVendusPaymentMethodId,
+    setVendusRegisterId,
+    t,
+  });
 
   async function handleDisconnect() {
     setBusy(true);
@@ -786,8 +908,7 @@ export default function SettingsInvoicingSection({
     return null;
   }
 
-  const currentServiceName =
-    status?.provider === "moloni" ? "Moloni" : "InvoiceXpress";
+  const currentServiceName = serviceDisplayName(status?.provider);
   const moloniConnected =
     status?.provider === "moloni" && status.status === "connected";
   const moloniReconnect =
@@ -836,16 +957,7 @@ export default function SettingsInvoicingSection({
         </p>
       )}
 
-      {status && (
-        <div className="flex items-center justify-between gap-3">
-          <p className="font-medium text-on-surface text-sm">
-            {t("invoicing.status")}
-          </p>
-          <span className="text-on-surface-variant text-sm">
-            {t(statusKey(status.status))}
-          </span>
-        </div>
-      )}
+      <InvoicingStatusLine status={status} t={t} />
 
       <SettingsInvoicingPendingSettlements />
 
@@ -859,6 +971,7 @@ export default function SettingsInvoicingSection({
         >
           <option value="invoicexpress">InvoiceXpress</option>
           <option value="moloni">Moloni</option>
+          <option value="vendus">Vendus</option>
         </Select>
       </Field>
 
@@ -920,6 +1033,34 @@ export default function SettingsInvoicingSection({
           paymentMethods={moloniOptions?.paymentMethods ?? null}
           reconnect={moloniReconnect}
           waiting={moloniWaiting}
+        />
+      )}
+
+      {!pendingSwitchProvider && provider === "vendus" && (
+        <SettingsInvoicingVendusPanel
+          apiKey={apiKey}
+          apiKeyError={apiKeyError}
+          busy={vendusBusy}
+          connected={
+            status?.provider === "vendus" && status.status === "connected"
+          }
+          error={vendusError}
+          isDemo={isDemo}
+          mode={vendusMode}
+          onApiKeyChange={(value) => {
+            setApiKey(value);
+            setApiKeyError(null);
+            setVendusOptions(null);
+            onDirtyChange?.(true);
+          }}
+          onDirty={() => onDirtyChange?.(true)}
+          onLookup={handleVendusLookup}
+          onModeChange={setVendusMode}
+          onPaymentMethodChange={setVendusPaymentMethodId}
+          onRegisterChange={setVendusRegisterId}
+          options={vendusOptions}
+          paymentMethodId={vendusPaymentMethodId}
+          registerId={vendusRegisterId}
         />
       )}
 

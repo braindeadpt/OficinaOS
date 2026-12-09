@@ -1,4 +1,6 @@
+import type { PrismaClient } from "@generated/client";
 import { AppError, isAppError } from "@shared/errors/app-error.js";
+import type { UpdateInvoicingSettingsInput } from "@shared/schemas/settings.schema";
 import {
   pairCloudSchema,
   updateAiSettingsSchema,
@@ -63,7 +65,9 @@ import {
   listCloudInvoicingTaxes,
   listCloudMoloniCompanies,
   listCloudMoloniOptions,
+  listCloudVendusOptions,
   saveCloudInvoicingCredentials,
+  saveCloudVendusCredentials,
   startCloudMoloni,
 } from "../services/invoicing/cloud-credentials.service.js";
 import {
@@ -259,8 +263,11 @@ interface InvoicingConnectionState {
     nativeIdempotency: boolean;
     sendEmail: boolean;
     stock: boolean;
+    documentKinds?: ("FR" | "FS" | "FT")[];
+    finalOnCreate?: boolean;
+    supportsDiscard?: boolean;
   } | null;
-  provider: "invoicexpress" | "moloni";
+  provider: "invoicexpress" | "moloni" | "vendus";
   status:
     | "connected"
     | "needs_company"
@@ -292,6 +299,54 @@ async function readInvoicingConnectionState(
           : "unknown",
     };
   }
+}
+
+async function saveNewInvoicingCredentials(
+  prisma: PrismaClient,
+  input: UpdateInvoicingSettingsInput
+): Promise<boolean> {
+  const account = input.account?.trim() ?? "";
+  const apiKey = input.apiKey?.trim() ?? "";
+  const vendusCredentialsRequested =
+    input.provider === "vendus" && Boolean(apiKey);
+  if (!vendusCredentialsRequested && Boolean(account) !== Boolean(apiKey)) {
+    throw new AppError("VALIDATION_ERROR", {
+      errors: account
+        ? { apiKey: ["validations.required"] }
+        : { account: ["validations.required"] },
+    });
+  }
+  if (
+    vendusCredentialsRequested &&
+    !(input.vendusRegisterId && input.vendusPaymentMethodId && input.vendusMode)
+  ) {
+    throw new AppError("VALIDATION_ERROR", {
+      errors: { vendusConfiguration: ["validations.required"] },
+    });
+  }
+  const credentialsProvided =
+    vendusCredentialsRequested || Boolean(account && apiKey);
+  if (!credentialsProvided) {
+    return false;
+  }
+  // Conta/serviço novo: limpa antes da escrita possivelmente irreversível na
+  // Cloud. Se a Cloud recusar, a re-sincronização na próxima fatura é segura;
+  // se a resposta se perder, nenhum código da conta anterior pode atravessar.
+  await clearInvoicingCustomerCodes(prisma);
+  await clearInvoicingTaxSelection(prisma);
+  // A chave vai uma vez para a Cloud, que a valida e guarda cifrada. Nunca é
+  // copiada para a base de dados nem para logs desta loja.
+  if (vendusCredentialsRequested) {
+    await saveCloudVendusCredentials(prisma, {
+      apiKey,
+      mode: input.vendusMode ?? "normal",
+      paymentMethodId: input.vendusPaymentMethodId ?? "",
+      registerId: input.vendusRegisterId ?? "",
+    });
+  } else {
+    await saveCloudInvoicingCredentials(prisma, { account, apiKey });
+  }
+  return true;
 }
 
 async function assertInvoicingConnected(
@@ -1211,27 +1266,10 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
           ),
         });
       }
-      const account = parsed.data.account?.trim() ?? "";
-      const apiKey = parsed.data.apiKey ?? "";
-      if (Boolean(account) !== Boolean(apiKey)) {
-        throw new AppError("VALIDATION_ERROR", {
-          errors: account
-            ? { apiKey: ["validations.required"] }
-            : { account: ["validations.required"] },
-        });
-      }
-      const credentialsProvided = Boolean(account && apiKey);
-      if (credentialsProvided) {
-        // Conta/serviço novo: limpa antes da escrita possivelmente
-        // irreversível na Cloud. Se a Cloud recusar, a re-sincronização na
-        // próxima fatura é segura; se a resposta se perder, nenhum código
-        // da conta anterior pode atravessar.
-        await clearInvoicingCustomerCodes(app.prisma);
-        await clearInvoicingTaxSelection(app.prisma);
-        // A chave vai uma vez para a Cloud, que a valida e guarda cifrada.
-        // Nunca é copiada para a base de dados nem para logs desta loja.
-        await saveCloudInvoicingCredentials(app.prisma, { account, apiKey });
-      }
+      const credentialsProvided = await saveNewInvoicingCredentials(
+        app.prisma,
+        parsed.data
+      );
       if (parsed.data.enabled === true) {
         await assertInvoicingConnected(app.prisma, credentialsProvided);
       }
@@ -1240,6 +1278,47 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
         : parsed.data;
       const updated = await upsertInvoicingSettings(app.prisma, settingsInput);
       return reply.send({ ok: true, updated: Boolean(updated) });
+    }
+  );
+
+  app.post(
+    "/invoicing/vendus/options",
+    {
+      preHandler: [requirePermission({ settings: ["edit"] })],
+      schema: {
+        tags: ["settings"],
+        summary:
+          "Validate a Vendus API key and list API registers/payment methods",
+        body: {
+          type: "object",
+          additionalProperties: false,
+          properties: { apiKey: { type: "string" } },
+          required: ["apiKey"],
+        },
+      },
+    },
+    async (req, reply) => {
+      assertNotDemoMode();
+      const parsed = z
+        .object({ apiKey: z.string().trim().min(8).max(256) })
+        .safeParse(req.body);
+      if (!parsed.success) {
+        throw new AppError("VALIDATION_ERROR", {
+          errors: { apiKey: ["validations.required"] },
+        });
+      }
+      try {
+        return reply.send(
+          await listCloudVendusOptions(app.prisma, parsed.data.apiKey)
+        );
+      } catch (err) {
+        if (err instanceof AppError && err.code === "CLOUD_REQUEST_FAILED") {
+          throw new AppError("VALIDATION_ERROR", {
+            errors: { apiKey: ["validations.invoicing_credentials_rejected"] },
+          });
+        }
+        throw err;
+      }
     }
   );
 

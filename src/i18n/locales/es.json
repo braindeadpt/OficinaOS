@@ -2459,7 +2459,9 @@
     "import_open_terminal_status": "Una reparación entregada, devuelta o cancelada no está abierta",
     "import_open_delivered_at": "Las reparaciones abiertas no pueden tener fecha de entrega",
     "import_history_confirmation_required": "Confirme que este archivo es un historial de reparaciones entregadas antes de importar las filas sin estado como entregadas",
-    "import_delivered_before_created": "La fecha de entrega no puede ser anterior a la fecha de entrada"
+    "import_delivered_before_created": "La fecha de entrega no puede ser anterior a la fecha de entrada",
+    "vendus_register_not_api": "Elija un registro API activo en Vendus.",
+    "vendus_payment_method_inactive": "Elija un método de pago activo en Vendus."
   },
   "view_all_critical": "Ver todos los atrasados",
   "warranty_returns": "Devoluciones en garantía",
@@ -2905,7 +2907,19 @@
     "pending_settlements_load_error": "No se pudieron cargar las liquidaciones pendientes.",
     "pending_entity_job": "Reparación",
     "pending_entity_sale": "Venta",
-    "pending_open_job": "Abrir reparación"
+    "pending_open_job": "Abrir reparación",
+    "vendus_api_key_placeholder": "Clave API de Vendus",
+    "vendus_key_required": "Pegue primero la clave API de Vendus.",
+    "vendus_lookup": "encontrar registros",
+    "vendus_lookup_failed": "No se pudo validar la clave ni cargar los registros de Vendus.",
+    "vendus_connected_hint": "Para cambiar el registro o el método de pago, pegue la clave API nuevamente.",
+    "vendus_register": "Registro API",
+    "vendus_choose_register": "Elija un registro API",
+    "vendus_payment_method": "Método de pago",
+    "vendus_choose_payment_method": "Elige un método de pago",
+    "vendus_mode": "Modo",
+    "vendus_mode_normal": "Producción",
+    "vendus_mode_tests": "Pruebas"
   },
   "channels_settings": "Canales",
   "errors.sms_not_configured": "La puerta de enlace SMS no está configurada",

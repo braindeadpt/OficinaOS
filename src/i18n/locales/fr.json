@@ -2459,7 +2459,9 @@
     "import_open_terminal_status": "Une réparation livrée, retournée ou annulée n'est pas ouverte",
     "import_open_delivered_at": "Les réparations ouvertes ne peuvent pas avoir de date de livraison",
     "import_history_confirmation_required": "Confirmez que ce fichier est un historique de réparations livrées avant d’importer les lignes sans statut comme livrées",
-    "import_delivered_before_created": "La date de livraison ne peut être antérieure à la date de réception"
+    "import_delivered_before_created": "La date de livraison ne peut être antérieure à la date de réception",
+    "vendus_register_not_api": "Choisissez un registre API actif dans Vendus.",
+    "vendus_payment_method_inactive": "Choisissez un mode de paiement actif dans Vendus."
   },
   "view_all_critical": "Voir tous les en retard",
   "warranty_returns": "Retours garantie",
@@ -2905,7 +2907,19 @@
     "pending_settlements_load_error": "Impossible de charger les règlements en attente.",
     "pending_entity_job": "Réparation",
     "pending_entity_sale": "Vente",
-    "pending_open_job": "Ouvrir la réparation"
+    "pending_open_job": "Ouvrir la réparation",
+    "vendus_api_key_placeholder": "Clé API Vendus",
+    "vendus_key_required": "Collez d'abord la clé API Vendus.",
+    "vendus_lookup": "Trouver des registres",
+    "vendus_lookup_failed": "Impossible de valider la clé ou de charger les registres Vendus.",
+    "vendus_connected_hint": "Pour modifier le registre ou le mode de paiement, collez à nouveau la clé API.",
+    "vendus_register": "Registre API",
+    "vendus_choose_register": "Choisissez un registre API",
+    "vendus_payment_method": "Mode de paiement",
+    "vendus_choose_payment_method": "Choisissez un mode de paiement",
+    "vendus_mode": "Mode",
+    "vendus_mode_normal": "Production",
+    "vendus_mode_tests": "Essais"
   },
   "channels_settings": "Canaux",
   "errors.sms_not_configured": "La passerelle SMS n'est pas configurée",
