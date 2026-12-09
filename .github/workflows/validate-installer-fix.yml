@@ -1,0 +1,89 @@
+name: Validate fixed silent installer
+
+on:
+  push:
+    paths:
+      - .github/workflows/validate-installer-fix.yml
+  workflow_dispatch:
+
+jobs:
+  direct:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: fix/winget-silent-install
+
+      - name: Build patched installer from the released v1.0.27 payload
+        shell: pwsh
+        run: |
+          Invoke-WebRequest "https://github.com/braindeadpt/OficinaOS/releases/download/v1.0.27/oficinaos-portable.zip" -OutFile "$env:RUNNER_TEMP\portable.zip"
+          Expand-Archive "$env:RUNNER_TEMP\portable.zip" "$env:RUNNER_TEMP\portable"
+          $p = "$env:RUNNER_TEMP\portable\oficinaos-portable"
+          $s = "installer\stage"
+          New-Item -ItemType Directory -Force "$s\app", "$s\bun", "$s\pgsql", "$s\tools" | Out-Null
+          foreach ($d in @('app','bun','pgsql')) {
+            robocopy (Join-Path $p $d) (Join-Path $s $d) /E /NFL /NDL /NJH /NJS /NP | Out-Null
+            if ($LASTEXITCODE -ge 8) { throw "robocopy $d falhou: $LASTEXITCODE" }
+          }
+          foreach ($dll in @('vcruntime140.dll','vcruntime140_1.dll','msvcp140.dll')) {
+            Copy-Item (Join-Path "$env:SystemRoot\System32" $dll) "$s\pgsql\bin\$dll"
+          }
+          Copy-Item installer\setup-service.ps1, installer\backup.ps1, installer\recover-access.ps1, installer\WinSW.NET4.xml "$s\tools\"
+          Invoke-WebRequest "https://github.com/winsw/winsw/releases/download/v2.12.0/WinSW.NET4.exe" -OutFile "$s\tools\WinSW.NET4.exe"
+          $global:LASTEXITCODE = 0
+          choco install innosetup --no-progress -y
+          .\installer\build-windows.ps1 -Version "v1.0.27-validation" -SourceDir "stage"
+          (Get-FileHash dist\OficinaOS-Setup.exe -Algorithm SHA256).Hash.ToLower() | Set-Content "$env:RUNNER_TEMP\installer-sha256.txt"
+
+      - name: Run direct silent installation
+        shell: pwsh
+        run: |
+          $innoLog = "$env:RUNNER_TEMP\fixed-inno.log"
+          $args = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/LOG=`"$innoLog`"")
+          $p = Start-Process -FilePath "dist\OficinaOS-Setup.exe" -ArgumentList $args -PassThru
+          if (-not $p.WaitForExit(600000)) { $code = 'timeout' } else { $code = $p.ExitCode }
+          [ordered]@{ exitCode=$code; finishedAt=(Get-Date).ToString('o') } | ConvertTo-Json | Set-Content "$env:RUNNER_TEMP\install-result.json"
+
+      - name: Verify services and health
+        shell: pwsh
+        run: |
+          $health = [ordered]@{ statusCode=$null; error=$null }
+          try { $health.statusCode = (Invoke-WebRequest -UseBasicParsing http://localhost:4000/health -TimeoutSec 10).StatusCode } catch { $health.error = $_.Exception.Message }
+          $health | ConvertTo-Json | Set-Content "$env:RUNNER_TEMP\health.json"
+          Get-CimInstance Win32_Service -Filter "Name='OficinaOS' OR Name='OficinaOS-DB'" | Select-Object Name,State,Status,StartMode,ProcessId,ExitCode,ServiceSpecificExitCode | ConvertTo-Json | Set-Content "$env:RUNNER_TEMP\services.json"
+          Get-Process | Where-Object { $_.ProcessName -match 'OficinaOS|postgres|bun|WinSW|msedge|chrome' } | Select-Object Id,ProcessName,Path | ConvertTo-Json | Set-Content "$env:RUNNER_TEMP\processes.json"
+
+      - name: Collect diagnostics
+        if: always()
+        shell: pwsh
+        run: |
+          $out = "$env:RUNNER_TEMP\diag"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          foreach ($f in @("$env:RUNNER_TEMP\install-result.json","$env:RUNNER_TEMP\fixed-inno.log","$env:RUNNER_TEMP\health.json","$env:RUNNER_TEMP\services.json","$env:RUNNER_TEMP\processes.json","$env:RUNNER_TEMP\installer-sha256.txt")) {
+            if (Test-Path $f) { Copy-Item $f $out }
+          }
+          if (Test-Path 'C:\ProgramData\OficinaOS\logs') { Copy-Item 'C:\ProgramData\OficinaOS\logs' (Join-Path $out 'oficinaos-logs') -Recurse -Force }
+          Get-ChildItem $out -Recurse -File | Select-Object FullName,Length | Format-Table -AutoSize
+
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fixed-installer-validation
+          path: ${{ runner.temp }}/diag
+          retention-days: 14
+
+      - name: Assert silent installation succeeded
+        shell: pwsh
+        run: |
+          $r = Get-Content "$env:RUNNER_TEMP\install-result.json" -Raw | ConvertFrom-Json
+          if ($r.exitCode -ne 0) { throw "instalador saiu $($r.exitCode)" }
+          $h = Get-Content "$env:RUNNER_TEMP\health.json" -Raw | ConvertFrom-Json
+          if ($h.statusCode -ne 200) { throw "health falhou: $($h.error)" }
+          $services = Get-Content "$env:RUNNER_TEMP\services.json" -Raw | ConvertFrom-Json
+          foreach ($name in @('OficinaOS','OficinaOS-DB')) {
+            $svc = @($services).Where({ $_.Name -eq $name })[0]
+            if (-not $svc -or $svc.State -ne 'Running') { throw "serviço $name não está Running" }
+          }
