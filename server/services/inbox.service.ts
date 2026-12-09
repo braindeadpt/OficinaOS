@@ -412,6 +412,102 @@ export async function updateExistingOutboundFailure(
   return result.count;
 }
 
+/** Procura a conversa existente para este destinatário no momento da falha
+ * terminal — o resultado é congelado no outbox (failureConversationId) para
+ * que a liquidação adiada nunca rederive a identidade a partir do telefone
+ * ou da configuração atual (#330). Não cria nada. */
+export async function findConversationIdForOutboundFailure(
+  prisma: DbClient,
+  channel: string,
+  phone: string
+): Promise<string | null> {
+  const countryCode = await shopCountryCode(prisma);
+  const key = inboxConversationKey(channel, phone, countryCode);
+  const conv = await prisma.inboxConversation.findUnique({
+    select: { id: true },
+    where: { conversationKey: key },
+  });
+  return conv?.id ?? null;
+}
+
+export type DeferredOutboundFailureResult =
+  | "already-recorded"
+  | "inserted"
+  | "missing-conversation";
+
+/** Liquidação adiada de uma recusa terminal (#335): insere a mensagem de
+ * falha APENAS numa conversa que ainda existe (identificada pelo id
+ * congelado no momento da falha — nunca cria conversas nem rederiva a
+ * identidade). Idempotente: se a mensagem já existir (por id ou por
+ * externalId) não duplica. O corpo é o texto original congelado; a data é a
+ * da falha, não a da liquidação, para não estender a retenção da conversa
+ * para lá do que a gravação inicial teria estendido (#333). */
+export async function recordDeferredOutboundFailure(
+  prisma: DbClient,
+  opts: {
+    at: Date;
+    businessMessageId: string;
+    channel: string;
+    conversationId: string;
+    externalId: string;
+    text: string;
+    waErrorCategory?: string | null;
+    waErrorCode?: number | null;
+    waErrorFbtraceId?: string | null;
+    waErrorRetryable?: boolean | null;
+    waErrorSubcode?: number | null;
+  }
+): Promise<DeferredOutboundFailureResult> {
+  const conv = await prisma.inboxConversation.findUnique({
+    select: {
+      conversationKey: true,
+      customerId: true,
+      id: true,
+      phone: true,
+    },
+    where: { id: opts.conversationId },
+  });
+  if (!conv) {
+    return "missing-conversation";
+  }
+  const existing = await prisma.businessMessage.findFirst({
+    select: { id: true },
+    where: {
+      channel: opts.channel,
+      OR: [{ externalId: opts.externalId }, { id: opts.businessMessageId }],
+    },
+  });
+  if (existing) {
+    return "already-recorded";
+  }
+  await prisma.$transaction(async (tx) => {
+    await tx.businessMessage.create({
+      data: {
+        body: opts.text,
+        channel: opts.channel,
+        conversationId: conv.id,
+        conversationKey: conv.conversationKey,
+        correspondent: conv.phone,
+        customerId: conv.customerId,
+        deliveryStatus: "FAILED",
+        direction: "OUTBOUND",
+        externalId: opts.externalId,
+        handledBy: "SYSTEM",
+        id: opts.businessMessageId,
+        receivedAt: opts.at,
+        subject: subjectFor(opts.channel),
+        waErrorCategory: opts.waErrorCategory ?? null,
+        waErrorCode: opts.waErrorCode ?? null,
+        waErrorFbtraceId: opts.waErrorFbtraceId ?? null,
+        waErrorRetryable: opts.waErrorRetryable ?? null,
+        waErrorSubcode: opts.waErrorSubcode ?? null,
+      },
+    });
+    await touchConversationForOutbound(tx, conv.id, opts.at, false);
+  });
+  return "inserted";
+}
+
 async function reconcileExistingOutbound(
   prisma: DbClient,
   log: InboxLogger,

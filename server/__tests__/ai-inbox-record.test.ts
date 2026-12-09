@@ -1,7 +1,9 @@
 import { inboxConversationKey } from "@shared/utils/phone.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  findConversationIdForOutboundFailure,
   markConversationRead,
+  recordDeferredOutboundFailure,
   recordInboundMessage,
   recordOutboundMessage,
   updateExistingOutboundFailure,
@@ -150,12 +152,30 @@ function fakePrisma(
       return Promise.resolve(msg);
     }),
     findFirst: vi.fn(
-      ({ where }: { where: { channel: string; externalId: string } }) =>
+      ({
+        where,
+      }: {
+        where: {
+          channel: string;
+          externalId?: string;
+          OR?: { externalId?: string; id?: string }[];
+        };
+      }) =>
         Promise.resolve(
-          messages.find(
-            (m) =>
-              m.channel === where.channel && m.externalId === where.externalId
-          ) ?? null
+          messages.find((m) => {
+            if (m.channel !== where.channel) {
+              return false;
+            }
+            if (where.OR) {
+              return where.OR.some(
+                (clause) =>
+                  (clause.externalId !== undefined &&
+                    m.externalId === clause.externalId) ||
+                  (clause.id !== undefined && m.id === clause.id)
+              );
+            }
+            return m.externalId === where.externalId;
+          }) ?? null
         )
     ),
     findMany: vi.fn(() => Promise.resolve([])),
@@ -234,7 +254,7 @@ function fakePrisma(
     }
     return Promise.all(arg as Promise<unknown>[]);
   };
-  return { messages, tx: tx as never };
+  return { conversations, messages, tx: tx as never };
 }
 
 beforeEach(() => vi.clearAllMocks());
@@ -901,5 +921,135 @@ describe("recordInboundMessage", () => {
     expect(inboxConversationKey("sms", "351912345678")).not.toBe(
       inboxConversationKey("whatsapp", "351912345678")
     );
+  });
+});
+
+describe("findConversationIdForOutboundFailure + recordDeferredOutboundFailure (#330/#333/#335)", () => {
+  const seedConversation = (
+    conversations: Map<string, Record<string, unknown>>,
+    overrides: Record<string, unknown> = {}
+  ) => {
+    const conv = {
+      conversationKey: "whatsapp:351912345678",
+      customerId: "cust-1",
+      id: "conv-frozen",
+      lastMessageAt: new Date("2026-12-01T10:00:00.000Z"),
+      phone: "351912345678",
+      ...overrides,
+    };
+    conversations.set(conv.conversationKey, conv);
+    return conv;
+  };
+
+  const deferredInput = {
+    at: new Date("2026-12-01T12:00:00.000Z"),
+    businessMessageId: "msg-preassigned",
+    channel: "whatsapp",
+    conversationId: "conv-frozen",
+    externalId: "outbox:out-1",
+    text: "texto original congelado",
+    waErrorCategory: "recipient_not_on_whatsapp",
+    waErrorCode: 131_030,
+    waErrorFbtraceId: null,
+    waErrorRetryable: false,
+    waErrorSubcode: null,
+  };
+
+  it("congela o id da conversa existente para o telefone do momento da falha", async () => {
+    const { conversations, tx } = fakePrisma();
+    seedConversation(conversations);
+
+    await expect(
+      findConversationIdForOutboundFailure(tx, "whatsapp", "912345678")
+    ).resolves.toBe("conv-frozen");
+    await expect(
+      findConversationIdForOutboundFailure(tx, "whatsapp", "930000000")
+    ).resolves.toBeNull();
+  });
+
+  it("insere só na conversa congelada — dados guardados, nunca rederiva identidade (#330)", async () => {
+    const { conversations, messages, tx } = fakePrisma();
+    seedConversation(conversations);
+
+    const result = await recordDeferredOutboundFailure(tx, deferredInput);
+
+    expect(result).toBe("inserted");
+    expect(messages).toHaveLength(1);
+    const msg = messages[0];
+    expect(msg).toMatchObject({
+      body: "texto original congelado",
+      conversationId: "conv-frozen",
+      conversationKey: "whatsapp:351912345678",
+      correspondent: "351912345678",
+      customerId: "cust-1",
+      deliveryStatus: "FAILED",
+      direction: "OUTBOUND",
+      externalId: "outbox:out-1",
+      handledBy: "SYSTEM",
+      id: "msg-preassigned",
+    });
+    // Não houve procura de cliente por telefone — a identidade vem toda da
+    // conversa congelada.
+    const queryRaw = (tx as unknown as { $queryRaw: unknown }).$queryRaw;
+    expect(queryRaw).not.toHaveBeenCalled();
+  });
+
+  it("data da mensagem e da conversa são as da falha — retenção não estendida (#333)", async () => {
+    const { conversations, messages, tx } = fakePrisma();
+    const conv = seedConversation(conversations);
+    const before = conv.lastMessageAt as Date;
+
+    await recordDeferredOutboundFailure(tx, deferredInput);
+
+    expect(messages[0]?.receivedAt).toEqual(deferredInput.at);
+    // lastMessageAt avança no máximo até à data da falha — nunca para
+    // "agora", o que estenderia a retenção para lá da gravação inicial.
+    expect(conv.lastMessageAt).toEqual(deferredInput.at);
+    expect((conv.lastMessageAt as Date).getTime()).toBeLessThan(Date.now());
+    expect(before.getTime()).toBeLessThan(
+      (conv.lastMessageAt as Date).getTime()
+    );
+  });
+
+  it("conversa com atividade mais recente que a falha não recua", async () => {
+    const { conversations, tx } = fakePrisma();
+    const later = new Date("2026-12-02T10:00:00.000Z");
+    const conv = seedConversation(conversations, { lastMessageAt: later });
+
+    await recordDeferredOutboundFailure(tx, deferredInput);
+
+    expect(conv.lastMessageAt).toEqual(later);
+  });
+
+  it("conversa eliminada entretanto: não cria conversa nem mensagem", async () => {
+    const { conversations, messages, tx } = fakePrisma();
+
+    const result = await recordDeferredOutboundFailure(tx, deferredInput);
+
+    expect(result).toBe("missing-conversation");
+    expect(messages).toHaveLength(0);
+    expect(conversations.size).toBe(0);
+  });
+
+  it("repetição não duplica — nem por externalId nem por id pré-atribuído", async () => {
+    const { conversations, messages, tx } = fakePrisma();
+    seedConversation(conversations);
+
+    await recordDeferredOutboundFailure(tx, deferredInput);
+    const again = await recordDeferredOutboundFailure(tx, deferredInput);
+
+    expect(again).toBe("already-recorded");
+    expect(messages).toHaveLength(1);
+    // Uma mensagem com o mesmo externalId mas id diferente (ex.: crash a
+    // meio da gravação inicial) também impede duplicado.
+    messages.length = 0;
+    messages.push({
+      channel: "whatsapp",
+      externalId: "outbox:out-1",
+      id: "msg-other",
+    });
+    const byExternalId = await recordDeferredOutboundFailure(tx, deferredInput);
+    expect(byExternalId).toBe("already-recorded");
+    expect(messages).toHaveLength(1);
   });
 });
