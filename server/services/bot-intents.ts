@@ -157,6 +157,7 @@ interface BotReceiptState {
   replyDoneAt: Date | null;
   replyFailedAt: Date | null;
   replyStartedAt: Date | null;
+  replySubmittedAt: Date | null;
   silentReply: boolean;
 }
 
@@ -186,6 +187,7 @@ async function loadBotReceipt(
         replyDoneAt: true,
         replyFailedAt: true,
         replyStartedAt: true,
+        replySubmittedAt: true,
         silentReply: true,
       },
       where: {
@@ -213,6 +215,7 @@ async function upsertBotReceipt(
     replyDoneAt?: Date | null;
     replyFailedAt?: Date | null;
     replyStartedAt?: Date | null;
+    replySubmittedAt?: Date | null;
     silentReply?: boolean;
   }
 ): Promise<boolean> {
@@ -1192,7 +1195,8 @@ async function sendAndRecordReply(
   t: InboundTransport,
   text: string,
   handledBy: string = INBOX_HANDLED_BOT,
-  allowedPause?: Date
+  allowedPause?: Date,
+  conversationId?: string
 ): Promise<boolean> {
   if (text.length === 0) {
     return true;
@@ -1240,6 +1244,7 @@ async function sendAndRecordReply(
   if (ctx.inbox?.enabled && !t.silentSend) {
     await recordOutboundMessage(ctx.prisma, ctx.log, {
       channel: ctx.inbox.channel,
+      conversationId,
       deliveryStatus: sent ? "SENT" : "FAILED",
       externalId,
       handledBy,
@@ -1376,7 +1381,8 @@ async function finalizeInboundReply(args: {
     t,
     out.text,
     INBOX_HANDLED_BOT,
-    limitPausedAt
+    limitPausedAt,
+    inboxRecord?.conversationId
   );
   if (limitHandled && !sent && inboxRecord && limitPausedAt) {
     await rollbackFailedLimitHandoff(
@@ -1537,7 +1543,14 @@ async function inboundReceiptGate(args: {
     handoffRetry.pending && convState?.aiPausedAt != null
   );
   const replyUncertain = Boolean(
-    receipt?.replyStartedAt != null && receipt.replyDoneAt == null
+    receipt?.replyStartedAt != null &&
+      receipt.replyDoneAt == null &&
+      // Para sequências diferidas há uma marcação explícita antes de chamar
+      // o transporte: `replyStartedAt` sozinho é só preparação local e pode
+      // repetir com segurança; o caminho imediato mantém a leitura anterior.
+      (msg.id.startsWith("bot-ai-sequence:")
+        ? receipt.replySubmittedAt != null
+        : true)
   );
   if (
     !(
@@ -1806,29 +1819,39 @@ function reserveSequenceSlot(
   now: Date
 ) {
   return prisma.$transaction(async (tx) => {
-    const owned = await tx.botAiReplySequence.updateMany({
-      where: {
-        id: sequence.id,
-        status: "PROCESSING",
-        claimToken: sequence.claimToken,
-        generation: sequence.generation,
+    await tx.$executeRaw`SELECT "id" FROM "bot_ai_reply_sequences" WHERE "id" = ${sequence.id} FOR UPDATE`;
+    const owned = await tx.botAiReplySequence.findUnique({
+      select: {
+        aiReplySlotClaimedAt: true,
+        claimToken: true,
+        generation: true,
+        status: true,
       },
+      where: { id: sequence.id },
+    });
+    if (
+      !owned ||
+      owned.status !== "PROCESSING" ||
+      owned.claimToken !== sequence.claimToken ||
+      owned.generation !== sequence.generation
+    ) {
+      throw new Error("Sequence claim expired");
+    }
+    if (
+      owned.aiReplySlotClaimedAt == null &&
+      !(await claimAiReplySlot(tx, conversationId, limit, now))
+    ) {
+      return false;
+    }
+    await tx.botAiReplySequence.update({
       data: {
+        aiReplySlotClaimedAt: owned.aiReplySlotClaimedAt ?? now,
         reservedGeneration: sequence.generation,
         reservedReply: JSON.stringify(out),
       },
-    });
-    if (!owned.count) {
-      throw new Error("Sequence claim expired");
-    }
-    if (await claimAiReplySlot(tx, conversationId, limit, now)) {
-      return true;
-    }
-    await tx.botAiReplySequence.update({
       where: { id: sequence.id },
-      data: { reservedGeneration: null, reservedReply: null },
     });
-    return false;
+    return true;
   });
 }
 
@@ -2151,6 +2174,7 @@ async function cancelPendingAiSequenceForStop(
     await cancelBotAiSequence(ctx.prisma, {
       channel: ctx.ai?.channel ?? ctx.inbox?.channel ?? "whatsapp",
       countryCode: settings?.countryCode ?? "PT",
+      externalId: msg.id,
       phone: msg.fromPhone,
     });
     return true;

@@ -64,7 +64,9 @@ function makePrisma() {
     auditLog: { findFirst: vi.fn(async () => null) },
     botAiReplySequence: {
       updateMany: vi.fn(async () => ({ count: 1 })),
+      update: vi.fn(async () => ({})),
       findUnique: vi.fn(async () => ({
+        aiReplySlotClaimedAt: null as Date | null,
         claimToken: "token",
         generation: 1,
         status: "PROCESSING",
@@ -159,6 +161,7 @@ const transport = () => ({
 
 function claimedSequence(texts: string[]) {
   return {
+    aiReplySlotClaimedAt: null,
     claimToken: "token",
     reservedReply: null,
     reservedGeneration: null,
@@ -239,9 +242,83 @@ describe("espera da IA por sequências", () => {
       { content: "m-b", role: "user" },
     ]);
     expect(send).toHaveBeenCalledTimes(1);
-    // Único UPDATE atomico da conversa: uma reserva AT2 para a sequência inteira.
-    expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
+    // Lock da sequência + único UPDATE atomico da conversa: uma reserva
+    // AT2 para a sequência inteira.
+    expect(prisma.$executeRaw).toHaveBeenCalledTimes(2);
     expect(mocks.finishBotAiSequenceSuccess).toHaveBeenCalledTimes(1);
+  });
+
+  it("reutiliza uma reserva AT2 transferida sem cobrar a conversa outra vez", async () => {
+    const prisma = makePrisma();
+    const claimedAt = new Date("2026-01-01T10:00:07.000Z");
+    prisma.botAiReplySequence.findUnique.mockImplementation(async () => ({
+      aiReplySlotClaimedAt: claimedAt,
+      claimToken: "token",
+      generation: 1,
+      status: "PROCESSING",
+    }));
+    mocks.askBotAi.mockResolvedValueOnce({
+      escalate: false,
+      reply: "resposta substituta",
+      via: "ia",
+    });
+    const send = vi.fn(async () => true);
+    await processClaimedBotAiSequence(
+      makeCtx(prisma),
+      {
+        ...claimedSequence(["m-a", "m-b"]),
+        aiReplySlotClaimedAt: claimedAt,
+      },
+      { channelLabel: "WhatsApp", send }
+    );
+    expect(send).toHaveBeenCalledWith("resposta substituta");
+    // Só o lock FOR UPDATE: sem nova reserva atómica na conversa.
+    expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
+    expect(prisma.botAiReplySequence.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ aiReplySlotClaimedAt: claimedAt }),
+      })
+    );
+  });
+
+  it("repitição depois de crash antes da submissão ao transporte volta a enviar", async () => {
+    const prisma = makePrisma();
+    prisma.botInboundReceipt.findUnique.mockResolvedValueOnce({
+      replyStartedAt: new Date(),
+      replyDoneAt: null,
+      replySubmittedAt: null,
+    });
+    mocks.askBotAi.mockResolvedValueOnce({
+      escalate: false,
+      reply: "resposta recuperada",
+      via: "ia",
+    });
+    const t = transport();
+    await processClaimedBotAiSequence(
+      makeCtx(prisma),
+      claimedSequence(["hello"]),
+      t
+    );
+    expect(t.send).toHaveBeenCalledWith("resposta recuperada");
+    expect(mocks.finishBotAiSequenceSuccess).toHaveBeenCalledOnce();
+  });
+
+  it("submissão incerta ao transporte não duplica a resposta", async () => {
+    const prisma = makePrisma();
+    prisma.botInboundReceipt.findUnique.mockResolvedValueOnce({
+      replyStartedAt: new Date(),
+      replyDoneAt: null,
+      replySubmittedAt: new Date(),
+    });
+    const t = transport();
+    await processClaimedBotAiSequence(
+      makeCtx(prisma),
+      claimedSequence(["hello"]),
+      t
+    );
+    expect(mocks.askBotAi).not.toHaveBeenCalled();
+    expect(t.send).not.toHaveBeenCalled();
+    expect(mocks.finishBotAiSequenceSuccess).toHaveBeenCalledOnce();
   });
 
   it("uses the synthetic receipt after a crash even with the inbox disabled", async () => {

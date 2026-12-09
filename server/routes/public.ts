@@ -476,13 +476,18 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
     ) {
       throw new AppError("NOT_FOUND");
     }
-    await handleEvolutionInbound(
+    const retryNeeded = await handleEvolutionInbound(
       app.prisma,
       app.log,
       { prisma: app.prisma, wsBroadcast: app.wsBroadcast },
       (req.body ?? {}) as Parameters<typeof handleEvolutionInbound>[3]
     );
-    // Idem SMS: 200 sempre — não revelar parsing/auth a quem chama.
+    if (retryNeeded) {
+      // Token já validado: um 5xx aqui não revela auth/parsing e deixa a
+      // Evolution reentregar um PARAR cujo cancelamento local falhou.
+      return reply.code(503).send({ ok: false });
+    }
+    // Sem retry pendente, 200 — não revelar parsing/auth a quem chama.
     return reply.send({ ok: true });
   };
 

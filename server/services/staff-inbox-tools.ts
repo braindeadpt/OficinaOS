@@ -710,7 +710,8 @@ async function sendSmsForConversation(
   settings: Awaited<ReturnType<typeof getOrCreateShopSettings>>,
   to: string,
   text: string,
-  draftId: string
+  draftId: string,
+  beforeSend?: BeforeSendHook
 ): Promise<SmsSendResult> {
   // SEC #164 — o gateway LAN também é Pro: com o módulo sms revogado a
   // resposta da caixa de entrada não sai por transporte nenhum.
@@ -721,6 +722,9 @@ async function sendSmsForConversation(
     ? decryptSecret(settings.cloudShopTokenEncrypted)
     : null;
   if (isModuleEnabled(settings, "sms") && settings.cloudApiUrl && cloudToken) {
+    if (beforeSend && !(await beforeSend().catch(() => false))) {
+      return { error: "cancelado", success: false };
+    }
     const res = await sendSmsViaCloud(
       { apiUrl: settings.cloudApiUrl, token: cloudToken },
       { dedupeId: `draft:${draftId}`, text, to }
@@ -741,6 +745,9 @@ async function sendSmsForConversation(
   });
   if (!local) {
     return { error: "SMS não configurado", success: false };
+  }
+  if (beforeSend && !(await beforeSend().catch(() => false))) {
+    return { error: "cancelado", success: false };
   }
   return sendSms(local, to, text, settings.countryCode ?? undefined);
 }
@@ -1001,14 +1008,12 @@ export async function sendConversationText(
   success: boolean;
 }> {
   if (channel === INBOX_CHANNEL_SMS) {
-    if (beforeSend && !(await beforeSend().catch(() => false))) {
-      return { error: "cancelado", success: false };
-    }
     return sendSmsForConversation(
       settings,
       `+${phone.replace(LEADING_PLUS_RE, "")}`,
       text,
-      draftId
+      draftId,
+      beforeSend
     );
   }
   const resolved = resolveWhatsAppChannel(settings);
@@ -1029,7 +1034,8 @@ export async function sendConversationText(
       text,
       settings.whatsappBotDailyCap ?? 200,
       signal,
-      beforeSend
+      beforeSend,
+      draftId.startsWith("bot-ai-sequence:") ? "bot" : "staff"
     );
   }
   // Meta oficial: texto livre só dentro da janela de 24h — fora dela o
@@ -1043,16 +1049,14 @@ export async function sendConversationText(
       success: false,
     };
   }
-  if (beforeSend && !(await beforeSend().catch(() => false))) {
-    return { error: "cancelado", success: false };
-  }
   const res = await sendWhatsAppText(
     prisma,
     resolved,
     phone,
     text,
     settings.countryCode ?? undefined,
-    settings
+    settings,
+    beforeSend
   );
   return {
     error: res.error,

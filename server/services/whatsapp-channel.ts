@@ -321,7 +321,8 @@ async function sendViaCloud(
 async function tryLegacyLocalFallback(
   prisma: DbClient,
   reason: CloudFallbackReason,
-  sendLocal: LegacyLocalSender
+  sendLocal: LegacyLocalSender,
+  beforeSend?: BeforeSendHook
 ): Promise<SendResult | null> {
   let fresh: SettingsLike | null;
   try {
@@ -369,6 +370,9 @@ async function tryLegacyLocalFallback(
     // Sem evento persistido não há fallback: a auditoria é parte do uso.
     return null;
   }
+  if (beforeSend && !(await beforeSend().catch(() => false))) {
+    return { error: "cancelado", success: false };
+  }
   return await sendLocal(config);
 }
 
@@ -376,16 +380,24 @@ async function sendCloudWithLegacyFallback(
   prisma: DbClient,
   channel: Extract<WhatsAppChannel, { mode: "cloud" }>,
   body: Record<string, unknown>,
-  sendLocal: LegacyLocalSender
+  sendLocal: LegacyLocalSender,
+  beforeSend?: BeforeSendHook
 ): Promise<SendResult> {
+  if (beforeSend && !(await beforeSend().catch(() => false))) {
+    return { error: "cancelado", success: false };
+  }
   const cloudResult = await sendViaCloud(channel, body);
   const { fallbackReason, ...publicCloudResult } = cloudResult;
   if (cloudResult.success || !fallbackReason) {
     return publicCloudResult;
   }
   return (
-    (await tryLegacyLocalFallback(prisma, fallbackReason, sendLocal)) ??
-    publicCloudResult
+    (await tryLegacyLocalFallback(
+      prisma,
+      fallbackReason,
+      sendLocal,
+      beforeSend
+    )) ?? publicCloudResult
   );
 }
 
@@ -395,7 +407,8 @@ export async function sendWhatsAppText(
   to: string,
   message: string,
   countryCode: string | undefined,
-  settings: SettingsLike | null
+  settings: SettingsLike | null,
+  beforeSend?: BeforeSendHook
 ): Promise<SendResult> {
   assertNotDemoMode();
   // Defesa em profundidade: a revogação entre o resolve e o envio não
@@ -412,9 +425,15 @@ export async function sendWhatsAppText(
     return sunsetBlock;
   }
   if (channel.mode === "local") {
+    if (beforeSend && !(await beforeSend().catch(() => false))) {
+      return { error: "cancelado", success: false };
+    }
     return sendWhatsApp(channel.config, to, message, countryCode);
   }
   if (channel.mode === "evolution") {
+    if (beforeSend && !(await beforeSend().catch(() => false))) {
+      return { error: "cancelado", success: false };
+    }
     return sendEvolutionText(
       channel.config,
       formatPhone(to, countryCode),
@@ -429,7 +448,8 @@ export async function sendWhatsAppText(
       text: message,
       to: formatPhone(to, countryCode),
     },
-    (config) => sendWhatsApp(config, to, message, countryCode)
+    (config) => sendWhatsApp(config, to, message, countryCode),
+    beforeSend
   );
 }
 

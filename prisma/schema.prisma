@@ -2279,7 +2279,9 @@ model BotInboundReceipt {
   externalId         String
   replyDoneAt        DateTime? @db.Timestamptz
   replyStartedAt     DateTime? @db.Timestamptz
+  replySubmittedAt   DateTime? @db.Timestamptz
   replyFailedAt      DateTime? @db.Timestamptz
+  sequenceCancelledAt DateTime? @db.Timestamptz
   handoffPendingAt   DateTime? @db.Timestamptz
   handoffCompletedAt DateTime? @db.Timestamptz
   silentReply        Boolean   @default(false)
@@ -2298,6 +2300,7 @@ model BotInboundReceipt {
 model BotAiReplySequence {
   claimToken          String?
   cancelVersion       Int       @default(0)
+  aiReplySlotClaimedAt DateTime? @db.Timestamptz
   reservedGeneration  Int?
   reservedReply       String?
   id                  String    @id @default(cuid())

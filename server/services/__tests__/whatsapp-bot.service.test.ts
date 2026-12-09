@@ -136,6 +136,10 @@ describe("pollWhatsAppInbound — fila Meta com transporte Evolution", () => {
             update: vi.fn(),
           },
           botAiReplySequenceMessage: { deleteMany: vi.fn() },
+          botInboundReceipt: {
+            findUnique: vi.fn(async () => null),
+            upsert: vi.fn(async () => ({})),
+          },
         })
       ),
       $queryRaw: vi.fn(async () => [
@@ -195,7 +199,7 @@ describe("pollWhatsAppInbound — fila Meta com transporte Evolution", () => {
     mocks.cloudFetch.mockResolvedValueOnce({
       body: {
         messages: [
-          { fromPhone: "351900000001", id: "m-stop", text: "stop" },
+          { fromPhone: "351900000001", id: "m-stop-suspended", text: "stop" },
           { fromPhone: "351900000002", id: "m-sim", text: "SIM" },
         ],
       },
@@ -204,7 +208,7 @@ describe("pollWhatsAppInbound — fila Meta com transporte Evolution", () => {
     await pollWhatsAppInbound(prisma, "https://cloud", "tok", log, undefined);
     expect(mocks.handleInboundMessage).toHaveBeenCalledTimes(1);
     expect(mocks.handleInboundMessage.mock.calls[0]?.[1]).toMatchObject({
-      id: "m-stop",
+      id: "m-stop-suspended",
     });
   });
 

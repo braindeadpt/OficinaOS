@@ -88,12 +88,19 @@ it.each([
   };
   const app = {
     prisma: {
+      $executeRaw: vi.fn(async () => 1),
+      $transaction: vi.fn(async (fn: (tx: unknown) => unknown) =>
+        fn(app.prisma)
+      ),
       botAiReplySequence: {
         findUnique: vi.fn(async () => ({
           status: "PROCESSING",
           generation: state === "new text" ? 2 : 1,
           claimToken: state === "reclaimed" ? "other" : "claim",
         })),
+        updateMany: vi.fn(async () => ({ count: 1 })),
+      },
+      botInboundReceipt: {
         updateMany: vi.fn(async () => ({ count: 1 })),
       },
       inboxConversation: {

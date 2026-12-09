@@ -160,6 +160,20 @@ describe("handleEvolutionInbound — gates", () => {
   });
 });
 
+it("devolve retry quando um PARAR fica com cancelamento incompleto", async () => {
+  mocks.handleInboundMessage.mockImplementationOnce(
+    async () =>
+      ({
+        receiptIncomplete: true,
+        reply: { text: "" },
+        sent: false,
+      }) as never
+  );
+  await expect(
+    handleEvolutionInbound(prisma, log, undefined, envelope())
+  ).resolves.toBe(true);
+});
+
 describe("handleEvolutionInbound — proteções anti-ban", () => {
   it("ignora fromMe, grupos, broadcast e newsletter", async () => {
     for (const key of [

@@ -32,8 +32,14 @@ vi.mock("../../repositories/settings.repository.js", () => ({
 }));
 
 const updateManySettings = vi.fn();
+const findUniqueSettings = vi.fn();
+const createMigrationEvent = vi.fn(async () => ({}));
 const prisma = {
-  shopSettings: { updateMany: updateManySettings },
+  shopSettings: {
+    findUnique: findUniqueSettings,
+    updateMany: updateManySettings,
+  },
+  whatsAppMigrationEvent: { create: createMigrationEvent },
 } as never;
 
 import {
@@ -249,6 +255,67 @@ describe("sendWhatsAppText", () => {
     expect(res.success).toBe(false);
     expect(res.error).toContain("whatsapp-bot");
     expect(mocks.cloudFetch).not.toHaveBeenCalled();
+  });
+
+  it("rechecks beforeSend immediately before the legacy local fallback", async () => {
+    const config = { apiToken: "meta", businessId: "b", phoneNumberId: "p" };
+    mocks.cloudFetch.mockResolvedValue({ body: null, ok: false, status: 503 });
+    mocks.decryptWhatsAppConfig.mockReturnValue(config);
+    findUniqueSettings.mockResolvedValue({
+      ...entitled,
+      whatsappApiTokenEncrypted: "enc:meta",
+      whatsappCredentialsAtCloud: true,
+      whatsappEnabled: true,
+      whatsappLocalDeprecationStartedAt: new Date(),
+      whatsappTransport: "cloud",
+    });
+    let calls = 0;
+    const res = await sendWhatsAppText(
+      prisma,
+      channel,
+      "+351912345678",
+      "olá",
+      "PT",
+      entitled,
+      async () => ++calls === 1
+    );
+    expect(res).toMatchObject({ error: "cancelado", success: false });
+    expect(calls).toBe(2);
+    expect(mocks.cloudFetch).toHaveBeenCalledTimes(1);
+    expect(mocks.sendWhatsApp).not.toHaveBeenCalled();
+  });
+
+  it("uses the legacy local fallback while beforeSend remains valid", async () => {
+    const config = { apiToken: "meta", businessId: "b", phoneNumberId: "p" };
+    mocks.cloudFetch.mockResolvedValue({ body: null, ok: false, status: 503 });
+    mocks.decryptWhatsAppConfig.mockReturnValue(config);
+    mocks.sendWhatsApp.mockResolvedValue({ success: true });
+    findUniqueSettings.mockResolvedValue({
+      ...entitled,
+      whatsappApiTokenEncrypted: "enc:meta",
+      whatsappCredentialsAtCloud: true,
+      whatsappEnabled: true,
+      whatsappLocalDeprecationStartedAt: new Date(),
+      whatsappTransport: "cloud",
+    });
+    const beforeSend = vi.fn(async () => true);
+    const res = await sendWhatsAppText(
+      prisma,
+      channel,
+      "+351912345678",
+      "olá",
+      "PT",
+      entitled,
+      beforeSend
+    );
+    expect(res.success).toBe(true);
+    expect(beforeSend).toHaveBeenCalledTimes(2);
+    expect(mocks.sendWhatsApp).toHaveBeenCalledWith(
+      config,
+      "+351912345678",
+      "olá",
+      "PT"
+    );
   });
 
   it("normalizes entitlement refusal", async () => {

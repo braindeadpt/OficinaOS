@@ -311,8 +311,9 @@ function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
 
 /**
  * Envio staff via Evolution com as MESMAS proteções anti-ban do bot
- * (§G.5): partilha o limiter horário e o teto diário da instância, faz
- * presença "a escrever…" + atraso humano e só depois o texto.
+ * (§G.5): limiter horário por remetente e teto diário da instância, presença
+ * "a escrever…" + atraso humano e só depois o texto. Respostas automáticas
+ * diferidas usam um balde horário próprio para não bloquearem o staff.
  */
 export async function sendViaEvolutionAntiBan(
   prisma: PrismaClient,
@@ -322,7 +323,8 @@ export async function sendViaEvolutionAntiBan(
   text: string,
   cap: number,
   signal?: AbortSignal,
-  beforeSend?: BeforeSendHook
+  beforeSend?: BeforeSendHook,
+  rateLimitBucket = "staff"
 ): Promise<{ error?: string; success: boolean }> {
   if (signal?.aborted) {
     return { error: "cancelado", success: false };
@@ -330,7 +332,7 @@ export async function sendViaEvolutionAntiBan(
   if (dailyCapExceeded(cap)) {
     return { error: "teto_diario_evolution", success: false };
   }
-  if (!rateOk(`staff:${phone}`, RATE_LIMIT_PER_HOUR)) {
+  if (!rateOk(`${rateLimitBucket}:${phone}`, RATE_LIMIT_PER_HOUR)) {
     return { error: "limite_horario_evolution", success: false };
   }
   dayCount += 1;
@@ -459,7 +461,7 @@ export async function handleEvolutionInbound(
   log: FastifyBaseLogger,
   notifyCtx: NotifyContext | undefined,
   envelope: EvolutionEnvelope
-): Promise<void> {
+): Promise<boolean> {
   const settings = await getOrCreateShopSettings(prisma);
   // §G.7 — com "ai-inbox" o inbound grava-se na caixa de entrada mesmo
   // sem "whatsapp-bot" (ou com o bot suspenso/termo por aceitar): a
@@ -472,7 +474,7 @@ export async function handleEvolutionInbound(
   const botOpen = botGateOpen(settings);
   const config = botOpen ? evolutionConfigOf(settings) : null;
   if (botOpen && !config) {
-    return;
+    return false;
   }
   // O livro de ponto é módulo próprio: corre mesmo com o bot de
   // clientes suspenso/fechado — precisa só das credenciais Evolution
@@ -482,20 +484,23 @@ export async function handleEvolutionInbound(
     ? buildCtx(prisma, settings, log, notifyCtx, entitlementsOf(settings))
     : null;
   const cap = settings.whatsappBotDailyCap ?? DEFAULT_DAILY_CAP;
+  let retryNeeded = false;
   for (const parsed of parseUpserts(envelope)) {
-    await processParsed(
-      prisma,
-      log,
-      ctx,
-      config,
-      parsed,
-      inboxEnabled,
-      botOpen,
-      cap,
-      settings,
-      evoConfig
-    );
+    retryNeeded =
+      (await processParsed(
+        prisma,
+        log,
+        ctx,
+        config,
+        parsed,
+        inboxEnabled,
+        botOpen,
+        cap,
+        settings,
+        evoConfig
+      )) || retryNeeded;
   }
+  return retryNeeded;
 }
 
 /** Envio do livro de ponto — mesmas proteções anti-ban do bot
@@ -604,7 +609,7 @@ async function processParsed(
   cap: number,
   settings: Settings,
   evoConfig: EvolutionConfig | null
-): Promise<void> {
+): Promise<boolean> {
   const msg: InboundMessage = {
     createdAt: parsed.data.messageTimestamp
       ? new Date(parsed.data.messageTimestamp * 1000).toISOString()
@@ -641,7 +646,7 @@ async function processParsed(
           () => undefined
         );
       }
-      return;
+      return false;
     }
   }
 
@@ -650,7 +655,7 @@ async function processParsed(
     // modo standalone não há bot nem registo de clientes. STOP ainda
     // revoga consentimento legado, sem resposta.
     await revokeConsentForStop(prisma, parsed.fromPhone, parsed.text);
-    return;
+    return false;
   }
   if (inboxEnabled) {
     await recordInboundMessage(prisma, log, {
@@ -665,9 +670,9 @@ async function processParsed(
     // Modo só-inbox: nada de respostas — mas PARAR/STOP é legal e
     // revoga consentimento mesmo sem o módulo do bot.
     await revokeConsentForStop(prisma, parsed.fromPhone, parsed.text);
-    return;
+    return false;
   }
-  await processOne(
+  return processOne(
     prisma,
     ctx as BotReplyCtx,
     config as EvolutionConfig,
@@ -686,7 +691,7 @@ async function processOne(
   parsed: ParsedInbound,
   cap: number,
   log: FastifyBaseLogger
-): Promise<void> {
+): Promise<boolean> {
   // Não-texto escala ao staff sem resposta automática; número que não é
   // cliente igual — as duas regras são linha dura do plano anti-ban. O
   // matching é o mesmo do pipeline partilhado (dígitos normalizados +
@@ -705,7 +710,7 @@ async function processOne(
         log.warn({ err }, "evolution-bot escalate failed")
       );
     }
-    return;
+    return false;
   }
   if (dailyCapExceeded(cap)) {
     if (!dayCapNotified) {
@@ -722,15 +727,15 @@ async function processOne(
     // PARAR/STOP é legal: a revogação corre mesmo acima do teto — só o
     // envio da confirmação fica suprimido (anti-ban).
     if (!(parsed.text && isStopText(parsed.text))) {
-      return;
+      return false;
     }
-    await handleInboundMessage(ctx, msg, {
+    const out = await handleInboundMessage(ctx, msg, {
       channelLabel: "WhatsApp",
       rateLimitPerHour: RATE_LIMIT_PER_HOUR,
       send: () => Promise.resolve(true),
       silentSend: true,
     });
-    return;
+    return Boolean(out?.receiptIncomplete);
   }
 
   // Reserva o slot diário ANTES da resposta (inclui o atraso "a
@@ -749,4 +754,5 @@ async function processOne(
   if (out === null || out.reply.text.length === 0) {
     dayCount -= 1;
   }
+  return Boolean(out?.receiptIncomplete);
 }

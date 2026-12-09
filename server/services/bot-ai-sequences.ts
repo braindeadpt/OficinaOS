@@ -126,8 +126,25 @@ async function enqueueInTransaction(
   const dueAt = dueAtFor(now, input.debounceSeconds, maxWaitUntil);
 
   if (sequence) {
+    const supersededReceipt = await tx.botInboundReceipt.findUnique({
+      select: { replySubmittedAt: true },
+      where: {
+        channel_externalId: {
+          channel: input.channel,
+          externalId: `bot-ai-sequence:${sequence.id}:${sequence.generation}`,
+        },
+      },
+    });
+    // Sem submissão da geração anterior o transporte ainda não foi chamado:
+    // a reserva AT2 passa para a geração substituta. A marcação de submissão
+    // é escrita com o lock da sequência, por isso esta leitura é linearizável;
+    // uma submissão registada é entrega incerta/aceite e consome a reserva.
+    const transferSlot = supersededReceipt?.replySubmittedAt == null;
     sequence = await tx.botAiReplySequence.update({
       data: {
+        aiReplySlotClaimedAt: transferSlot
+          ? sequence.aiReplySlotClaimedAt
+          : null,
         attemptCount: 0,
         reservedGeneration: null,
         reservedReply: null,
@@ -212,7 +229,12 @@ export async function enqueueBotAiSequenceMessage(
 /** Cancela a espera (PARAR ou conversa assumida) e invalida processamento em curso. */
 export async function cancelBotAiSequence(
   prisma: PrismaClient,
-  input: { channel: string; countryCode?: string; phone: string }
+  input: {
+    channel: string;
+    countryCode?: string;
+    externalId?: string;
+    phone: string;
+  }
 ): Promise<void> {
   const countryCode = input.countryCode ?? "PT";
   const conversationKey = inboxConversationKey(
@@ -224,10 +246,24 @@ export async function cancelBotAiSequence(
   await prisma.$transaction(async (tx) => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${conversationKey}, 0))`;
     const now = new Date();
+    if (input.externalId) {
+      const receiptKey = {
+        channel: input.channel,
+        externalId: input.externalId,
+      };
+      const receipt = await tx.botInboundReceipt.findUnique({
+        select: { sequenceCancelledAt: true },
+        where: { channel_externalId: receiptKey },
+      });
+      if (receipt?.sequenceCancelledAt) {
+        return;
+      }
+    }
     // ON CONFLICT ... DO UPDATE locks the parent before deleting its children.
     const sequence = await tx.botAiReplySequence.upsert({
       where: { conversationKey },
       update: {
+        aiReplySlotClaimedAt: null,
         cancelVersion: { increment: 1 },
         generation: { increment: 1 },
         claimToken: null,
@@ -254,6 +290,17 @@ export async function cancelBotAiSequence(
     await tx.botAiReplySequenceMessage.deleteMany({
       where: { sequenceId: sequence.id },
     });
+    if (input.externalId) {
+      const receiptKey = {
+        channel: input.channel,
+        externalId: input.externalId,
+      };
+      await tx.botInboundReceipt.upsert({
+        create: { ...receiptKey, sequenceCancelledAt: now },
+        update: { sequenceCancelledAt: now },
+        where: { channel_externalId: receiptKey },
+      });
+    }
   });
 }
 
@@ -382,6 +429,7 @@ export async function finishBotAiSequenceSuccess(
     });
     await tx.botAiReplySequence.update({
       data: {
+        aiReplySlotClaimedAt: null,
         reservedGeneration: null,
         reservedReply: null,
         claimToken: null,
