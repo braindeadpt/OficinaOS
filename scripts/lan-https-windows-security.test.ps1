@@ -84,7 +84,7 @@ try {
   Assert ($rc -eq 0) "B: harden sai 0 (era $rc)"
 
   function Assert-KeyAcl([string]$target, [string]$label, [bool]$expectProtected) {
-    $acl = Get-Acl $target
+    $acl = Get-Acl -LiteralPath $target
     if ($expectProtected) {
       Assert $acl.AreAccessRulesProtected "${label}: heranca desligada"
     }
@@ -103,13 +103,13 @@ try {
 
   Write-Output 'C) ACL — caminho com caracteres wildcard'
   $wildcardRoot = Join-Path $env:TEMP ('oficinaos-[shop]-acl-' + [guid]::NewGuid().ToString('N'))
-  New-Item -ItemType Directory -Force $wildcardRoot | Out-Null
+  [System.IO.Directory]::CreateDirectory($wildcardRoot) | Out-Null
   try {
     $rc = Invoke-ScriptFile $aclScript @('-Path', $wildcardRoot)
     Assert ($rc -eq 0) "C: caminho com parentesis retos sai 0 (era $rc)"
     Assert-KeyAcl $wildcardRoot 'C: diretorio wildcard' $true
   } finally {
-    Remove-Item $wildcardRoot -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $wildcardRoot -Recurse -Force -ErrorAction SilentlyContinue
   }
 } finally {
   Remove-Item $aclRoot -Recurse -Force -ErrorAction SilentlyContinue

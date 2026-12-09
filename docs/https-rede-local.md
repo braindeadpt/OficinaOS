@@ -109,7 +109,7 @@ Fora de Docker, `LAN_HTTPS_PUBLIC_PORT=0` é igualmente uma contingência HTTP-o
 
 No instalador de serviço, a regra permanente de firewall abre apenas o HTTP (`4000`). A regra `OficinaOS HTTPS LAN` é criada pela app apenas enquanto existe certificado válido carregado, fica limitada ao `bun.exe` bundled que abre o socket e aos perfis **Privado/Domínio** — nunca Público — e é removida quando o certificado sai/expira, quando `LAN_HTTPS_PUBLIC_PORT=0` ou ao desinstalar. O HTTP permanece disponível como reserva.
 
-No caminho portátil, antes de escrever qualquer chave a app fecha a ACL NTFS de `data\lan-https`: sem herança alargada e sem `Users`, com acesso apenas ao utilizador que corre a app, SYSTEM, NETWORK SERVICE e Administrators. Uma falha de ACL impede a escrita da chave em vez de a deixar sem proteção.
+No caminho portátil, antes de escrever qualquer chave a app fecha a ACL NTFS de `data\lan-https`: sem herança alargada e sem `Users`, com acesso apenas ao utilizador que corre a app, SYSTEM e Administrators. Uma falha de ACL impede a escrita da chave em vez de a deixar sem proteção.
 
 A app tenta descobrir o IPv4 nesta ordem:
 
