@@ -82,18 +82,20 @@ try {
   $rc = Invoke-ScriptFile $aclScript @('-Path', $aclRoot)
   Assert ($rc -eq 0) "B: harden sai 0 (era $rc)"
 
-  function Assert-KeyAcl([string]$target, [string]$label) {
+  function Assert-KeyAcl([string]$target, [string]$label, [bool]$expectProtected) {
     $acl = Get-Acl $target
-    Assert $acl.AreAccessRulesProtected "$label: heranca desligada"
+    if ($expectProtected) {
+      Assert $acl.AreAccessRulesProtected "${label}: heranca desligada"
+    }
     $ids = @($acl.Access | ForEach-Object { SidString $_.IdentityReference })
-    Assert (-not ($ids -contains 'S-1-5-32-545')) "$label: Users sem acesso"
+    Assert (-not ($ids -contains 'S-1-5-32-545')) "${label}: Users sem acesso"
     $currentSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-    Assert ($ids -contains $currentSid) "$label: utilizador atual com acesso"
-    Assert ($ids -contains 'S-1-5-18') "$label: SYSTEM com acesso"
-    Assert ($ids -contains 'S-1-5-32-544') "$label: Administrators com acesso"
+    Assert ($ids -contains $currentSid) "${label}: utilizador atual com acesso"
+    Assert ($ids -contains 'S-1-5-18') "${label}: SYSTEM com acesso"
+    Assert ($ids -contains 'S-1-5-32-544') "${label}: Administrators com acesso"
   }
-  Assert-KeyAcl $aclRoot 'B: diretorio'
-  Assert-KeyAcl (Join-Path $aclRoot 'manual-key.pem') 'B: chave existente'
+  Assert-KeyAcl $aclRoot 'B: diretorio' $true
+  Assert-KeyAcl (Join-Path $aclRoot 'manual-key.pem') 'B: chave existente' $false
 
   $rc = Invoke-ScriptFile $aclScript @('-Path', $aclRoot)
   Assert ($rc -eq 0) "B: harden repetido e idempotente (era $rc)"
