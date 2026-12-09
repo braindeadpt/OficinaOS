@@ -1563,6 +1563,18 @@ model ShopSettings {
   @@map("shop_settings")
 }
 
+model AppUpdateCache {
+  id          String    @id
+  latest      String?
+  releaseUrl  String?
+  etag        String?
+  checkedAt   DateTime? @db.Timestamptz
+  nextCheckAt DateTime  @db.Timestamptz
+  updatedAt   DateTime  @updatedAt @db.Timestamptz
+
+  @@map("app_update_cache")
+}
+
 enum WhatsAppMigrationEventType {
   LOCAL_FALLBACK
   LOCAL_TOKEN_PURGED

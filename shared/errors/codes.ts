@@ -182,6 +182,10 @@ export const ERRORS = {
     message: "errors.feedback_not_configured",
   },
   FEEDBACK_FAILED: { status: 502, message: "errors.feedback_failed" },
+  UPDATE_CONFIRMATION_UNAVAILABLE: {
+    status: 503,
+    message: "errors.update_confirmation_unavailable",
+  },
 
   // ── Quotes ─────────────────────────────────────────────────────────────
   QUOTE_NOT_FOUND: { status: 404, message: "errors.quote_not_found" },

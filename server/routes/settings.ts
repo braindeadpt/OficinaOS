@@ -510,7 +510,7 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
         summary: "Check GitHub Releases for a newer OficinaOS version",
       },
     },
-    async (_req, reply) => reply.send(await getUpdateState())
+    async (_req, reply) => reply.send(await getUpdateState(app.prisma))
   );
 
   app.get(
@@ -521,7 +521,7 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
         summary: "In-app update progress (state machine + version info)",
       },
     },
-    async (_req, reply) => reply.send(await getUpdateState())
+    async (_req, reply) => reply.send(await getUpdateState(app.prisma))
   );
 
   app.post(
@@ -531,9 +531,22 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
       schema: {
         tags: ["settings"],
         summary: "Start a lightweight in-app update (backup + rollback)",
+        body: {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            expectedVersion: { type: "string", minLength: 1 },
+          },
+          required: ["expectedVersion"],
+        },
       },
     },
-    async (_req, reply) => reply.code(202).send(await startUpdate())
+    async (req, reply) => {
+      const { expectedVersion } = req.body as { expectedVersion: string };
+      return reply
+        .code(202)
+        .send(await startUpdate(app.prisma, expectedVersion));
+    }
   );
 
   app.put(

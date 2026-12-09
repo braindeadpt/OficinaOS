@@ -1,14 +1,24 @@
 import { createHash } from "node:crypto";
-import { mkdtempSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { resetAppVersionCache } from "../services/app-version.service.js";
 import {
   buildPaths,
   detectInstallMode,
   isUpdateInProgress,
   readUpdateStatus,
+  releaseDownloadBase,
+  startUpdate,
   verifySha256,
 } from "../services/update.service.js";
 
@@ -24,6 +34,7 @@ const mkTmp = () => {
 };
 
 afterEach(async () => {
+  resetAppVersionCache();
   if (tmp) {
     await rm(tmp, { recursive: true, force: true });
     tmp = null;
@@ -142,6 +153,307 @@ describe("isUpdateInProgress", () => {
         isUpdateInProgress({ state, detail: "", updatedAt: "" } as never)
       ).toBe(false);
     }
+  });
+});
+
+function fakeUpdateCachePrisma() {
+  const row = {
+    checkedAt: new Date(),
+    etag: null,
+    latest: "99.0.0",
+    nextCheckAt: new Date(Date.now() + 60_000),
+    releaseUrl: "https://example.com/release/v99.0.0",
+  };
+  const upsert = vi.fn(
+    async (_args: { update: { etag: string | null; latest: string } }) => row
+  );
+  return {
+    prisma: {
+      appUpdateCache: {
+        findUnique: async () => row,
+        upsert,
+      },
+    } as never,
+    row,
+    upsert,
+  };
+}
+
+function updateTestDeps(dir: string) {
+  const stagingDir = path.join(dir, "staging");
+  const paths = {
+    appDir: dir,
+    applyScript: path.join(stagingDir, "update-apply.ps1"),
+    backupScript: path.join(dir, "BACKUP.ps1"),
+    installRoot: dir,
+    launchScript: path.join(dir, "update-launch.ps1"),
+    stagingDir,
+    statusFile: path.join(stagingDir, "status.json"),
+    workDir: dir,
+    zipFile: path.join(stagingDir, "oficinaos-app-update.zip"),
+  };
+  const applyUpdateImpl = vi.fn(() => Promise.resolve());
+  return {
+    applyUpdateImpl,
+    deps: {
+      applyUpdateImpl,
+      buildPathsImpl: () => paths,
+      detectInstallModeImpl: () => "portable",
+    },
+    paths,
+  };
+}
+
+describe("startUpdate fresh release confirmation", () => {
+  it.each([
+    403, 429,
+  ])("refuses to install when the fresh GitHub check answers %i", async (status) => {
+    const dir = mkTmp();
+    const { applyUpdateImpl, deps, paths } = updateTestDeps(dir);
+    const freshDenied = vi.fn(async () => new Response(null, { status }));
+
+    await expect(
+      startUpdate(
+        fakeUpdateCachePrisma().prisma,
+        "99.0.0",
+        freshDenied as unknown as typeof fetch,
+        deps as never
+      )
+    ).rejects.toMatchObject({ code: "UPDATE_CONFIRMATION_UNAVAILABLE" });
+    expect(applyUpdateImpl).not.toHaveBeenCalled();
+    expect(existsSync(paths.stagingDir)).toBe(false);
+  });
+
+  it("refuses to install when the fresh GitHub check is unreachable", async () => {
+    const dir = mkTmp();
+    const { applyUpdateImpl, deps, paths } = updateTestDeps(dir);
+    const offline = vi.fn(() => Promise.reject(new Error("network down")));
+
+    await expect(
+      startUpdate(
+        fakeUpdateCachePrisma().prisma,
+        "99.0.0",
+        offline as unknown as typeof fetch,
+        deps as never
+      )
+    ).rejects.toMatchObject({ code: "UPDATE_CONFIRMATION_UNAVAILABLE" });
+    expect(applyUpdateImpl).not.toHaveBeenCalled();
+    expect(existsSync(paths.stagingDir)).toBe(false);
+  });
+
+  it("refuses to install when the fresh check no longer confirms the same release", async () => {
+    const dir = mkTmp();
+    const { applyUpdateImpl, deps } = updateTestDeps(dir);
+    const olderRelease = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            html_url: "https://example.com/release/v98.0.0",
+            tag_name: "v98.0.0",
+          }),
+          { status: 200 }
+        )
+    );
+
+    await expect(
+      startUpdate(
+        fakeUpdateCachePrisma().prisma,
+        "99.0.0",
+        olderRelease as unknown as typeof fetch,
+        deps as never
+      )
+    ).rejects.toMatchObject({ code: "UPDATE_CONFIRMATION_UNAVAILABLE" });
+    expect(applyUpdateImpl).not.toHaveBeenCalled();
+  });
+
+  it("starts the install after a fresh successful confirmation of the same release", async () => {
+    const dir = mkTmp();
+    const { applyUpdateImpl, deps, paths } = updateTestDeps(dir);
+    const freshOk = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            html_url: "https://example.com/release/v99.0.0",
+            tag_name: "v99.0.0",
+          }),
+          { status: 200 }
+        )
+    );
+
+    const result = await startUpdate(
+      fakeUpdateCachePrisma().prisma,
+      "99.0.0",
+      freshOk as unknown as typeof fetch,
+      deps as never
+    );
+
+    expect(freshOk).toHaveBeenCalledTimes(1);
+    expect(applyUpdateImpl).toHaveBeenCalledTimes(1);
+    expect(result.status.state).toBe("downloading");
+    expect(JSON.parse(readFileSync(paths.statusFile, "utf-8")).detail).toBe(
+      "99.0.0"
+    );
+  });
+
+  it("refuses a start for a version different from the one shown", async () => {
+    const dir = mkTmp();
+    const { applyUpdateImpl, deps } = updateTestDeps(dir);
+    const freshOk = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            html_url: "https://example.com/release/v99.0.0",
+            tag_name: "v99.0.0",
+          }),
+          { status: 200 }
+        )
+    );
+
+    await expect(
+      startUpdate(
+        fakeUpdateCachePrisma().prisma,
+        "98.0.0",
+        freshOk as unknown as typeof fetch,
+        deps as never
+      )
+    ).rejects.toMatchObject({ code: "UPDATE_CONFIRMATION_UNAVAILABLE" });
+    expect(freshOk).not.toHaveBeenCalled();
+    expect(applyUpdateImpl).not.toHaveBeenCalled();
+  });
+
+  it("stores the newer fresh release after rejecting a stale cached target", async () => {
+    const dir = mkTmp();
+    const { applyUpdateImpl, deps } = updateTestDeps(dir);
+    const cache = fakeUpdateCachePrisma();
+    const newerRelease = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            html_url: "https://example.com/release/v100.0.0",
+            tag_name: "v100.0.0",
+          }),
+          {
+            status: 200,
+            headers: { etag: '"fresh-etag"' },
+          }
+        )
+    );
+
+    await expect(
+      startUpdate(
+        cache.prisma,
+        "99.0.0",
+        newerRelease as unknown as typeof fetch,
+        deps as never
+      )
+    ).rejects.toMatchObject({ code: "UPDATE_CONFIRMATION_UNAVAILABLE" });
+
+    expect(applyUpdateImpl).not.toHaveBeenCalled();
+    expect(cache.upsert).toHaveBeenCalled();
+    const write = cache.upsert.mock.calls.at(-1)?.[0];
+    expect(write?.update.latest).toBe("100.0.0");
+    expect(write?.update.etag).toBe('"fresh-etag"');
+  });
+
+  it("rejects a second start while the first is awaiting confirmation", async () => {
+    const dir = mkTmp();
+    const { applyUpdateImpl, deps, paths } = updateTestDeps(dir);
+    let resolveFresh!: (response: Response) => void;
+    const freshGate = new Promise<Response>((resolve) => {
+      resolveFresh = resolve;
+    });
+    const controlledFetch = vi.fn(() => freshGate);
+
+    const first = startUpdate(
+      fakeUpdateCachePrisma().prisma,
+      "99.0.0",
+      controlledFetch as unknown as typeof fetch,
+      deps as never
+    );
+    for (let i = 0; i < 20 && controlledFetch.mock.calls.length === 0; i += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    expect(controlledFetch).toHaveBeenCalledTimes(1);
+
+    await expect(
+      startUpdate(
+        fakeUpdateCachePrisma().prisma,
+        "99.0.0",
+        controlledFetch as unknown as typeof fetch,
+        deps as never
+      )
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(controlledFetch).toHaveBeenCalledTimes(1);
+
+    resolveFresh(
+      new Response(
+        JSON.stringify({
+          html_url: "https://example.com/release/v99.0.0",
+          tag_name: "v99.0.0",
+        }),
+        { status: 200 }
+      )
+    );
+    await expect(first).resolves.toMatchObject({
+      status: { state: "downloading" },
+    });
+    expect(applyUpdateImpl).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(readFileSync(paths.statusFile, "utf-8")).detail).toBe(
+      "99.0.0"
+    );
+  });
+
+  it("rechecks the on-disk status before replacing staging", async () => {
+    const dir = mkTmp();
+    const { applyUpdateImpl, deps, paths } = updateTestDeps(dir);
+    let resolveFresh!: (response: Response) => void;
+    const freshGate = new Promise<Response>((resolve) => {
+      resolveFresh = resolve;
+    });
+    const controlledFetch = vi.fn(() => freshGate);
+
+    const first = startUpdate(
+      fakeUpdateCachePrisma().prisma,
+      "99.0.0",
+      controlledFetch as unknown as typeof fetch,
+      deps as never
+    );
+    for (let i = 0; i < 20 && controlledFetch.mock.calls.length === 0; i += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    mkdirSync(paths.stagingDir, { recursive: true });
+    writeFileSync(
+      paths.statusFile,
+      JSON.stringify({
+        state: "downloading",
+        detail: "external",
+        updatedAt: new Date().toISOString(),
+      })
+    );
+
+    resolveFresh(
+      new Response(
+        JSON.stringify({
+          html_url: "https://example.com/release/v99.0.0",
+          tag_name: "v99.0.0",
+        }),
+        { status: 200 }
+      )
+    );
+
+    await expect(first).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(applyUpdateImpl).not.toHaveBeenCalled();
+    expect(JSON.parse(readFileSync(paths.statusFile, "utf-8")).detail).toBe(
+      "external"
+    );
+  });
+});
+
+describe("releaseDownloadBase", () => {
+  it("pins asset downloads to the release tag shown to the operator", () => {
+    expect(releaseDownloadBase("1.2.3")).toBe(
+      "https://github.com/braindeadpt/OficinaOS/releases/download/v1.2.3"
+    );
   });
 });
 

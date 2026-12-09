@@ -15,8 +15,13 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { AppError } from "@shared/errors/app-error.js";
 import { assertNotDemoMode } from "../lib/demo.js";
+import type { DbClient } from "../repositories/types.js";
 import { logger } from "../utils/logger.js";
-import { getAppVersionInfo } from "./app-version.service.js";
+import {
+  fetchFreshLatestRelease,
+  getAppVersionInfo,
+  storeFreshLatestRelease,
+} from "./app-version.service.js";
 
 // In-app updater (service & portable modes). The server can't replace its own
 // files while running, so it downloads the light app-update zip, verifies the
@@ -65,8 +70,8 @@ const UPDATE_SHA = "oficinaos-app-update.zip.sha256";
 // restoring app.prev when a file was locked).
 const APPLY_SCRIPT = "update-apply.ps1";
 const APPLY_SCRIPT_SHA = `${APPLY_SCRIPT}.sha256`;
-const RELEASES_LATEST_DOWNLOAD =
-  "https://github.com/braindeadpt/OficinaOS/releases/latest/download";
+const RELEASES_DOWNLOAD =
+  "https://github.com/braindeadpt/OficinaOS/releases/download";
 const IN_PROGRESS: ReadonlySet<UpdatePhase> = new Set([
   "downloading",
   "starting",
@@ -80,6 +85,8 @@ const IN_PROGRESS: ReadonlySet<UpdatePhase> = new Set([
 // file is this old and still "in progress" the script died with the server.
 const STALE_MS = 45 * 60 * 1000;
 const DOWNLOAD_TIMEOUT_MS = 15 * 60 * 1000;
+
+let updateAdmissionHeld = false;
 
 const IDLE: UpdateStatus = {
   state: "idle",
@@ -187,11 +194,32 @@ export function verifySha256(file: string, expected: string): boolean {
   return actual === hex;
 }
 
-export async function getUpdateState(): Promise<UpdateState> {
-  const info = await getAppVersionInfo();
-  const installMode = detectInstallMode();
+// release.yml only publishes v<package.json version> tags. Pin the exact
+// version shown to the operator instead of following releases/latest/download.
+export function releaseDownloadBase(version: string): string {
+  return `${RELEASES_DOWNLOAD}/v${encodeURIComponent(version)}`;
+}
+
+interface UpdateDeps {
+  applyUpdateImpl?: typeof applyUpdate;
+  buildPathsImpl?: typeof buildPaths;
+  detectInstallModeImpl?: typeof detectInstallMode;
+}
+
+export async function getUpdateState(
+  prisma: DbClient,
+  deps: UpdateDeps = {}
+): Promise<UpdateState> {
+  const info = await getAppVersionInfo(prisma);
+  const detectInstall = deps.detectInstallModeImpl ?? detectInstallMode;
+  const buildUpdatePaths = deps.buildPathsImpl ?? buildPaths;
+  const installMode = detectInstall();
   const appDir = process.cwd();
-  const paths = buildPaths(installMode, appDir, process.env.ProgramData ?? "");
+  const paths = buildUpdatePaths(
+    installMode,
+    appDir,
+    process.env.ProgramData ?? ""
+  );
   const scriptShips =
     existsSync(path.join(appDir, "scripts", "update-apply.ps1")) &&
     existsSync(path.join(appDir, "scripts", "update-launch.ps1"));
@@ -257,24 +285,18 @@ function secureStagingDir(dir: string, strict: boolean): void {
 
 async function applyUpdate(
   state: UpdateState,
+  targetVersion: string,
   paths: Paths,
   setStatus: (s: UpdateStatus) => void,
   fetchImpl: typeof fetch
 ): Promise<void> {
   const now = () => new Date().toISOString();
+  const downloadBase = releaseDownloadBase(targetVersion);
   try {
     const shaFile = path.join(paths.stagingDir, UPDATE_SHA);
     await Promise.all([
-      downloadFile(
-        `${RELEASES_LATEST_DOWNLOAD}/${UPDATE_ZIP}`,
-        paths.zipFile,
-        fetchImpl
-      ),
-      downloadFile(
-        `${RELEASES_LATEST_DOWNLOAD}/${UPDATE_SHA}`,
-        shaFile,
-        fetchImpl
-      ),
+      downloadFile(`${downloadBase}/${UPDATE_ZIP}`, paths.zipFile, fetchImpl),
+      downloadFile(`${downloadBase}/${UPDATE_SHA}`, shaFile, fetchImpl),
     ]);
     const sha = await readFile(shaFile, "utf-8");
     if (!verifySha256(paths.zipFile, sha)) {
@@ -300,12 +322,12 @@ async function applyUpdate(
   try {
     await Promise.all([
       downloadFile(
-        `${RELEASES_LATEST_DOWNLOAD}/${APPLY_SCRIPT}`,
+        `${downloadBase}/${APPLY_SCRIPT}`,
         paths.applyScript,
         fetchImpl
       ),
       downloadFile(
-        `${RELEASES_LATEST_DOWNLOAD}/${APPLY_SCRIPT_SHA}`,
+        `${downloadBase}/${APPLY_SCRIPT_SHA}`,
         applyShaFile,
         fetchImpl
       ),
@@ -376,48 +398,106 @@ async function applyUpdate(
 }
 
 export async function startUpdate(
-  fetchImpl: typeof fetch = fetch
+  prisma: DbClient,
+  expectedVersion?: string,
+  fetchImpl: typeof fetch = fetch,
+  deps: UpdateDeps = {}
 ): Promise<UpdateState> {
   // Self-update spawns a PowerShell that swaps the install — never on a
   // shared public demo.
   assertNotDemoMode();
-  const state = await getUpdateState();
-  if (!(state.updateAvailable && state.latest)) {
-    throw new AppError("VALIDATION_ERROR", { reason: "no update available" });
-  }
-  if (!state.canSelfUpdate) {
-    throw new AppError("VALIDATION_ERROR", {
-      reason: `self-update not supported in ${state.installMode} mode`,
-    });
-  }
-  if (isUpdateInProgress(state.status)) {
+  // Confirmação ao GitHub é uma espera longa: a admissão exclusiva impede
+  // que dois pedidos autorizados pisem o mesmo staging/status.
+  if (updateAdmissionHeld) {
     throw new AppError("CONFLICT", { reason: "update already running" });
   }
+  updateAdmissionHeld = true;
+  try {
+    if (!expectedVersion) {
+      throw new AppError("VALIDATION_ERROR", {
+        reason: "expected version required",
+      });
+    }
+    const state = await getUpdateState(prisma, deps);
+    const targetVersion = state.latest;
+    if (!(state.updateAvailable && targetVersion)) {
+      throw new AppError("VALIDATION_ERROR", { reason: "no update available" });
+    }
+    if (!state.canSelfUpdate) {
+      throw new AppError("VALIDATION_ERROR", {
+        reason: `self-update not supported in ${state.installMode} mode`,
+      });
+    }
+    if (isUpdateInProgress(state.status)) {
+      throw new AppError("CONFLICT", { reason: "update already running" });
+    }
+    if (expectedVersion !== targetVersion) {
+      logger.warn(
+        { expected: expectedVersion, actual: targetVersion },
+        "update install: selected release changed"
+      );
+      throw new AppError("UPDATE_CONFIRMATION_UNAVAILABLE", {
+        reason: "selected release changed",
+      });
+    }
 
-  const paths = buildPaths(
-    state.installMode,
-    process.cwd(),
-    process.env.ProgramData ?? ""
-  );
-  // Apagar e recriar: um utilizador local que criasse a pasta antes ficava
-  // dono dela — e o owner pode sempre reescrever a ACL (WRITE_DAC implicito).
-  // Recriada em cada update, o dono e a conta da instalacao.
-  rmSync(paths.stagingDir, { recursive: true, force: true });
-  mkdirSync(paths.stagingDir, { recursive: true });
-  secureStagingDir(paths.stagingDir, state.installMode === "service");
-  const setStatus = (s: UpdateStatus) =>
-    writeFileSync(paths.statusFile, JSON.stringify(s));
-  const now = () => new Date().toISOString();
+    const freshRelease = await fetchFreshLatestRelease(fetchImpl);
+    if (freshRelease) {
+      await storeFreshLatestRelease(prisma, freshRelease);
+    }
+    const sameRelease =
+      freshRelease !== null &&
+      freshRelease.latest === targetVersion &&
+      (state.releaseUrl === null ||
+        freshRelease.releaseUrl === state.releaseUrl);
+    if (!sameRelease) {
+      logger.warn(
+        { expected: targetVersion, actual: freshRelease?.latest ?? null },
+        "update install: fresh release confirmation failed"
+      );
+      throw new AppError("UPDATE_CONFIRMATION_UNAVAILABLE", {
+        reason: "fresh release confirmation failed",
+      });
+    }
 
-  setStatus({ state: "downloading", detail: state.latest, updatedAt: now() });
+    const buildUpdatePaths = deps.buildPathsImpl ?? buildPaths;
+    const paths = buildUpdatePaths(
+      state.installMode,
+      process.cwd(),
+      process.env.ProgramData ?? ""
+    );
+    // A espera da confirmação pode ter coincidido com um arranque externo;
+    // relê o estado imediatamente antes de apagar o staging.
+    if (isUpdateInProgress(readUpdateStatus(paths.statusFile))) {
+      throw new AppError("CONFLICT", { reason: "update already running" });
+    }
+    // Apagar e recriar: um utilizador local que criasse a pasta antes ficava
+    // dono dela — e o owner pode sempre reescrever a ACL (WRITE_DAC implicito).
+    // Recriada em cada update, o dono e a conta da instalacao.
+    rmSync(paths.stagingDir, { recursive: true, force: true });
+    mkdirSync(paths.stagingDir, { recursive: true });
+    secureStagingDir(paths.stagingDir, state.installMode === "service");
+    const setStatus = (s: UpdateStatus) =>
+      writeFileSync(paths.statusFile, JSON.stringify(s));
+    const now = () => new Date().toISOString();
 
-  // O download (~90 MB) corre em background — a rota responde logo e o
-  // cliente acompanha via GET /settings/update/status (o timeout de 15 s
-  // do axios cortava o POST a meio do download). Erros vão para o status
-  // file; o catch aqui só impede um unhandled rejection.
-  applyUpdate(state, paths, setStatus, fetchImpl).catch((err) =>
-    logger.error({ err }, "update apply failed")
-  );
+    setStatus({
+      state: "downloading",
+      detail: targetVersion,
+      updatedAt: now(),
+    });
 
-  return { ...state, status: readUpdateStatus(paths.statusFile) };
+    // O download (~90 MB) corre em background — a rota responde logo e o
+    // cliente acompanha via GET /settings/update/status (o timeout de 15 s
+    // do axios cortava o POST a meio do download). Erros vão para o status
+    // file; o catch aqui só impede um unhandled rejection.
+    const applyUpdateImpl = deps.applyUpdateImpl ?? applyUpdate;
+    applyUpdateImpl(state, targetVersion, paths, setStatus, fetchImpl).catch(
+      (err) => logger.error({ err }, "update apply failed")
+    );
+
+    return { ...state, status: readUpdateStatus(paths.statusFile) };
+  } finally {
+    updateAdmissionHeld = false;
+  }
 }

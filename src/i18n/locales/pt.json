@@ -592,6 +592,7 @@
     "unexpected_body": "Ocorreu um erro inesperado. Por favor, recarregue a página.",
     "unexpected_reload": "Recarregar",
     "unexpected_title": "Algo correu mal",
+    "update_confirmation_unavailable": "Não foi possível confirmar a atualização no GitHub. Tente mais tarde.",
     "update_customer": "Falha ao atualizar o cliente",
     "update_job": "Falha ao atualizar o trabalho",
     "update_notification_template": "Falha ao atualizar o modelo de notificação",
