@@ -41,7 +41,12 @@ import {
 } from "./import-catalog.service.js";
 import { processCustomerRows } from "./import-customers.service.js";
 import { processJobRows } from "./import-jobs.service.js";
-import { type ImportLineageCollector, lineagePick } from "./import-lineage.js";
+import {
+  IMPORT_UNDO_PROVENANCE_KEY,
+  type ImportLineageCollector,
+  importUndoProvenance,
+  lineagePick,
+} from "./import-lineage.js";
 import {
   IMPORT_STOCK_SOURCE,
   IMPORT_UNDO_STOCK_SOURCE,
@@ -389,7 +394,8 @@ async function updatePartFromRow(
       Array<Record<string, unknown> & { name: string; stockQuantity: unknown }>
     >`
       SELECT "name", "code", "stockQuantity", "category", "defaultPrice",
-             "reorderLevel", "supplier", "supplierId", "externalRef", "isActive"
+             "reorderLevel", "supplier", "supplierId", "externalRef", "isActive",
+             "updatedAt"
       FROM "parts_catalog"
       WHERE "id" = ${existing.id}
       FOR UPDATE
@@ -406,6 +412,7 @@ async function updatePartFromRow(
     const patch = changedPatch(lockedRow, partCatalogPatch(row, supplierId));
     const mutationValues: Record<string, unknown> = { ...patch };
     const previousValues = lineagePick(lockedRow, Object.keys(patch));
+    let mutationUpdatedAt: unknown = lockedRow.updatedAt;
     if (
       collector &&
       row.stock !== undefined &&
@@ -430,7 +437,11 @@ async function updatePartFromRow(
     }
     const patchChanged = Object.keys(patch).length > 0;
     if (patchChanged) {
-      await tx.partsCatalog.update({ where: { id: existing.id }, data: patch });
+      const updated = await tx.partsCatalog.update({
+        data: patch,
+        where: { id: existing.id },
+      });
+      mutationUpdatedAt = updated.updatedAt;
     }
     const stockChanged = await adjustImportedPartStock(
       tx,
@@ -440,6 +451,10 @@ async function updatePartFromRow(
       userId,
       mutationValues,
       previousValues
+    );
+    previousValues[IMPORT_UNDO_PROVENANCE_KEY] = importUndoProvenance(
+      lockedRow.updatedAt,
+      mutationUpdatedAt
     );
     changed = patchChanged || stockChanged;
     lineage = changed ? { mutationValues, previousValues } : undefined;
@@ -754,7 +769,8 @@ async function updateRepairFromRow(
     const locked = await tx.$queryRaw<
       Array<Record<string, unknown> & { name: string }>
     >`
-      SELECT "name", "category", "defaultPrice", "warrantyDays", "isActive"
+      SELECT "name", "category", "defaultPrice", "warrantyDays", "isActive",
+             "updatedAt"
       FROM "repair_catalog"
       WHERE "id" = ${existing.id}
       FOR UPDATE
@@ -769,14 +785,19 @@ async function updateRepairFromRow(
     }
     const patch = changedPatch(lockedRow, repairCatalogPatch(row));
     if (Object.keys(patch).length > 0) {
-      await tx.repairCatalog.update({
-        where: { id: existing.id },
+      const updated = await tx.repairCatalog.update({
         data: patch,
+        where: { id: existing.id },
       });
+      const previousValues = lineagePick(lockedRow, Object.keys(patch));
+      previousValues[IMPORT_UNDO_PROVENANCE_KEY] = importUndoProvenance(
+        lockedRow.updatedAt,
+        updated.updatedAt
+      );
       changed = true;
       lineage = {
         mutationValues: { ...patch },
-        previousValues: lineagePick(lockedRow, Object.keys(patch)),
+        previousValues,
       };
     }
   };

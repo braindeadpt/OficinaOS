@@ -191,7 +191,8 @@ export function markPreviewReady(
 export function claimPreview(
   previewId: string,
   entity: ImportEntity,
-  generation: string
+  generation: string,
+  physicalLineCount?: number
 ): ClaimedPreview {
   const session = sessionFor(previewId, entity);
   if (session.generation !== generation) {
@@ -213,6 +214,12 @@ export function claimPreview(
   }
   if (session.status !== "ready" || !session.rows) {
     throw new AppError("NOT_FOUND");
+  }
+  if (
+    physicalLineCount !== undefined &&
+    physicalLineCount !== session.rows.length
+  ) {
+    throw new AppError("VALIDATION_ERROR");
   }
   session.status = "running";
   return {

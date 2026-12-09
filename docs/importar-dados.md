@@ -153,16 +153,22 @@ Undo works in reverse write order:
   services are likewise kept when later sales, repairs, purchases, support or
   invoicing records reference them;
 - customer updates restore only fields that still hold the imported value;
-- a catalogue update is not reclaimed by an older batch when a later import
-  batch still owns the same field, even if the current value happens to match.
-  Ownership is field-scoped: a later batch that only changed an unrelated field
-  does not block the reversal. While that newer batch can still be undone, the
-  older undo is refused with a clear conflict so the owner can undo the newer
-  batch first. If the newer batch is already terminally blocked or outside its
-  own 30-day undo window, only the dependent row in the older batch is kept as
-  changed and unrelated rows can still be undone; once a later reversal
-  succeeds, that ownership is released even if another field in the same row
-  stayed blocked;
+- a catalogue update to a part or service is not reclaimed by an older batch
+  when a later import batch still owns the same field, even if the current
+  value happens to match. Ownership is field-scoped: a later batch that only
+  changed an unrelated field does not block the reversal. A persistent global
+  `writeOrder` sequences catalogue lineage writes, so two batches finished in
+  the same database millisecond cannot point at each other as the newer owner.
+  While that newer batch can still be undone, the older undo is refused with a
+  clear conflict so the owner can undo the newer batch first. If the newer
+  batch is already terminally blocked or outside its own 30-day undo window,
+  only the dependent row in the older batch is kept as changed and unrelated
+  rows can still be undone; once a later reversal succeeds, that ownership is
+  released even if another field in the same row stayed blocked. Catalogue
+  lineage also keeps non-personal `updatedAt` provenance for the before/after
+  write. A reversal restores that write provenance only when no unrelated write
+  happened after the import, which lets a fully reversed later import stop
+  blocking creation undo without hiding a genuine manual edit;
 - rows can be partially restored (for example stock restored while a manually
   edited price is left alone); the undo result is stored in the batch so an
   idempotent retry returns the same counts instead of empty zeros. An

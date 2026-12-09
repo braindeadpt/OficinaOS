@@ -5,6 +5,8 @@ import type {
 } from "@shared/schemas/data-io.schema";
 import type { DbClient } from "../repositories/types.js";
 
+export const IMPORT_UNDO_PROVENANCE_KEY = "__undoProvenance";
+
 /** Only the customer fields the importer writes and the undo can reverse or
  * verify. Operational consent/invoicing/remarketing state is never copied into
  * import lineage. */
@@ -16,6 +18,23 @@ export const CUSTOMER_IMPORT_LINEAGE_FIELDS = [
   "address",
   "notes",
 ] as const;
+
+function lineageTimestamp(value: unknown): string | null {
+  if (value instanceof Date) {
+    return value.toISOString();
+  }
+  return typeof value === "string" ? value : null;
+}
+
+export function importUndoProvenance(
+  previousUpdatedAt: unknown,
+  mutationUpdatedAt: unknown
+): { mutationUpdatedAt: string | null; previousUpdatedAt: string | null } {
+  return {
+    mutationUpdatedAt: lineageTimestamp(mutationUpdatedAt),
+    previousUpdatedAt: lineageTimestamp(previousUpdatedAt),
+  };
+}
 
 export function lineageScalar(value: unknown): unknown {
   if (value instanceof Date) {

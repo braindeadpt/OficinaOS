@@ -5,6 +5,7 @@ import { undoImportBatch } from "../services/import-batches.service.js";
 import { previewParts } from "../services/import-catalog.service.js";
 import {
   failInterruptedImportBatches,
+  IMPORT_UNDO_PROVENANCE_KEY,
   ImportLineageCollector,
 } from "../services/import-lineage.js";
 import { NON_IMPORT_MOVEMENT_COUNT_KEY } from "../services/import-stock-source.js";
@@ -276,6 +277,10 @@ function undoDb(options: {
     [String(part.id ?? "part-1")]: part,
     ...(options.extraParts ?? {}),
   };
+  const repair = { ...options.current };
+  const repairsById: Record<string, Record<string, unknown>> = {
+    [String(repair.id ?? "repair-1")]: repair,
+  };
   const batchRecord = {
     action: "create",
     batchId: "batch-1",
@@ -335,11 +340,34 @@ function undoDb(options: {
             (undoStateFilter?.notIn
               ? !undoStateFilter.notIn.includes(undoState as string)
               : false);
+          const entityFilter = where.entity as
+            | string
+            | { in?: string[] }
+            | undefined;
+          const recordFilter = where.recordId as
+            | string
+            | { in?: string[] }
+            | undefined;
+          const rowOrder = BigInt(
+            typeof row.writeOrder === "number" ||
+              typeof row.writeOrder === "bigint"
+              ? (row.writeOrder as number | bigint)
+              : ((row.writtenAt as Date | undefined)?.getTime() ?? 0) * 1000 +
+                  ((row.sequence as number | undefined) ?? 0)
+          );
+          const minOrder = (where.writeOrder as { gt?: bigint } | undefined)
+            ?.gt;
           return (
             row.action === where.action &&
-            row.entity === where.entity &&
-            row.id !== (where.id as { not?: string }).not &&
-            row.recordId === where.recordId &&
+            (typeof entityFilter === "string"
+              ? row.entity === entityFilter
+              : (entityFilter?.in ?? []).includes(row.entity as string)) &&
+            row.batchId !==
+              (where.batchId as { not?: string } | undefined)?.not &&
+            (typeof recordFilter === "string"
+              ? row.recordId === recordFilter
+              : (recordFilter?.in ?? []).includes(row.recordId as string)) &&
+            (minOrder === undefined || rowOrder > minOrder) &&
             included
           );
         });
@@ -364,6 +392,7 @@ function undoDb(options: {
     inboxConversation: { count: zeroCount },
     job: { count: zeroCount },
     jobPart: { count: zeroCount },
+    jobRepair: { count: zeroCount },
     purchaseOrder: { count: zeroCount },
     sale: { count: zeroCount },
     saleItem: { count: zeroCount },
@@ -426,6 +455,39 @@ function undoDb(options: {
         }
       ),
     },
+    repairCatalog: {
+      deleteMany: vi.fn((args: { where: Record<string, unknown> }) => {
+        const id = args.where.id as string;
+        if (!repairsById[id]) {
+          return Promise.resolve({ count: 0 });
+        }
+        delete repairsById[id];
+        return Promise.resolve({ count: 1 });
+      }),
+      findUnique: vi.fn((args: { where: { id: string } }) => {
+        const target = repairsById[args.where.id];
+        return Promise.resolve(target ? { ...target } : null);
+      }),
+      updateMany: vi.fn(
+        (args: {
+          data: Record<string, unknown>;
+          where: Record<string, unknown>;
+        }) => {
+          const target = repairsById[args.where.id as string];
+          if (!target) {
+            return Promise.resolve({ count: 0 });
+          }
+          const matches = Object.entries(args.where).every(([key, value]) =>
+            key === "id" ? target.id === value : target[key] === value
+          );
+          if (!matches) {
+            return Promise.resolve({ count: 0 });
+          }
+          Object.assign(target, args.data);
+          return Promise.resolve({ count: 1 });
+        }
+      ),
+    },
     stockMovement: {
       count: vi.fn(async () => 0),
       create: vi.fn((args: { data: Record<string, unknown> }) => {
@@ -443,6 +505,7 @@ function undoDb(options: {
     deleted: () => deleted,
     movements,
     part,
+    repair,
   };
 }
 
@@ -1525,28 +1588,264 @@ describe("desfazer lotes de importação", () => {
       }
     ).importBatchRecord;
     const lineageQuery = importBatchRecord.findMany.mock.calls[0]?.[0] as {
-      select: { stockMutation?: boolean };
-      where: { AND: Record<string, unknown>[]; stockMutation?: boolean };
+      select: { stockMutation?: boolean; writeOrder?: boolean };
+      where: {
+        entity?: { in?: string[] };
+        OR?: Record<string, unknown>[];
+        stockMutation?: boolean;
+        writeOrder?: { gt?: bigint };
+        writtenAt?: unknown;
+      };
     };
     expect(lineageQuery.select.stockMutation).toBe(true);
+    expect(lineageQuery.select.writeOrder).toBe(true);
     expect(lineageQuery.where.stockMutation).toBeUndefined();
-    expect(lineageQuery.where.AND[0]?.OR).toEqual([
+    expect(lineageQuery.where.entity).toEqual({ in: ["part", "repair"] });
+    expect(lineageQuery.where.writtenAt).toBeUndefined();
+    expect(lineageQuery.where.writeOrder?.gt).toBeDefined();
+    expect(lineageQuery.where.OR).toEqual([
       { undoState: null },
       { undoState: { notIn: ["undone"] } },
     ]);
-    expect(lineageQuery.where.AND[1]?.OR).toEqual([
-      { writtenAt: { gt: fixture.batchRecord.writtenAt } },
-      {
-        writtenAt: fixture.batchRecord.writtenAt,
-        OR: [
-          { batchId: { not: fixture.batchRecord.batchId } },
-          {
-            batchId: fixture.batchRecord.batchId,
-            sequence: { gt: fixture.batchRecord.sequence },
-          },
-        ],
+  });
+
+  it("ordena donos de serviços pelo writeOrder mesmo com writtenAt igual", async () => {
+    const writtenAt = new Date("2026-01-02T00:00:01Z");
+    const fixture = undoDb({
+      current: {
+        category: "Ecrã",
+        code: "R000001",
+        defaultPrice: 30,
+        id: "repair-1",
+        isActive: true,
+        name: "Troca de ecrã",
+        updatedAt: writtenAt,
+        warrantyDays: 365,
       },
-    ]);
+      laterImportRecords: [
+        {
+          action: "update",
+          batchId: "batch-2",
+          entity: "repair",
+          id: "line-2",
+          mutationValues: { defaultPrice: 30 },
+          recordId: "repair-1",
+          sequence: 1,
+          writeOrder: 11,
+          writtenAt,
+        },
+      ],
+      record: {
+        action: "update",
+        entity: "repair",
+        mutationValues: { defaultPrice: 20 },
+        previousValues: { defaultPrice: 10 },
+        recordId: "repair-1",
+        writeOrder: 10,
+        writtenAt,
+      },
+    });
+    await expect(
+      undoImportBatch(fixture.db, "batch-1", "owner-1")
+    ).rejects.toMatchObject({ code: "IMPORT_UNDO_NEWER_FIRST" });
+  });
+
+  it("aplica posse por campo também aos serviços", async () => {
+    const fixture = undoDb({
+      current: {
+        category: "Ecrã",
+        code: "R000001",
+        defaultPrice: 30,
+        id: "repair-1",
+        isActive: true,
+        name: "Troca de ecrã",
+        updatedAt: new Date("2026-01-02T00:00:00Z"),
+        warrantyDays: 400,
+      },
+      laterImportRecords: [
+        {
+          action: "update",
+          batchId: "batch-2",
+          batchStatus: "PARTIALLY_UNDONE",
+          entity: "repair",
+          id: "line-2",
+          mutationValues: { defaultPrice: 30 },
+          recordId: "repair-1",
+          sequence: 1,
+          writeOrder: 11,
+          writtenAt: new Date("2026-01-02T00:00:02Z"),
+        },
+      ],
+      record: {
+        action: "update",
+        entity: "repair",
+        mutationValues: { defaultPrice: 20, warrantyDays: 400 },
+        previousValues: { defaultPrice: 10, warrantyDays: 365 },
+        recordId: "repair-1",
+        writeOrder: 10,
+      },
+    });
+    const result = await undoImportBatch(fixture.db, "batch-1", "owner-1");
+    expect(result.status).toBe("PARTIALLY_UNDONE");
+    expect(fixture.repair.defaultPrice).toBe(30);
+    expect(fixture.repair.warrantyDays).toBe(365);
+  });
+
+  it("repõe a proveniência temporal quando a reversão é a última escrita", async () => {
+    const beforeImport = new Date("2026-01-02T00:00:00Z");
+    const importedAt = new Date("2026-01-02T00:00:01Z");
+    const fixture = undoDb({
+      current: {
+        ...createdPartSnapshot,
+        defaultPrice: 20,
+        id: "part-1",
+        updatedAt: importedAt,
+      },
+      record: {
+        action: "update",
+        mutationValues: { defaultPrice: 20 },
+        previousValues: {
+          [IMPORT_UNDO_PROVENANCE_KEY]: {
+            mutationUpdatedAt: importedAt.toISOString(),
+            previousUpdatedAt: beforeImport.toISOString(),
+          },
+          defaultPrice: 10,
+        },
+      },
+    });
+    const result = await undoImportBatch(fixture.db, "batch-1", "owner-1");
+    expect(result.status).toBe("UNDONE");
+    expect(fixture.part.defaultPrice).toBe(10);
+    expect(fixture.part.updatedAt).toEqual(beforeImport);
+  });
+
+  it("permite apagar uma criação depois de uma reversão posterior completa", async () => {
+    const createdAt = new Date("2026-01-02T00:00:00Z");
+    const creationWrittenAt = new Date("2026-01-02T00:00:01Z");
+    const mutationAt = new Date("2026-01-02T00:00:02Z");
+    const reversal = undoDb({
+      current: {
+        ...createdPartSnapshot,
+        defaultPrice: 20,
+        id: "part-1",
+        updatedAt: mutationAt,
+      },
+      record: {
+        action: "update",
+        batchId: "batch-2",
+        mutationValues: { defaultPrice: 20 },
+        previousValues: {
+          [IMPORT_UNDO_PROVENANCE_KEY]: {
+            mutationUpdatedAt: mutationAt.toISOString(),
+            previousUpdatedAt: createdAt.toISOString(),
+          },
+          defaultPrice: 10,
+        },
+        writeOrder: 11,
+        writtenAt: mutationAt,
+      },
+    });
+    const reversalResult = await undoImportBatch(
+      reversal.db,
+      "batch-1",
+      "owner-1"
+    );
+    expect(reversalResult.status).toBe("UNDONE");
+    expect(reversal.part.updatedAt).toEqual(createdAt);
+
+    const creation = undoDb({
+      current: { ...reversal.part },
+      laterImportRecords: [
+        {
+          action: "update",
+          batchId: "batch-2",
+          entity: "part",
+          id: "line-later-reversed",
+          mutationFields: [],
+          mutationValues: null,
+          recordId: "part-1",
+          sequence: 1,
+          undoState: "undone",
+          writeOrder: 11,
+          writtenAt: mutationAt,
+        },
+      ],
+      record: {
+        action: "create",
+        snapshot: createdPartSnapshot,
+        writeOrder: 10,
+        writtenAt: creationWrittenAt,
+      },
+    });
+    const result = await undoImportBatch(creation.db, "batch-1", "owner-1");
+    expect(result.status).toBe("UNDONE");
+    expect(result.deleted).toBe(1);
+    expect(creation.deleted()).toBe(true);
+  });
+
+  it("não esconde uma edição manual revertida para os mesmos valores", async () => {
+    const beforeImport = new Date("2026-01-02T00:00:00Z");
+    const importedAt = new Date("2026-01-02T00:00:01Z");
+    const manualAt = new Date("2026-01-02T00:00:03Z");
+    const fixture = undoDb({
+      current: {
+        ...createdPartSnapshot,
+        defaultPrice: 10,
+        id: "part-1",
+        updatedAt: manualAt,
+      },
+      record: {
+        action: "update",
+        mutationValues: { defaultPrice: 20 },
+        previousValues: {
+          [IMPORT_UNDO_PROVENANCE_KEY]: {
+            mutationUpdatedAt: importedAt.toISOString(),
+            previousUpdatedAt: beforeImport.toISOString(),
+          },
+          defaultPrice: 10,
+        },
+      },
+    });
+    const result = await undoImportBatch(fixture.db, "batch-1", "owner-1");
+    expect(result.status).toBe("UNDONE");
+    expect(fixture.part.defaultPrice).toBe(10);
+    expect(fixture.part.updatedAt).toEqual(manualAt);
+  });
+
+  it("carrega a posse de catálogo uma vez por lote, não uma vez por linha", async () => {
+    const extraRecords = Array.from({ length: 20 }, (_, index) => ({
+      action: "update",
+      batchId: "batch-1",
+      createdAt: new Date("2026-01-02T00:00:00Z"),
+      entity: "part",
+      id: `line-extra-${index}`,
+      mutationFields: ["code"],
+      mutationValues: { code: `P${index}` },
+      previousValues: { code: `Q${index}` },
+      recordId: "part-1",
+      rowNo: index + 3,
+      sequence: index + 2,
+      snapshot: null,
+      undoState: null,
+      writeOrder: index + 2,
+      writtenAt: new Date("2026-01-02T00:00:01Z"),
+    }));
+    const fixture = undoDb({
+      additionalRecords: extraRecords,
+      current: {
+        ...createdPartSnapshot,
+        id: "part-1",
+        updatedAt: new Date("2026-01-02T00:00:00Z"),
+      },
+      record: {
+        action: "update",
+        mutationValues: { code: "P-first" },
+        previousValues: { code: "Q-first" },
+        writeOrder: 1,
+      },
+    });
+    await undoImportBatch(fixture.db, "batch-1", "owner-1");
+    expect(fixture.mocks.importBatchRecord.findMany).toHaveBeenCalledTimes(1);
   });
 
   it("remove o stock dos campos pertencentes à linha quando só o preço fica bloqueado", async () => {

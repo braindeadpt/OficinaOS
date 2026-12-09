@@ -131,16 +131,6 @@ function handleImportWriteError(error: unknown, previewId?: string): never {
   throw error;
 }
 
-function validatedPhysicalRowNumbers(
-  lines: number[] | undefined,
-  rowCount: number
-): number[] | undefined {
-  if (lines && lines.length !== rowCount) {
-    throw new AppError("VALIDATION_ERROR");
-  }
-  return lines;
-}
-
 async function runConfirmedImport(
   app: Parameters<FastifyPluginAsync>[0],
   entity: ImportEntity,
@@ -531,7 +521,12 @@ export const dataIoRoutes: FastifyPluginAsync = async (app) => {
       let fileMetadata: { fileHash?: string; fileName?: string } = {};
       let physicalRowNumbers: number[] | undefined;
       if ("previewId" in body) {
-        const claimed = claimPreview(body.previewId, entity, body.previewToken);
+        const claimed = claimPreview(
+          body.previewId,
+          entity,
+          body.previewToken,
+          body.lines?.length
+        );
         previewId = body.previewId;
         if (claimed.status === "completed") {
           return reply.send(claimed.result);
@@ -547,10 +542,7 @@ export const dataIoRoutes: FastifyPluginAsync = async (app) => {
           }
         }
         rows = claimed.rows;
-        physicalRowNumbers = validatedPhysicalRowNumbers(
-          body.lines,
-          rows.length
-        );
+        physicalRowNumbers = body.lines;
         options = claimed.options;
         expectedFingerprint = claimed.decisionFingerprint;
         fileMetadata = {

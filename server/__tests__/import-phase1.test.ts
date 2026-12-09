@@ -1078,6 +1078,29 @@ describe("preview session store", () => {
     ).toThrow();
   });
 
+  it("rejects mismatched physical lines before claiming the preview", () => {
+    const input = {
+      chunkIndex: 0,
+      entity: "customers" as const,
+      options: {},
+      previewId: "preview-lines-1",
+      rows: [VALID_CUSTOMER],
+      totalChunks: 1,
+    };
+    const staged = stagePreviewChunk(input);
+    expect(staged.complete).toBe(true);
+    if (!staged.complete) {
+      throw new Error("preview setup failed");
+    }
+    markPreviewReady(input.previewId, "customers", staged.generation, "fp");
+    expect(() =>
+      claimPreview(input.previewId, "customers", staged.generation, 0)
+    ).toThrow();
+    expect(
+      claimPreview(input.previewId, "customers", staged.generation, 1).status
+    ).toBe("ready");
+  });
+
   it("cancellation releases an abandoned preview for a new upload", () => {
     const input = {
       chunkIndex: 0,

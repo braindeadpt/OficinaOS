@@ -5,6 +5,7 @@ import { createAuditLog } from "./audit.service.js";
 import { normalizedExternalRef } from "./import-catalog.service.js";
 import {
   CUSTOMER_IMPORT_LINEAGE_FIELDS,
+  IMPORT_UNDO_PROVENANCE_KEY,
   lineageScalar,
 } from "./import-lineage.js";
 import {
@@ -71,6 +72,7 @@ interface BatchRecordRow {
   snapshot: unknown;
   stockMutation?: boolean;
   undoState: string | null;
+  writeOrder?: bigint | number;
   writtenAt: Date;
 }
 
@@ -126,6 +128,42 @@ function sameFieldScalar(field: string, a: unknown, b: unknown): boolean {
   return sameScalar(a, b, NUMERIC_UNDO_FIELDS.has(field));
 }
 
+interface UndoProvenance {
+  mutationUpdatedAt?: Date;
+  previousUpdatedAt?: Date;
+}
+
+function provenanceDate(value: unknown): Date | undefined {
+  if (value instanceof Date) {
+    return value;
+  }
+  if (typeof value !== "string") {
+    return;
+  }
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? undefined : parsed;
+}
+
+function readUndoProvenance(previous: Record<string, unknown>): UndoProvenance {
+  const provenance = asObject(previous[IMPORT_UNDO_PROVENANCE_KEY]);
+  return {
+    mutationUpdatedAt: provenanceDate(provenance.mutationUpdatedAt),
+    previousUpdatedAt: provenanceDate(provenance.previousUpdatedAt),
+  };
+}
+
+function canRestoreUpdatedAt(
+  current: { updatedAt?: Date },
+  provenance: UndoProvenance
+): boolean {
+  return Boolean(
+    current.updatedAt &&
+      provenance.mutationUpdatedAt &&
+      provenance.previousUpdatedAt &&
+      current.updatedAt.getTime() === provenance.mutationUpdatedAt.getTime()
+  );
+}
+
 function unchangedSnapshot(
   current: Record<string, unknown>,
   snapshot: unknown,
@@ -137,115 +175,261 @@ function unchangedSnapshot(
   );
 }
 
-interface LaterImportedPartMutation {
+interface CatalogOwnershipCandidate {
   batchCreatedAt: Date;
-  batchId: string;
   batchStatus: string;
+  entity: string;
   mutationFields: string[];
+  recordId: string;
   stockMutation: boolean;
   undoState: string | null;
+  writeOrder: bigint;
 }
 
-function ownerMutationFields(owner: LaterImportedPartMutation): string[] {
-  return owner.mutationFields;
+interface OwnershipBucket {
+  terminalOrders: bigint[];
+  undoableOrders: bigint[];
 }
 
-function ownerHasUnreversedOwnership(
-  owner: LaterImportedPartMutation
-): boolean {
-  return (
-    ownerTouchesField(owner, "stockQuantity") ||
-    ownerMutationFields(owner).some((field) => field !== "stockQuantity")
-  );
+interface CatalogOwnershipIndex {
+  buckets: Map<string, OwnershipBucket>;
 }
 
-function ownerTouchesField(
-  owner: LaterImportedPartMutation,
-  field: string
-): boolean {
-  if (field === "stockQuantity") {
-    return owner.stockMutation && owner.undoState !== "stock-restored";
+const ANY_OWNERSHIP_FIELD = "*";
+const CATALOG_UNDO_ENTITIES = ["part", "repair"] as const;
+
+type CatalogUndoEntity = (typeof CATALOG_UNDO_ENTITIES)[number];
+
+function catalogUndoEntity(entity: string): entity is CatalogUndoEntity {
+  return entity === "part" || entity === "repair";
+}
+
+function ownershipKey(entity: string, recordId: string, field: string): string {
+  return `${entity}:${recordId}:${field}`;
+}
+
+function emptyOwnershipIndex(): CatalogOwnershipIndex {
+  return { buckets: new Map<string, OwnershipBucket>() };
+}
+
+function recordWriteOrder(record: {
+  sequence: number;
+  writeOrder?: bigint | number;
+  writtenAt: Date;
+}): bigint {
+  if (typeof record.writeOrder === "bigint") {
+    return record.writeOrder;
   }
-  return ownerMutationFields(owner).includes(field);
+  if (typeof record.writeOrder === "number") {
+    return BigInt(record.writeOrder);
+  }
+  // Compatibility for rows/fixtures from before the persisted ordering column.
+  return BigInt(record.writtenAt.getTime() * 1000 + record.sequence);
 }
 
-async function laterImportedPartMutations(
-  db: DbClient,
-  record: BatchRecordRow
-): Promise<LaterImportedPartMutation[]> {
-  const candidates = await db.importBatchRecord.findMany({
-    select: {
-      batch: { select: { createdAt: true, status: true } },
-      batchId: true,
-      id: true,
-      mutationFields: true,
-      sequence: true,
-      stockMutation: true,
-      undoState: true,
-      writtenAt: true,
-    },
-    where: {
-      action: "update",
-      entity: "part",
-      id: { not: record.id },
-      recordId: record.recordId,
-      AND: [
-        {
-          OR: [{ undoState: null }, { undoState: { notIn: ["undone"] } }],
-        },
-        {
-          OR: [
-            { writtenAt: { gt: record.writtenAt } },
-            {
-              writtenAt: record.writtenAt,
-              OR: [
-                { batchId: { not: record.batchId } },
-                {
-                  batchId: record.batchId,
-                  sequence: { gt: record.sequence },
-                },
-              ],
-            },
-          ],
-        },
-      ],
-    },
-  });
-  return (
-    candidates as Array<
-      Pick<
-        BatchRecordRow,
-        | "batchId"
-        | "id"
-        | "sequence"
-        | "stockMutation"
-        | "undoState"
-        | "writtenAt"
-      > & {
-        batch: { createdAt: Date; status: string };
-        mutationFields: string[] | null;
-      }
-    >
-  ).map((candidate) => ({
-    batchCreatedAt: candidate.batch.createdAt,
-    batchId: candidate.batchId,
-    batchStatus: candidate.batch.status,
-    mutationFields: candidate.mutationFields ?? [],
-    stockMutation: candidate.stockMutation ?? false,
-    undoState: candidate.undoState ?? null,
-  }));
+function ownershipCandidateFields(owner: CatalogOwnershipCandidate): string[] {
+  const fields = owner.mutationFields.filter(
+    (field) =>
+      field !== "stockQuantity" ||
+      (owner.stockMutation && owner.undoState !== "stock-restored")
+  );
+  // Rows terminal-cleaned before mutationFields existed still carry the
+  // non-sensitive stock marker; keep that ownership without needing values.
+  if (
+    owner.stockMutation &&
+    owner.undoState !== "stock-restored" &&
+    !fields.includes("stockQuantity")
+  ) {
+    fields.push("stockQuantity");
+  }
+  return fields;
 }
 
-function isUndoableLaterOwner(
-  owner: LaterImportedPartMutation,
-  record: BatchRecordRow
-): boolean {
+function undoableOwnershipCandidate(owner: CatalogOwnershipCandidate): boolean {
   return (
-    owner.batchId !== record.batchId &&
     owner.batchStatus !== "PARTIALLY_UNDONE" &&
     owner.batchStatus !== "UNDONE" &&
     !importUndoExpired(owner.batchCreatedAt)
   );
+}
+
+function addOwnershipOrder(
+  index: CatalogOwnershipIndex,
+  key: string,
+  writeOrder: bigint,
+  undoable: boolean
+): void {
+  const bucket = index.buckets.get(key) ?? {
+    terminalOrders: [],
+    undoableOrders: [],
+  };
+  (undoable ? bucket.undoableOrders : bucket.terminalOrders).push(writeOrder);
+  index.buckets.set(key, bucket);
+}
+
+function compareBigints(a: bigint, b: bigint): number {
+  if (a < b) {
+    return -1;
+  }
+  return a > b ? 1 : 0;
+}
+
+function sortOwnershipIndex(index: CatalogOwnershipIndex): void {
+  for (const bucket of index.buckets.values()) {
+    bucket.terminalOrders.sort(compareBigints);
+    bucket.undoableOrders.sort(compareBigints);
+  }
+}
+
+function ownershipIndexFromCandidates(
+  candidates: CatalogOwnershipCandidate[]
+): CatalogOwnershipIndex {
+  const index = emptyOwnershipIndex();
+  for (const owner of candidates) {
+    const undoable = undoableOwnershipCandidate(owner);
+    const fields = ownershipCandidateFields(owner);
+    if (fields.length === 0) {
+      continue;
+    }
+    for (const field of new Set(fields)) {
+      addOwnershipOrder(
+        index,
+        ownershipKey(owner.entity, owner.recordId, field),
+        owner.writeOrder,
+        undoable
+      );
+    }
+    addOwnershipOrder(
+      index,
+      ownershipKey(owner.entity, owner.recordId, ANY_OWNERSHIP_FIELD),
+      owner.writeOrder,
+      undoable
+    );
+  }
+  sortOwnershipIndex(index);
+  return index;
+}
+
+function orderAfter(orders: bigint[], writeOrder: bigint): boolean {
+  let low = 0;
+  let high = orders.length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (orders[middle] <= writeOrder) {
+      low = middle + 1;
+    } else {
+      high = middle;
+    }
+  }
+  return low < orders.length;
+}
+
+type OwnershipAfter = "none" | "terminal" | "undoable";
+
+function ownershipAfter(
+  index: CatalogOwnershipIndex | undefined,
+  entity: string,
+  recordId: string,
+  field: string,
+  writeOrder: bigint
+): OwnershipAfter {
+  const bucket = index?.buckets.get(ownershipKey(entity, recordId, field));
+  if (!bucket) {
+    return "none";
+  }
+  if (orderAfter(bucket.undoableOrders, writeOrder)) {
+    return "undoable";
+  }
+  return orderAfter(bucket.terminalOrders, writeOrder) ? "terminal" : "none";
+}
+
+function recordOwnershipAfter(
+  record: BatchRecordRow,
+  field: string,
+  context?: SameBatchUndoContext
+): OwnershipAfter {
+  return ownershipAfter(
+    context?.catalogOwnership,
+    record.entity,
+    record.recordId,
+    field,
+    recordWriteOrder(record)
+  );
+}
+
+async function loadCatalogOwnershipIndex(
+  db: DbClient,
+  records: BatchRecordRow[]
+): Promise<CatalogOwnershipIndex> {
+  const catalogRecords = records.filter((record) =>
+    catalogUndoEntity(record.entity)
+  );
+  if (catalogRecords.length === 0) {
+    return emptyOwnershipIndex();
+  }
+  const batchId = catalogRecords[0]?.batchId;
+  const minWriteOrder = catalogRecords.reduce(
+    (minimum, record) => {
+      const order = recordWriteOrder(record);
+      return order < minimum ? order : minimum;
+    },
+    recordWriteOrder(catalogRecords[0] as BatchRecordRow)
+  );
+  const recordIds = [
+    ...new Set(catalogRecords.map((record) => record.recordId)),
+  ];
+  const candidates: CatalogOwnershipCandidate[] = [];
+  for (const chunk of chunkValues(recordIds, UNDO_BATCH_CHUNK_SIZE)) {
+    const rows = await db.importBatchRecord.findMany({
+      select: {
+        batch: { select: { createdAt: true, status: true } },
+        entity: true,
+        mutationFields: true,
+        recordId: true,
+        sequence: true,
+        stockMutation: true,
+        undoState: true,
+        writeOrder: true,
+        writtenAt: true,
+      },
+      where: {
+        action: "update",
+        batchId: { not: batchId },
+        entity: { in: [...CATALOG_UNDO_ENTITIES] },
+        recordId: { in: chunk },
+        writeOrder: { gt: minWriteOrder },
+        OR: [{ undoState: null }, { undoState: { notIn: ["undone"] } }],
+      },
+    });
+    candidates.push(
+      ...(
+        rows as Array<{
+          batch?: { createdAt: Date; status: string };
+          batchCreatedAt?: Date;
+          batchStatus?: string;
+          entity: string;
+          mutationFields: string[] | null;
+          recordId: string;
+          sequence: number;
+          stockMutation: boolean | null;
+          undoState: string | null;
+          writeOrder?: bigint | number;
+          writtenAt: Date;
+        }>
+      ).map((row) => ({
+        batchCreatedAt:
+          row.batch?.createdAt ?? row.batchCreatedAt ?? new Date(0),
+        batchStatus: row.batch?.status ?? row.batchStatus ?? "COMPLETED",
+        entity: row.entity,
+        mutationFields: row.mutationFields ?? [],
+        recordId: row.recordId,
+        stockMutation: row.stockMutation ?? false,
+        undoState: row.undoState ?? null,
+        writeOrder: recordWriteOrder(row),
+      }))
+    );
+  }
+  return ownershipIndexFromCandidates(candidates);
 }
 
 async function markRecord(
@@ -276,7 +460,6 @@ async function restoreUpdatedCustomer(
   record: BatchRecordRow
 ): Promise<RestoreOutcome> {
   await lockUndoRow(db, "customers", record.recordId);
-  await refreshCustomerLineageStates(db, [record]);
   const current = await db.customer.findUnique({
     select: {
       address: true,
@@ -320,13 +503,16 @@ async function restoreUpdatedCustomer(
 
 async function restoreUpdatedRepair(
   db: DbClient,
-  record: BatchRecordRow
+  record: BatchRecordRow,
+  context?: SameBatchUndoContext
 ): Promise<RestoreOutcome> {
+  await lockUndoRow(db, "repair_catalog", record.recordId);
   const current = await db.repairCatalog.findUnique({
     select: {
       category: true,
       defaultPrice: true,
       isActive: true,
+      updatedAt: true,
       warrantyDays: true,
     },
     where: { id: record.recordId },
@@ -341,8 +527,18 @@ async function restoreUpdatedRepair(
   }
   const previous = asObject(record.previousValues);
   const mutation = asObject(record.mutationValues);
+  const provenance = readUndoProvenance(previous);
+  const restoreUpdatedAt = canRestoreUpdatedAt(current, provenance);
   for (const field of Object.keys(previous)) {
     if (!(field in mutation)) {
+      continue;
+    }
+    const ownership = recordOwnershipAfter(record, field, context);
+    if (ownership === "undoable") {
+      throw new AppError("IMPORT_UNDO_NEWER_FIRST");
+    }
+    if (ownership === "terminal") {
+      outcome.blocked = true;
       continue;
     }
     const currentValue = (current as Record<string, unknown>)[field];
@@ -353,9 +549,17 @@ async function restoreUpdatedRepair(
       });
       outcome.restored ||= result.count > 0;
       outcome.blocked ||= result.count === 0;
-    } else if (!sameFieldScalar(field, currentValue, previous[field])) {
+      if (result.count > 0) {
+        releaseRestoredField(outcome, field);
+      }
+    } else if (sameFieldScalar(field, currentValue, previous[field])) {
+      releaseRestoredField(outcome, field);
+    } else {
       outcome.blocked = true;
     }
+  }
+  if (!outcome.blocked && restoreUpdatedAt) {
+    await restoreCatalogUpdatedAt(db, "repair", record.recordId, provenance);
   }
   return outcome;
 }
@@ -516,17 +720,14 @@ async function restorePartScalarField(
   previous: Record<string, unknown>,
   mutation: Record<string, unknown>,
   outcome: RestoreOutcome,
-  laterMutations: LaterImportedPartMutation[],
   field: string,
   context?: SameBatchUndoContext
 ): Promise<void> {
-  const fieldOwners = laterMutations.filter((owner) =>
-    ownerTouchesField(owner, field)
-  );
-  if (fieldOwners.some((owner) => isUndoableLaterOwner(owner, record))) {
+  const ownership = recordOwnershipAfter(record, field, context);
+  if (ownership === "undoable") {
     throw new AppError("IMPORT_UNDO_NEWER_FIRST");
   }
-  if (fieldOwners.length > 0) {
+  if (ownership === "terminal") {
     outcome.blocked = true;
     return;
   }
@@ -575,7 +776,6 @@ async function restorePartScalarFields(
   previous: Record<string, unknown>,
   mutation: Record<string, unknown>,
   outcome: RestoreOutcome,
-  laterMutations: LaterImportedPartMutation[],
   context?: SameBatchUndoContext
 ): Promise<void> {
   for (const field of Object.keys(previous)) {
@@ -589,7 +789,6 @@ async function restorePartScalarFields(
       previous,
       mutation,
       outcome,
-      laterMutations,
       field,
       context
     );
@@ -604,7 +803,6 @@ async function restorePartStock(
   mutation: Record<string, unknown>,
   userId: string,
   outcome: RestoreOutcome,
-  laterImports: LaterImportedPartMutation[],
   context?: SameBatchUndoContext
 ): Promise<void> {
   if (!("stockQuantity" in previous && "stockQuantity" in mutation)) {
@@ -625,10 +823,11 @@ async function restorePartStock(
   // A batch that can still be undone must be reversed first. Once it is
   // terminally blocked, preserve this stock row as changed but let the rest
   // of the older batch undo instead of rejecting unrelated records forever.
-  if (laterImports.some((owner) => isUndoableLaterOwner(owner, record))) {
+  const ownership = recordOwnershipAfter(record, "stockQuantity", context);
+  if (ownership === "undoable") {
     throw new AppError("IMPORT_UNDO_NEWER_FIRST");
   }
-  if (unexpectedNonImportMovement || laterImports.length > 0) {
+  if (unexpectedNonImportMovement || ownership === "terminal") {
     outcome.blocked = true;
     return;
   }
@@ -672,6 +871,23 @@ async function restorePartStock(
   }
 }
 
+async function restoreCatalogUpdatedAt(
+  db: DbClient,
+  entity: CatalogUndoEntity,
+  recordId: string,
+  provenance: UndoProvenance
+): Promise<void> {
+  if (!provenance.previousUpdatedAt) {
+    return;
+  }
+  const data = { updatedAt: provenance.previousUpdatedAt };
+  if (entity === "part") {
+    await db.partsCatalog.updateMany({ data, where: { id: recordId } });
+    return;
+  }
+  await db.repairCatalog.updateMany({ data, where: { id: recordId } });
+}
+
 async function restoreUpdatedPart(
   db: DbClient,
   record: BatchRecordRow,
@@ -705,24 +921,20 @@ async function restoreUpdatedPart(
   }
   const previous = asObject(record.previousValues);
   const mutation = asObject(record.mutationValues);
+  const provenance = readUndoProvenance(previous);
+  const restoreUpdatedAt = canRestoreUpdatedAt(current, provenance);
   const typedCurrent = current as CurrentPartForUndo;
   // Ownership is field-scoped: a later batch that only changed the name does
   // not block a price reversal, but any later owner of the price does. Terminal
   // or expired owners keep protecting only this row instead of aborting the
   // rest of the batch.
-  const laterMutations = await laterImportedPartMutations(db, record);
   const touchedFields = Object.keys(mutation);
-  const hasUndoableRelevantOwner = laterMutations.some(
-    (owner) =>
-      isUndoableLaterOwner(owner, record) &&
-      touchedFields.some((field) => ownerTouchesField(owner, field))
+  const hasUndoableRelevantOwner = touchedFields.some(
+    (field) => recordOwnershipAfter(record, field, context) === "undoable"
   );
   if (hasUndoableRelevantOwner) {
     throw new AppError("IMPORT_UNDO_NEWER_FIRST");
   }
-  const laterStockImports = laterMutations.filter((owner) =>
-    ownerTouchesField(owner, "stockQuantity")
-  );
   await restorePartStock(
     db,
     record,
@@ -731,7 +943,6 @@ async function restoreUpdatedPart(
     mutation,
     userId,
     outcome,
-    laterStockImports,
     context
   );
   await restorePartScalarFields(
@@ -741,9 +952,11 @@ async function restoreUpdatedPart(
     previous,
     mutation,
     outcome,
-    laterMutations,
     context
   );
+  if (!outcome.blocked && restoreUpdatedAt) {
+    await restoreCatalogUpdatedAt(db, "part", record.recordId, provenance);
+  }
   return outcome;
 }
 
@@ -761,7 +974,7 @@ async function restoreUpdated(
     return await restoreUpdatedPart(db, record, userId, context);
   }
   if (entity === "repair") {
-    return await restoreUpdatedRepair(db, record);
+    return await restoreUpdatedRepair(db, record, context);
   }
   return { blocked: true, restored: false, stockReleased: false };
 }
@@ -779,6 +992,7 @@ interface ExternalRefOwnershipJournalEntry {
 }
 
 interface SameBatchUndoContext {
+  catalogOwnership?: CatalogOwnershipIndex;
   customerCreateExternallyChanged: Map<string, boolean>;
   externalRefJournal?: ExternalRefOwnershipJournalEntry[];
   externalRefOwners?: Map<string, Set<string>>;
@@ -1125,7 +1339,6 @@ async function undoCreatedCustomersBatch(
   const ordered = [...records].reverse();
   const ids = [...new Set(records.map((record) => record.recordId))];
   await lockUndoRows(db, "customers", ids);
-  await refreshCustomerLineageStates(db, records);
   const currentById = new Map<string, Record<string, unknown>>();
   for (const chunk of chunkValues(ids, UNDO_BATCH_CHUNK_SIZE)) {
     const rows = await db.customer.findMany({
@@ -1176,7 +1389,6 @@ async function deleteCreatedCustomer(
   context?: SameBatchUndoContext
 ) {
   await lockUndoRow(db, "customers", record.recordId);
-  await refreshCustomerLineageStates(db, [record]);
   const current = await db.customer.findUnique({
     select: CUSTOMER_UNDO_SELECT,
     where: { id: record.recordId },
@@ -1351,14 +1563,12 @@ async function deleteCreatedPart(
   }
   // Deleting the part erases every field a later batch may still need to
   // restore, so ownership here is not limited to stock mutations.
-  const laterImports = (await laterImportedPartMutations(db, record)).filter(
-    ownerHasUnreversedOwnership
-  );
-  if (laterImports.some((owner) => isUndoableLaterOwner(owner, record))) {
+  const ownership = recordOwnershipAfter(record, ANY_OWNERSHIP_FIELD, context);
+  if (ownership === "undoable") {
     throw new AppError("IMPORT_UNDO_NEWER_FIRST");
   }
   if (
-    laterImports.length > 0 ||
+    ownership === "terminal" ||
     changedSinceImport(current, record, context) ||
     !unchangedSnapshot(current, record.snapshot, PART_FIELDS)
   ) {
@@ -1432,8 +1642,15 @@ async function deleteCreatedRepair(
     },
     where: { id: record.recordId },
   });
+  if (!current) {
+    return false;
+  }
+  const ownership = recordOwnershipAfter(record, ANY_OWNERSHIP_FIELD, context);
+  if (ownership === "undoable") {
+    throw new AppError("IMPORT_UNDO_NEWER_FIRST");
+  }
   if (
-    !current ||
+    ownership === "terminal" ||
     changedSinceImport(current, record, context) ||
     !unchangedSnapshot(current, record.snapshot, REPAIR_FIELDS)
   ) {
@@ -1499,8 +1716,7 @@ async function persistReleasedMutationFields(
   releasedFields: Set<string> | undefined
 ): Promise<void> {
   if (
-    record.entity !== "part" ||
-    !releasedFields ||
+    !(catalogUndoEntity(record.entity) && releasedFields) ||
     releasedFields.size === 0
   ) {
     return;
@@ -1754,12 +1970,31 @@ async function markCatalogSyncDirty(
   }
 }
 
+async function prepareCustomerUndoLineage(
+  db: DbClient,
+  records: BatchRecordRow[]
+): Promise<void> {
+  const customerIds = [
+    ...new Set(
+      records
+        .filter((record) => record.entity === "customer")
+        .map((record) => record.recordId)
+    ),
+  ];
+  if (customerIds.length === 0) {
+    return;
+  }
+  await lockUndoRows(db, "customers", customerIds);
+  await refreshCustomerLineageStates(db, records);
+}
+
 async function undoBatchRecords(
   db: DbClient,
   records: BatchRecordRow[],
   result: ImportUndoResult,
   userId: string
 ): Promise<void> {
+  await prepareCustomerUndoLineage(db, records);
   if (
     records.length > 0 &&
     records.every(
@@ -1776,6 +2011,7 @@ async function undoBatchRecords(
     await db.$executeRaw`LOCK TABLE "parts_catalog" IN EXCLUSIVE MODE`;
   }
   const context: SameBatchUndoContext = {
+    catalogOwnership: await loadCatalogOwnershipIndex(db, records),
     customerCreateExternallyChanged: new Map<string, boolean>(),
     nonImportMovementCounts: new Map<string, number>(),
     reversedUpdates: new Map<string, number>(),
