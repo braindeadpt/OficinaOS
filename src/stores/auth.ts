@@ -160,6 +160,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     } catch {
       // Intentionally ignored: clear local state regardless of API result
     }
+    if (userId) {
+      clearInboxComposerDraftsForUser(userId);
+    }
     set({
       user: null,
       isAuthenticated: false,

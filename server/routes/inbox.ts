@@ -165,9 +165,18 @@ async function sendStaffReplyDraft(
   prisma: PrismaClient,
   log: FastifyBaseLogger,
   draftId: string,
-  userId: string
+  userId: string,
+  beforeTransport?: () => Promise<void>
 ): Promise<StaffReplyStatus> {
-  const out = await sendApprovedDraft(prisma, log, draftId, userId);
+  const out = await sendApprovedDraft(
+    prisma,
+    log,
+    draftId,
+    userId,
+    false,
+    undefined,
+    beforeTransport
+  );
   if (!out.error) {
     return "SENT";
   }
@@ -475,7 +484,6 @@ export const inboxRoutes: FastifyPluginAsync = async (app) => {
         id: true,
         status: true,
         text: true,
-        updatedAt: true,
       } as const;
       const findKeyedDraft = () =>
         body.idempotencyKey
@@ -488,13 +496,15 @@ export const inboxRoutes: FastifyPluginAsync = async (app) => {
         status === "SENT"
           ? reply.send({ ok: true })
           : reply.code(202).send({ ok: false, status });
-      const sendExistingKeyedDraft = async (
+      const takeoverBeforeTransport = async () => {
+        await takeoverConversation(app.prisma, id, userId);
+      };
+      const sendExistingKeyedDraft = (
         keyed: {
           conversationId: string;
           id: string;
           status: string;
           text: string;
-          updatedAt: Date;
         } | null
       ) => {
         if (!keyed) {
@@ -509,16 +519,13 @@ export const inboxRoutes: FastifyPluginAsync = async (app) => {
         if (keyed.status === "SENT") {
           return "SENT";
         }
-        const retryableStatus = ["DRAFT", "FAILED", "PENDING"].includes(
-          keyed.status
+        return sendStaffReplyDraft(
+          app.prisma,
+          app.log,
+          keyed.id,
+          userId,
+          takeoverBeforeTransport
         );
-        const staleSending =
-          keyed.status === "SENDING" &&
-          keyed.updatedAt.getTime() < Date.now() - STALE_SENDING_MS;
-        if (retryableStatus || staleSending) {
-          await takeoverConversation(app.prisma, id, userId);
-        }
-        return sendStaffReplyDraft(app.prisma, app.log, keyed.id, userId);
       };
       const existingStatus = await sendExistingKeyedDraft(
         await findKeyedDraft()
@@ -558,9 +565,14 @@ export const inboxRoutes: FastifyPluginAsync = async (app) => {
         }
         return replyWithStatus(racedStatus);
       }
-      await takeoverConversation(app.prisma, id, userId);
       return replyWithStatus(
-        await sendStaffReplyDraft(app.prisma, app.log, draft.id, userId)
+        await sendStaffReplyDraft(
+          app.prisma,
+          app.log,
+          draft.id,
+          userId,
+          takeoverBeforeTransport
+        )
       );
     }
   );

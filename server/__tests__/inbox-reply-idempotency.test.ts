@@ -116,12 +116,21 @@ describe("inbox staff reply idempotency", () => {
   it("a mesma chave cria um só rascunho e não reenvia o que já saiu", async () => {
     const { drafts, prisma } = makeFakePrisma();
     mockSendApprovedDraft.mockImplementation(
-      (_prisma: unknown, _log: unknown, draftId: string) => {
+      async (
+        _prisma: unknown,
+        _log: unknown,
+        draftId: string,
+        _userId: string,
+        _direct: boolean,
+        _signal: unknown,
+        beforeTransport?: () => Promise<void>
+      ) => {
+        await beforeTransport?.();
         const draft = drafts.get(draftId);
         if (draft) {
           draft.status = "SENT";
         }
-        return Promise.resolve({ result: { enviado: true } });
+        return { result: { enviado: true } };
       }
     );
     const app = await buildApp(prisma);
@@ -200,7 +209,10 @@ describe("inbox staff reply idempotency", () => {
       prisma,
       expect.anything(),
       draft.id,
-      "u-1"
+      "u-1",
+      false,
+      undefined,
+      expect.any(Function)
     );
   });
 
@@ -217,7 +229,20 @@ describe("inbox staff reply idempotency", () => {
       text: "Resposta ao cliente",
       updatedAt: new Date(),
     });
-    mockSendApprovedDraft.mockResolvedValue({ result: { enviado: true } });
+    mockSendApprovedDraft.mockImplementation(
+      async (
+        _prisma: unknown,
+        _log: unknown,
+        _draftId: string,
+        _userId: string,
+        _direct: boolean,
+        _signal: unknown,
+        beforeTransport?: () => Promise<void>
+      ) => {
+        await beforeTransport?.();
+        return { result: { enviado: true } };
+      }
+    );
     const app = await buildApp(prisma);
 
     const res = await app.inject({
@@ -236,7 +261,10 @@ describe("inbox staff reply idempotency", () => {
       prisma,
       expect.anything(),
       "draft-existing",
-      "u-1"
+      "u-1",
+      false,
+      undefined,
+      expect.any(Function)
     );
   });
 
@@ -305,7 +333,20 @@ describe("inbox staff reply idempotency", () => {
       text: payload.texto,
       updatedAt: new Date(Date.now() - 61_000),
     });
-    mockSendApprovedDraft.mockResolvedValue({ result: { enviado: true } });
+    mockSendApprovedDraft.mockImplementation(
+      async (
+        _prisma: unknown,
+        _log: unknown,
+        _draftId: string,
+        _userId: string,
+        _direct: boolean,
+        _signal: unknown,
+        beforeTransport?: () => Promise<void>
+      ) => {
+        await beforeTransport?.();
+        return { result: { enviado: true } };
+      }
+    );
     const app = await buildApp(prisma);
 
     const res = await app.inject({
@@ -320,7 +361,10 @@ describe("inbox staff reply idempotency", () => {
       prisma,
       expect.anything(),
       "draft-stale",
-      "u-1"
+      "u-1",
+      false,
+      undefined,
+      expect.any(Function)
     );
   });
 });

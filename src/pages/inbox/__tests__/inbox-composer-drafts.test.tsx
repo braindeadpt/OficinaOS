@@ -322,13 +322,31 @@ describe("inbox composer drafts", () => {
       "rascunho user 1"
     );
 
+    let finishSignout: (() => void) | undefined;
+    mocks.post.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishSignout = () => resolve({ data: {} });
+        })
+    );
+    let logoutPromise: Promise<void> | undefined;
     await act(async () => {
-      await useAuthStore.getState().logout();
+      logoutPromise = useAuthStore.getState().logout();
+      await Promise.resolve();
+    });
+    const user1Key = inboxComposerDraftKey("user-1", "conv-a");
+    expect(window.localStorage.getItem(user1Key)).toBeNull();
+
+    window.localStorage.setItem(
+      user1Key,
+      JSON.stringify({ idempotencyKey: "key-recreated", text: "recriado" })
+    );
+    await act(async () => {
+      finishSignout?.();
+      await logoutPromise;
     });
 
-    expect(
-      window.localStorage.getItem(inboxComposerDraftKey("user-1", "conv-a"))
-    ).toBeNull();
+    expect(window.localStorage.getItem(user1Key)).toBeNull();
     expect(
       window.localStorage.getItem(inboxComposerDraftKey("user-2", "conv-a"))
     ).not.toBeNull();

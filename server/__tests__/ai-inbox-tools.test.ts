@@ -743,6 +743,86 @@ describe("rascunhar_resposta / enviar_rascunho — §G.5", () => {
     expect(sentAudit).toBeDefined();
   });
 
+  it("beforeTransport corre depois do claim e antes do transporte", async () => {
+    const order: string[] = [];
+    const beforeTransport = vi.fn(() => {
+      order.push("hook");
+      return Promise.resolve();
+    });
+    mocks.sendWhatsAppText.mockImplementationOnce(() => {
+      order.push("transport");
+      return Promise.resolve({ success: true });
+    });
+    const prisma = fakePrisma({
+      inboxDraft: {
+        findUnique: vi.fn(async () => ({
+          approvedAt: new Date(),
+          approvedById: null,
+          conversation: {
+            channel: "whatsapp",
+            id: "conv-1",
+            lastInboundAt: new Date(),
+            phone: "351912345678",
+          },
+          id: "draft-1",
+          status: "PENDING",
+          text: "mensagem aprovada",
+        })),
+        update: vi.fn(async () => ({})),
+        updateMany: vi.fn(async () => ({ count: 1 })),
+      },
+    });
+
+    const out = await sendApprovedDraft(
+      prisma,
+      log,
+      "draft-1",
+      "u-owner",
+      false,
+      undefined,
+      beforeTransport
+    );
+
+    expect(out.error).toBeUndefined();
+    expect(order).toEqual(["hook", "transport"]);
+  });
+
+  it("beforeTransport não corre quando outro pedido ganha o claim", async () => {
+    const beforeTransport = vi.fn(async () => undefined);
+    const prisma = fakePrisma({
+      inboxDraft: {
+        findUnique: vi.fn(async () => ({
+          approvedAt: new Date(),
+          approvedById: null,
+          conversation: {
+            channel: "whatsapp",
+            id: "conv-1",
+            lastInboundAt: new Date(),
+            phone: "351912345678",
+          },
+          id: "draft-1",
+          status: "PENDING",
+          text: "mensagem aprovada",
+        })),
+        updateMany: vi.fn(async () => ({ count: 0 })),
+      },
+    });
+
+    const out = await sendApprovedDraft(
+      prisma,
+      log,
+      "draft-1",
+      "u-owner",
+      false,
+      undefined,
+      beforeTransport
+    );
+
+    expect(out.error).toBe("rascunho já está a ser enviado");
+    expect(beforeTransport).not.toHaveBeenCalled();
+    expect(mocks.sendWhatsAppText).not.toHaveBeenCalled();
+  });
+
   it("SMS com o módulo revogado não sai nem pelo gateway LAN (SEC #164)", async () => {
     // Gateway LAN configurado, mas o módulo sms NÃO está nos entitlements:
     // antes da correcção caía no fallback local e enviava na mesma.

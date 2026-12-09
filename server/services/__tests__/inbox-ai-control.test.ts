@@ -20,9 +20,11 @@ vi.mock("../cloud.service.js", () => ({
   cloudFetch: (...args: unknown[]) => mockCloudFetch(...args),
 }));
 
-const mockSendApprovedDraft = vi.fn((..._args: unknown[]) =>
-  Promise.resolve({ error: undefined })
-);
+const mockSendApprovedDraft = vi.fn(async (...args: unknown[]) => {
+  const beforeTransport = args[6] as (() => Promise<void>) | undefined;
+  await beforeTransport?.();
+  return { error: undefined };
+});
 vi.mock("../staff-inbox-tools.js", () => ({
   reconcileStaleSending: vi.fn(async () => false),
   runStaffInboxTool: vi.fn(),
