@@ -74,7 +74,7 @@ if ($Uninstall) {
 # ── Install ──────────────────────────────────────────────────────────────────
 Remove-OurServices  # reinstalacao limpa — os dados em $dataRoot ficam
 
-foreach ($d in @($pgData, "$dataRoot\uploads", "$dataRoot\backups", $logDir)) {
+foreach ($d in @($dataRoot, "$dataRoot\uploads", "$dataRoot\backups", $logDir)) {
     New-Item -ItemType Directory -Force $d | Out-Null
 }
 
