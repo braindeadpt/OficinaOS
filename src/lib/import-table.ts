@@ -572,14 +572,7 @@ export type ImportTarget = keyof typeof IMPORT_HEADER_ALIASES;
  * file-order precedence, and an explicit profile can still choose these.
  */
 const FALLBACK_HEADER_ALIASES: Record<string, Record<string, string>> = {
-  "jobs-open": {
-    reference: "externalRef",
-  },
-  "jobs-history": {
-    reference: "externalRef",
-  },
   parts: {
-    reference: "externalRef",
     designacao: "name",
     designação: "name",
     titulo: "name",

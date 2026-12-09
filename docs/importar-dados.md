@@ -52,9 +52,11 @@ the owner confirms the preview.
    is held, the confirm button stays disabled. Correcting the source file does
    not clear these matches. To reuse the matched customers without changing
    them, set the duplicate policy to **ignore** and check the preview again.
-   Customers whose email matches but whose phone differs, or whose phone
-   matches but whose tax ID differs, stay in review under every policy and
-   need manual inspection.
+   Customers whose email matches but whose phone differs, whose phone matches
+   but whose tax ID differs, or whose tax ID matches but whose phone differs
+   stay in review under every policy — including **ignore** — and need manual
+   inspection. Inspect the phone mismatch in the customer record before
+   retrying the row.
 6. **Import articles and services.** Import the parts/articles file and the
    service catalogue. Stock writes create normal adjustment movements, so the
    inventory ledger remains auditable.

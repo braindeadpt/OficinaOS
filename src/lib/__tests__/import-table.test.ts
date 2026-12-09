@@ -83,7 +83,7 @@ describe("parsePtNumber — Portuguese format", () => {
 
 describe("suggestColumnMapping", () => {
   const column = (label: string, sourceIndex: number) => ({
-    key: label.toLowerCase(),
+    key: label.trim().toLowerCase().replace(/\s+/g, "_"),
     label,
     sourceIndex,
   });
@@ -102,6 +102,14 @@ describe("suggestColumnMapping", () => {
       column("Nome", 1),
     ]);
     expect(mapping).toMatchObject({ name: "nome", price: "pvp" });
+  });
+
+  it("does not auto-map bare Reference as a catalogue identity", () => {
+    const mapping = suggestColumnMapping("parts", [column("Reference", 0)]);
+    expect(mapping.externalRef).toBeUndefined();
+    expect(
+      suggestColumnMapping("parts", [column("External ref", 0)]).externalRef
+    ).toBe("external_ref");
   });
 });
 

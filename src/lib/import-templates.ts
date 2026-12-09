@@ -185,7 +185,7 @@ const PART_HEADERS: Record<ImportTemplateLanguage, Record<string, string>> = {
     active: "Activo",
   },
   en: {
-    externalRef: "Reference",
+    externalRef: "External ref",
     name: "Name",
     category: "Category",
     price: "Price",
@@ -251,7 +251,7 @@ const JOB_HEADERS: Record<ImportTemplateLanguage, Record<string, string>> = {
   },
   en: {
     jobCode: "Job code",
-    externalRef: "Reference",
+    externalRef: "External ref",
     customerName: "Customer name",
     customerPhone: "Phone",
     customerEmail: "Email",
