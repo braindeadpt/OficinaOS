@@ -75,7 +75,11 @@ the owner confirms the preview.
 9. **Undo a wrong batch.** If an import was wrong, undo that batch from the
    batches list within 30 days. Undo removes or restores only what the batch
    wrote and still owns; stock is reversed with inverse adjustment movements,
-   never by deleting ledger rows. Then fix the file and import again.
+   never by deleting ledger rows. Before importing again, reconcile the rows
+   the undo left in place — the batch lists them — and exclude them from the
+   corrected file unless they have been separately resolved. A retained repair
+   without a job code or external reference can otherwise be imported as a
+   duplicate. Then fix the file and import again.
 
 ## Templates and migration profiles
 
