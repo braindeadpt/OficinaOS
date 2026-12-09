@@ -128,6 +128,8 @@ it.each([
     phone: "123",
     generation: 1,
     claimToken: "claim",
+    replyAccount: "sms-account",
+    replyTransport: "sms_lan",
   };
   const app = {
     prisma: {
@@ -184,6 +186,10 @@ it.each([
   try {
     await vi.advanceTimersByTimeAsync(1000);
     expect(mock.send.mock.calls[0][6]).not.toContain("🏎");
+    expect(mock.send.mock.calls[0][10]).toEqual({
+      account: "sms-account",
+      transport: "sms_lan",
+    });
     expect(provider).toHaveBeenCalledTimes(state === "valid" ? 1 : 0);
   } finally {
     await stop();

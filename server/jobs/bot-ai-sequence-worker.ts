@@ -94,7 +94,13 @@ function sequenceTransport(
           })
           .catch(() => 0);
         return submitted > 0;
-      }
+      },
+      sequence.replyTransport && sequence.replyAccount
+        ? {
+            account: sequence.replyAccount,
+            transport: sequence.replyTransport,
+          }
+        : undefined
     );
   return {
     allowQuoteDecision: true,

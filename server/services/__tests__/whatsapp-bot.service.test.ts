@@ -127,24 +127,28 @@ describe("pollWhatsAppInbound — fila Meta com transporte Evolution", () => {
       real.handleInboundMessage as never
     );
     const customerUpdate = vi.fn(async () => ({}));
-    const prismaReal = {
-      $transaction: vi.fn(async (fn) =>
-        fn({
-          $executeRaw: vi.fn(),
-          botAiReplySequence: {
-            upsert: vi.fn(async () => ({ id: "seq" })),
-            update: vi.fn(),
-          },
-          botAiReplySequenceMessage: { deleteMany: vi.fn() },
-          botInboundReceipt: {
-            findUnique: vi.fn(async () => null),
-            upsert: vi.fn(async () => ({})),
-          },
-        })
-      ),
+    const tx = {
+      $executeRaw: vi.fn(),
       $queryRaw: vi.fn(async () => [
         { id: "c1", name: "Ana", phone: "900000001" },
       ]),
+      botAiReplySequence: {
+        upsert: vi.fn(async () => ({ id: "seq" })),
+        update: vi.fn(),
+      },
+      botAiReplySequenceMessage: { deleteMany: vi.fn() },
+      botInboundReceipt: {
+        findUnique: vi.fn(async () => null),
+        upsert: vi.fn(async () => ({})),
+      },
+      customer: { update: customerUpdate },
+      shopSettings: {
+        findUnique: vi.fn(async () => ({ countryCode: "PT" })),
+      },
+    };
+    const prismaReal = {
+      $transaction: vi.fn(async (fn) => fn(tx)),
+      $queryRaw: tx.$queryRaw,
       botInboundReceipt: {
         findUnique: vi.fn(async () => null),
         upsert: vi.fn(async (args: { create: Record<string, unknown> }) => ({

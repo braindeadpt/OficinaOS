@@ -51,13 +51,18 @@ describe("bot-ai-sequences — estado persistente", () => {
       messageCreatedAt: NOW,
       now: NOW,
       phone: "900000000",
+      replyRoute: { account: "account-1", transport: "whatsapp_meta" },
       text: "texto de teste",
     });
     expect(result).toBe("enqueued");
     const data = createdSequence.mock.calls[0][0].data as {
       dueAt: Date;
       maxWaitUntil: Date;
+      replyAccount?: string;
+      replyTransport?: string;
     };
+    expect(data.replyAccount).toBe("account-1");
+    expect(data.replyTransport).toBe("whatsapp_meta");
     expect(data.dueAt.getTime() - NOW.getTime()).toBe(8000);
     expect(data.maxWaitUntil.getTime() - NOW.getTime()).toBe(
       BOT_AI_SEQUENCE_MAX_WAIT_MS

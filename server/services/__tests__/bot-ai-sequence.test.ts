@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   askBotAi: vi.fn(),
-  cancelBotAiSequence: vi.fn(async () => undefined),
+  cancelBotAiSequenceInTransaction: vi.fn(async () => undefined),
   claimDueBotAiSequences: vi.fn(),
   completeUncertainBotAiSequence: vi.fn(async () => undefined),
   enqueueBotAiSequenceMessage: vi.fn(async () => "enqueued" as const),
@@ -28,7 +28,7 @@ vi.mock("../bot-ai.js", () => ({
 }));
 vi.mock("../bot-ai-sequences.js", () => ({
   readCancellationVersion: vi.fn(async () => 0),
-  cancelBotAiSequence: mocks.cancelBotAiSequence,
+  cancelBotAiSequenceInTransaction: mocks.cancelBotAiSequenceInTransaction,
   claimDueBotAiSequences: mocks.claimDueBotAiSequences,
   completeUncertainBotAiSequence: mocks.completeUncertainBotAiSequence,
   enqueueBotAiSequenceMessage: mocks.enqueueBotAiSequenceMessage,
@@ -61,9 +61,15 @@ function makePrisma() {
   const receipts = new Map<string, Record<string, unknown>>();
   const prisma = {
     $executeRaw: vi.fn(async () => 1),
-    $queryRaw: vi.fn(async () => []),
+    $queryRaw: vi.fn(
+      async (): Promise<{ id: string; name: string; phone: string }[]> => []
+    ),
     $transaction: vi.fn(async (fn) => fn(prisma)),
-    auditLog: { findFirst: vi.fn(async () => null) },
+    auditLog: {
+      findFirst: vi.fn(
+        async (): Promise<Record<string, unknown> | null> => null
+      ),
+    },
     botAiReplySequence: {
       updateMany: vi.fn(async () => ({ count: 1 })),
       update: vi.fn(async () => ({})),
@@ -116,7 +122,11 @@ function makePrisma() {
       updateMany: vi.fn(async () => ({ count: 1 })),
     },
     job: { findMany: vi.fn(async () => []) },
-    jobQuote: { findUnique: vi.fn(async () => null) },
+    jobQuote: {
+      findUnique: vi.fn(
+        async (): Promise<Record<string, unknown> | null> => null
+      ),
+    },
     shopSettings: { findUnique: vi.fn(async () => ({ countryCode: "PT" })) },
   };
   return Object.assign(prisma, { receipts });
@@ -191,6 +201,8 @@ function claimedSequence(texts: string[]) {
     phone: PHONE,
     processedAt: null,
     processingStartedAt: new Date("2026-01-01T10:00:08.000Z"),
+    replyAccount: null,
+    replyTransport: null,
     status: "PROCESSING",
     uncertainReply: null,
     uncertainReplyAt: null,
@@ -452,8 +464,46 @@ describe("espera da IA por sequências", () => {
     expect(prisma.$executeRaw).not.toHaveBeenCalled();
   });
 
+  it("PARAR grava a revogação e cancela a fila dentro da mesma transação", async () => {
+    const prisma = makePrisma();
+    let insideTransaction = false;
+    prisma.$transaction.mockImplementationOnce(async (fn) => {
+      insideTransaction = true;
+      try {
+        return await fn(prisma);
+      } finally {
+        insideTransaction = false;
+      }
+    });
+    prisma.$queryRaw.mockResolvedValueOnce([
+      { id: "customer-1", name: "Cliente", phone: PHONE },
+    ]);
+    let cancellationInsideTransaction = false;
+    mocks.cancelBotAiSequenceInTransaction.mockImplementationOnce(() => {
+      cancellationInsideTransaction = insideTransaction;
+      return Promise.resolve(undefined);
+    });
+
+    const result = await handleInboundMessage(
+      makeCtx(prisma),
+      inbound("PARAR", "stop-atomic"),
+      transport()
+    );
+
+    expect(result?.reply.text).toContain("deixas de receber");
+    expect(cancellationInsideTransaction).toBe(true);
+    expect(prisma.customer.update).toHaveBeenCalledWith({
+      data: { whatsappConsent: false, whatsappConsentAt: null },
+      where: { id: "customer-1" },
+    });
+    expect(mocks.cancelBotAiSequenceInTransaction).toHaveBeenCalledWith(
+      prisma,
+      expect.objectContaining({ externalId: "stop-atomic", phone: PHONE })
+    );
+  });
+
   it("does not acknowledge STOP if cancellation fails", async () => {
-    mocks.cancelBotAiSequence.mockRejectedValueOnce(
+    mocks.cancelBotAiSequenceInTransaction.mockRejectedValueOnce(
       new Error("db unavailable")
     );
     const result = await handleInboundMessage(
@@ -492,9 +542,89 @@ describe("espera da IA por sequências", () => {
       transport()
     );
     expect(result?.reply.text).toContain("deixas de receber");
-    expect(mocks.cancelBotAiSequence).toHaveBeenCalledTimes(1);
+    expect(mocks.cancelBotAiSequenceInTransaction).toHaveBeenCalledTimes(1);
     expect(mocks.enqueueBotAiSequenceMessage).not.toHaveBeenCalled();
     expect(mocks.askBotAi).not.toHaveBeenCalled();
+  });
+
+  it("uma decisão commitada é recuperada mesmo depois de a geração ser substituída", async () => {
+    const prisma = makePrisma();
+    prisma.$queryRaw.mockResolvedValueOnce([
+      { id: "customer-1", name: "Cliente", phone: PHONE },
+    ]);
+    prisma.auditLog.findFirst.mockResolvedValueOnce({
+      job: { id: "job-1", jobCode: "REP-2026-000001-AAA" },
+      metadata: {
+        decision: "approve",
+        botAiSequenceGeneration: 1,
+        botAiSequenceId: "seq-1",
+        inboundMessageId: "bot-ai-sequence:seq-1:1",
+        quoteId: "quote-1",
+      },
+    });
+    prisma.jobQuote.findUnique.mockResolvedValueOnce({
+      amount: { toNumber: () => 120 },
+    });
+    const send = vi.fn(async () => true);
+
+    await processClaimedBotAiSequence(
+      makeCtx(prisma),
+      { ...claimedSequence(["sim"]), generation: 2 },
+      {
+        channelLabel: "WhatsApp",
+        send,
+      }
+    );
+
+    expect(mocks.askBotAi).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledWith(
+      expect.stringContaining("REP-2026-000001-AAA")
+    );
+    expect(mocks.finishBotAiSequenceSuccess).toHaveBeenCalledTimes(1);
+  });
+
+  it("não repete uma decisão cuja geração original já foi submetida ao provider", async () => {
+    const prisma = makePrisma();
+    prisma.receipts.set("whatsapp:bot-ai-sequence:seq-1:1", {
+      replySubmittedAt: new Date(),
+    });
+    prisma.$queryRaw.mockResolvedValueOnce([
+      { id: "customer-1", name: "Cliente", phone: PHONE },
+    ]);
+    prisma.auditLog.findFirst.mockResolvedValueOnce({
+      job: { id: "job-1", jobCode: "REP-2026-000001-AAA" },
+      metadata: {
+        botAiSequenceGeneration: 1,
+        botAiSequenceId: "seq-1",
+        decision: "approve",
+        inboundMessageId: "bot-ai-sequence:seq-1:1",
+        quoteId: "quote-1",
+      },
+    });
+    prisma.botAiReplySequence.findUnique.mockResolvedValue({
+      aiReplySlotClaimedAt: null,
+      claimToken: "token",
+      generation: 2,
+      status: "PROCESSING",
+    });
+    mocks.askBotAi.mockResolvedValueOnce({
+      escalate: false,
+      reply: "resposta nova",
+      via: "ia",
+    });
+    const send = vi.fn(async () => true);
+
+    await processClaimedBotAiSequence(
+      makeCtx(prisma),
+      { ...claimedSequence(["sim"]), generation: 2 },
+      {
+        channelLabel: "WhatsApp",
+        send,
+      }
+    );
+
+    expect(mocks.askBotAi).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith("resposta nova");
   });
 
   it("conversa assumida a meio da espera cancela sem resposta", async () => {

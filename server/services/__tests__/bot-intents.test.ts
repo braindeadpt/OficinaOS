@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   askBotAi: vi.fn(),
+  cancelBotAiSequenceInTransaction: vi.fn(async () => undefined),
   probeBotRules: vi.fn(async () => "failure" as const),
   createManyAndReturnInAppNotifications: vi.fn(
     async (): Promise<unknown[]> => []
@@ -33,6 +34,10 @@ const mocks = vi.hoisted(() => ({
 vi.mock("../bot-ai.js", () => ({
   askBotAi: mocks.askBotAi,
   probeBotRules: mocks.probeBotRules,
+}));
+vi.mock("../bot-ai-sequences.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../bot-ai-sequences.js")>()),
+  cancelBotAiSequenceInTransaction: mocks.cancelBotAiSequenceInTransaction,
 }));
 vi.mock("../../repositories/notification.repository.js", () => ({
   createManyAndReturnInAppNotifications:
@@ -114,6 +119,7 @@ function makeCtx(opts: {
   const prisma = {
     $executeRaw: vi.fn(async () => 1),
     $queryRaw: vi.fn(async () => opts.customers ?? []),
+    $transaction: vi.fn(async (fn) => fn(prisma)),
     auditLog: {
       findFirst: vi.fn(
         async (): Promise<Record<string, unknown> | null> => null
@@ -262,6 +268,41 @@ describe("composeReply — transporte WP0.4 (regras na Cloud)", () => {
       expect.anything()
     );
     expect(out.text).toBe("Orçamento aceite ✅");
+  });
+
+  it("quote_decision diferida passa a autoridade da sequência à gravação", async () => {
+    mocks.askBotAi.mockResolvedValueOnce({
+      action: {
+        decision: "approve",
+        jobCode: "REP-2024-000001-AAA",
+        kind: "quote_decision",
+        quoteId: "q1",
+      },
+      actionSuccessText: "Orçamento aceite ✅",
+      escalate: false,
+      jobId: "job-1",
+      reply: "",
+    });
+    const { ctx } = makeCtx({ ai: aiCfg, customers: [cust], jobs: [job()] });
+    const out = await composeReply(ctx, msg("sim"), false, {
+      sequenceAuthority: {
+        claimToken: "claim-1",
+        generation: 3,
+        sequenceId: "seq-1",
+      },
+    });
+    expect(out.text).toBe("Orçamento aceite ✅");
+    expect(mocks.respondToQuote).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        sequenceAuthority: {
+          claimToken: "claim-1",
+          generation: 3,
+          sequenceId: "seq-1",
+        },
+      }),
+      expect.anything()
+    );
   });
 
   it("quote_decision com quoteId fora do contexto não executa nada", async () => {

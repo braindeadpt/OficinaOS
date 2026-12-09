@@ -2,8 +2,20 @@ import { beforeEach, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   decryptSmsConfig: vi.fn(),
+  evolutionConfigFor: vi.fn(),
+  evolutionReplyAccount: vi.fn(
+    (config: { baseUrl: string; instance: string }) =>
+      `evo:${config.baseUrl}:${config.instance}`
+  ),
+  resolveWhatsAppChannel: vi.fn(),
   sendSms: vi.fn(async () => ({ success: true })),
   sendSmsViaCloud: vi.fn(),
+  sendViaEvolutionAntiBan: vi.fn(async () => ({ success: true })),
+  sendWhatsAppText: vi.fn(async () => ({ success: true })),
+  smsLanReplyAccount: vi.fn(
+    (config: { url: string; user: string }) =>
+      `sms:${config.url}:${config.user}`
+  ),
 }));
 
 vi.mock("../../lib/crypto.js", () => ({
@@ -12,17 +24,28 @@ vi.mock("../../lib/crypto.js", () => ({
 vi.mock("../sms.service.js", () => ({
   decryptSmsConfig: mocks.decryptSmsConfig,
   sendSms: mocks.sendSms,
+  smsLanReplyAccount: mocks.smsLanReplyAccount,
 }));
 vi.mock("../sms-cloud.service.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../sms-cloud.service.js")>()),
   sendSmsViaCloud: mocks.sendSmsViaCloud,
 }));
+vi.mock("../evolution-bot.service.js", () => ({
+  evolutionConfigFor: mocks.evolutionConfigFor,
+  evolutionReplyAccount: mocks.evolutionReplyAccount,
+  sendViaEvolutionAntiBan: mocks.sendViaEvolutionAntiBan,
+}));
+vi.mock("../whatsapp-channel.js", () => ({
+  resolveWhatsAppChannel: mocks.resolveWhatsAppChannel,
+  sendWhatsAppText: mocks.sendWhatsAppText,
+}));
 
+import { botAiReplyAccountKey } from "../bot-ai-sequences.js";
 import { sendConversationText } from "../staff-inbox-tools.js";
 
 const settings = {
   cloudApiUrl: "https://cloud.example",
-  cloudEntitlements: ["sms"],
+  cloudEntitlements: ["sms", "whatsapp-bot"],
   cloudShopTokenEncrypted: "token",
   cloudSyncedAt: new Date(),
   countryCode: "PT",
@@ -30,36 +53,49 @@ const settings = {
   smsGatewayPasswordEncrypted: "pass",
   smsGatewayUrl: "http://sms.local",
   smsGatewayUser: "user",
+  whatsappBotDailyCap: 200,
+  whatsappEnabled: true,
+  whatsappPhoneNumberId: "phone-1",
 } as never;
+
+const baseArgs = (): Parameters<typeof sendConversationText> => [
+  {} as never,
+  { warn: vi.fn() } as never,
+  settings,
+  "sms",
+  "351900000000",
+  new Date(),
+  "texto",
+  "draft-1",
+];
 
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.decryptSmsConfig.mockReturnValue({
-    gatewayPassword: "pass",
-    gatewayUrl: "http://sms.local",
-    gatewayUser: "user",
+    password: "pass",
+    url: "http://sms.local",
+    user: "user",
   });
   mocks.sendSmsViaCloud.mockResolvedValue({
     error: "DEVICE_MISSING",
     success: false,
   });
   mocks.sendSms.mockResolvedValue({ success: true });
+  mocks.evolutionConfigFor.mockReturnValue({
+    apiKey: "key",
+    baseUrl: "http://evo.local",
+    instance: "shop",
+  });
+  mocks.sendViaEvolutionAntiBan.mockResolvedValue({ success: true });
+  mocks.sendWhatsAppText.mockResolvedValue({ success: true });
 });
 
 it("rechecks beforeSend immediately before the SMS LAN fallback", async () => {
   let calls = 0;
-  const result = await sendConversationText(
-    {} as never,
-    { warn: vi.fn() } as never,
-    settings,
-    "sms",
-    "351900000000",
-    new Date(),
-    "texto",
-    "draft-1",
-    undefined,
-    async () => ++calls === 1
-  );
+  const args = baseArgs();
+  args[8] = undefined;
+  args[9] = async () => ++calls === 1;
+  const result = await sendConversationText(...args);
   expect(result).toMatchObject({ error: "cancelado", success: false });
   expect(calls).toBe(2);
   expect(mocks.sendSmsViaCloud).toHaveBeenCalledTimes(1);
@@ -67,18 +103,124 @@ it("rechecks beforeSend immediately before the SMS LAN fallback", async () => {
 });
 
 it("keeps the SMS LAN fallback available while the sequence remains valid", async () => {
-  const result = await sendConversationText(
-    {} as never,
-    { warn: vi.fn() } as never,
-    settings,
-    "sms",
-    "351900000000",
-    new Date(),
-    "texto",
-    "draft-1",
-    undefined,
-    async () => true
-  );
+  const args = baseArgs();
+  args[8] = undefined;
+  args[9] = async () => true;
+  const result = await sendConversationText(...args);
   expect(result.success).toBe(true);
   expect(mocks.sendSms).toHaveBeenCalledTimes(1);
+});
+
+it("pinned SMS replies use the original LAN gateway instead of Cloud SMS", async () => {
+  const args = baseArgs();
+  args[10] = {
+    account: "sms:http://sms.local:user",
+    transport: "sms_lan",
+  };
+  const result = await sendConversationText(...args);
+  expect(result.success).toBe(true);
+  expect(mocks.sendSmsViaCloud).not.toHaveBeenCalled();
+  expect(mocks.sendSms).toHaveBeenCalledTimes(1);
+});
+
+it("pinned SMS replies fail closed when the LAN gateway account changed", async () => {
+  const args = baseArgs();
+  args[10] = {
+    account: "sms:http://other.local:user",
+    transport: "sms_lan",
+  };
+  const result = await sendConversationText(...args);
+  expect(result).toMatchObject({
+    error: "conta SMS de origem indisponível",
+    success: false,
+  });
+  expect(mocks.sendSmsViaCloud).not.toHaveBeenCalled();
+  expect(mocks.sendSms).not.toHaveBeenCalled();
+});
+
+it("pinned Meta replies use the same phone number account", async () => {
+  mocks.resolveWhatsAppChannel.mockReturnValue({
+    apiUrl: "https://cloud.example",
+    mode: "cloud",
+    shopToken: "token",
+  });
+  const args = baseArgs();
+  args[3] = "whatsapp";
+  args[5] = new Date();
+  args[10] = {
+    account: botAiReplyAccountKey("phone-1"),
+    transport: "whatsapp_meta",
+  };
+  const result = await sendConversationText(...args);
+  expect(result.success).toBe(true);
+  expect(mocks.sendWhatsAppText).toHaveBeenCalledTimes(1);
+  expect(mocks.sendViaEvolutionAntiBan).not.toHaveBeenCalled();
+});
+
+it("pinned Meta replies do not switch to Evolution", async () => {
+  mocks.resolveWhatsAppChannel.mockReturnValue({
+    config: {
+      apiKey: "key",
+      baseUrl: "http://evo.local",
+      instance: "shop",
+    },
+    mode: "evolution",
+  });
+  const args = baseArgs();
+  args[3] = "whatsapp";
+  args[10] = {
+    account: botAiReplyAccountKey("phone-1"),
+    transport: "whatsapp_meta",
+  };
+  const result = await sendConversationText(...args);
+  expect(result).toMatchObject({
+    error: "canal Meta de origem indisponível",
+    success: false,
+  });
+  expect(mocks.sendWhatsAppText).not.toHaveBeenCalled();
+  expect(mocks.sendViaEvolutionAntiBan).not.toHaveBeenCalled();
+});
+
+it("pinned Evolution replies use the same instance", async () => {
+  mocks.resolveWhatsAppChannel.mockReturnValue({
+    config: {
+      apiKey: "key",
+      baseUrl: "http://evo.local",
+      instance: "shop",
+    },
+    mode: "evolution",
+  });
+  const args = baseArgs();
+  args[3] = "evolution";
+  args[10] = {
+    account: "evo:http://evo.local:shop",
+    transport: "evolution",
+  };
+  const result = await sendConversationText(...args);
+  expect(result.success).toBe(true);
+  expect(mocks.sendViaEvolutionAntiBan).toHaveBeenCalledTimes(1);
+  expect(mocks.sendWhatsAppText).not.toHaveBeenCalled();
+});
+
+it("pinned Evolution replies fail closed when the instance changed", async () => {
+  mocks.resolveWhatsAppChannel.mockReturnValue({
+    config: {
+      apiKey: "key",
+      baseUrl: "http://evo.local",
+      instance: "shop",
+    },
+    mode: "evolution",
+  });
+  const args = baseArgs();
+  args[3] = "evolution";
+  args[10] = {
+    account: "evo:http://evo.local:other",
+    transport: "evolution",
+  };
+  const result = await sendConversationText(...args);
+  expect(result).toMatchObject({
+    error: "conta Evolution de origem indisponível",
+    success: false,
+  });
+  expect(mocks.sendViaEvolutionAntiBan).not.toHaveBeenCalled();
 });

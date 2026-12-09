@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { Prisma, PrismaClient } from "@generated/client";
 import {
   inboxConversationKey,
@@ -8,6 +8,17 @@ import {
 /** Teto total da espera — uma sequência nunca fica mais de 60 s aberta. */
 export const BOT_AI_SEQUENCE_MAX_WAIT_MS = 60_000;
 const STALE_PROCESSING_MS = 120_000;
+
+export interface BotAiReplyRoute {
+  account: string;
+  transport: string;
+}
+
+/** Fingerprint estável da conta de envio — compara identidade sem guardar
+ *  URL/host internos nem ids do provider em claro na fila. */
+export function botAiReplyAccountKey(...parts: string[]): string {
+  return createHash("sha256").update(parts.join("\0")).digest("hex");
+}
 
 export interface BotAiSequenceEnqueueInput {
   cancelVersion: number;
@@ -19,6 +30,7 @@ export interface BotAiSequenceEnqueueInput {
   messageCreatedAt: Date;
   now?: Date;
   phone: string;
+  replyRoute?: BotAiReplyRoute;
   text: string;
 }
 
@@ -44,6 +56,23 @@ function isUniqueViolation(error: unknown): boolean {
     "code" in error &&
     error.code === "P2002"
   );
+}
+
+function replyRouteCreateColumns(route?: BotAiReplyRoute) {
+  return {
+    replyAccount: route?.account ?? null,
+    replyTransport: route?.transport ?? null,
+  };
+}
+
+function replyRouteUpdateColumns(route?: BotAiReplyRoute) {
+  if (!route) {
+    return {};
+  }
+  return {
+    replyAccount: route.account,
+    replyTransport: route.transport,
+  };
 }
 
 function dueAtFor(
@@ -148,6 +177,7 @@ async function enqueueInTransaction(
         attemptCount: 0,
         reservedGeneration: null,
         reservedReply: null,
+        ...replyRouteUpdateColumns(input.replyRoute),
         dueAt,
         firstMessageAt,
         generation: { increment: 1 },
@@ -173,6 +203,7 @@ async function enqueueInTransaction(
         lastMessageAt: input.messageCreatedAt,
         maxWaitUntil,
         phone,
+        ...replyRouteCreateColumns(input.replyRoute),
         status: "PENDING",
       },
     });
@@ -226,15 +257,19 @@ export async function enqueueBotAiSequenceMessage(
   return "duplicate";
 }
 
-/** Cancela a espera (PARAR ou conversa assumida) e invalida processamento em curso. */
-export async function cancelBotAiSequence(
-  prisma: PrismaClient,
-  input: {
-    channel: string;
-    countryCode?: string;
-    externalId?: string;
-    phone: string;
-  }
+export interface CancelBotAiSequenceInput {
+  channel: string;
+  countryCode?: string;
+  externalId?: string;
+  phone: string;
+}
+
+/** Cancela a espera dentro de uma transação chamadora. Usado pelo opt-out
+ *  legal para commitar revogação e cancelamento como uma só unidade. */
+export async function cancelBotAiSequenceInTransaction(
+  tx: Prisma.TransactionClient,
+  input: CancelBotAiSequenceInput,
+  now = new Date()
 ): Promise<void> {
   const countryCode = input.countryCode ?? "PT";
   const conversationKey = inboxConversationKey(
@@ -243,65 +278,72 @@ export async function cancelBotAiSequence(
     countryCode
   );
   const phone = internationalPhoneDigits(input.phone, countryCode);
-  await prisma.$transaction(async (tx) => {
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${conversationKey}, 0))`;
-    const now = new Date();
-    if (input.externalId) {
-      const receiptKey = {
-        channel: input.channel,
-        externalId: input.externalId,
-      };
-      const receipt = await tx.botInboundReceipt.findUnique({
-        select: { sequenceCancelledAt: true },
-        where: { channel_externalId: receiptKey },
-      });
-      if (receipt?.sequenceCancelledAt) {
-        return;
-      }
-    }
-    // ON CONFLICT ... DO UPDATE locks the parent before deleting its children.
-    const sequence = await tx.botAiReplySequence.upsert({
-      where: { conversationKey },
-      update: {
-        aiReplySlotClaimedAt: null,
-        cancelVersion: { increment: 1 },
-        generation: { increment: 1 },
-        claimToken: null,
-        reservedGeneration: null,
-        reservedReply: null,
-        processedAt: now,
-        processingStartedAt: null,
-        status: "DONE",
-      },
-      create: {
-        channel: input.channel,
-        phone,
-        conversationKey,
-        firstMessageAt: now,
-        lastMessageAt: now,
-        dueAt: now,
-        maxWaitUntil: now,
-        cancelVersion: 1,
-        processedAt: now,
-        status: "DONE",
-      },
-      select: { id: true },
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${conversationKey}, 0))`;
+  if (input.externalId) {
+    const receiptKey = {
+      channel: input.channel,
+      externalId: input.externalId,
+    };
+    const receipt = await tx.botInboundReceipt.findUnique({
+      select: { sequenceCancelledAt: true },
+      where: { channel_externalId: receiptKey },
     });
-    await tx.botAiReplySequenceMessage.deleteMany({
-      where: { sequenceId: sequence.id },
-    });
-    if (input.externalId) {
-      const receiptKey = {
-        channel: input.channel,
-        externalId: input.externalId,
-      };
-      await tx.botInboundReceipt.upsert({
-        create: { ...receiptKey, sequenceCancelledAt: now },
-        update: { sequenceCancelledAt: now },
-        where: { channel_externalId: receiptKey },
-      });
+    if (receipt?.sequenceCancelledAt) {
+      return;
     }
+  }
+  // ON CONFLICT ... DO UPDATE locks the parent before deleting its children.
+  const sequence = await tx.botAiReplySequence.upsert({
+    where: { conversationKey },
+    update: {
+      aiReplySlotClaimedAt: null,
+      cancelVersion: { increment: 1 },
+      generation: { increment: 1 },
+      claimToken: null,
+      reservedGeneration: null,
+      reservedReply: null,
+      processedAt: now,
+      processingStartedAt: null,
+      status: "DONE",
+    },
+    create: {
+      channel: input.channel,
+      phone,
+      conversationKey,
+      firstMessageAt: now,
+      lastMessageAt: now,
+      dueAt: now,
+      maxWaitUntil: now,
+      cancelVersion: 1,
+      processedAt: now,
+      status: "DONE",
+    },
+    select: { id: true },
   });
+  await tx.botAiReplySequenceMessage.deleteMany({
+    where: { sequenceId: sequence.id },
+  });
+  if (input.externalId) {
+    const receiptKey = {
+      channel: input.channel,
+      externalId: input.externalId,
+    };
+    await tx.botInboundReceipt.upsert({
+      create: { ...receiptKey, sequenceCancelledAt: now },
+      update: { sequenceCancelledAt: now },
+      where: { channel_externalId: receiptKey },
+    });
+  }
+}
+
+/** Cancela a espera (PARAR ou conversa assumida) e invalida processamento em curso. */
+export async function cancelBotAiSequence(
+  prisma: PrismaClient,
+  input: CancelBotAiSequenceInput
+): Promise<void> {
+  await prisma.$transaction(async (tx) =>
+    cancelBotAiSequenceInTransaction(tx, input)
+  );
 }
 
 export type ClaimedBotAiSequence = NonNullable<

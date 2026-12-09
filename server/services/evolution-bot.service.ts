@@ -5,6 +5,7 @@ import { decryptSecret } from "../lib/crypto.js";
 import { documentLocaleForCountry } from "../lib/document-locale.js";
 import { getOrCreateShopSettings } from "../repositories/settings.repository.js";
 import { isModuleEnabled } from "../utils/modules.js";
+import { botAiReplyAccountKey } from "./bot-ai-sequences.js";
 import {
   type BotReplyCtx,
   escalateToStaff,
@@ -284,6 +285,11 @@ function evolutionConfigOf(settings: Settings): EvolutionConfig | null {
 /** Config Evolution pública — usada pelo envio staff da inbox (§G.5). */
 export function evolutionConfigFor(settings: Settings): EvolutionConfig | null {
   return evolutionConfigOf(settings);
+}
+
+/** Identidade da instância WhatsApp que recebeu o inbound — sem segredos. */
+export function evolutionReplyAccount(config: EvolutionConfig): string {
+  return botAiReplyAccountKey(config.baseUrl, config.instance);
 }
 
 /** Sleep do atraso humano — a única parte pré-commit cancelável do envio. */
@@ -747,6 +753,10 @@ async function processOne(
     const out = await handleInboundMessage(ctx, msg, {
       channelLabel: "WhatsApp",
       rateLimitPerHour: RATE_LIMIT_PER_HOUR,
+      replyRoute: {
+        account: evolutionReplyAccount(config),
+        transport: "evolution",
+      },
       send: () => Promise.resolve(true),
       silentSend: true,
     });
@@ -760,6 +770,10 @@ async function processOne(
   const out = await handleInboundMessage(ctx, msg, {
     channelLabel: "WhatsApp",
     rateLimitPerHour: RATE_LIMIT_PER_HOUR,
+    replyRoute: {
+      account: evolutionReplyAccount(config),
+      transport: "evolution",
+    },
     send: makeSend(prisma, ctx, config, msg, log),
   });
   // Descartada pelo limite horário ou processada sem resposta ao

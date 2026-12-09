@@ -4,6 +4,7 @@ import { resolveShopTimezone } from "../../shared/timezones";
 import { documentLocaleForCountry } from "../lib/document-locale.js";
 import { getOrCreateShopSettings } from "../repositories/settings.repository.js";
 import { isModuleEnabled } from "../utils/modules.js";
+import { botAiReplyAccountKey } from "./bot-ai-sequences.js";
 import {
   type BotReplyCtx,
   handleInboundMessage,
@@ -118,6 +119,7 @@ interface BotCtx extends BotReplyCtx {
     botAiEnabled?: boolean | null;
     botWhatsAppTypingEnabled?: boolean | null;
     whatsappApiTokenEncrypted?: string | null;
+    whatsappPhoneNumberId?: string | null;
   };
   token: string;
 }
@@ -606,6 +608,21 @@ async function drainInbound(
   }
 }
 
+/** A fila `/whatsapp/inbound` é sempre Meta oficial — mesmo quando a
+ *  resolução atual já aponta para Evolution. A resposta diferida fica
+ *  presa à conta Meta que recebeu a mensagem; sem phoneNumberId não há
+ *  identidade suficiente e o envio diferido falha fechado. */
+function metaInboundReplyRoute(ctx: BotCtx) {
+  const phoneNumberId =
+    ctx.channel.mode === "local"
+      ? ctx.channel.config.phoneNumberId
+      : ctx.settings.whatsappPhoneNumberId;
+  return {
+    account: phoneNumberId ? botAiReplyAccountKey(phoneNumberId) : "",
+    transport: "whatsapp_meta",
+  };
+}
+
 /** Monta o transporte da mensagem inbound — extraído para manter o
  *  processamento principal legível e dentro do limite de complexidade. */
 function inboundTransport(
@@ -634,6 +651,7 @@ function inboundTransport(
       transport: "whatsapp_meta",
     },
     requireInboxPersist: true,
+    replyRoute: metaInboundReplyRoute(ctx),
     // Fora da janela ou bot bloqueado: nunca envia — corre o pipeline
     // (PARAR/SIM/NÃO/escalada) com envio suprimido.
     send:

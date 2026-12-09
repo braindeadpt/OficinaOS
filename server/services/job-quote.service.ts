@@ -108,6 +108,13 @@ export interface QuoteRespondInput {
   note?: string;
   phone4: string;
   quoteId: string;
+  /** Posse da geração diferida no momento da gravação. A decisão só é
+   *  commitada se a sequência ainda pertencer ao worker que a compôs. */
+  sequenceAuthority?: {
+    claimToken: string;
+    generation: number;
+    sequenceId: string;
+  };
 }
 
 export interface QuoteRespondResult {
@@ -118,6 +125,8 @@ export interface QuoteRespondResult {
     | "QUOTE_ALREADY_RESPONDED";
   jobExists: boolean;
   quote?: JobQuote;
+  /** A geração diferida perdeu autoridade antes da gravação; nada foi aplicado. */
+  sequenceAuthorityLost?: boolean;
 }
 
 export async function respondToQuote(
@@ -161,6 +170,25 @@ export async function respondToQuote(
   // ainda SENT (antes, o update commitava sozinho e o retry encontrava
   // ALREADY_RESPONDED sem a auditoria nem a confirmação terem saído).
   const txResult = await prisma.$transaction(async (tx) => {
+    if (input.sequenceAuthority) {
+      const authority = input.sequenceAuthority;
+      await tx.$executeRaw`SELECT "id" FROM "bot_ai_reply_sequences" WHERE "id" = ${authority.sequenceId} FOR UPDATE`;
+      const sequence = await tx.botAiReplySequence.findUnique({
+        select: { claimToken: true, generation: true, status: true },
+        where: { id: authority.sequenceId },
+      });
+      if (
+        !sequence ||
+        sequence.status !== "PROCESSING" ||
+        sequence.claimToken !== authority.claimToken ||
+        sequence.generation !== authority.generation
+      ) {
+        return {
+          applied: false as const,
+          sequenceAuthorityLost: true as const,
+        };
+      }
+    }
     const { count } = await recordQuoteResponse(
       tx,
       quote.id,
@@ -183,6 +211,12 @@ export async function respondToQuote(
         ...(input.inboundMessageId
           ? { inboundMessageId: input.inboundMessageId }
           : {}),
+        ...(input.sequenceAuthority
+          ? {
+              botAiSequenceGeneration: input.sequenceAuthority.generation,
+              botAiSequenceId: input.sequenceAuthority.sequenceId,
+            }
+          : {}),
       },
       // The customer has no account; attribute the event to the job's creator
       // so the audit row still satisfies the required userId.
@@ -191,6 +225,9 @@ export async function respondToQuote(
     return { applied: true as const, updatedQuote };
   });
   if (!txResult.applied) {
+    if (txResult.sequenceAuthorityLost) {
+      return { jobExists: true, sequenceAuthorityLost: true };
+    }
     const current = await findQuoteForJob(prisma, job.id, quote.id);
     if (current?.status === QuoteStatus.SUPERSEDED) {
       return { error: "QUOTE_SUPERSEDED", jobExists: true };

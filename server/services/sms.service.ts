@@ -8,6 +8,7 @@ import { assertNotDemoMode } from "../lib/demo.js";
 import { documentLocaleForCountry } from "../lib/document-locale.js";
 import { getOrCreateShopSettings } from "../repositories/settings.repository.js";
 import { isModuleEnabled } from "../utils/modules.js";
+import { botAiReplyAccountKey } from "./bot-ai-sequences.js";
 import {
   type BotReplyCtx,
   handleInboundMessage,
@@ -41,6 +42,11 @@ export interface SmsConfig {
 export interface SendResult {
   error?: string;
   success: boolean;
+}
+
+/** Identidade da conta gateway que recebeu o inbound — sem segredos. */
+export function smsLanReplyAccount(config: SmsConfig): string {
+  return botAiReplyAccountKey(config.url, config.user);
 }
 
 function authHeader(config: SmsConfig): string {
@@ -252,6 +258,10 @@ export async function handleInboundSms(
       // POR_VALIDAR (sem localização); user.pontoSmsAllowed é o gate.
       ponto: { transport: "sms" },
       plainText: true,
+      replyRoute: {
+        account: smsLanReplyAccount(config),
+        transport: "sms_lan",
+      },
       send: async (replyText) => {
         const res = await sendSms(
           config,
