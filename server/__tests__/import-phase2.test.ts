@@ -1812,6 +1812,49 @@ describe("desfazer lotes de importação", () => {
     expect(fixture.part.updatedAt).toEqual(manualAt);
   });
 
+  it("mantém a posse de uma linha bloqueada do mesmo lote", async () => {
+    const chainedUpdate = (
+      id: string,
+      sequence: number,
+      mutation: number,
+      previous: number,
+      rowNo: number
+    ) => ({
+      action: "update",
+      batchId: "batch-1",
+      createdAt: new Date("2026-01-02T00:00:00Z"),
+      entity: "part",
+      id,
+      mutationFields: ["defaultPrice"],
+      mutationValues: { defaultPrice: mutation },
+      previousValues: { defaultPrice: previous },
+      recordId: "part-1",
+      rowNo,
+      sequence,
+      snapshot: null,
+      undoState: null,
+      writeOrder: sequence,
+      writtenAt: new Date("2026-01-02T00:00:01Z"),
+    });
+    const fixture = undoDb({
+      additionalRecords: [
+        chainedUpdate("line-b", 2, 30, 20, 3),
+        chainedUpdate("line-c", 3, 40, 30, 4),
+      ],
+      current: {
+        ...createdPartSnapshot,
+        defaultPrice: 20,
+        id: "part-1",
+        updatedAt: new Date("2026-01-02T00:00:04Z"),
+      },
+      record: chainedUpdate("line-a", 1, 20, 10, 2),
+    });
+    const result = await undoImportBatch(fixture.db, "batch-1", "owner-1");
+    expect(result.status).toBe("PARTIALLY_UNDONE");
+    expect(result.changed).toHaveLength(3);
+    expect(fixture.part.defaultPrice).toBe(20);
+  });
+
   it("carrega a posse de catálogo uma vez por lote, não uma vez por linha", async () => {
     const extraRecords = Array.from({ length: 20 }, (_, index) => ({
       action: "update",

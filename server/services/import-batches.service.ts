@@ -227,22 +227,30 @@ function recordWriteOrder(record: {
   return BigInt(record.writtenAt.getTime() * 1000 + record.sequence);
 }
 
-function ownershipCandidateFields(owner: CatalogOwnershipCandidate): string[] {
-  const fields = owner.mutationFields.filter(
+function lineageOwnershipFields(record: {
+  mutationFields?: string[];
+  stockMutation?: boolean;
+  undoState?: string | null;
+}): string[] {
+  const fields = (record.mutationFields ?? []).filter(
     (field) =>
       field !== "stockQuantity" ||
-      (owner.stockMutation && owner.undoState !== "stock-restored")
+      (record.stockMutation && record.undoState !== "stock-restored")
   );
   // Rows terminal-cleaned before mutationFields existed still carry the
   // non-sensitive stock marker; keep that ownership without needing values.
   if (
-    owner.stockMutation &&
-    owner.undoState !== "stock-restored" &&
+    record.stockMutation &&
+    record.undoState !== "stock-restored" &&
     !fields.includes("stockQuantity")
   ) {
     fields.push("stockQuantity");
   }
   return fields;
+}
+
+function ownershipCandidateFields(owner: CatalogOwnershipCandidate): string[] {
+  return lineageOwnershipFields(owner);
 }
 
 function undoableOwnershipCandidate(owner: CatalogOwnershipCandidate): boolean {
@@ -348,13 +356,24 @@ function recordOwnershipAfter(
   field: string,
   context?: SameBatchUndoContext
 ): OwnershipAfter {
-  return ownershipAfter(
+  const crossBatch = ownershipAfter(
     context?.catalogOwnership,
     record.entity,
     record.recordId,
     field,
     recordWriteOrder(record)
   );
+  if (crossBatch === "undoable") {
+    return crossBatch;
+  }
+  const sameBatchBlocked =
+    (context?.sameBatchOwnership?.get(
+      ownershipKey(record.entity, record.recordId, field)
+    ) ?? 0) > 0;
+  if (sameBatchBlocked) {
+    return "terminal";
+  }
+  return crossBatch;
 }
 
 async function loadCatalogOwnershipIndex(
@@ -999,6 +1018,7 @@ interface SameBatchUndoContext {
   nonImportMovementCounts: Map<string, number>;
   pricesDirty?: boolean;
   reversedUpdates: Map<string, number>;
+  sameBatchOwnership?: Map<string, number>;
   stagedNonImportMovementCounts?: Map<string, number>;
   storeDirty?: boolean;
   totalUpdates: Map<string, number>;
@@ -1710,6 +1730,42 @@ type UndoRecordOutcome =
   | "restored"
   | "skipped";
 
+function retainSameBatchOwnership(
+  context: SameBatchUndoContext | undefined,
+  record: BatchRecordRow,
+  releasedFields: Set<string> | undefined
+): void {
+  if (
+    !context?.sameBatchOwnership ||
+    record.action !== "update" ||
+    !catalogUndoEntity(record.entity)
+  ) {
+    return;
+  }
+  const retained = lineageOwnershipFields(record).filter(
+    (field) => !releasedFields?.has(field)
+  );
+  if (retained.length === 0) {
+    return;
+  }
+  for (const field of new Set(retained)) {
+    const key = ownershipKey(record.entity, record.recordId, field);
+    context.sameBatchOwnership.set(
+      key,
+      (context.sameBatchOwnership.get(key) ?? 0) + 1
+    );
+  }
+  const anyKey = ownershipKey(
+    record.entity,
+    record.recordId,
+    ANY_OWNERSHIP_FIELD
+  );
+  context.sameBatchOwnership.set(
+    anyKey,
+    (context.sameBatchOwnership.get(anyKey) ?? 0) + 1
+  );
+}
+
 async function persistReleasedMutationFields(
   db: DbClient,
   record: BatchRecordRow,
@@ -1765,6 +1821,7 @@ async function undoOneRecord(
   );
   await persistReleasedMutationFields(db, record, restoration.releasedFields);
   if (restoration.blocked) {
+    retainSameBatchOwnership(context, record, restoration.releasedFields);
     if (restoration.stockReleased) {
       return "changed-stock-restored";
     }
@@ -2013,6 +2070,7 @@ async function undoBatchRecords(
   const context: SameBatchUndoContext = {
     catalogOwnership: await loadCatalogOwnershipIndex(db, records),
     customerCreateExternallyChanged: new Map<string, boolean>(),
+    sameBatchOwnership: new Map<string, number>(),
     nonImportMovementCounts: new Map<string, number>(),
     reversedUpdates: new Map<string, number>(),
     totalUpdates: countUpdatesByRecord(records),
@@ -2021,7 +2079,10 @@ async function undoBatchRecords(
     await externalRefOwners(db, context);
   }
   await prevalidateCreatedCustomers(db, records, context);
-  for (const record of [...records].reverse()) {
+  const undoOrderedRecords = [...records].sort((a, b) =>
+    compareBigints(recordWriteOrder(b), recordWriteOrder(a))
+  );
+  for (const record of undoOrderedRecords) {
     let outcome: UndoRecordOutcome;
     let externalRefJournal: ExternalRefOwnershipJournalEntry[] | undefined;
     try {
@@ -2046,6 +2107,7 @@ async function undoBatchRecords(
       if (!isUndoPolicyError(error)) {
         throw error;
       }
+      retainSameBatchOwnership(context, record, undefined);
       outcome = "changed";
     }
     if (

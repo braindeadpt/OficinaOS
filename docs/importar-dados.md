@@ -168,7 +168,9 @@ Undo works in reverse write order:
   lineage also keeps non-personal `updatedAt` provenance for the before/after
   write. A reversal restores that write provenance only when no unrelated write
   happened after the import, which lets a fully reversed later import stop
-  blocking creation undo without hiding a genuine manual edit;
+  blocking creation undo without hiding a genuine manual edit. Within one
+  batch, a later row that stayed blocked keeps owning the affected field while
+  earlier rows are evaluated; a later row that was reversed releases it;
 - rows can be partially restored (for example stock restored while a manually
   edited price is left alone); the undo result is stored in the batch so an
   idempotent retry returns the same counts instead of empty zeros. An
