@@ -36,8 +36,8 @@ describe("scripts Windows do HTTPS LAN", () => {
     expect(script).toContain(
       "Test-Path -LiteralPath $Path -PathType Container"
     );
-    expect(script).toContain("SetAccessRuleProtection($true, $false)");
-    expect(script).toContain("FileSystemAccessRule");
+    expect(script).toContain('"/inheritance:r"');
+    expect(script).toContain('"/grant:r"');
     expect(script).toContain("WindowsIdentity]::GetCurrent().User");
     expect(script).toContain('SecurityIdentifier]"S-1-5-18"');
     expect(script).toContain('SecurityIdentifier]"S-1-5-32-544"');

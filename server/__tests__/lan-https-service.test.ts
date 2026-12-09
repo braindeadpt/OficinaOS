@@ -38,6 +38,20 @@ import {
   registerLanHttpsApp,
   stopLanHttpsListener,
 } from "../services/lan-https-listener.js";
+import { hardenWindowsLanHttpsDirectory } from "../services/windows-lan-security.js";
+
+// Nesta máquina o serviço OficinaOS está instalado: sem isolamento, cada teste
+// corria PowerShell real (firewall e icacls do hardening), o que tornava a
+// suite dependente do hospedeiro e excedia os timeouts sob carga paralela. O
+// que estes testes verificam é o ciclo de vida do material TLS; a firewall e
+// as ACLs continuam cobertas estaticamente pelos testes dos scripts Windows.
+vi.mock("../services/windows-lan-security.js", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("../services/windows-lan-security.js")
+  >()),
+  hardenWindowsLanHttpsDirectory: vi.fn(async () => undefined),
+  reconcileLanHttpsFirewall: vi.fn(async () => undefined),
+}));
 
 const HOSTNAME = "localhost";
 const LAN_IP = "192.168.1.20";
@@ -231,7 +245,17 @@ describe("lan-https material local", () => {
     const keyPem = await ensureCloudLanKey();
     const keyPath = path.join(lanHttpsDir(), "cloud-key.pem");
     const stat = await fs.stat(keyPath);
-    expect(stat.mode % 0o1000).toBe(0o600);
+    // Em Windows o modo POSIX não representa a proteção real: quem protege
+    // o segredo é a ACL aplicada por harden-lan-https.ps1.
+    if (process.platform === "win32") {
+      // Em Windows a proteção real é a ACL: mesmo com o hardening isolado
+      // nestes testes, o serviço tem de o invocar sobre a pasta da chave.
+      expect(vi.mocked(hardenWindowsLanHttpsDirectory)).toHaveBeenCalledWith(
+        path.dirname(keyPath)
+      );
+    } else {
+      expect(stat.mode % 0o1000).toBe(0o600);
+    }
 
     const csrPem = await createLanCsr(keyPem, "abc123.lan.oficinaos.app");
     const csr = new Pkcs10CertificateRequest(csrPem);
@@ -272,7 +296,9 @@ describe("certificado manual da loja", () => {
     const storedMode = await fs.stat(
       path.join(lanHttpsDir(), "manual-key.pem")
     );
-    expect(storedMode.mode % 0o1000).toBe(0o600);
+    if (process.platform !== "win32") {
+      expect(storedMode.mode % 0o1000).toBe(0o600);
+    }
     expect(row.lanHttpsCertificatePem).toBe(validated.certificatePem);
   });
 

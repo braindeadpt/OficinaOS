@@ -20,42 +20,29 @@ $principals = @(
     [System.Security.Principal.SecurityIdentifier]"S-1-5-32-544"
 )
 
-$inherit = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor
-    [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
-$none = [System.Security.AccessControl.PropagationFlags]::None
-$noInherit = [System.Security.AccessControl.InheritanceFlags]::None
-$allow = [System.Security.AccessControl.AccessControlType]::Allow
-$full = [System.Security.AccessControl.FileSystemRights]::FullControl
-
-function New-LanHttpsRule(
-    [System.Security.Principal.IdentityReference]$Identity,
-    [System.Security.AccessControl.InheritanceFlags]$InheritanceFlags
-) {
-    return [System.Security.AccessControl.FileSystemAccessRule]::new(
-        $Identity, $full, $InheritanceFlags, $none, $allow
-    )
+function Set-LanHttpsAcl([string]$Target, [string]$Inheritance) {
+    # icacls e idempotente tambem sem elevacao; Set-Acl voltava a exigir
+    # SeSecurityPrivilege quando reaplicado sobre uma DACL ja protegida.
+    $arguments = @($Target, "/inheritance:r", "/grant:r")
+    foreach ($principal in $principals) {
+        $arguments += "*$($principal.Value):$($Inheritance)F"
+    }
+    & icacls.exe @arguments | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw "icacls falhou ao proteger: $Target"
+    }
 }
 
 function Protect-LanHttpsDirectory([string]$Target) {
     # ACL exata: protegida de heranca e sem copiar ACEs antigos. Sem inherit-only,
     # estes ACEs valem para o proprio diretorio e propagam-se a novos ficheiros.
-    $acl = [System.Security.AccessControl.DirectorySecurity]::new()
-    $acl.SetAccessRuleProtection($true, $false)
-    foreach ($principal in $principals) {
-        $acl.AddAccessRule((New-LanHttpsRule $principal $inherit))
-    }
-    Set-Acl -LiteralPath $Target -AclObject $acl
+    Set-LanHttpsAcl $Target "(OI)(CI)"
 }
 
 function Protect-LanHttpsFile([string]$Target) {
     # Ficheiros existentes precisam de ACEs diretos: as flags OI/CI do diretorio
     # protegem ficheiros futuros, mas nao substituem uma DACL permissiva ja gravada.
-    $acl = [System.Security.AccessControl.FileSecurity]::new()
-    $acl.SetAccessRuleProtection($true, $false)
-    foreach ($principal in $principals) {
-        $acl.AddAccessRule((New-LanHttpsRule $principal $noInherit))
-    }
-    Set-Acl -LiteralPath $Target -AclObject $acl
+    Set-LanHttpsAcl $Target ""
 }
 
 Protect-LanHttpsDirectory $Path

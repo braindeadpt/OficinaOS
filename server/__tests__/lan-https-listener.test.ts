@@ -12,7 +12,7 @@ import {
   X509CertificateGenerator,
 } from "@peculiar/x509";
 import Fastify from "fastify";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { resetEnvForTests } from "../config/env.js";
 import {
@@ -23,6 +23,18 @@ import {
   stopLanHttpsListener,
   updateLanHttpsCertificate,
 } from "../services/lan-https-listener.js";
+
+// A reconciliação da firewall Windows corre PowerShell real quando o serviço
+// está instalado nesta máquina — é incidental ao comportamento TLS/WS que
+// estes testes verificam e torna-os dependentes do estado do hospedeiro. A
+// implementação da firewall continua coberta pelos testes estáticos dos
+// scripts Windows.
+vi.mock("../services/windows-lan-security.js", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("../services/windows-lan-security.js")
+  >()),
+  reconcileLanHttpsFirewall: vi.fn(async () => undefined),
+}));
 
 async function freePort(): Promise<number> {
   const server = net.createServer();
