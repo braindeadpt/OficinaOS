@@ -190,14 +190,21 @@ if (-not (Test-Path "$pgData\PG_VERSION")) {
     try {
         [IO.File]::WriteAllText($pwFile, "$pgPass`n",
             (New-Object System.Text.UTF8Encoding($false)))
-        & "$pgBin\initdb.exe" -D $pgData -U postgres -E UTF8 --locale=C `
-            --auth=scram-sha-256 "--pwfile=$pwFile" |
-            Out-File (Join-Path $logDir "initdb.log") -Encoding utf8
+        $eap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            & "$pgBin\initdb.exe" -D $pgData -U postgres -E UTF8 --locale=C `
+                --auth=scram-sha-256 "--pwfile=$pwFile" 2>&1 |
+                Out-File (Join-Path $logDir "initdb.log") -Encoding utf8
+            $initdbExit = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $eap
+        }
     } finally {
         Remove-Item $pwFile -Force -ErrorAction SilentlyContinue
     }
-    if (-not (Test-Path "$pgData\PG_VERSION")) {
-        Write-Error "initdb falhou — ver $logDir\initdb.log"
+    if ($initdbExit -ne 0 -or -not (Test-Path "$pgData\PG_VERSION")) {
+        Write-Error "initdb falhou (exit $initdbExit) — ver $logDir\initdb.log"
     }
     Add-Content "$pgData\postgresql.conf" "`nlisten_addresses = '127.0.0.1'`nport = 5433"
 }
