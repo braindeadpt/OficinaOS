@@ -23,11 +23,14 @@ import {
   stopLanHttpsListener,
   updateLanHttpsCertificate,
 } from "../services/lan-https-listener.js";
+import { reconcileLanHttpsFirewall } from "../services/windows-lan-security.js";
 
 vi.mock("../services/windows-lan-security.js", () => ({
   hardenWindowsLanHttpsDirectory: vi.fn().mockResolvedValue(undefined),
   reconcileLanHttpsFirewall: vi.fn().mockResolvedValue(undefined),
 }));
+
+const reconcileLanHttpsFirewallMock = vi.mocked(reconcileLanHttpsFirewall);
 
 async function freePort(): Promise<number> {
   const server = net.createServer();
@@ -130,6 +133,8 @@ function peerCertificateSan(port: number, servername: string): Promise<string> {
 }
 
 afterEach(async () => {
+  reconcileLanHttpsFirewallMock.mockReset();
+  reconcileLanHttpsFirewallMock.mockResolvedValue(undefined);
   await stopLanHttpsListener();
   process.env.HTTPS_PORT = "4443";
   process.env.HOST = "127.0.0.1";
@@ -207,6 +212,93 @@ describe("listener HTTPS LAN", () => {
     expect(response.status).toBe(200);
     expect(response.body).toContain('"ok":true');
     expect(lanHttpsListenerState().listening).toBe(false);
+  });
+
+  it("preserva a resposta com limpeza da firewall superior a 5 s", async () => {
+    const port = await freePort();
+    process.env.HTTPS_PORT = String(port);
+    process.env.HOST = "127.0.0.1";
+    resetEnvForTests();
+
+    const events: string[] = [];
+    let firewallCleanup = Promise.resolve();
+    reconcileLanHttpsFirewallMock.mockImplementation((enabled) => {
+      if (enabled) {
+        return Promise.resolve();
+      }
+      firewallCleanup = new Promise<void>((resolve) => {
+        setTimeout(() => {
+          events.push("firewall");
+          resolve();
+        }, 5200);
+      });
+      return firewallCleanup;
+    });
+
+    const app = Fastify({ logger: false });
+    app.get("/api/stop", async () => {
+      await stopLanHttpsListener();
+      return { ok: true };
+    });
+    await app.ready();
+    await startLanHttpsListener(app);
+    const material = await makeCertificate("slow-stop.test.local");
+    expect(
+      updateLanHttpsCertificate({
+        cert: material.cert,
+        expiresAt: new Date(Date.now() + 60_000),
+        key: material.key,
+        materialMode: "manual",
+      })
+    ).toBe(true);
+
+    const response = await httpsRequest(
+      port,
+      "/api/stop",
+      "slow-stop.test.local"
+    ).then((result) => {
+      events.push("response");
+      return result;
+    });
+
+    expect(response.status).toBe(200);
+    expect(response.body).toContain('"ok":true');
+    expect(events).toEqual(["response"]);
+    expect(reconcileLanHttpsFirewallMock).toHaveBeenCalledWith(false, port);
+
+    await firewallCleanup;
+    expect(events).toEqual(["response", "firewall"]);
+  }, 10_000);
+
+  it("pode aguardar a limpeza da firewall no shutdown", async () => {
+    const port = await freePort();
+    process.env.HTTPS_PORT = String(port);
+    process.env.HOST = "127.0.0.1";
+    resetEnvForTests();
+
+    let finishFirewall!: () => void;
+    const firewallCleanup = new Promise<void>((resolve) => {
+      finishFirewall = resolve;
+    });
+    reconcileLanHttpsFirewallMock.mockImplementation((enabled) =>
+      enabled ? Promise.resolve() : firewallCleanup
+    );
+
+    const app = Fastify({ logger: false });
+    await startLanHttpsListener(app);
+
+    let settled = false;
+    const stopping = stopLanHttpsListener({ waitForFirewall: true }).then(
+      () => {
+        settled = true;
+      }
+    );
+    await Promise.resolve();
+    expect(settled).toBe(false);
+
+    finishFirewall();
+    await stopping;
+    expect(settled).toBe(true);
   });
 
   it("reforma só as sessões aceites com o material Cloud", async () => {
