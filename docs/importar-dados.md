@@ -98,6 +98,61 @@ Prisma text. On the import screen you can **download a CSV with the errors**
   `CANCELLED`) is stamped at that date with import metadata; the importer does
   not invent a transition to `DELIVERED` for another terminal status.
 
+
+## Column and value mapping
+
+Before the preview, the import screen shows a column-mapping step. Each
+OficinaOS field can be assigned to one file column or left as **Do not import**.
+The initial suggestion uses the existing Portuguese, Spanish and English header
+aliases; the owner can change every selection before anything is sent for
+validation. A mapping can be saved with a name and reused later for the same
+entity.
+
+For job files there is a second step for status values. Each distinct status
+found in the file can be mapped to an OficinaOS status — for example `Pronto`,
+`Listo` or `Ready` to `DONE`. Unmapped original values are validated normally
+and invalid ones stay row errors; no status is guessed.
+
+## Import batches, reconciliation and undo
+
+A confirmed import creates an `ImportBatch` with the entity, file name, SHA-256
+file hash, user, counts and status (`RUNNING`, `COMPLETED`, `FAILED`,
+`UNDONE` or `PARTIALLY_UNDONE`). The file content is never stored in the
+batch. Every created or updated customer, job, part and service is linked to
+the batch with only the scalar before/after values needed for a safe undo;
+brands and device models created as a side effect of a job row are linked in
+the same way. If the confirmed write fails before commit, the batch is kept as
+`FAILED` instead of disappearing silently.
+
+When the batch finishes, the reconciliation shows:
+
+- rows read, created, updated, skipped, held for review and with errors;
+- customers created and reused;
+- open imported jobs by status;
+- total stock units after the import;
+- up to 10 random row numbers for the shop to spot-check in its own file.
+
+The batches list in Settings → Data allows an OWNER to undo a completed batch.
+Undo works in reverse write order:
+
+- created records are deleted only when they are still unchanged (the checks
+  use the original values and conditional writes/deletes, so a concurrent edit
+  is not overwritten);
+- records changed or removed after the import are listed and left untouched;
+- customer updates restore only fields that still hold the imported value;
+- stock is restored with inverse `ADJUSTMENT` movements — stock ledger rows are
+  never deleted. When the imported article itself is deleted, the movement keeps
+  the immutable `partName` snapshot and the nullable FK becomes `NULL`;
+- the undo itself is audited as `DATA_IMPORT_UNDONE` with counts only.
+
+## External part references
+
+`PartsCatalog.externalRef` is an optional stable reference from the previous
+program. When a parts file has this column, reimports match it before the
+article name. A repeated name is still a conflict, and a reference/name pair
+pointing at two different catalogue rows is rejected rather than updating one
+of them at random.
+
 ## Export
 
 - CSV `;`, UTF-8 with BOM; for Excel an `.xlsx` is generated client-side with
@@ -111,5 +166,6 @@ Prisma text. On the import screen you can **download a CSV with the errors**
 ## Auditing
 
 Each operation records `DATA_EXPORTED` / `DATA_IMPORTED` in the audit log with
-only `{ entity, rows }` — no names, phones, emails or row content
-(the #81 denylist).
+only counts, entity and batch identifier — no names, phones, emails or row
+content (the #81 denylist). Undoing a batch records `DATA_IMPORT_UNDONE` with
+counts only.

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import SettingsDataTab, {
   physicalImportErrorRow,
 } from "@/components/modules/settings/settings-data-tab";
@@ -41,6 +41,13 @@ vi.mock("@/stores/settings", () => ({
     }),
 }));
 
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.mocked(api.get).mockImplementation(() =>
+    Promise.resolve({ data: [] } as never)
+  );
+});
+
 describe("SettingsDataTab — aviso de transferência insegura", () => {
   it("mostra a nota junto dos três botões Excel", () => {
     render(<SettingsDataTab />);
@@ -64,6 +71,11 @@ describe("SettingsDataTab — aviso de transferência insegura", () => {
     );
 
     fireEvent.change(input, { target: { files: [file] } });
+
+    const previewButton = await screen.findByRole("button", {
+      name: "data_io.preview_import",
+    });
+    fireEvent.click(previewButton);
 
     await waitFor(() => {
       expect(screen.getByLabelText("data_io.duplicate_policy")).toBeDisabled();

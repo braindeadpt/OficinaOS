@@ -4,6 +4,22 @@ import Fastify from "fastify";
 import { describe, expect, it, vi } from "vitest";
 import { dataIoRoutes } from "../routes/data-io.js";
 
+function addImportBatchMocks(target: unknown): void {
+  const db = target as Record<string, unknown>;
+  db.importBatch ??= {
+    create: vi.fn(async () => ({ id: "batch-test" })),
+    update: vi.fn(async () => ({})),
+    updateMany: vi.fn(async () => ({ count: 1 })),
+  };
+  db.importBatchRecord ??= {
+    createMany: vi.fn(async () => ({ count: 0 })),
+  };
+  const parts = (db.partsCatalog ?? {}) as Record<string, unknown>;
+  parts.aggregate ??= vi.fn(async () => ({ _sum: { stockQuantity: 0 } }));
+  db.partsCatalog = parts;
+  db.$transaction ??= vi.fn(async (fn: (tx: unknown) => unknown) => fn(db));
+}
+
 /**
  * The RBAC tests wire userHasPermission to the REAL role matrix
  * (shared/permissions.ts) — no stubbed "always succeed". FRONT_DESK and
@@ -48,6 +64,7 @@ function buildApp(
       },
     },
   } as never);
+  addImportBatchMocks(prisma);
   app.decorate("prisma", prisma as never);
   app.addHook("onRequest", (req, _r, done) => {
     (req as { user: unknown }).user = user;
@@ -140,6 +157,7 @@ describe("repairs import", () => {
       repairCatalog,
       $queryRaw: vi.fn(async () => [{ name: "Diagnóstico " }]),
     };
+    addImportBatchMocks(tx);
     const prisma = {
       repairCatalog,
       auditLog: { create: vi.fn(async () => ({})) },
@@ -170,6 +188,7 @@ describe("repairs import", () => {
       repairCatalog,
       $queryRaw: vi.fn(async () => [{ name: "Diagnóstico avançado" }]),
     };
+    addImportBatchMocks(tx);
     const prisma = {
       repairCatalog,
       auditLog: { create: vi.fn(async () => ({})) },
@@ -397,6 +416,7 @@ describe("parts import", () => {
         );
       }),
     };
+    addImportBatchMocks(tx);
     return {
       prisma: {
         partsCatalog: {
@@ -699,6 +719,7 @@ describe("repairs import", () => {
       },
       $queryRaw: vi.fn(async () => [{ ...existing }]),
     };
+    addImportBatchMocks(tx);
     const prisma = {
       repairCatalog: {
         findMany: vi.fn(async () => [{ ...existing }]),
@@ -750,7 +771,18 @@ describe("jobs import", () => {
         create: vi.fn(async () => ({ id: "b-new" })),
       },
       device: {
-        upsert: vi.fn(async () => ({ id: "d1", category: null })),
+        findUnique: vi.fn(async () => ({
+          brandId: "b1",
+          category: null,
+          id: "d1",
+          model: "11",
+        })),
+        upsert: vi.fn(async () => ({
+          brandId: "b1",
+          category: null,
+          id: "d1",
+          model: "11",
+        })),
       },
       job: {
         create: vi.fn(async (a: { data: Record<string, unknown> }) => ({
@@ -772,6 +804,7 @@ describe("jobs import", () => {
         );
       }),
     };
+    addImportBatchMocks(tx);
     const prisma = {
       job: {
         findMany: vi.fn(async () =>

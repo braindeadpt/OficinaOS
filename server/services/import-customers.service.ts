@@ -13,6 +13,7 @@ import { customerImportRowSchema } from "@shared/schemas/data-io.schema";
 import { normalizePhoneE164 } from "@shared/utils/phone";
 import { normalizeTaxId } from "@shared/utils/tax-id";
 import type { DbClient } from "../repositories/types.js";
+import type { ImportLineageCollector } from "./import-lineage.js";
 import {
   rethrowImportWriteFailure,
   withImportRowSavepoint,
@@ -463,13 +464,118 @@ function forbiddenPersonalFieldErrors(
   return errors;
 }
 
+type CustomerRowDecision = ReturnType<CustomerImportMatcher["decide"]> & {
+  input: CustomerRecord;
+};
+
+function parseCustomerRow(
+  raw: unknown,
+  rowNo: number,
+  locale: string,
+  options: CustomerImportOptions
+): { errors: ImportRowError[]; row?: CustomerImportRow } {
+  const parsed = customerImportRowSchema.safeParse(raw);
+  if (!parsed.success) {
+    const errors: ImportRowError[] = [];
+    pushIssues(parsed.error, rowNo, errors, locale);
+    return { errors };
+  }
+  const permissionErrors = forbiddenPersonalFieldErrors(
+    parsed.data,
+    options,
+    rowNo,
+    locale
+  );
+  if (permissionErrors.length > 0) {
+    return { errors: permissionErrors };
+  }
+  return { errors: [], row: parsed.data };
+}
+
+function customerPreviousValues(
+  decision: CustomerRowDecision
+): Record<string, unknown> | undefined {
+  if (!decision.existing) {
+    return;
+  }
+  return Object.fromEntries(
+    Object.keys(decision.patch ?? {}).map((field) => [
+      field,
+      decision.existing?.[field as keyof typeof decision.existing] ?? null,
+    ])
+  );
+}
+
+function recordCustomerWriteLineage(
+  collector: ImportLineageCollector | undefined,
+  decision: CustomerRowDecision,
+  written: CustomerRecord,
+  rowNo: number,
+  previousValues: Record<string, unknown> | undefined
+): void {
+  if (decision.action === "create") {
+    collector?.customerCreated({
+      recordId: written.id,
+      rowNo,
+      snapshot: {
+        address: written.address,
+        email: written.email,
+        name: written.name,
+        notes: written.notes,
+        phone: written.phone,
+        taxId: written.taxId,
+      },
+    });
+    return;
+  }
+  if (decision.action === "update") {
+    collector?.customerUpdated({
+      mutationValues: decision.patch ?? {},
+      previousValues,
+      recordId: written.id,
+      rowNo,
+    });
+    return;
+  }
+  if (decision.action === "skip") {
+    collector?.customerReused(written.id);
+  }
+}
+
+async function writeCustomerRow(
+  db: DbClient,
+  matcher: CustomerImportMatcher,
+  decision: CustomerRowDecision,
+  write: boolean,
+  inOuterTransaction: boolean,
+  rowNo: number,
+  collector: ImportLineageCollector | undefined
+): Promise<void> {
+  const previousValues = customerPreviousValues(decision);
+  const writeCustomer = () => matcher.materialize(decision, db, write);
+  const written =
+    write && inOuterTransaction
+      ? await withImportRowSavepoint(db, rowNo, writeCustomer)
+      : await writeCustomer();
+  if (write && written) {
+    recordCustomerWriteLineage(
+      collector,
+      decision,
+      written,
+      rowNo,
+      previousValues
+    );
+  }
+}
+
 export async function processCustomerRows(
   db: DbClient,
   rows: unknown[],
   locale: string,
   options: CustomerImportOptions,
   write: boolean,
-  inOuterTransaction = false
+  inOuterTransaction = false,
+  collector?: ImportLineageCollector
 ): Promise<ImportPreviewResult> {
   const result = emptyPreviewResult();
   result.totalRows = rows.length;
@@ -477,43 +583,29 @@ export async function processCustomerRows(
 
   for (const [index, raw] of rows.entries()) {
     const rowNo = index + 2;
-    const parsed = customerImportRowSchema.safeParse(raw);
-    if (!parsed.success) {
-      const errors: ImportRowError[] = [];
-      pushIssues(parsed.error, rowNo, errors, locale);
-      recordRow(result, rowNo, "error", errors);
+    const parsed = parseCustomerRow(raw, rowNo, locale, options);
+    if (!parsed.row) {
+      recordRow(result, rowNo, "error", parsed.errors);
       continue;
     }
 
-    const permissionErrors = forbiddenPersonalFieldErrors(
-      parsed.data,
-      options,
-      rowNo,
-      locale
-    );
-    if (permissionErrors.length > 0) {
-      recordRow(result, rowNo, "error", permissionErrors);
-      continue;
-    }
-
-    const decision = matcher.decide(parsed.data, options);
+    const decision = matcher.decide(parsed.row, options);
     const targetId = customerDecisionTargetKey(decision);
-    if (decision.action === "review") {
-      recordRow(result, rowNo, "review", [], decision.reason, targetId);
-      continue;
-    }
-    if (decision.action === "skip") {
-      recordRow(result, rowNo, "skip", [], decision.reason, targetId);
+    if (decision.action === "review" || decision.action === "skip") {
+      recordRow(result, rowNo, decision.action, [], decision.reason, targetId);
       continue;
     }
 
     try {
-      const writeCustomer = () => matcher.materialize(decision, db, write);
-      if (write && inOuterTransaction) {
-        await withImportRowSavepoint(db, rowNo, writeCustomer);
-      } else {
-        await writeCustomer();
-      }
+      await writeCustomerRow(
+        db,
+        matcher,
+        decision,
+        write,
+        inOuterTransaction,
+        rowNo,
+        collector
+      );
       recordRow(result, rowNo, decision.action, [], undefined, targetId);
     } catch (error) {
       rethrowImportWriteFailure(error, inOuterTransaction, rowNo);

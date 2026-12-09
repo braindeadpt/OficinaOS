@@ -6,6 +6,22 @@ import { partsRoutes } from "../routes/parts.js";
 import { referralsRoutes } from "../routes/referrals.js";
 import { supplierRmasRoutes, suppliersRoutes } from "../routes/suppliers.js";
 
+function addImportBatchMocks(target: unknown): void {
+  const db = target as Record<string, unknown>;
+  db.importBatch ??= {
+    create: vi.fn(async () => ({ id: "batch-test" })),
+    update: vi.fn(async () => ({})),
+    updateMany: vi.fn(async () => ({ count: 1 })),
+  };
+  db.importBatchRecord ??= {
+    createMany: vi.fn(async () => ({ count: 0 })),
+  };
+  const parts = (db.partsCatalog ?? {}) as Record<string, unknown>;
+  parts.aggregate ??= vi.fn(async () => ({ _sum: { stockQuantity: 0 } }));
+  db.partsCatalog = parts;
+  db.$transaction ??= vi.fn(async (fn: (tx: unknown) => unknown) => fn(db));
+}
+
 function buildApp(
   prisma: unknown,
   plugins: { plugin: unknown; prefix?: string }[],
@@ -31,6 +47,7 @@ function buildApp(
       userHasPermission: () => Promise.resolve({ error: null, success: true }),
     },
   } as never);
+  addImportBatchMocks(prisma);
   app.decorate("prisma", prisma as never);
   app.addHook("onRequest", (req, _r, done) => {
     (req as { user: unknown }).user = user;
@@ -696,6 +713,7 @@ describe("data-io routes", () => {
         );
       }),
     };
+    addImportBatchMocks(tx);
     const prisma = {
       partsCatalog: {
         findMany: vi

@@ -5,6 +5,7 @@ import {
   type ImportEntity,
   type ImportOptions,
   type ImportSummary,
+  importColumnMappingWriteSchema,
   importConfirmSchema,
   importPreviewChunkSchema,
   importRowsSchema,
@@ -22,6 +23,13 @@ import {
   previewImport,
   runImport,
 } from "../services/data-io.service.js";
+import { undoImportBatch } from "../services/import-batches.service.js";
+import {
+  createImportBatch,
+  failImportBatch,
+  finalizeImportBatch,
+  ImportLineageCollector,
+} from "../services/import-lineage.js";
 import {
   cancelPreview,
   claimPreview,
@@ -125,52 +133,90 @@ async function runConfirmedImport(
   userId: string,
   locale: string,
   previewId: string | undefined,
-  expectedFingerprint: string | undefined
+  expectedFingerprint: string | undefined,
+  fileMetadata: { fileHash?: string; fileName?: string }
 ): Promise<ImportSummary> {
-  if (previewId) {
-    // Revalidate and write inside one serializable transaction so an
-    // intervening write cannot replace a reviewed destination between the
-    // check and the mutation, for customer identities and catalogue targets.
-    return await app.prisma.$transaction(
-      async (tx) => {
-        const txDb = tx as unknown as DbClient;
-        await assertPreviewCurrent(
-          txDb,
-          entity,
-          rows,
-          options,
-          userId,
-          locale,
-          expectedFingerprint
-        );
-        return await runImport(
-          txDb,
-          entity,
-          rows,
-          options,
-          userId,
-          locale,
-          true
-        );
-      },
-      {
-        isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
-        // A confirmed batch can contain 20k rows; the default 5s interactive
-        // transaction timeout would abort large migrations just before commit.
-        timeout: 120_000,
-      }
-    );
-  }
-  await assertPreviewCurrent(
-    app.prisma,
+  const batch = await createImportBatch(app.prisma, {
     entity,
-    rows,
-    options,
+    fileHash: fileMetadata.fileHash,
+    fileName: fileMetadata.fileName,
     userId,
-    locale,
-    expectedFingerprint
-  );
-  return await runImport(app.prisma, entity, rows, options, userId, locale);
+  });
+  try {
+    if (previewId) {
+      // Revalidate and write inside one serializable transaction so an
+      // intervening write cannot replace a reviewed destination between the
+      // check and the mutation, for customer identities and catalogue targets.
+      return await app.prisma.$transaction(
+        async (tx) => {
+          const txDb = tx as unknown as DbClient;
+          await assertPreviewCurrent(
+            txDb,
+            entity,
+            rows,
+            options,
+            userId,
+            locale,
+            expectedFingerprint
+          );
+          const collector = new ImportLineageCollector();
+          const written = await runImport(
+            txDb,
+            entity,
+            rows,
+            options,
+            userId,
+            locale,
+            true,
+            collector
+          );
+          return await finalizeImportBatch(
+            txDb,
+            batch.id,
+            collector,
+            written,
+            rows
+          );
+        },
+        {
+          isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+          // A confirmed batch can contain 20k rows; the default 5s interactive
+          // transaction timeout would abort large migrations just before commit.
+          timeout: 120_000,
+        }
+      );
+    }
+    await assertPreviewCurrent(
+      app.prisma,
+      entity,
+      rows,
+      options,
+      userId,
+      locale,
+      expectedFingerprint
+    );
+    const collector = new ImportLineageCollector();
+    const written = await runImport(
+      app.prisma,
+      entity,
+      rows,
+      options,
+      userId,
+      locale
+    );
+    return await app.prisma.$transaction(async (tx) =>
+      finalizeImportBatch(
+        tx as unknown as DbClient,
+        batch.id,
+        collector,
+        written,
+        rows
+      )
+    );
+  } catch (error) {
+    await failImportBatch(app.prisma, batch.id).catch(() => undefined);
+    throw error;
+  }
 }
 
 async function auditImport(
@@ -178,6 +224,7 @@ async function auditImport(
   userId: string,
   entity: ImportEntity,
   summary: {
+    batchId?: string;
     created: number;
     errors: unknown[];
     review?: number;
@@ -189,6 +236,7 @@ async function auditImport(
     action: AuditAction.DATA_IMPORTED,
     jobId: null,
     metadata: {
+      batchId: summary.batchId,
       entity,
       created: summary.created,
       updated: summary.updated,
@@ -249,6 +297,108 @@ export const dataIoRoutes: FastifyPluginAsync = async (app) => {
     }
   );
 
+  app.get("/import/mappings", { preHandler: dataIoPermission }, async (req) => {
+    const query = z
+      .object({ entity: z.enum(IMPORT_ENTITIES).optional() })
+      .safeParse(req.query);
+    if (!query.success) {
+      throw new AppError("VALIDATION_ERROR");
+    }
+    return await app.prisma.importColumnMapping.findMany({
+      orderBy: [{ entity: "asc" }, { name: "asc" }],
+      select: {
+        entity: true,
+        id: true,
+        mapping: true,
+        name: true,
+        updatedAt: true,
+        valueMapping: true,
+      },
+      where: query.data.entity ? { entity: query.data.entity } : {},
+    });
+  });
+
+  app.post(
+    "/import/mappings",
+    { preHandler: dataIoPermission },
+    async (req, reply) => {
+      const body = parseWithSchema(importColumnMappingWriteSchema, req);
+      const saved = await app.prisma.importColumnMapping.upsert({
+        create: {
+          createdById: getUserId(req),
+          entity: body.entity,
+          mapping: body.mapping,
+          name: body.name,
+          valueMapping: body.valueMapping ?? undefined,
+        },
+        select: {
+          entity: true,
+          id: true,
+          mapping: true,
+          name: true,
+          updatedAt: true,
+          valueMapping: true,
+        },
+        update: {
+          mapping: body.mapping,
+          valueMapping: body.valueMapping ?? Prisma.JsonNull,
+        },
+        where: {
+          entity_name: { entity: body.entity, name: body.name },
+        },
+      });
+      return reply.status(201).send(saved);
+    }
+  );
+
+  app.get("/import/batches", { preHandler: dataIoPermission }, async (req) => {
+    const query = z
+      .object({ entity: z.enum(IMPORT_ENTITIES).optional() })
+      .safeParse(req.query);
+    if (!query.success) {
+      throw new AppError("VALIDATION_ERROR");
+    }
+    return await app.prisma.importBatch.findMany({
+      orderBy: { createdAt: "desc" },
+      select: {
+        createdAt: true,
+        createdCount: true,
+        entity: true,
+        errorCount: true,
+        fileHash: true,
+        fileName: true,
+        id: true,
+        reconciliation: true,
+        reviewCount: true,
+        skippedCount: true,
+        status: true,
+        totalRows: true,
+        undoneAt: true,
+        updatedCount: true,
+      },
+      take: 20,
+      where: query.data.entity ? { entity: query.data.entity } : {},
+    });
+  });
+
+  app.post(
+    "/import/batches/:batchId/undo",
+    { preHandler: dataIoPermission },
+    async (req) => {
+      const params = z
+        .object({ batchId: z.string().trim().min(1).max(80) })
+        .safeParse(req.params);
+      if (!params.success) {
+        throw new AppError("VALIDATION_ERROR");
+      }
+      return await undoImportBatch(
+        app.prisma as unknown as DbClient,
+        params.data.batchId,
+        getUserId(req)
+      );
+    }
+  );
+
   app.post(
     "/import/:entity/preview",
     { bodyLimit: IMPORT_BODY_LIMIT, preHandler: dataIoPermission },
@@ -263,6 +413,8 @@ export const dataIoRoutes: FastifyPluginAsync = async (app) => {
       const staged = stagePreviewChunk({
         chunkIndex: body.chunkIndex,
         entity,
+        fileHash: body.fileHash,
+        fileName: body.fileName,
         options,
         previewId: body.previewId,
         rows: body.rows,
@@ -326,6 +478,7 @@ export const dataIoRoutes: FastifyPluginAsync = async (app) => {
       let options = {};
       let previewId: string | undefined;
       let expectedFingerprint: string | undefined;
+      let fileMetadata: { fileHash?: string; fileName?: string } = {};
       if ("previewId" in body) {
         const claimed = claimPreview(body.previewId, entity, body.previewToken);
         previewId = body.previewId;
@@ -345,6 +498,10 @@ export const dataIoRoutes: FastifyPluginAsync = async (app) => {
         rows = claimed.rows;
         options = claimed.options;
         expectedFingerprint = claimed.decisionFingerprint;
+        fileMetadata = {
+          fileHash: claimed.fileHash,
+          fileName: claimed.fileName,
+        };
       } else {
         // A direct rows payload is the confirmed write used by scripts/tests;
         // the UI always goes through the preview first.
@@ -353,6 +510,10 @@ export const dataIoRoutes: FastifyPluginAsync = async (app) => {
         options = {
           ...(direct.options ?? {}),
           canWriteCustomerPersonalData: await canViewCustomerPersonalData(req),
+        };
+        fileMetadata = {
+          fileHash: direct.fileHash,
+          fileName: direct.fileName,
         };
       }
       assertDemoRows(rows);
@@ -367,7 +528,8 @@ export const dataIoRoutes: FastifyPluginAsync = async (app) => {
           userId,
           req.locale,
           previewId,
-          expectedFingerprint
+          expectedFingerprint,
+          fileMetadata
         );
       } catch (error) {
         handleImportWriteError(error, previewId);

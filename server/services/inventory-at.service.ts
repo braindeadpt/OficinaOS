@@ -187,6 +187,9 @@ export function inventoryAtPreview(
       });
       const movementsByPart = new Map<string, MovementLike[]>();
       for (const movement of movements) {
+        if (!movement.partId) {
+          continue;
+        }
         const list = movementsByPart.get(movement.partId) ?? [];
         list.push({
           quantity: movement.quantity,

@@ -13,6 +13,7 @@ import {
 } from "../services/import-catalog.service.js";
 import { processCustomerRows } from "../services/import-customers.service.js";
 import { processJobRows } from "../services/import-jobs.service.js";
+import { ImportLineageCollector } from "../services/import-lineage.js";
 import {
   cancelPreview,
   claimPreview,
@@ -48,9 +49,28 @@ function customer(overrides: Partial<CustomerFixture>): CustomerFixture {
   };
 }
 
+function importBatchDbMock() {
+  return {
+    importBatch: {
+      create: vi.fn(async () => ({ id: "batch-1" })),
+      update: vi.fn(async () => ({})),
+      updateMany: vi.fn(async () => ({ count: 1 })),
+    },
+    importBatchRecord: {
+      createMany: vi.fn(async () => ({ count: 0 })),
+    },
+    partsCatalog: {
+      aggregate: vi.fn(async () => ({
+        _sum: { stockQuantity: 0 },
+      })),
+    },
+  };
+}
+
 function customerDb(existing: CustomerFixture[] = [], countryCode = "PT") {
   let nextId = 1;
   const db = {
+    ...importBatchDbMock(),
     $executeRawUnsafe: vi.fn(async (_sql: string) => 1),
     customer: {
       create: vi.fn(async (args: { data: Record<string, unknown> }) => ({
@@ -674,7 +694,20 @@ function jobDb(existing: CustomerFixture[] = []) {
       update: vi.fn(async () => ({})),
       updateMany: vi.fn(async () => ({ count: 1 })),
     },
-    device: { upsert: vi.fn(async () => ({ id: "d1", category: null })) },
+    device: {
+      findUnique: vi.fn(async () => ({
+        brandId: "b1",
+        category: null,
+        id: "d1",
+        model: "Modelo Fictício",
+      })),
+      upsert: vi.fn(async () => ({
+        brandId: "b1",
+        category: null,
+        id: "d1",
+        model: "Modelo Fictício",
+      })),
+    },
     job: {
       create: vi.fn(async (args: { data: Record<string, unknown> }) => ({
         id: "j-new",
@@ -802,6 +835,44 @@ describe("job import open/history split", () => {
     );
     expect(result.created).toBe(1);
     expect(tx.job.create.mock.calls[0]?.[0].data.status).toBe("INTAKE");
+  });
+
+  it("liga marcas e dispositivos criados como efeito da reparação ao lote", async () => {
+    const { db, tx } = jobDb();
+    tx.brand.findFirst.mockResolvedValue(null as never);
+    tx.brand.create = vi.fn(async (args: { data: { name: string } }) => ({
+      id: "b-new",
+      name: args.data.name,
+    })) as never;
+    tx.device.findUnique.mockResolvedValue(null as never);
+    tx.device.upsert = vi.fn(async (args: { create: { model: string } }) => ({
+      brandId: "b-new",
+      category: null,
+      id: "d-new",
+      model: args.create.model,
+    })) as never;
+    const collector = new ImportLineageCollector();
+    const result = await processJobRows(
+      db,
+      [{ ...VALID_JOB, status: "INTAKE" }],
+      "jobs-open",
+      "en",
+      {},
+      true,
+      "u1",
+      false,
+      collector
+    );
+    expect(result.created).toBe(1);
+    expect(collector.records.map((record) => record.entity)).toEqual([
+      "brand",
+      "device",
+      "customer",
+      "job",
+    ]);
+    expect(collector.records.map((record) => record.sequence)).toEqual([
+      1, 2, 3, 4,
+    ]);
   });
 
   it("a reviewed row does not reserve its jobCode for later rows", async () => {
@@ -1465,6 +1536,7 @@ describe("two-phase preview API", () => {
 
   it("confirms catalogue previews inside the same serializable transaction", async () => {
     const db = {
+      ...importBatchDbMock(),
       $executeRawUnsafe: vi.fn(async (_sql: string) => 1),
       auditLog: { create: vi.fn(async () => ({})) },
       repairCatalog: {

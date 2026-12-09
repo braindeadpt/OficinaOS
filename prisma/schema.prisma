@@ -157,6 +157,7 @@ enum AuditAction {
   QUOTE_RESPONDED
   DATA_EXPORTED
   DATA_IMPORTED
+  DATA_IMPORT_UNDONE
   LOANER_RETURNED
   INBOX_TOOL_CALL
   INBOX_MESSAGE_SENT
@@ -271,6 +272,9 @@ model User {
   pontoInfoDelivery     PontoInfoDelivery?
   timeEntriesCreated    TimeEntry[]         @relation("TimeEntryCreatedBy")
   timeEntryValidations  TimeEntryValidation[]
+  importBatches         ImportBatch[]       @relation("ImportBatchCreatedBy")
+  importBatchesUndone   ImportBatch[]       @relation("ImportBatchUndoneBy")
+  importColumnMappings  ImportColumnMapping[]
 
   @@map("users")
 }
@@ -767,6 +771,87 @@ model JobQuote {
   @@map("job_quotes")
 }
 
+
+// ─────────────────────────────────────────────
+// IMPORT BATCHES / SAVED COLUMN MAPPINGS
+// Local migration lineage. ImportBatch stores file metadata only — never the
+// file content. ImportBatchRecord links each written record with enough
+// before/after scalar values to undo the batch safely.
+// ─────────────────────────────────────────────
+
+enum ImportBatchStatus {
+  RUNNING
+  COMPLETED
+  FAILED
+  UNDONE
+  PARTIALLY_UNDONE
+}
+
+model ImportBatch {
+  id             String            @id @default(cuid())
+  entity         String
+  fileName       String?
+  fileHash       String?
+  status         ImportBatchStatus @default(RUNNING)
+  totalRows      Int               @default(0)
+  createdCount   Int               @default(0)
+  updatedCount   Int               @default(0)
+  skippedCount   Int               @default(0)
+  reviewCount    Int               @default(0)
+  errorCount     Int               @default(0)
+  reconciliation Json?
+  createdById    String
+  createdBy      User              @relation("ImportBatchCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  createdAt      DateTime          @default(now()) @db.Timestamptz
+  undoneAt       DateTime?         @db.Timestamptz
+  undoneById     String?
+  undoneBy       User?             @relation("ImportBatchUndoneBy", fields: [undoneById], references: [id], onDelete: Restrict)
+
+  records ImportBatchRecord[]
+
+  @@index([entity, createdAt])
+  @@index([createdById])
+  @@map("import_batches")
+}
+
+model ImportBatchRecord {
+  id             String      @id @default(cuid())
+  batchId        String
+  batch          ImportBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  entity         String
+  recordId       String
+  action         String
+  rowNo          Int
+  sequence       Int         @default(0)
+  snapshot       Json?
+  previousValues Json?
+  mutationValues Json?
+  undoState      String?
+  writtenAt      DateTime    @default(now()) @db.Timestamptz
+  createdAt      DateTime    @default(now()) @db.Timestamptz
+
+  @@index([batchId])
+  @@index([batchId, sequence])
+  @@index([entity, recordId])
+  @@map("import_batch_records")
+}
+
+model ImportColumnMapping {
+  id           String   @id @default(cuid())
+  entity       String
+  name         String   @db.VarChar(120)
+  mapping      Json
+  valueMapping Json?
+  createdById  String
+  createdBy    User     @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  createdAt    DateTime @default(now()) @db.Timestamptz
+  updatedAt    DateTime @updatedAt @db.Timestamptz
+
+  @@unique([entity, name])
+  @@index([entity])
+  @@map("import_column_mappings")
+}
+
 // ─────────────────────────────────────────────
 // JOB PHOTOS
 // Max 5 per job enforced in job-photos.service (job row lock + recheck under
@@ -842,6 +927,9 @@ model PartsCatalog {
   // ou edição manual autorizada. Nunca usar zero como custo desconhecido.
   costPrice           Decimal?        @db.Decimal(10, 2)
   supplier            String?
+  // Referência estável do programa anterior nas migrações — usada antes do
+  // nome nas reimportações. NULLs não colidem no índice único.
+  externalRef         String?         @unique @db.VarChar(80)
   // Link to a registered Supplier record — the free-text `supplier` field
   // stays for display/imports; the FK enables the supplier detail view.
   supplierId          String?
@@ -929,8 +1017,12 @@ model JobPart {
 
 model StockMovement {
   id     String       @id @default(cuid())
-  partId String
-  part   PartsCatalog @relation(fields: [partId], references: [id], onDelete: Restrict)
+  // Nullable only so undoing an imported part can remove the catalogue row
+  // without erasing the append-only ledger. partName keeps the article
+  // identity after the FK is set null.
+  partId   String?
+  part     PartsCatalog? @relation(fields: [partId], references: [id], onDelete: SetNull)
+  partName String?      @db.VarChar(120)
 
   type         MovementType
   quantity     Int // signed delta: positive in, negative out

@@ -21,6 +21,36 @@ export function normalizedCatalogName(name: string): string {
   return name.trim().toLowerCase();
 }
 
+export function normalizedExternalRef(ref: string): string {
+  return ref.trim().toLowerCase();
+}
+
+export function externalRefIndex<T extends { externalRef?: string | null }>(
+  rows: T[]
+): Map<string, T[]> {
+  const index = new Map<string, T[]>();
+  for (const row of rows) {
+    if (!row.externalRef?.trim()) {
+      continue;
+    }
+    const key = normalizedExternalRef(row.externalRef);
+    const matches = index.get(key) ?? [];
+    matches.push(row);
+    index.set(key, matches);
+  }
+  return index;
+}
+
+export function externalRefMatches<T extends { externalRef?: string | null }>(
+  index: Map<string, T[]>,
+  ref: string | undefined
+): T[] {
+  if (!ref?.trim()) {
+    return [];
+  }
+  return index.get(normalizedExternalRef(ref)) ?? [];
+}
+
 export interface CatalogNameRecord {
   id: string;
   name: string;
@@ -104,6 +134,9 @@ export function partCatalogPatch(
   supplierId: string | null
 ): Record<string, unknown> {
   const patch: Record<string, unknown> = {};
+  if (row.externalRef !== undefined) {
+    patch.externalRef = row.externalRef;
+  }
   if (row.category !== undefined) {
     patch.category = row.category;
   }
@@ -196,6 +229,7 @@ function partSnapshotForCreate(
     reorderLevel: row.reorderLevel ?? 0,
     supplier: row.supplier ?? null,
     supplierId,
+    externalRef: row.externalRef ?? null,
     isActive: row.active ?? true,
   };
 }
@@ -228,6 +262,126 @@ function repairSnapshotForCreate(
   };
 }
 
+interface CatalogRefRecord {
+  externalRef?: string | null;
+  id?: unknown;
+}
+
+type PreviewCatalogRow = Record<string, unknown> &
+  CatalogNameRecord & { externalRef?: string | null };
+
+function catalogIdentityConflict(
+  nameMatches: unknown[],
+  refMatch: CatalogRefRecord | undefined
+): boolean {
+  return Boolean(
+    refMatch &&
+      nameMatches.length === 1 &&
+      String((nameMatches[0] as { id?: unknown }).id) !== String(refMatch.id)
+  );
+}
+
+async function previewExistingPartRow(
+  result: ImportPreviewResult,
+  existingRow: Record<string, unknown>,
+  row: PartImportRow,
+  rowNo: number,
+  resolveSupplierId: (name: string | undefined) => Promise<string | null>
+): Promise<void> {
+  const supplierId = await resolveSupplierId(row.supplier);
+  const targetId = partDecisionTargetKey(
+    String(existingRow.id ?? ""),
+    row,
+    supplierId
+  );
+  if (partHasChanges(existingRow, row, supplierId)) {
+    recordRow(result, rowNo, "update", [], undefined, targetId);
+    applyPartPreviewUpdate(existingRow, row, supplierId);
+    return;
+  }
+  recordRow(result, rowNo, "skip", [], "import_skip_no_changes", targetId);
+}
+
+async function previewCreatedPartRow(
+  result: ImportPreviewResult,
+  names: Map<string, PreviewCatalogRow[]>,
+  refs: Map<string, PreviewCatalogRow[]>,
+  row: PartImportRow,
+  rowNo: number,
+  resolveSupplierId: (name: string | undefined) => Promise<string | null>
+): Promise<void> {
+  const supplierId = await resolveSupplierId(row.supplier);
+  const created = partSnapshotForCreate(row, supplierId);
+  addCatalogName(names, created);
+  if (row.externalRef) {
+    const key = normalizedExternalRef(row.externalRef);
+    refs.set(key, [...(refs.get(key) ?? []), created]);
+  }
+  recordRow(
+    result,
+    rowNo,
+    "create",
+    [],
+    undefined,
+    partDecisionTargetKey(created.id, row, supplierId)
+  );
+}
+
+async function previewPartRow(
+  result: ImportPreviewResult,
+  names: Map<string, PreviewCatalogRow[]>,
+  refs: Map<string, PreviewCatalogRow[]>,
+  raw: unknown,
+  rowNo: number,
+  locale: string,
+  resolveSupplierId: (name: string | undefined) => Promise<string | null>
+): Promise<void> {
+  const parsed = partImportRowSchema.safeParse(raw);
+  if (!parsed.success) {
+    const errors: ImportRowError[] = [];
+    pushIssues(parsed.error, rowNo, errors, locale);
+    recordRow(result, rowNo, "error", errors);
+    return;
+  }
+  const nameMatches = catalogNameMatches(names, parsed.data.name);
+  const refMatches = externalRefMatches(refs, parsed.data.externalRef);
+  const refMatch = refMatches.length === 1 ? refMatches[0] : undefined;
+  const conflictingRef = catalogIdentityConflict(nameMatches, refMatch);
+  if (nameMatches.length > 1 || refMatches.length > 1 || conflictingRef) {
+    const errors: ImportRowError[] = [];
+    pushRowError(
+      rowNo,
+      refMatches.length > 1 || conflictingRef ? "externalRef" : "name",
+      "validations.import_duplicate",
+      errors,
+      locale
+    );
+    recordRow(result, rowNo, "error", errors);
+    return;
+  }
+  const existingRow = (refMatch ?? nameMatches[0]) as
+    | Record<string, unknown>
+    | undefined;
+  if (existingRow) {
+    await previewExistingPartRow(
+      result,
+      existingRow,
+      parsed.data,
+      rowNo,
+      resolveSupplierId
+    );
+    return;
+  }
+  await previewCreatedPartRow(
+    result,
+    names,
+    refs,
+    parsed.data,
+    rowNo,
+    resolveSupplierId
+  );
+}
+
 export async function previewParts(
   db: DbClient,
   rows: unknown[],
@@ -245,70 +399,25 @@ export async function previewParts(
       reorderLevel: true,
       supplier: true,
       supplierId: true,
+      externalRef: true,
       isActive: true,
     },
   });
-  const names = catalogNameIndex(
-    existing.map(
-      (row) => row as unknown as Record<string, unknown> & CatalogNameRecord
-    )
-  );
+  const existingRows = existing as unknown as PreviewCatalogRow[];
+  const refs = externalRefIndex(existingRows);
+  const names = catalogNameIndex(existingRows);
   const resolveSupplierId = makeSupplierResolver(db);
 
   for (const [index, raw] of rows.entries()) {
-    const rowNo = index + 2;
-    const parsed = partImportRowSchema.safeParse(raw);
-    if (!parsed.success) {
-      const errors: ImportRowError[] = [];
-      pushIssues(parsed.error, rowNo, errors, locale);
-      recordRow(result, rowNo, "error", errors);
-      continue;
-    }
-    const matches = catalogNameMatches(names, parsed.data.name);
-    if (matches.length > 1) {
-      const errors: ImportRowError[] = [];
-      pushRowError(
-        rowNo,
-        "name",
-        "validations.import_duplicate",
-        errors,
-        locale
-      );
-      recordRow(result, rowNo, "error", errors);
-    } else if (matches.length === 1) {
-      const existingRow = matches[0] as unknown as Record<string, unknown>;
-      const supplierId = await resolveSupplierId(parsed.data.supplier);
-      const targetId = partDecisionTargetKey(
-        String(existingRow.id ?? ""),
-        parsed.data,
-        supplierId
-      );
-      if (partHasChanges(existingRow, parsed.data, supplierId)) {
-        recordRow(result, rowNo, "update", [], undefined, targetId);
-        applyPartPreviewUpdate(existingRow, parsed.data, supplierId);
-      } else {
-        recordRow(
-          result,
-          rowNo,
-          "skip",
-          [],
-          "import_skip_no_changes",
-          targetId
-        );
-      }
-    } else {
-      const supplierId = await resolveSupplierId(parsed.data.supplier);
-      const created = partSnapshotForCreate(parsed.data, supplierId);
-      addCatalogName(names, created);
-      recordRow(
-        result,
-        rowNo,
-        "create",
-        [],
-        undefined,
-        partDecisionTargetKey(created.id, parsed.data, supplierId)
-      );
-    }
+    await previewPartRow(
+      result,
+      names,
+      refs,
+      raw,
+      index + 2,
+      locale,
+      resolveSupplierId
+    );
   }
   return result;
 }
