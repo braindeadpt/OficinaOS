@@ -12,7 +12,7 @@ import {
   X509CertificateGenerator,
 } from "@peculiar/x509";
 import Fastify from "fastify";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { resetEnvForTests } from "../config/env.js";
 import {
@@ -23,6 +23,11 @@ import {
   stopLanHttpsListener,
   updateLanHttpsCertificate,
 } from "../services/lan-https-listener.js";
+
+vi.mock("../services/windows-lan-security.js", () => ({
+  hardenWindowsLanHttpsDirectory: vi.fn().mockResolvedValue(undefined),
+  reconcileLanHttpsFirewall: vi.fn().mockResolvedValue(undefined),
+}));
 
 async function freePort(): Promise<number> {
   const server = net.createServer();

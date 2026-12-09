@@ -39,6 +39,13 @@ import {
   stopLanHttpsListener,
 } from "../services/lan-https-listener.js";
 
+const windowsSecurityMocks = vi.hoisted(() => ({
+  hardenWindowsLanHttpsDirectory: vi.fn(),
+  reconcileLanHttpsFirewall: vi.fn(),
+}));
+
+vi.mock("../services/windows-lan-security.js", () => windowsSecurityMocks);
+
 const HOSTNAME = "localhost";
 const LAN_IP = "192.168.1.20";
 
@@ -179,6 +186,12 @@ async function freePort(): Promise<number> {
 }
 
 beforeEach(async () => {
+  windowsSecurityMocks.hardenWindowsLanHttpsDirectory
+    .mockReset()
+    .mockResolvedValue(undefined);
+  windowsSecurityMocks.reconcileLanHttpsFirewall
+    .mockReset()
+    .mockResolvedValue(undefined);
   previousEnv = {};
   tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "lan-https-test-"));
   setEnv("UPLOAD_DIR", path.join(tmpDir, "uploads"));
@@ -231,7 +244,12 @@ describe("lan-https material local", () => {
     const keyPem = await ensureCloudLanKey();
     const keyPath = path.join(lanHttpsDir(), "cloud-key.pem");
     const stat = await fs.stat(keyPath);
-    expect(stat.mode % 0o1000).toBe(0o600);
+    if (process.platform !== "win32") {
+      expect(stat.mode % 0o1000).toBe(0o600);
+    }
+    expect(
+      windowsSecurityMocks.hardenWindowsLanHttpsDirectory
+    ).toHaveBeenCalledWith(path.dirname(keyPath));
 
     const csrPem = await createLanCsr(keyPem, "abc123.lan.oficinaos.app");
     const csr = new Pkcs10CertificateRequest(csrPem);
@@ -272,7 +290,9 @@ describe("certificado manual da loja", () => {
     const storedMode = await fs.stat(
       path.join(lanHttpsDir(), "manual-key.pem")
     );
-    expect(storedMode.mode % 0o1000).toBe(0o600);
+    if (process.platform !== "win32") {
+      expect(storedMode.mode % 0o1000).toBe(0o600);
+    }
     expect(row.lanHttpsCertificatePem).toBe(validated.certificatePem);
   });
 
