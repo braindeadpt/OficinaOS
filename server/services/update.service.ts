@@ -15,6 +15,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { AppError } from "@shared/errors/app-error.js";
 import { assertNotDemoMode } from "../lib/demo.js";
+import type { DbClient } from "../repositories/types.js";
 import { logger } from "../utils/logger.js";
 import { getAppVersionInfo } from "./app-version.service.js";
 
@@ -187,8 +188,8 @@ export function verifySha256(file: string, expected: string): boolean {
   return actual === hex;
 }
 
-export async function getUpdateState(): Promise<UpdateState> {
-  const info = await getAppVersionInfo();
+export async function getUpdateState(prisma: DbClient): Promise<UpdateState> {
+  const info = await getAppVersionInfo(prisma);
   const installMode = detectInstallMode();
   const appDir = process.cwd();
   const paths = buildPaths(installMode, appDir, process.env.ProgramData ?? "");
@@ -376,12 +377,13 @@ async function applyUpdate(
 }
 
 export async function startUpdate(
+  prisma: DbClient,
   fetchImpl: typeof fetch = fetch
 ): Promise<UpdateState> {
   // Self-update spawns a PowerShell that swaps the install — never on a
   // shared public demo.
   assertNotDemoMode();
-  const state = await getUpdateState();
+  const state = await getUpdateState(prisma);
   if (!(state.updateAvailable && state.latest)) {
     throw new AppError("VALIDATION_ERROR", { reason: "no update available" });
   }

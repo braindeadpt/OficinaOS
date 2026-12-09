@@ -1051,7 +1051,10 @@ describe("outbound choke points — no fetch is ever reached", () => {
     ],
     [
       "startUpdate",
-      async () => (await import("../services/update.service.js")).startUpdate(),
+      async () =>
+        (await import("../services/update.service.js")).startUpdate(
+          {} as never
+        ),
     ],
     [
       "testAiConnection",
