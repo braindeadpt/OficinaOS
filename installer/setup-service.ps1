@@ -167,7 +167,7 @@ if ($envText -match '(?m)^SEED_ADMIN_PASSWORD=braindead\s*$') {
 # Users:M para o tray sem admin. Criar lan-https antes da ACL: o modo POSIX
 # 0600 escrito pela app nao altera DACLs herdadas no Windows.
 $lanHttpsDir = "$dataRoot\lan-https"
-New-Item -ItemType Directory -Force -Path $lanHttpsDir | Out-Null
+New-Item -ItemType Directory -Force -Path $pgData, $lanHttpsDir | Out-Null
 & icacls.exe $dataRoot /grant "SYSTEM:(OI)(CI)F" "NETWORK SERVICE:(OI)(CI)F" /t /c | Out-Null
 foreach ($d in @($pgData, "$dataRoot\backups", $lanHttpsDir)) {
     & icacls.exe $d /inheritance:r /grant "Administrators:(OI)(CI)F" `
