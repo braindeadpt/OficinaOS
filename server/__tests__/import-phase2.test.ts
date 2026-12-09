@@ -854,6 +854,79 @@ describe("desfazer lotes de importação", () => {
       expect(fixture.deleteMany).toHaveBeenCalled();
     });
 
+    it("não deixa uma linha antiga sobrescrever uma edição manual depois de uma linha bloqueada", async () => {
+      const state = {
+        address: null,
+        email: null,
+        name: "Cliente sintético",
+        notes: "B",
+        phone: "+351960000010",
+        taxId: null,
+      };
+      const updateRecord = (
+        sequence: number,
+        previous: string,
+        mutation: string
+      ) => ({
+        action: "update",
+        batchId: "batch-customer-chain",
+        createdAt: new Date("2026-01-02T00:00:04Z"),
+        entity: "customer",
+        id: `line-customer-${sequence}`,
+        mutationFields: ["notes"],
+        mutationValues: { notes: mutation },
+        previousValues: { notes: previous },
+        recordId: "customer-1",
+        rowNo: sequence + 1,
+        sequence,
+        undoState: null,
+        writeOrder: sequence,
+        writtenAt: new Date(
+          Date.parse("2026-01-02T00:00:00Z") + sequence * 1000
+        ),
+      });
+      const records = [
+        updateRecord(1, "A", "B"),
+        updateRecord(2, "B", "C"),
+        updateRecord(3, "C", "D"),
+      ];
+      const updateMany = vi.fn(async () => ({ count: 1 }));
+      const db = {
+        $executeRawUnsafe: vi.fn(async () => 0),
+        $queryRawUnsafe: vi.fn(async () => []),
+        $transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn(db)),
+        auditLog: { create: vi.fn(async () => ({})) },
+        customer: {
+          findUnique: vi.fn(async () => ({ ...state })),
+          updateMany,
+        },
+        importBatch: {
+          findUnique: vi.fn(async () => ({
+            createdAt: new Date(),
+            entity: "customers",
+            id: "batch-customer-chain",
+            records,
+            status: "COMPLETED",
+          })),
+          update: vi.fn(async () => ({})),
+          updateMany: vi.fn(async () => ({ count: 1 })),
+        },
+        importBatchRecord: {
+          update: vi.fn(async () => ({})),
+          updateMany: vi.fn(async () => ({ count: 1 })),
+        },
+      };
+      const result = await undoImportBatch(
+        db as never,
+        "batch-customer-chain",
+        "owner-1"
+      );
+      expect(result.status).toBe("PARTIALLY_UNDONE");
+      expect(result.changed).toHaveLength(3);
+      expect(state.notes).toBe("B");
+      expect(updateMany).not.toHaveBeenCalled();
+    });
+
     it("uma edição posterior fora dos campos importados continua a bloquear o apagar", async () => {
       const fixture = customerCreateUpdateUndoDb({ externallyChanged: true });
       const result = await undoImportBatch(fixture.db, "batch-jobs", "owner-1");
@@ -2774,6 +2847,46 @@ describe("proteção de dados posteriores ao lote", () => {
     expect(updateRecord).not.toHaveBeenCalled();
   });
 
+  it("revalida o prazo depois de bloquear a linhagem e antes de ler payloads", async () => {
+    vi.useFakeTimers();
+    try {
+      const start = new Date("2026-02-01T00:00:00Z");
+      vi.setSystemTime(start);
+      const createdAt = new Date(
+        start.getTime() - 30 * 24 * 60 * 60 * 1000 + 1000
+      );
+      const updateBatch = vi.fn(async () => ({}));
+      const db = {
+        $executeRawUnsafe: vi.fn(async () => 0),
+        $queryRawUnsafe: vi.fn((query: string) => {
+          if (query.includes('WHERE "batchId" = $1')) {
+            vi.setSystemTime(new Date(start.getTime() + 2000));
+          }
+          return Promise.resolve([]);
+        }),
+        $transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn(db)),
+        importBatch: {
+          findUnique: vi.fn(async () => ({
+            createdAt,
+            entity: "parts",
+            id: "batch-expiring",
+            records: [],
+            status: "COMPLETED",
+          })),
+          update: updateBatch,
+          updateMany: vi.fn(async () => ({ count: 1 })),
+        },
+      };
+      await expect(
+        undoImportBatch(db as never, "batch-expiring", "owner-1")
+      ).rejects.toMatchObject({ code: "IMPORT_UNDO_EXPIRED" });
+      expect(db.importBatch.findUnique).toHaveBeenCalledTimes(1);
+      expect(updateBatch).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("devolve o resultado persistido quando perde a corrida de undo", async () => {
     const stored = {
       changed: [],
@@ -2808,6 +2921,10 @@ describe("proteção de dados posteriores ao lote", () => {
       deleted: 1,
       restored: 2,
       status: "UNDONE",
+    });
+    expect(db.importBatch.updateMany).toHaveBeenCalledWith({
+      data: { status: "RUNNING" },
+      where: { id: "batch-1", status: { in: ["COMPLETED", "FAILED"] } },
     });
   });
 

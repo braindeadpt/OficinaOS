@@ -213,6 +213,10 @@ function catalogUndoEntity(entity: string): entity is CatalogUndoEntity {
   return entity === "part" || entity === "repair";
 }
 
+function sameBatchOwnershipEntity(entity: string): boolean {
+  return catalogUndoEntity(entity) || entity === "customer";
+}
+
 function ownershipKey(entity: string, recordId: string, field: string): string {
   return `${entity}:${recordId}:${field}`;
 }
@@ -485,7 +489,8 @@ function releaseRestoredField(outcome: RestoreOutcome, field: string): void {
 
 async function restoreUpdatedCustomer(
   db: DbClient,
-  record: BatchRecordRow
+  record: BatchRecordRow,
+  context?: SameBatchUndoContext
 ): Promise<RestoreOutcome> {
   await lockUndoRow(db, "customers", record.recordId);
   const current = await db.customer.findUnique({
@@ -514,6 +519,14 @@ async function restoreUpdatedCustomer(
     if (!(field in mutation)) {
       continue;
     }
+    const ownership = recordOwnershipAfter(record, field, context);
+    if (ownership === "undoable") {
+      throw new AppError("IMPORT_UNDO_NEWER_FIRST");
+    }
+    if (ownership === "terminal") {
+      outcome.blocked = true;
+      continue;
+    }
     const currentValue = (current as Record<string, unknown>)[field];
     if (sameFieldScalar(field, currentValue, mutation[field])) {
       const result = await db.customer.updateMany({
@@ -522,7 +535,12 @@ async function restoreUpdatedCustomer(
       });
       outcome.restored ||= result.count > 0;
       outcome.blocked ||= result.count === 0;
-    } else if (!sameFieldScalar(field, currentValue, previous[field])) {
+      if (result.count > 0) {
+        releaseRestoredField(outcome, field);
+      }
+    } else if (sameFieldScalar(field, currentValue, previous[field])) {
+      releaseRestoredField(outcome, field);
+    } else {
       outcome.blocked = true;
     }
   }
@@ -1132,7 +1150,7 @@ async function restoreUpdated(
   context?: SameBatchUndoContext
 ): Promise<RestoreOutcome> {
   if (entity === "customer") {
-    return await restoreUpdatedCustomer(db, record);
+    return await restoreUpdatedCustomer(db, record, context);
   }
   if (entity === "part") {
     return await restoreUpdatedPart(db, record, userId, context);
@@ -1909,7 +1927,7 @@ function retainSameBatchOwnership(
   if (
     !context?.sameBatchOwnership ||
     record.action !== "update" ||
-    !catalogUndoEntity(record.entity)
+    !sameBatchOwnershipEntity(record.entity)
   ) {
     return;
   }
@@ -2232,6 +2250,22 @@ async function prepareCustomerUndoLineage(
   await refreshCustomerLineageStates(db, records);
 }
 
+function assertImportUndoNotExpired(createdAt: Date): void {
+  if (importUndoExpired(createdAt)) {
+    throw new AppError("IMPORT_UNDO_EXPIRED");
+  }
+}
+
+async function lockImportBatchLineageRows(
+  db: DbClient,
+  batchId: string
+): Promise<void> {
+  await db.$queryRawUnsafe(
+    `SELECT "id" FROM "import_batch_records" WHERE "batchId" = $1 ORDER BY "id" FOR UPDATE`,
+    batchId
+  );
+}
+
 async function undoBatchRecords(
   db: DbClient,
   records: BatchRecordRow[],
@@ -2326,8 +2360,12 @@ export async function undoImportBatch(
     async (tx) => {
       const txDb = tx as unknown as DbClient;
       const batch = await txDb.importBatch.findUnique({
-        include: {
-          records: { orderBy: { sequence: "asc" } },
+        select: {
+          createdAt: true,
+          entity: true,
+          id: true,
+          status: true,
+          undoResult: true,
         },
         where: { id: batchId },
       });
@@ -2340,9 +2378,7 @@ export async function undoImportBatch(
       if (batch.status === "UNDONE" || batch.status === "PARTIALLY_UNDONE") {
         return storedUndoResult(batch.undoResult, batchId, batch.status);
       }
-      if (importUndoExpired(batch.createdAt)) {
-        throw new AppError("IMPORT_UNDO_EXPIRED");
-      }
+      assertImportUndoNotExpired(batch.createdAt);
       const claimed = await txDb.importBatch.updateMany({
         data: { status: "RUNNING" },
         where: { id: batchId, status: { in: ["COMPLETED", "FAILED"] } },
@@ -2360,6 +2396,17 @@ export async function undoImportBatch(
         }
         throw new AppError("CONFLICT");
       }
+      await lockImportBatchLineageRows(txDb, batchId);
+      assertImportUndoNotExpired(batch.createdAt);
+      const lineageBatch = await txDb.importBatch.findUnique({
+        include: {
+          records: { orderBy: { sequence: "asc" } },
+        },
+        where: { id: batchId },
+      });
+      if (!lineageBatch) {
+        throw new AppError("NOT_FOUND");
+      }
       const result: ImportUndoResult = {
         batchId,
         changed: [],
@@ -2370,7 +2417,7 @@ export async function undoImportBatch(
       };
       await undoBatchRecords(
         txDb,
-        batch.records as BatchRecordRow[],
+        lineageBatch.records as BatchRecordRow[],
         result,
         userId
       );
