@@ -470,12 +470,12 @@ export const inboxRoutes: FastifyPluginAsync = async (app) => {
         throw new AppError("NOT_FOUND");
       }
       const userId = getUserId(req);
-      await takeoverConversation(app.prisma, id, userId);
       const keyedSelect = {
         conversationId: true,
         id: true,
         status: true,
         text: true,
+        updatedAt: true,
       } as const;
       const findKeyedDraft = () =>
         body.idempotencyKey
@@ -488,23 +488,37 @@ export const inboxRoutes: FastifyPluginAsync = async (app) => {
         status === "SENT"
           ? reply.send({ ok: true })
           : reply.code(202).send({ ok: false, status });
-      const sendExistingKeyedDraft = (
+      const sendExistingKeyedDraft = async (
         keyed: {
           conversationId: string;
           id: string;
           status: string;
           text: string;
+          updatedAt: Date;
         } | null
       ) => {
         if (!keyed) {
           return null;
         }
+        // A chave é validada antes de pausar IA/atribuir/reabrir: uma
+        // repetição concluída ou em conflito nunca desfaz uma libertação
+        // ou reatribuição feita entretanto por outro operador.
         if (keyed.conversationId !== id || keyed.text !== body.texto) {
           throw new AppError("CONFLICT");
         }
-        return keyed.status === "SENT"
-          ? "SENT"
-          : sendStaffReplyDraft(app.prisma, app.log, keyed.id, userId);
+        if (keyed.status === "SENT") {
+          return "SENT";
+        }
+        const retryableStatus = ["DRAFT", "FAILED", "PENDING"].includes(
+          keyed.status
+        );
+        const staleSending =
+          keyed.status === "SENDING" &&
+          keyed.updatedAt.getTime() < Date.now() - STALE_SENDING_MS;
+        if (retryableStatus || staleSending) {
+          await takeoverConversation(app.prisma, id, userId);
+        }
+        return sendStaffReplyDraft(app.prisma, app.log, keyed.id, userId);
       };
       const existingStatus = await sendExistingKeyedDraft(
         await findKeyedDraft()
@@ -530,8 +544,9 @@ export const inboxRoutes: FastifyPluginAsync = async (app) => {
         });
       } catch (err) {
         // Corrida de dois Enter/cliques: o segundo insert espera pela
-        // unique e perde. Em vez de erro, retoma o MESMO rascunho — o
-        // lock SENDING de sendApprovedDraft impede um segundo envio.
+        // unique e perde antes de qualquer takeover. Em vez de erro,
+        // retoma o MESMO rascunho — o lock SENDING de sendApprovedDraft
+        // impede um segundo envio.
         if (!(body.idempotencyKey && isUniqueViolation(err))) {
           throw err;
         }
@@ -543,6 +558,7 @@ export const inboxRoutes: FastifyPluginAsync = async (app) => {
         }
         return replyWithStatus(racedStatus);
       }
+      await takeoverConversation(app.prisma, id, userId);
       return replyWithStatus(
         await sendStaffReplyDraft(app.prisma, app.log, draft.id, userId)
       );
