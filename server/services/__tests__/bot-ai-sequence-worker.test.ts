@@ -44,9 +44,15 @@ it("keeps four claims active, renews leases and frees a slot after a failure", a
   const first = new Promise<void>((_, reject) => {
     rejectFirst = reject;
   });
+  const finishers: (() => void)[] = [];
   mock.process
     .mockImplementationOnce(() => first)
-    .mockImplementation(() => new Promise(() => undefined));
+    .mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          finishers.push(resolve);
+        })
+    );
   const stop = startBotAiSequenceWorker(app);
   try {
     await vi.advanceTimersByTimeAsync(31_000);
@@ -58,8 +64,45 @@ it("keeps four claims active, renews leases and frees a slot after a failure", a
     expect(mock.retry).toHaveBeenCalledOnce();
     expect(mock.process).toHaveBeenCalledTimes(5);
   } finally {
-    stop();
+    const stopping = stop();
+    for (const finish of finishers) {
+      finish();
+    }
+    await stopping;
   }
+});
+
+it("stop aguarda o processamento ativo antes de fechar", async () => {
+  vi.useFakeTimers();
+  const app = {
+    prisma: { botAiReplySequence: { updateMany: vi.fn() } },
+    log: { warn: vi.fn() },
+  } as unknown as FastifyInstance;
+  mock.claim
+    .mockResolvedValueOnce([
+      { id: "active", channel: "sms", claimToken: "claim" },
+    ])
+    .mockResolvedValue([]);
+  mock.settings.mockResolvedValue({});
+  let finish!: () => void;
+  mock.process.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      })
+  );
+  const stop = startBotAiSequenceWorker(app);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(mock.process).toHaveBeenCalledTimes(1);
+  let drained = false;
+  const stopping = stop().then(() => {
+    drained = true;
+  });
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(drained).toBe(false);
+  finish();
+  await stopping;
+  expect(drained).toBe(true);
 });
 
 it.each([
@@ -143,6 +186,6 @@ it.each([
     expect(mock.send.mock.calls[0][6]).not.toContain("🏎");
     expect(provider).toHaveBeenCalledTimes(state === "valid" ? 1 : 0);
   } finally {
-    stop();
+    await stop();
   }
 });

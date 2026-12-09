@@ -350,7 +350,7 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
     stopCloudPoller();
     stopLanHttps();
     stopMessagingPoller();
-    stopBotAiSequenceWorker();
+    await stopBotAiSequenceWorker();
     stopLowStock();
     stopRemarketing();
     stopPontoReminder();

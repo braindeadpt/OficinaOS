@@ -7,6 +7,7 @@ import { getOrCreateShopSettings } from "../repositories/settings.repository.js"
 import {
   type ClaimedBotAiSequence,
   claimDueBotAiSequences,
+  requeueInterruptedBotAiSequence,
 } from "../services/bot-ai-sequences.js";
 import {
   type BotReplyCtx,
@@ -202,23 +203,50 @@ async function processSequence(
  * espera configurada ficar próxima do valor real) e processa cada geração
  * uma única vez através do pipeline partilhado.
  */
-export function startBotAiSequenceWorker(app: FastifyInstance): () => void {
+export function startBotAiSequenceWorker(
+  app: FastifyInstance
+): () => Promise<void> {
   let ticking = false;
   let active = 0;
+  let stopping = false;
+  const drainWaiters: (() => void)[] = [];
   const capacity = 4;
+  const notifyDrained = (): void => {
+    if (!(stopping && !ticking && active === 0)) {
+      return;
+    }
+    for (const resolve of drainWaiters.splice(0)) {
+      resolve();
+    }
+  };
   const tick = async (): Promise<void> => {
-    if (ticking || active >= capacity) {
+    if (stopping || ticking || active >= capacity) {
       return;
     }
     ticking = true;
     try {
       for (let available = capacity - active; available > 0; available--) {
+        if (stopping) {
+          break;
+        }
         const [sequence] = await claimDueBotAiSequences(
           app.prisma,
           new Date(),
           1
         );
         if (!sequence) {
+          break;
+        }
+        if (stopping) {
+          // O shutdown pode ter começado enquanto o claim estava em voo:
+          // devolve a geração a PENDING em vez de começar trabalho novo.
+          await requeueInterruptedBotAiSequence(
+            app.prisma,
+            sequence.id,
+            sequence.claimToken
+          ).catch((err) =>
+            app.log.warn({ err }, "sequence shutdown release failed")
+          );
           break;
         }
         active++;
@@ -248,12 +276,14 @@ export function startBotAiSequenceWorker(app: FastifyInstance): () => void {
           .finally(() => {
             clearInterval(heartbeat);
             active--;
+            notifyDrained();
           });
       }
     } catch (err) {
       app.log.warn({ err }, "bot ai sequence worker tick failed");
     } finally {
       ticking = false;
+      notifyDrained();
     }
   };
 
@@ -261,7 +291,14 @@ export function startBotAiSequenceWorker(app: FastifyInstance): () => void {
   if (handle.unref) {
     handle.unref();
   }
-  return () => {
+  return async () => {
+    stopping = true;
     clearInterval(handle);
+    if (!ticking && active === 0) {
+      return;
+    }
+    await new Promise<void>((resolve) => {
+      drainWaiters.push(resolve);
+    });
   };
 }
