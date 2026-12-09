@@ -15,6 +15,45 @@ import { useAuthStore } from "@/stores/auth";
 
 const POLL_MS = 15_000;
 const STATUS_POLL_MS = 60_000;
+const COMPOSER_DRAFTS_KEY = "oficinaos.inbox-drafts.v1";
+
+interface ComposerDraft {
+  idempotencyKey?: string;
+  text: string;
+}
+
+function composerDraftKey(conversationId: string): string {
+  return `${COMPOSER_DRAFTS_KEY}:${conversationId}`;
+}
+
+function readLegacyComposerDraft(conversationId: string): ComposerDraft | null {
+  const raw = window.localStorage.getItem(COMPOSER_DRAFTS_KEY);
+  if (raw) {
+    const text = (JSON.parse(raw) as Record<string, unknown> | null)?.[
+      conversationId
+    ];
+    if (typeof text === "string") {
+      return { text };
+    }
+  }
+  return null;
+}
+
+function newIdempotencyKey(): string {
+  if (globalThis.crypto?.randomUUID) {
+    return globalThis.crypto.randomUUID();
+  }
+  const bytes = new Uint8Array(16);
+  if (globalThis.crypto?.getRandomValues) {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  return `inbox-${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
+}
+
 const CHANNEL_ICON: Record<string, string> = {
   evolution: "chat",
   sms: "sms",
@@ -241,15 +280,18 @@ export default function InboxPage() {
   const [users, setUsers] = useState<StaffUser[]>([]);
   const [filter, setFilter] = useState<Filter | null>(null);
   const [channel, setChannel] = useState("");
-  const [replyText, setReplyText] = useState("");
-  // Um rascunho por conversa — sem isto o texto escrito na conversa A
-  // aparecia no compositor da conversa B ao trocar de seleção.
-  const [draftsByConv, setDraftsByConv] = useState<Record<string, string>>({});
+  const [composerDraft, setComposerDraft] = useState<ComposerDraft | null>(
+    null
+  );
+  const replyText = composerDraft?.text ?? "";
   const [sending, setSending] = useState(false);
   // Ref (não state): dois Enter no mesmo tick liam sending=false — o
   // servidor criava um rascunho por pedido e o cliente recebia a
   // resposta em duplicado (BUG #164 r8).
   const sendingRef = useRef(false);
+  const unsavedComposerDraftsRef = useRef(
+    new Map<string, ComposerDraft | null>()
+  );
   const selectedIdRef = useRef<string | null>(null);
   const detailReqSeqRef = useRef(0);
   const appliedDetailSeqRef = useRef(0);
@@ -258,6 +300,39 @@ export default function InboxPage() {
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [notEnabled, setNotEnabled] = useState(false);
   const threadRef = useRef<HTMLDivElement>(null);
+
+  function getComposerDraft(conversationId: string): ComposerDraft | null {
+    const unsaved = unsavedComposerDraftsRef.current.get(conversationId);
+    if (unsaved !== undefined) {
+      return unsaved;
+    }
+    try {
+      const raw = window.localStorage.getItem(composerDraftKey(conversationId));
+      if (raw === null) {
+        return readLegacyComposerDraft(conversationId);
+      }
+      const draft = JSON.parse(raw) as ComposerDraft | null;
+      return typeof draft?.text === "string" ? draft : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function storeComposerDraft(
+    conversationId: string,
+    draft: ComposerDraft | null
+  ): void {
+    try {
+      // O marcador null impede que um rascunho antigo volte a aparecer.
+      window.localStorage.setItem(
+        composerDraftKey(conversationId),
+        JSON.stringify(draft)
+      );
+      unsavedComposerDraftsRef.current.delete(conversationId);
+    } catch {
+      unsavedComposerDraftsRef.current.set(conversationId, draft);
+    }
+  }
 
   useEffect(() => {
     if (enabled === null) {
@@ -381,18 +456,9 @@ export default function InboxPage() {
 
   async function openConversation(id: string) {
     if (id !== selectedId) {
-      // Persiste o rascunho da conversa anterior e restaura o desta —
-      // cada conversa tem o seu, nunca o texto de outra.
-      const next = { ...draftsByConv };
-      if (selectedId) {
-        if (replyText.trim()) {
-          next[selectedId] = replyText;
-        } else {
-          delete next[selectedId];
-        }
-      }
-      setDraftsByConv(next);
-      setReplyText(next[id] ?? "");
+      // Cada tecla já gravou o rascunho da conversa anterior; aqui só se
+      // restaura o desta. Cada conversa tem o seu, nunca o texto de outra.
+      setComposerDraft(getComposerDraft(id));
     }
     if (id !== selectedId) {
       setSelected(null);
@@ -455,21 +521,37 @@ export default function InboxPage() {
   }
 
   async function sendReply() {
-    if (!(selectedId && replyText.trim()) || sendingRef.current) {
+    const text = replyText.trim();
+    if (!(selectedId && text) || sendingRef.current) {
       return;
     }
     sendingRef.current = true;
     setSending(true);
     try {
-      await api.post(`/inbox/conversations/${selectedId}/reply`, {
-        texto: replyText.trim(),
-      });
-      setReplyText("");
-      setDraftsByConv((prev) => {
-        const next = { ...prev };
-        delete next[selectedId];
-        return next;
-      });
+      const draft = composerDraft?.idempotencyKey
+        ? composerDraft
+        : getComposerDraft(selectedId);
+      const idempotencyKey =
+        (draft?.text === replyText && draft.idempotencyKey) ||
+        newIdempotencyKey();
+      const pendingDraft = { idempotencyKey, text: replyText };
+      setComposerDraft(pendingDraft);
+      storeComposerDraft(selectedId, pendingDraft);
+      const res = await api.post<{ ok: boolean }>(
+        `/inbox/conversations/${selectedId}/reply`,
+        { idempotencyKey, texto: text }
+      );
+      if (res.data?.ok !== true) {
+        return;
+      }
+      if (getComposerDraft(selectedId)?.idempotencyKey === idempotencyKey) {
+        storeComposerDraft(selectedId, null);
+      }
+      if (selectedIdRef.current === selectedId) {
+        setComposerDraft((current) =>
+          current?.idempotencyKey === idempotencyKey ? null : current
+        );
+      }
       await loadConversationDetail(selectedId);
       await loadMessages(selectedId);
     } catch (err) {
@@ -747,7 +829,16 @@ export default function InboxPage() {
                   <textarea
                     aria-label={t("inbox.reply_placeholder")}
                     className="min-h-11 flex-1 resize-none rounded-xl border border-outline-variant bg-surface-container-lowest px-3 py-2.5 text-sm"
-                    onChange={(e) => setReplyText(e.target.value)}
+                    onChange={(e) => {
+                      const text = e.target.value;
+                      setComposerDraft({ text });
+                      if (selectedId) {
+                        storeComposerDraft(
+                          selectedId,
+                          text.trim() ? { text } : null
+                        );
+                      }
+                    }}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" && !e.shiftKey) {
                         e.preventDefault();

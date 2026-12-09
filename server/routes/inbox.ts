@@ -1,6 +1,11 @@
+import type { PrismaClient } from "@generated/client";
 import type { RoleType } from "@shared/constants/roles";
 import { AppError } from "@shared/errors/app-error.js";
-import type { FastifyPluginAsync, FastifyRequest } from "fastify";
+import type {
+  FastifyBaseLogger,
+  FastifyPluginAsync,
+  FastifyRequest,
+} from "fastify";
 import { z } from "zod";
 import { decryptSecret } from "../lib/crypto.js";
 import { requirePermission } from "../middlewares/rbac.js";
@@ -56,6 +61,7 @@ const statusSchema = z.object({
   estado: z.enum(["aberta", "pendente", "fechada", "lida", "escalada"]),
 });
 const replySchema = z.object({
+  idempotencyKey: z.string().trim().min(8).max(120).optional(),
   texto: z.string().trim().min(1).max(4000),
 });
 const aiReplySchema = z.object({
@@ -143,6 +149,42 @@ const ESTADO_TO_STATUS = {
   fechada: "CLOSED",
   pendente: "PENDING",
 } as const;
+
+function isUniqueViolation(err: unknown): boolean {
+  return (
+    typeof err === "object" &&
+    err !== null &&
+    "code" in err &&
+    (err as { code?: unknown }).code === "P2002"
+  );
+}
+
+type StaffReplyStatus = "SENT" | "SENDING";
+
+async function sendStaffReplyDraft(
+  prisma: PrismaClient,
+  log: FastifyBaseLogger,
+  draftId: string,
+  userId: string
+): Promise<StaffReplyStatus> {
+  const out = await sendApprovedDraft(prisma, log, draftId, userId);
+  if (!out.error) {
+    return "SENT";
+  }
+  // Idempotente: uma segunda submissão durante o envio da primeira não é
+  // erro — a mensagem já está reservada (SENDING) ou enviada. O lock de
+  // sendApprovedDraft garante que só uma entra no transporte.
+  const status = (
+    await prisma.inboxDraft.findUnique({
+      select: { status: true },
+      where: { id: draftId },
+    })
+  )?.status;
+  if (status === "SENDING" || status === "SENT") {
+    return status;
+  }
+  throw new AppError("VALIDATION_ERROR", { message: out.error });
+}
 
 async function claimDraftApproval(
   prisma: Parameters<typeof getOrCreateShopSettings>[0],
@@ -429,27 +471,81 @@ export const inboxRoutes: FastifyPluginAsync = async (app) => {
       }
       const userId = getUserId(req);
       await takeoverConversation(app.prisma, id, userId);
-      const draft = await app.prisma.inboxDraft.create({
-        data: {
-          approvedAt: new Date(),
-          approvedById: userId,
-          conversationId: id,
-          createdById: userId,
-          status: "PENDING",
-          text: body.texto,
-        },
-        select: { id: true },
-      });
-      const out = await sendApprovedDraft(
-        app.prisma,
-        app.log,
-        draft.id,
-        userId
+      const keyedSelect = {
+        conversationId: true,
+        id: true,
+        status: true,
+        text: true,
+      } as const;
+      const findKeyedDraft = () =>
+        body.idempotencyKey
+          ? app.prisma.inboxDraft.findUnique({
+              select: keyedSelect,
+              where: { idempotencyKey: body.idempotencyKey },
+            })
+          : null;
+      const replyWithStatus = (status: StaffReplyStatus) =>
+        status === "SENT"
+          ? reply.send({ ok: true })
+          : reply.code(202).send({ ok: false, status });
+      const sendExistingKeyedDraft = (
+        keyed: {
+          conversationId: string;
+          id: string;
+          status: string;
+          text: string;
+        } | null
+      ) => {
+        if (!keyed) {
+          return null;
+        }
+        if (keyed.conversationId !== id || keyed.text !== body.texto) {
+          throw new AppError("CONFLICT");
+        }
+        return keyed.status === "SENT"
+          ? "SENT"
+          : sendStaffReplyDraft(app.prisma, app.log, keyed.id, userId);
+      };
+      const existingStatus = await sendExistingKeyedDraft(
+        await findKeyedDraft()
       );
-      if (out.error) {
-        throw new AppError("VALIDATION_ERROR", { message: out.error });
+      if (existingStatus) {
+        return replyWithStatus(existingStatus);
       }
-      return reply.send({ ok: true });
+      let draft: { id: string };
+      try {
+        draft = await app.prisma.inboxDraft.create({
+          data: {
+            approvedAt: new Date(),
+            approvedById: userId,
+            conversationId: id,
+            createdById: userId,
+            ...(body.idempotencyKey
+              ? { idempotencyKey: body.idempotencyKey }
+              : {}),
+            status: "PENDING",
+            text: body.texto,
+          },
+          select: { id: true },
+        });
+      } catch (err) {
+        // Corrida de dois Enter/cliques: o segundo insert espera pela
+        // unique e perde. Em vez de erro, retoma o MESMO rascunho — o
+        // lock SENDING de sendApprovedDraft impede um segundo envio.
+        if (!(body.idempotencyKey && isUniqueViolation(err))) {
+          throw err;
+        }
+        const racedStatus = await sendExistingKeyedDraft(
+          await findKeyedDraft()
+        );
+        if (!racedStatus) {
+          throw err;
+        }
+        return replyWithStatus(racedStatus);
+      }
+      return replyWithStatus(
+        await sendStaffReplyDraft(app.prisma, app.log, draft.id, userId)
+      );
     }
   );
 
