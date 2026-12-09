@@ -152,6 +152,7 @@ it.each([
         updateMany: sequenceMessageUpdateMany,
       },
       botInboundReceipt: {
+        findUnique: vi.fn(async () => null),
         updateMany: vi.fn(async () => ({ count: 1 })),
       },
       inboxConversation: {
@@ -202,10 +203,115 @@ it.each([
     );
     if (state === "valid") {
       expect(sequenceMessageUpdateMany).toHaveBeenCalledWith({
-        data: { submittedGeneration: 1 },
+        data: {
+          submittedExternalId: "bot-ai-sequence:row:1",
+          submittedGeneration: 1,
+        },
         where: { id: { in: ["msg-1"] }, sequenceId: "row" },
       });
     }
+  } finally {
+    await stop();
+  }
+});
+
+it("usa o recibo primário da confirmação como chave de envio e cobertura", async () => {
+  vi.useFakeTimers();
+  const settings = {
+    botAiEnabled: true,
+    cloudApiUrl: "http://cloud",
+    cloudEntitlements: ["sms"],
+    cloudShopTokenEncrypted: "test",
+    cloudSyncedAt: new Date(),
+    smsEnabled: true,
+  };
+  const sequence = {
+    id: "row-quote",
+    channel: "sms",
+    conversationKey: "sms:123",
+    phone: "123",
+    generation: 2,
+    claimToken: "claim",
+    lastMessageAt: new Date(),
+    messages: [{ id: "msg-1" }],
+    replyAccount: "sms-account",
+    replyTransport: "sms_lan",
+  };
+  const receiptUpdateMany = vi.fn(async () => ({ count: 1 }));
+  const sequenceMessageUpdateMany = vi.fn(async () => ({ count: 1 }));
+  const app = {
+    prisma: {
+      $executeRaw: vi.fn(async () => 1),
+      $transaction: vi.fn(async (fn: (tx: unknown) => unknown) =>
+        fn(app.prisma)
+      ),
+      botAiReplySequence: {
+        findUnique: vi.fn(async () => ({
+          claimToken: "claim",
+          generation: 2,
+          status: "PROCESSING",
+        })),
+        updateMany: vi.fn(async () => ({ count: 1 })),
+      },
+      botAiReplySequenceMessage: {
+        updateMany: sequenceMessageUpdateMany,
+      },
+      botInboundReceipt: {
+        findUnique: vi.fn(async () => null),
+        updateMany: receiptUpdateMany,
+      },
+      inboxConversation: {
+        findUnique: vi.fn(async () => ({ aiPausedAt: null })),
+      },
+      shopSettings: {
+        findUnique: vi.fn(async () => settings),
+      },
+    },
+    log: { warn: vi.fn() },
+  } as unknown as FastifyInstance;
+  mock.claim.mockResolvedValueOnce([sequence]).mockResolvedValue([]);
+  mock.settings.mockResolvedValue(settings);
+  mock.process.mockImplementation((_ctx, _claim, t: InboundTransport) =>
+    t.sendWithId?.(
+      "confirmação",
+      undefined,
+      ["bot-ai-quote-decision:quote-1"],
+      ["msg-1"]
+    )
+  );
+  mock.send.mockImplementation(
+    async (
+      _db,
+      _log,
+      _settings,
+      _channel,
+      _phone,
+      _at,
+      _text,
+      _id,
+      _signal,
+      beforeSend
+    ) => ((await beforeSend()) ? { success: true } : { success: false })
+  );
+  const stop = startBotAiSequenceWorker(app);
+  try {
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(mock.send.mock.calls[0][7]).toBe("bot-ai-quote-decision:quote-1");
+    expect(receiptUpdateMany).toHaveBeenCalledWith({
+      data: { replySubmittedAt: expect.any(Date) },
+      where: {
+        channel: "sms",
+        externalId: "bot-ai-quote-decision:quote-1",
+        replySubmittedAt: null,
+      },
+    });
+    expect(sequenceMessageUpdateMany).toHaveBeenCalledWith({
+      data: {
+        submittedExternalId: "bot-ai-quote-decision:quote-1",
+        submittedGeneration: 2,
+      },
+      where: { id: { in: ["msg-1"] }, sequenceId: "row-quote" },
+    });
   } finally {
     await stop();
   }

@@ -14,6 +14,7 @@ import {
   evolutionConfigFor,
   evolutionReplyAccount,
   sendViaEvolutionAntiBan,
+  suspendEvolutionBotIfSessionClosed,
 } from "./evolution-bot.service.js";
 import {
   INBOX_CHANNEL_SMS,
@@ -725,9 +726,10 @@ async function sendPinnedSmsForConversation(args: {
     const cloudToken = settings.cloudShopTokenEncrypted
       ? decryptSecret(settings.cloudShopTokenEncrypted)
       : null;
+    const cloudShopId = settings.cloudShopId;
     const wrongAccount =
-      !(replyRoute.account && cloudApiUrl && cloudToken) ||
-      smsCloudReplyAccount(cloudApiUrl) !== replyRoute.account;
+      !(replyRoute.account && cloudApiUrl && cloudToken && cloudShopId) ||
+      smsCloudReplyAccount(cloudApiUrl, cloudShopId) !== replyRoute.account;
     if (wrongAccount) {
       return {
         error: "conta SMS Cloud de origem indisponível",
@@ -807,7 +809,11 @@ async function sendSmsForConversation(
     // Só erro definitivo cai para o gateway LAN — erro de rede/5xx pode
     // significar envio aceite cuja confirmação se perdeu (outbox §E).
     if (!isDefinitiveCloudError(res.error)) {
-      return { error: res.error, success: false };
+      return {
+        error: res.error,
+        success: false,
+        ...(res.uncertain ? { uncertain: true } : {}),
+      };
     }
   }
   if (!local) {
@@ -1078,7 +1084,7 @@ function pinnedMetaAccountMatches(
 
 /** Valida/envia a rota WhatsApp pinned no inbound. Null significa Meta
  *  oficial válida — o envio segue o caminho comum da janela de 24h. */
-function pinnedWhatsAppRouteResult(args: {
+async function pinnedWhatsAppRouteResult(args: {
   beforeSend?: BeforeSendHook;
   draftId: string;
   log: FastifyBaseLogger;
@@ -1115,7 +1121,8 @@ function pinnedWhatsAppRouteResult(args: {
         success: false,
       });
     }
-    return sendViaEvolutionAntiBan(
+    const actor = draftId.startsWith("bot-ai-") ? "bot" : "staff";
+    const result = await sendViaEvolutionAntiBan(
       prisma,
       log,
       config,
@@ -1124,8 +1131,20 @@ function pinnedWhatsAppRouteResult(args: {
       settings.whatsappBotDailyCap ?? 200,
       signal,
       beforeSend,
-      draftId.startsWith("bot-ai-sequence:") ? "bot" : "staff"
+      actor
     );
+    if (actor === "bot" && !result.success) {
+      await suspendEvolutionBotIfSessionClosed({
+        config,
+        log,
+        phone,
+        prisma,
+        text,
+      }).catch((err) =>
+        log.warn({ err }, "evolution-bot deferred suspend failed")
+      );
+    }
+    return result;
   }
   if (replyRoute.transport !== "whatsapp_meta") {
     return Promise.resolve({

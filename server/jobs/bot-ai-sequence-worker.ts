@@ -28,7 +28,8 @@ function channelLabel(channel: string): string {
 async function markSequenceSubmission(
   tx: Prisma.TransactionClient,
   sequence: ClaimedBotAiSequence,
-  submissionExternalIds: string[],
+  primaryExternalId: string,
+  auxiliaryExternalIds: string[],
   submissionMessageIds?: string[]
 ): Promise<number> {
   await tx.$executeRaw`SELECT "id" FROM "bot_ai_reply_sequences" WHERE "id" = ${sequence.id} FOR UPDATE`;
@@ -45,7 +46,7 @@ async function markSequenceSubmission(
     return 0;
   }
   const submittedAt = new Date();
-  for (const externalId of submissionExternalIds) {
+  for (const externalId of [primaryExternalId, ...auxiliaryExternalIds]) {
     const existing = await tx.botInboundReceipt.findUnique({
       select: { replySubmittedAt: true },
       where: {
@@ -60,14 +61,14 @@ async function markSequenceSubmission(
     data: { replySubmittedAt: submittedAt },
     where: {
       channel: sequence.channel,
-      externalId: `bot-ai-sequence:${sequence.id}:${sequence.generation}`,
+      externalId: primaryExternalId,
       replySubmittedAt: null,
     },
   });
   if (updated.count === 0) {
     return 0;
   }
-  for (const externalId of submissionExternalIds) {
+  for (const externalId of auxiliaryExternalIds) {
     await tx.botInboundReceipt.upsert({
       create: {
         channel: sequence.channel,
@@ -83,7 +84,10 @@ async function markSequenceSubmission(
   const coveredMessageIds =
     submissionMessageIds ?? sequence.messages.map((message) => message.id);
   await tx.botAiReplySequenceMessage.updateMany({
-    data: { submittedGeneration: sequence.generation },
+    data: {
+      submittedExternalId: primaryExternalId,
+      submittedGeneration: sequence.generation,
+    },
     where: {
       id: { in: coveredMessageIds },
       sequenceId: sequence.id,
@@ -109,6 +113,10 @@ function sequenceTransport(
     // tentativa de envio. A primeira marcação é suficiente; sem esta memória
     // local o fallback recusava-se a si próprio por idempotência.
     let submissionMarkedForThisSend = false;
+    const primaryExternalId =
+      submissionExternalIds[0] ??
+      `bot-ai-sequence:${sequence.id}:${sequence.generation}`;
+    const auxiliaryExternalIds = submissionExternalIds.slice(1);
     return sendConversationText(
       app.prisma,
       app.log,
@@ -117,7 +125,7 @@ function sequenceTransport(
       sequence.phone,
       sequence.lastMessageAt,
       sequence.channel === "sms" ? toSmsText(text) : text,
-      `bot-ai-sequence:${sequence.id}:${sequence.generation}`,
+      primaryExternalId,
       undefined,
       async () => {
         // O atraso anti-ban da Evolution pode durar vários segundos; por
@@ -156,7 +164,8 @@ function sequenceTransport(
             markSequenceSubmission(
               tx,
               sequence,
-              submissionExternalIds,
+              primaryExternalId,
+              auxiliaryExternalIds,
               submissionMessageIds
             )
           )

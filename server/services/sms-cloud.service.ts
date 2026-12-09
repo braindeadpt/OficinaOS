@@ -55,13 +55,18 @@ interface CloudSmsItem {
 
 export interface CloudCredentials {
   apiUrl: string;
+  shopId?: string | null;
   token: string;
 }
 
 /** Fingerprint da rota Cloud SMS da loja. Não usa o token — segredos não
- *  viram identificadores persistidos, mesmo hashados. */
-export function smsCloudReplyAccount(apiUrl: string): string {
-  return botAiReplyAccountKey("sms_cloud", apiUrl);
+ *  viram identificadores persistidos, mesmo hashados. O shopId impede que
+ *  uma rotação de token ou outra loja no mesmo endpoint herde a conta. */
+export function smsCloudReplyAccount(
+  apiUrl: string,
+  shopId: string | null | undefined
+): string {
+  return botAiReplyAccountKey("sms_cloud", apiUrl, shopId ?? "");
 }
 
 /**
@@ -72,7 +77,7 @@ export function smsCloudReplyAccount(apiUrl: string): string {
 export async function sendSmsViaCloud(
   creds: CloudCredentials,
   input: { dedupeId: string; jobCode?: string; text: string; to: string }
-): Promise<{ error?: string; success: boolean }> {
+): Promise<{ error?: string; success: boolean; uncertain?: boolean }> {
   const res = await cloudFetch(creds.apiUrl, "/sms/send", {
     body: {
       dedupeId: input.dedupeId,
@@ -82,13 +87,23 @@ export async function sendSmsViaCloud(
     },
     method: "POST",
     token: creds.token,
+  }).catch((error: unknown) => {
+    // Timeout/reset depois do pedido sair é indistinguível de aceitação —
+    // o dedupeId protege a reentrega manual, não um reenvio com outra key.
+    return { error, ok: false, status: 0, body: null };
   });
   if (!res.ok) {
     const code =
       typeof res.body === "object" && res.body !== null
         ? (res.body as { code?: string }).code
         : undefined;
-    return { error: code ?? `HTTP_${res.status}`, success: false };
+    const error =
+      code ?? (res.status === 0 ? "CLOUD_UNREACHABLE" : `HTTP_${res.status}`);
+    return {
+      error,
+      success: false,
+      ...(isDefinitiveCloudError(error) ? {} : { uncertain: true }),
+    };
   }
   return { success: true };
 }
@@ -206,7 +221,13 @@ async function syncSmsInboundCycle(
       }
       continue;
     }
-    if (await processReceived(ctx, { apiUrl, token }, item)) {
+    if (
+      await processReceived(
+        ctx,
+        { apiUrl, shopId: settings.cloudShopId, token },
+        item
+      )
+    ) {
       ackIds.push(item.id);
     }
   }
@@ -249,7 +270,7 @@ async function processReceived(
       ponto: { transport: "sms" },
       plainText: true,
       replyRoute: {
-        account: smsCloudReplyAccount(c.apiUrl),
+        account: smsCloudReplyAccount(c.apiUrl, c.shopId),
         transport: "sms_cloud",
       },
       send: async (text) => {

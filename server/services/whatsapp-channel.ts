@@ -75,6 +75,8 @@ export interface SendResult {
   /** Diagnóstico estruturado devolvido pela Cloud numa rejeição Meta. */
   metaError?: WhatsAppMetaError;
   success: boolean;
+  /** O relay/provider pode ter aceite a mensagem mas a resposta perdeu-se. */
+  uncertain?: boolean;
 }
 
 // Defesa em profundidade no envio: um channel resolvido antes do fim da
@@ -282,11 +284,17 @@ async function sendViaCloud(
     return null;
   });
   if (!res) {
+    const timedOut =
+      typeof networkFailure === "object" &&
+      networkFailure !== null &&
+      "name" in networkFailure &&
+      (networkFailure as { name?: unknown }).name === "AbortError";
     return {
       error: "a aguardar ligação à cloud",
       ...(canFallbackAfterNetworkError(networkFailure)
         ? { fallbackReason: "cloud_network_error" as const }
         : {}),
+      ...(timedOut ? { uncertain: true } : {}),
       success: false,
     };
   }

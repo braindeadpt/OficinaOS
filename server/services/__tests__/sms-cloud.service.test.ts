@@ -15,7 +15,11 @@ vi.mock("../../repositories/settings.repository.js", () => ({
   getOrCreateShopSettings: mocks.getOrCreateShopSettings,
 }));
 
-import { smsCloudReplyAccount, syncSmsInbound } from "../sms-cloud.service.js";
+import {
+  sendSmsViaCloud,
+  smsCloudReplyAccount,
+  syncSmsInbound,
+} from "../sms-cloud.service.js";
 
 describe("syncSmsInbound", () => {
   beforeEach(() => {
@@ -23,6 +27,7 @@ describe("syncSmsInbound", () => {
     mocks.getOrCreateShopSettings.mockResolvedValue({
       botAiEnabled: true,
       cloudEntitlements: ["sms", "ai-inbox"],
+      cloudShopId: "shop-1",
       cloudSyncedAt: new Date(),
       countryCode: "PT",
       currency: "EUR",
@@ -62,10 +67,54 @@ describe("syncSmsInbound", () => {
       expect.objectContaining({ id: "sms-in-1" }),
       expect.objectContaining({
         replyRoute: {
-          account: smsCloudReplyAccount("https://cloud.example"),
+          account: smsCloudReplyAccount("https://cloud.example", "shop-1"),
           transport: "sms_cloud",
         },
       })
     );
+  });
+});
+
+describe("sendSmsViaCloud", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("falha não definitiva preserva a submissão como incerta", async () => {
+    mocks.cloudFetch.mockResolvedValue({ body: {}, ok: false, status: 500 });
+    await expect(
+      sendSmsViaCloud(
+        { apiUrl: "https://cloud.example", token: "tok" },
+        { dedupeId: "d1", text: "texto", to: "351900000000" }
+      )
+    ).resolves.toMatchObject({ success: false, uncertain: true });
+  });
+
+  it("erro lançado depois do pedido também é incerto", async () => {
+    mocks.cloudFetch.mockRejectedValue(new Error("socket reset"));
+    await expect(
+      sendSmsViaCloud(
+        { apiUrl: "https://cloud.example", token: "tok" },
+        { dedupeId: "d1", text: "texto", to: "351900000000" }
+      )
+    ).resolves.toMatchObject({
+      error: "CLOUD_UNREACHABLE",
+      success: false,
+      uncertain: true,
+    });
+  });
+
+  it("rejeição definitiva continua elegível para nova tentativa", async () => {
+    mocks.cloudFetch.mockResolvedValue({
+      body: { code: "DEVICE_MISSING" },
+      ok: false,
+      status: 400,
+    });
+    const result = await sendSmsViaCloud(
+      { apiUrl: "https://cloud.example", token: "tok" },
+      { dedupeId: "d1", text: "texto", to: "351900000000" }
+    );
+    expect(result).toMatchObject({ error: "DEVICE_MISSING", success: false });
+    expect(result).not.toHaveProperty("uncertain");
   });
 });

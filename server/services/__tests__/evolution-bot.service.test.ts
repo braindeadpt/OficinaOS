@@ -287,7 +287,7 @@ describe("handleEvolutionInbound — proteções anti-ban", () => {
     const msg = mocks.handleInboundMessage.mock.calls[0]?.[1] as {
       fromPhone: string;
     };
-    expect(msg.fromPhone).toBe("351912345678");
+    expect(msg.fromPhone).toBe("+351912345678");
   });
 
   it("LID sem remoteJidAlt cai nos dígitos do LID — degradação documentada", async () => {
@@ -308,7 +308,7 @@ describe("handleEvolutionInbound — proteções anti-ban", () => {
     const msg = mocks.handleInboundMessage.mock.calls[0]?.[1] as {
       fromPhone: string;
     };
-    expect(msg.fromPhone).toBe("100000000000000");
+    expect(msg.fromPhone).toBe("+100000000000000");
   });
 
   it("número desconhecido → notifica staff, sem resposta", async () => {
@@ -377,6 +377,7 @@ describe("handleEvolutionInbound — proteções anti-ban", () => {
       whatsappBotDailyCap: 1,
     });
     mocks.handleInboundMessage.mockResolvedValueOnce({
+      preSendFailure: true,
       receiptIncomplete: true,
       reply: { text: "resposta" },
       sent: false,
@@ -399,6 +400,55 @@ describe("handleEvolutionInbound — proteções anti-ban", () => {
     await vi.runAllTimersAsync();
     await second;
     expect(mocks.handleInboundMessage).toHaveBeenCalledTimes(2);
+  });
+
+  it("falha depois do transporte não devolve a vaga diária", async () => {
+    vi.resetModules();
+    const fresh = await import("../evolution-bot.service.js");
+    mocks.getOrCreateShopSettings.mockResolvedValue({
+      ...SETTINGS,
+      whatsappBotDailyCap: 1,
+    });
+    mocks.handleInboundMessage.mockResolvedValueOnce({
+      receiptIncomplete: true,
+      reply: { text: "resposta" },
+      sent: false,
+    } as never);
+    const first = fresh.handleEvolutionInbound(
+      prisma,
+      log,
+      undefined,
+      envelope()
+    );
+    await vi.runAllTimersAsync();
+    await first;
+
+    const second = fresh.handleEvolutionInbound(
+      prisma,
+      log,
+      undefined,
+      envelope()
+    );
+    await vi.runAllTimersAsync();
+    await second;
+    expect(mocks.handleInboundMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it("marca dígitos internacionais da Evolution antes da normalização", async () => {
+    const env = envelope({
+      key: {
+        fromMe: false,
+        id: `intl-${Math.random().toString(36).slice(2)}`,
+        remoteJid: "447911123456@s.whatsapp.net",
+      },
+    });
+    const p = handleEvolutionInbound(prisma, log, undefined, env);
+    await vi.runAllTimersAsync();
+    await p;
+    const msg = mocks.handleInboundMessage.mock.calls[0]?.[1] as {
+      fromPhone: string;
+    };
+    expect(msg.fromPhone).toBe("+447911123456");
   });
 
   it("PARAR acima do teto diário revoga na mesma — envio suprimido", async () => {

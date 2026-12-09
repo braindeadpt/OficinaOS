@@ -168,6 +168,30 @@ function dueAtFor(
  * (canal, externalId) torna a reentrega do transporte inócua; a geração
  * invalida um processamento que esteja a decorrer quando chega texto novo.
  */
+function supersededAiSlotState(sequence: {
+  aiReplySlotClaimedAt: Date | null;
+  generation: number;
+  pendingAiReplySlotClaimedAt: Date | null;
+  pendingAiReplySlotGeneration: number | null;
+}): {
+  aiReplySlotClaimedAt: Date | null;
+  pendingAiReplySlotClaimedAt: Date | null;
+  pendingAiReplySlotGeneration: number | null;
+} {
+  if (sequence.aiReplySlotClaimedAt != null) {
+    return {
+      aiReplySlotClaimedAt: null,
+      pendingAiReplySlotClaimedAt: sequence.aiReplySlotClaimedAt,
+      pendingAiReplySlotGeneration: sequence.generation,
+    };
+  }
+  return {
+    aiReplySlotClaimedAt: null,
+    pendingAiReplySlotClaimedAt: sequence.pendingAiReplySlotClaimedAt,
+    pendingAiReplySlotGeneration: sequence.pendingAiReplySlotGeneration,
+  };
+}
+
 async function enqueueInTransaction(
   tx: Prisma.TransactionClient,
   input: BotAiSequenceEnqueueInput,
@@ -259,13 +283,13 @@ async function enqueueInTransaction(
     const transferSlot = supersededReceipt?.replySubmittedAt == null;
     sequence = await tx.botAiReplySequence.update({
       data: {
-        aiReplySlotClaimedAt: transferSlot
-          ? sequence.aiReplySlotClaimedAt
-          : null,
-        pendingAiReplySlotClaimedAt: transferSlot
-          ? null
-          : (sequence.aiReplySlotClaimedAt ??
-            sequence.pendingAiReplySlotClaimedAt),
+        ...(transferSlot
+          ? {
+              aiReplySlotClaimedAt: sequence.aiReplySlotClaimedAt,
+              pendingAiReplySlotClaimedAt: null,
+              pendingAiReplySlotGeneration: null,
+            }
+          : supersededAiSlotState(sequence)),
         attemptCount: 0,
         conversationKey: sequenceConversationKey,
         reservedGeneration: null,
@@ -414,6 +438,7 @@ export async function cancelBotAiSequenceInTransaction(
       data: {
         aiReplySlotClaimedAt: null,
         pendingAiReplySlotClaimedAt: null,
+        pendingAiReplySlotGeneration: null,
         cancelVersion: nextCancelVersion,
         generation: { increment: 1 },
         claimToken: null,
@@ -610,6 +635,7 @@ export async function finishBotAiSequenceSuccess(
       data: {
         aiReplySlotClaimedAt: null,
         pendingAiReplySlotClaimedAt: null,
+        pendingAiReplySlotGeneration: null,
         reservedGeneration: null,
         reservedReply: null,
         claimToken: null,
@@ -693,6 +719,7 @@ export async function completeUncertainBotAiSequence(
         ...reconciliation,
         aiReplySlotClaimedAt: null,
         pendingAiReplySlotClaimedAt: null,
+        pendingAiReplySlotGeneration: null,
         reservedGeneration: null,
         reservedReply: null,
         claimToken: null,

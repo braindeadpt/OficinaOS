@@ -7,7 +7,10 @@ import { resolveShopTimezone } from "../../shared/timezones";
 import { loadEnv } from "../config/env.js";
 import { accessUrls } from "../lib/mdns.js";
 import { getOrCreateShopSettings } from "../repositories/settings.repository.js";
-import { isStopText, revokeConsentForPhone } from "../services/bot-intents.js";
+import {
+  isStopText,
+  revokeConsentAndCancelAiSequenceForPhone,
+} from "../services/bot-intents.js";
 import { EVOLUTION_WEBHOOK_TOKEN_HEADER } from "../services/evolution.service.js";
 import { handleEvolutionInbound } from "../services/evolution-bot.service.js";
 import { submitPreCheckRequest } from "../services/intake-request.service.js";
@@ -426,9 +429,12 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
               text
             );
           } else if (isStopText(text)) {
-            await revokeConsentForPhone(app.prisma, from).catch((err) =>
-              app.log.warn({ err }, "sms: revogação PARAR falhou")
-            );
+            // Sem resposta ao cliente, mas com a mesma atomicidade do bot:
+            // se a transação falhar o webhook falha e o gateway reentrega.
+            await revokeConsentAndCancelAiSequenceForPhone(app.prisma, {
+              channel: "sms",
+              phone: from,
+            });
           }
         }
       }

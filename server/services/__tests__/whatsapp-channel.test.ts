@@ -192,6 +192,21 @@ describe("sendWhatsAppText", () => {
     });
   });
 
+  it("marca timeout do relay Meta como entrega incerta", async () => {
+    const abort = new Error("timeout");
+    abort.name = "AbortError";
+    mocks.cloudFetch.mockRejectedValue(abort);
+    const res = await sendWhatsAppText(
+      prisma,
+      channel,
+      "+351912345678",
+      "olá",
+      "PT",
+      { ...entitled, whatsappApiTokenEncrypted: null }
+    );
+    expect(res).toMatchObject({ success: false, uncertain: true });
+  });
+
   it("keeps the local token after a successful cloud send — it remains the audited transition fallback", async () => {
     mocks.cloudFetch.mockResolvedValue({
       body: { ok: true },

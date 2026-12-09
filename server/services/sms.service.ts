@@ -41,6 +41,8 @@ export interface SmsConfig {
 export interface SendResult {
   error?: string;
   success: boolean;
+  /** O transporte pode ter aceite a mensagem mas a confirmação perdeu-se. */
+  uncertain?: boolean;
 }
 
 /** Identidade da conta gateway que recebeu o inbound — sem segredos. */

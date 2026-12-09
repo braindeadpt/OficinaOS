@@ -199,7 +199,10 @@ function parseUpserts(envelope: EvolutionEnvelope): ParsedInbound[] {
     seenMessageIds.add(id);
     out.push({
       data,
-      fromPhone: jid.replace(NON_DIGIT_RE, ""),
+      // A Evolution entrega sempre dígitos internacionais de JID, sem "+".
+      // O "+" é só a marca explícita para a normalização não os tratar como
+      // número nacional quando o countryCode tem capitalização/valor legado.
+      fromPhone: `+${jid.replace(NON_DIGIT_RE, "")}`,
       id,
       ...messageFields(data),
     });
@@ -240,6 +243,37 @@ async function suspendBot(
     null,
     null
   );
+}
+
+/** Confirma uma falha de sessão Evolution e aplica a mesma suspensão do
+ *  envio imediato. O ctx mínimo é suficiente porque a escalada só usa
+ *  prisma/log e trata o websocket como opcional. */
+export async function suspendEvolutionBotIfSessionClosed(args: {
+  config: EvolutionConfig;
+  log: FastifyBaseLogger;
+  notifyCtx?: NotifyContext;
+  phone: string;
+  prisma: PrismaClient;
+  text: string;
+}): Promise<boolean> {
+  const { config, log, notifyCtx, phone, prisma, text } = args;
+  const state = await getEvolutionState(
+    config.baseUrl,
+    config.apiKey,
+    config.instance
+  ).catch(() => "unreachable" as const);
+  if (!SESSION_STATES.has(state)) {
+    return false;
+  }
+  const msg = {
+    createdAt: new Date().toISOString(),
+    fromPhone: phone,
+    id: `evolution-session:${Date.now()}`,
+    messageType: "text",
+    text,
+  } satisfies InboundMessage;
+  await suspendBot(prisma, { log, notifyCtx, prisma } as BotReplyCtx, msg);
+  return true;
 }
 
 type Settings = Awaited<ReturnType<typeof getOrCreateShopSettings>>;
@@ -445,15 +479,19 @@ function makeSend(
         "evolution-bot reply failed"
       );
       // Erro de sessão/bloqueio: confirma o estado e suspende o bot.
-      const state = await getEvolutionState(
-        config.baseUrl,
-        config.apiKey,
-        config.instance
-      ).catch(() => "unreachable" as const);
-      if (SESSION_STATES.has(state)) {
-        await suspendBot(prisma, ctx, msg).catch((err) =>
-          log.warn({ err }, "evolution-bot suspend failed")
-        );
+      const suspended = await suspendEvolutionBotIfSessionClosed({
+        config,
+        log,
+        notifyCtx: ctx.notifyCtx,
+        phone: msg.fromPhone,
+        prisma,
+        text: msg.text ?? "",
+      }).catch((err) => {
+        log.warn({ err }, "evolution-bot suspend failed");
+        return false;
+      });
+      if (!suspended) {
+        // Falha transitória ou instância incontactável: nada a suspender.
       }
     }
     return res.success;
@@ -788,11 +826,7 @@ async function processOne(
   // não esgotar o teto dos outros.
   if (out === null || out.reply.text.length === 0) {
     dayCount -= 1;
-  } else if (
-    out.receiptIncomplete &&
-    out.transportFailed !== true &&
-    out.uncertainDelivery !== true
-  ) {
+  } else if (out.preSendFailure === true) {
     // O envio nunca chegou ao transporte quando a gravação local falhou
     // antes da submissão: a reserva diária não foi usada e volta atrás.
     dayCount -= 1;

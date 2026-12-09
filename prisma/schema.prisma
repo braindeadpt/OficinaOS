@@ -2312,6 +2312,7 @@ model BotAiReplySequence {
   cancelVersion       Int       @default(0)
   aiReplySlotClaimedAt        DateTime? @db.Timestamptz
   pendingAiReplySlotClaimedAt DateTime? @db.Timestamptz
+  pendingAiReplySlotGeneration Int?
   reservedGeneration  Int?
   reservedReply       String?
   replyTransport      String?
@@ -2352,6 +2353,7 @@ model BotAiReplySequenceMessage {
   senderPhone      String?
   sequenceGeneration Int?
   submittedGeneration Int?
+  submittedExternalId String?
   text             String    @db.Text
   messageCreatedAt DateTime  @db.Timestamptz
   createdAt        DateTime  @default(now()) @db.Timestamptz

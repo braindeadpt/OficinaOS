@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   sendSms: vi.fn(async () => ({ success: true })),
   sendSmsViaCloud: vi.fn(),
   sendViaEvolutionAntiBan: vi.fn(async () => ({ success: true })),
+  suspendEvolutionBotIfSessionClosed: vi.fn(async () => true),
   sendWhatsAppText: vi.fn(async () => ({ success: true })),
   smsLanReplyAccount: vi.fn(
     (config: { url: string; user: string }) =>
@@ -34,6 +35,7 @@ vi.mock("../evolution-bot.service.js", () => ({
   evolutionConfigFor: mocks.evolutionConfigFor,
   evolutionReplyAccount: mocks.evolutionReplyAccount,
   sendViaEvolutionAntiBan: mocks.sendViaEvolutionAntiBan,
+  suspendEvolutionBotIfSessionClosed: mocks.suspendEvolutionBotIfSessionClosed,
 }));
 vi.mock("../whatsapp-channel.js", () => ({
   resolveWhatsAppChannel: mocks.resolveWhatsAppChannel,
@@ -47,6 +49,7 @@ import { sendConversationText } from "../staff-inbox-tools.js";
 const settings = {
   cloudApiUrl: "https://cloud.example",
   cloudEntitlements: ["sms", "whatsapp-bot"],
+  cloudShopId: "shop-1",
   cloudShopTokenEncrypted: "token",
   cloudSyncedAt: new Date(),
   countryCode: "PT",
@@ -88,6 +91,7 @@ beforeEach(() => {
     instance: "shop",
   });
   mocks.sendViaEvolutionAntiBan.mockResolvedValue({ success: true });
+  mocks.suspendEvolutionBotIfSessionClosed.mockResolvedValue(true);
   mocks.sendWhatsAppText.mockResolvedValue({ success: true });
 });
 
@@ -142,7 +146,7 @@ it("pinned SMS replies fail closed when the LAN gateway account changed", async 
 it("pinned Cloud SMS replies use Cloud SMS without the LAN fallback", async () => {
   const args = baseArgs();
   args[10] = {
-    account: smsCloudReplyAccount("https://cloud.example"),
+    account: smsCloudReplyAccount("https://cloud.example", "shop-1"),
     transport: "sms_cloud",
   };
   const result = await sendConversationText(...args);
@@ -154,7 +158,7 @@ it("pinned Cloud SMS replies use Cloud SMS without the LAN fallback", async () =
 it("pinned Cloud SMS replies fail closed when the Cloud account changed", async () => {
   const args = baseArgs();
   args[10] = {
-    account: smsCloudReplyAccount("https://other-cloud.example"),
+    account: smsCloudReplyAccount("https://other-cloud.example", "shop-1"),
     transport: "sms_cloud",
   };
   const result = await sendConversationText(...args);
@@ -251,4 +255,53 @@ it("pinned Evolution replies fail closed when the instance changed", async () =>
     success: false,
   });
   expect(mocks.sendViaEvolutionAntiBan).not.toHaveBeenCalled();
+});
+
+it("pinned deferred Evolution bot replies check and suspend a closed session", async () => {
+  mocks.resolveWhatsAppChannel.mockReturnValue({
+    config: {
+      apiKey: "key",
+      baseUrl: "http://evo.local",
+      instance: "shop",
+    },
+    mode: "evolution",
+  });
+  mocks.sendViaEvolutionAntiBan.mockResolvedValue({
+    error: "session closed",
+    success: false,
+  } as never);
+  const args = baseArgs();
+  args[3] = "evolution";
+  args[7] = "bot-ai-sequence:seq-1:1";
+  args[10] = {
+    account: "evo:http://evo.local:shop",
+    transport: "evolution",
+  };
+  const result = await sendConversationText(...args);
+  expect(result.success).toBe(false);
+  expect(mocks.suspendEvolutionBotIfSessionClosed).toHaveBeenCalledTimes(1);
+});
+
+it("manual Evolution sends keep the existing policy without bot suspension", async () => {
+  mocks.resolveWhatsAppChannel.mockReturnValue({
+    config: {
+      apiKey: "key",
+      baseUrl: "http://evo.local",
+      instance: "shop",
+    },
+    mode: "evolution",
+  });
+  mocks.sendViaEvolutionAntiBan.mockResolvedValue({
+    error: "session closed",
+    success: false,
+  } as never);
+  const args = baseArgs();
+  args[3] = "evolution";
+  args[10] = {
+    account: "evo:http://evo.local:shop",
+    transport: "evolution",
+  };
+  const result = await sendConversationText(...args);
+  expect(result.success).toBe(false);
+  expect(mocks.suspendEvolutionBotIfSessionClosed).not.toHaveBeenCalled();
 });
