@@ -305,14 +305,22 @@ export async function toggleActive(
 
 export async function remove(prisma: PrismaClient, id: string) {
   return await prisma.$transaction(async (tx) => {
-    const part = await findPartUnique(tx, id);
+    // Stock writers update the same catalog row and keep its write lock until
+    // commit. Locking the row before counting ledger rows serializes this
+    // delete with them; otherwise a movement committed between the check and
+    // the delete would be detached by the SetNull FK introduced for import undo.
+    const locked = await tx.$queryRaw<
+      Array<{ id: string; listedOnline: boolean }>
+    >`
+      SELECT "id", "listedOnline" FROM "parts_catalog"
+      WHERE "id" = ${id}
+      FOR UPDATE
+    `;
+    const part = locked[0];
     if (!part) {
       return null;
     }
 
-    // StockMovement.part is onDelete: Restrict — a part that ever moved
-    // stock can't be deleted either, so check both references up front
-    // instead of letting Postgres throw P2003.
     const [refCount, movementCount] = await Promise.all([
       countJobPartsByPartId(tx, id),
       countStockMovements(tx, { partId: id }),

@@ -759,6 +759,7 @@ describe("data-io routes", () => {
         update,
       },
       stockMovement: {
+        count: vi.fn(async () => 0),
         create: vi.fn(async (_a: { data: Record<string, unknown> }) => ({})),
       },
       // SELECT ... FOR UPDATE (locked balance 3) vs UPDATE ... RETURNING

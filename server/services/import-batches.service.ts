@@ -304,21 +304,81 @@ interface CurrentPartForUndo {
   [key: string]: unknown;
 }
 
+async function externalRefOwners(
+  db: DbClient,
+  context?: SameBatchUndoContext
+): Promise<Map<string, Set<string>>> {
+  if (context?.externalRefOwners) {
+    return context.externalRefOwners;
+  }
+  const refs = await db.partsCatalog.findMany({
+    select: { externalRef: true, id: true },
+    where: { externalRef: { not: null } },
+  });
+  const owners = new Map<string, Set<string>>();
+  for (const part of refs) {
+    if (!part.externalRef?.trim()) {
+      continue;
+    }
+    const key = normalizedExternalRef(part.externalRef);
+    const ids = owners.get(key) ?? new Set<string>();
+    ids.add(part.id);
+    owners.set(key, ids);
+  }
+  if (context) {
+    context.externalRefOwners = owners;
+  }
+  return owners;
+}
+
 async function anotherPartOwnsExternalRef(
   db: DbClient,
   partId: string,
-  externalRef: string
+  externalRef: string,
+  context?: SameBatchUndoContext
 ): Promise<boolean> {
   const normalized = normalizedExternalRef(externalRef);
-  const refs = await db.partsCatalog.findMany({
-    select: { externalRef: true },
-    where: { id: { not: partId }, externalRef: { not: null } },
-  });
-  return refs.some(
-    (part) =>
-      part.externalRef !== null &&
-      normalizedExternalRef(part.externalRef) === normalized
-  );
+  const owners = await externalRefOwners(db, context);
+  return [...(owners.get(normalized) ?? [])].some((id) => id !== partId);
+}
+
+interface NonImportMovementCheck {
+  baseline: unknown;
+  count: number;
+  usesBaseline: boolean;
+}
+
+async function countNonImportMovements(
+  db: DbClient,
+  record: BatchRecordRow,
+  previous: Record<string, unknown>,
+  context?: SameBatchUndoContext
+): Promise<NonImportMovementCheck> {
+  const baseline = previous[NON_IMPORT_MOVEMENT_COUNT_KEY];
+  const usesBaseline =
+    (typeof baseline === "number" || typeof baseline === "string") &&
+    Number.isFinite(Number(baseline));
+  const cached = usesBaseline
+    ? context?.nonImportMovementCounts.get(record.recordId)
+    : undefined;
+  const count =
+    cached ??
+    (await db.stockMovement.count({
+      where: {
+        ...(usesBaseline ? {} : { createdAt: { gt: record.writtenAt } }),
+        OR: [
+          { source: null },
+          {
+            source: { notIn: [IMPORT_STOCK_SOURCE, IMPORT_UNDO_STOCK_SOURCE] },
+          },
+        ],
+        partId: record.recordId,
+      },
+    }));
+  if (usesBaseline && cached === undefined) {
+    context?.nonImportMovementCounts.set(record.recordId, count);
+  }
+  return { baseline, count, usesBaseline };
 }
 
 async function restorePartScalarFields(
@@ -327,7 +387,8 @@ async function restorePartScalarFields(
   current: CurrentPartForUndo,
   previous: Record<string, unknown>,
   mutation: Record<string, unknown>,
-  outcome: RestoreOutcome
+  outcome: RestoreOutcome,
+  context?: SameBatchUndoContext
 ): Promise<void> {
   for (const field of Object.keys(previous)) {
     if (field === "stockQuantity" || !(field in mutation)) {
@@ -339,7 +400,12 @@ async function restorePartScalarFields(
       if (
         field === "externalRef" &&
         typeof oldValue === "string" &&
-        (await anotherPartOwnsExternalRef(db, record.recordId, oldValue))
+        (await anotherPartOwnsExternalRef(
+          db,
+          record.recordId,
+          oldValue,
+          context
+        ))
       ) {
         outcome.blocked = true;
         continue;
@@ -364,29 +430,21 @@ async function restorePartStock(
   mutation: Record<string, unknown>,
   userId: string,
   outcome: RestoreOutcome,
-  laterImports: LaterImportedStockMutation[]
+  laterImports: LaterImportedStockMutation[],
+  context?: SameBatchUndoContext
 ): Promise<void> {
   if (!("stockQuantity" in previous && "stockQuantity" in mutation)) {
     return;
   }
-  const movementCountBaseline = previous[NON_IMPORT_MOVEMENT_COUNT_KEY];
-  const usesMovementBaseline =
-    (typeof movementCountBaseline === "number" ||
-      typeof movementCountBaseline === "string") &&
-    Number.isFinite(Number(movementCountBaseline));
-  const nonImportMovementCount = await db.stockMovement.count({
-    where: {
-      ...(usesMovementBaseline ? {} : { createdAt: { gt: record.writtenAt } }),
-      OR: [
-        { source: null },
-        { source: { notIn: [IMPORT_STOCK_SOURCE, IMPORT_UNDO_STOCK_SOURCE] } },
-      ],
-      partId: record.recordId,
-    },
-  });
-  const unexpectedNonImportMovement = usesMovementBaseline
-    ? !sameScalar(nonImportMovementCount, movementCountBaseline)
-    : nonImportMovementCount > 0;
+  const movementCheck = await countNonImportMovements(
+    db,
+    record,
+    previous,
+    context
+  );
+  const unexpectedNonImportMovement = movementCheck.usesBaseline
+    ? !sameScalar(movementCheck.count, movementCheck.baseline)
+    : movementCheck.count > 0;
   // Undoing batches out of reverse order can make a coincidental balance look
   // like a reversal and later resurrect stock. Refuse the whole undo so the
   // owner can undo the newer batch first without this batch becoming terminal.
@@ -439,7 +497,8 @@ async function restorePartStock(
 async function restoreUpdatedPart(
   db: DbClient,
   record: BatchRecordRow,
-  userId: string
+  userId: string,
+  context?: SameBatchUndoContext
 ): Promise<RestoreOutcome> {
   await lockUndoRow(db, "parts_catalog", record.recordId);
   const current = await db.partsCatalog.findUnique({
@@ -486,7 +545,8 @@ async function restoreUpdatedPart(
     mutation,
     userId,
     outcome,
-    laterImports
+    laterImports,
+    context
   );
   await restorePartScalarFields(
     db,
@@ -494,7 +554,8 @@ async function restoreUpdatedPart(
     typedCurrent,
     previous,
     mutation,
-    outcome
+    outcome,
+    context
   );
   return outcome;
 }
@@ -503,13 +564,14 @@ async function restoreUpdated(
   db: DbClient,
   entity: UndoEntity,
   record: BatchRecordRow,
-  userId: string
+  userId: string,
+  context?: SameBatchUndoContext
 ): Promise<RestoreOutcome> {
   if (entity === "customer") {
     return await restoreUpdatedCustomer(db, record);
   }
   if (entity === "part") {
-    return await restoreUpdatedPart(db, record, userId);
+    return await restoreUpdatedPart(db, record, userId, context);
   }
   if (entity === "repair") {
     return await restoreUpdatedRepair(db, record);
@@ -525,6 +587,8 @@ function changedAfterImport(
 }
 
 interface SameBatchUndoContext {
+  externalRefOwners?: Map<string, Set<string>>;
+  nonImportMovementCounts: Map<string, number>;
   reversedUpdates: Map<string, number>;
   totalUpdates: Map<string, number>;
 }
@@ -1169,7 +1233,13 @@ async function undoOneRecord(
     await markRecord(db, record.id, "undone");
     return "deleted";
   }
-  const restoration = await restoreUpdated(db, record.entity, record, userId);
+  const restoration = await restoreUpdated(
+    db,
+    record.entity,
+    record,
+    userId,
+    context
+  );
   if (restoration.blocked) {
     if (restoration.stockReleased) {
       return "changed-stock-restored";
@@ -1355,15 +1425,24 @@ async function undoBatchRecords(
     await db.$executeRaw`LOCK TABLE "parts_catalog" IN EXCLUSIVE MODE`;
   }
   const context: SameBatchUndoContext = {
+    nonImportMovementCounts: new Map<string, number>(),
     reversedUpdates: new Map<string, number>(),
     totalUpdates: countUpdatesByRecord(records),
   };
   for (const record of [...records].reverse()) {
     let outcome: UndoRecordOutcome;
     try {
+      const rowContext: SameBatchUndoContext = {
+        ...context,
+        nonImportMovementCounts: new Map(context.nonImportMovementCounts),
+      };
       outcome = await withImportRowSavepoint(db, record.sequence, () =>
-        undoOneRecord(db, record, userId, context)
+        undoOneRecord(db, record, userId, rowContext)
       );
+      for (const [partId, count] of rowContext.nonImportMovementCounts) {
+        context.nonImportMovementCounts.set(partId, count);
+      }
+      context.externalRefOwners ??= rowContext.externalRefOwners;
     } catch (error) {
       if (!isUndoPolicyError(error)) {
         throw error;

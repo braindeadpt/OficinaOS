@@ -87,7 +87,7 @@ describe("externalRef no catálogo de artigos", () => {
       $transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn(db)),
       partsCatalog: {
         create: vi.fn(() => Promise.reject(new Error("should not create"))),
-        findMany: vi.fn(async () => [current]),
+        findMany: vi.fn(async () => [{ ...current }]),
         update: vi.fn((args: { data: Record<string, unknown> }) => {
           Object.assign(current, args.data);
           return Promise.resolve({});
@@ -138,9 +138,9 @@ describe("externalRef no catálogo de artigos", () => {
             ...args.data,
           };
           parts.push(part);
-          return Promise.resolve(part);
+          return Promise.resolve({ ...part });
         }),
-        findMany: vi.fn(async () => parts),
+        findMany: vi.fn(async () => parts.map((part) => ({ ...part }))),
         findUnique: vi.fn(async () => null),
         update: vi.fn(
           (args: { data: Record<string, unknown>; where: { id: string } }) => {
@@ -261,6 +261,7 @@ describe("contagem inicial de movimentos de stock", () => {
 });
 
 function undoDb(options: {
+  additionalRecords?: Record<string, unknown>[];
   current: Record<string, unknown>;
   laterImportRecords?: Record<string, unknown>[];
   otherParts?: { externalRef: string }[];
@@ -301,7 +302,7 @@ function undoDb(options: {
       findUnique: vi.fn(async () => ({
         entity: "parts",
         id: "batch-1",
-        records: [batchRecord],
+        records: [batchRecord, ...(options.additionalRecords ?? [])],
         status: "COMPLETED",
       })),
       update: vi.fn(async () => ({})),
@@ -749,6 +750,53 @@ describe("desfazer lotes de importação", () => {
     expect(fixture.part.stockQuantity).toBe(4);
     expect(fixture.part.updatedAt).toEqual(new Date("2026-01-02T00:00:00Z"));
     expect(fixture.movements[0]).toMatchObject({ quantity: -6 });
+  });
+
+  it("conta uma única vez os movimentos manuais em reversões do mesmo artigo", async () => {
+    const writtenAt = new Date("2026-01-02T00:00:01Z");
+    const fixture = undoDb({
+      additionalRecords: [
+        {
+          action: "update",
+          batchId: "batch-1",
+          entity: "part",
+          id: "line-2",
+          mutationValues: { stockQuantity: 15 },
+          previousValues: {
+            [NON_IMPORT_MOVEMENT_COUNT_KEY]: 0,
+            stockQuantity: 10,
+          },
+          recordId: "part-1",
+          rowNo: 3,
+          sequence: 2,
+          snapshot: null,
+          writtenAt: new Date("2026-01-02T00:00:02Z"),
+        },
+      ],
+      current: {
+        ...createdPartSnapshot,
+        id: "part-1",
+        stockQuantity: 15,
+        updatedAt: writtenAt,
+      },
+      record: {
+        action: "update",
+        mutationValues: { stockQuantity: 10 },
+        previousValues: {
+          [NON_IMPORT_MOVEMENT_COUNT_KEY]: 0,
+          stockQuantity: 5,
+        },
+        snapshot: null,
+      },
+    });
+
+    const result = await undoImportBatch(fixture.db, "batch-1", "owner-1");
+
+    expect(result.status).toBe("UNDONE");
+    expect(result.restored).toBe(2);
+    expect(fixture.part.stockQuantity).toBe(5);
+    expect(fixture.movements.map((row) => row.quantity)).toEqual([-5, -5]);
+    expect(fixture.mocks.stockMovement.count).toHaveBeenCalledTimes(1);
   });
 
   it("não deixa um lote antigo reclamar stock importado depois, mesmo com o mesmo saldo", async () => {
@@ -1288,12 +1336,18 @@ describe("proteção de dados posteriores ao lote", () => {
   it("não apaga uma reparação importada com uma devolução de garantia", async () => {
     const fixture = jobUndoDb(0, 1, 0, 1);
     const db = fixture.db as unknown as {
-      job: { deleteMany: ReturnType<typeof vi.fn> };
+      job: {
+        count: ReturnType<typeof vi.fn>;
+        deleteMany: ReturnType<typeof vi.fn>;
+      };
     };
 
     const result = await undoImportBatch(fixture.db, "batch-job", "owner-1");
 
     expect(result.status).toBe("PARTIALLY_UNDONE");
+    expect(db.job.count).toHaveBeenCalledWith({
+      where: { warrantyForJobId: "job-1" },
+    });
     expect(db.job.deleteMany).not.toHaveBeenCalled();
   });
 
