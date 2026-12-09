@@ -296,7 +296,8 @@ describe("sendWhatsAppText", () => {
       entitled,
       async () => ++calls === 1
     );
-    expect(res).toMatchObject({ error: "cancelado", success: false });
+    expect(res).toMatchObject({ error: "Cloud devolveu 503", success: false });
+    expect(res.preSendFailure).toBeUndefined();
     expect(calls).toBe(2);
     expect(mocks.cloudFetch).toHaveBeenCalledTimes(1);
     expect(mocks.sendWhatsApp).not.toHaveBeenCalled();

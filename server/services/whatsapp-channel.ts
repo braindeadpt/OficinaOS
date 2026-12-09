@@ -381,7 +381,10 @@ async function tryLegacyLocalFallback(
     return null;
   }
   if (beforeSend && !(await beforeSend().catch(() => false))) {
-    return { error: "cancelado", preSendFailure: true, success: false };
+    // A primeira chamada Cloud já passou a fronteira de submissão. A recusa
+    // do fallback cancela só essa segunda chamada; o resultado da primeira
+    // continua a ser a única prova do desfecho do envio.
+    return null;
   }
   try {
     await recordWhatsAppMigrationEvent(prisma, "LOCAL_FALLBACK", reason);
