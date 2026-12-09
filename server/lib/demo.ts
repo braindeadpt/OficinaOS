@@ -65,7 +65,8 @@ const BLOCKED_MUTATIONS = [
   // avatar): the demo user is the only account and must stay as seeded.
   "/api/users",
   // Integration settings: WhatsApp credentials, SMS gateway, AI endpoint,
-  // InvoiceXpress account — all carry secrets or trigger outside calls.
+  // InvoiceXpress account, Trade pairing — all carry secrets or trigger
+  // outside calls.
   "/api/settings/whatsapp",
   "/api/settings/sms",
   // HTTPS LAN instala/apaga certificados e contacta a Cloud — no demo
@@ -73,6 +74,7 @@ const BLOCKED_MUTATIONS = [
   "/api/settings/lan-https",
   "/api/settings/ai",
   "/api/settings/invoicing",
+  "/api/settings/trade",
   // Opens a raw TCP socket to a LAN printer.
   "/api/settings/printer-test",
   // Sends a real WhatsApp/SMS through the configured channel.

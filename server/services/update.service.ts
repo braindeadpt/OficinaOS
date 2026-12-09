@@ -14,10 +14,12 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { AppError } from "@shared/errors/app-error.js";
+import pkg from "../../package.json";
 import { assertNotDemoMode } from "../lib/demo.js";
 import type { DbClient } from "../repositories/types.js";
 import { logger } from "../utils/logger.js";
 import {
+  type AppVersionInfo,
   fetchFreshLatestRelease,
   getAppVersionInfo,
   storeFreshLatestRelease,
@@ -85,6 +87,7 @@ const IN_PROGRESS: ReadonlySet<UpdatePhase> = new Set([
 // file is this old and still "in progress" the script died with the server.
 const STALE_MS = 45 * 60 * 1000;
 const DOWNLOAD_TIMEOUT_MS = 15 * 60 * 1000;
+const UPDATE_STATE_VERSION_TIMEOUT_MS = 500;
 
 let updateAdmissionHeld = false;
 
@@ -206,11 +209,30 @@ interface UpdateDeps {
   detectInstallModeImpl?: typeof detectInstallMode;
 }
 
+function unknownVersionInfo(): AppVersionInfo {
+  return {
+    checkedAt: null,
+    current: pkg.version,
+    latest: null,
+    releaseUrl: null,
+    updateAvailable: false,
+  };
+}
+
+async function versionInfoWithDeadline(
+  versionInfo: Promise<AppVersionInfo>
+): Promise<AppVersionInfo> {
+  const settled = versionInfo.catch(() => null);
+  const deadline = new Promise<null>((resolve) => {
+    setTimeout(() => resolve(null), UPDATE_STATE_VERSION_TIMEOUT_MS);
+  });
+  return (await Promise.race([settled, deadline])) ?? unknownVersionInfo();
+}
+
 export async function getUpdateState(
   prisma: DbClient,
   deps: UpdateDeps = {}
 ): Promise<UpdateState> {
-  const info = await getAppVersionInfo(prisma);
   const detectInstall = deps.detectInstallModeImpl ?? detectInstallMode;
   const buildUpdatePaths = deps.buildPathsImpl ?? buildPaths;
   const installMode = detectInstall();
@@ -225,11 +247,18 @@ export async function getUpdateState(
     existsSync(path.join(appDir, "scripts", "update-launch.ps1"));
   const canSelfUpdate =
     (installMode === "service" || installMode === "portable") && scriptShips;
+  const status = canSelfUpdate ? readUpdateStatus(paths.statusFile) : IDLE;
+
+  // The state file is local and cheap; read it before waiting on the version
+  // cache. A slow database or cold remote refresh must not leave the endpoint
+  // without an answer — the version fields are informational and can arrive
+  // on a later poll.
+  const info = await versionInfoWithDeadline(getAppVersionInfo(prisma));
   return {
     ...info,
     installMode,
     canSelfUpdate,
-    status: canSelfUpdate ? readUpdateStatus(paths.statusFile) : IDLE,
+    status,
   };
 }
 

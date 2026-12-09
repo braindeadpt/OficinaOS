@@ -16,6 +16,7 @@ import SettingsMcpAdminSection from "@/components/modules/settings/settings-mcp-
 import SettingsNotificationsTab from "@/components/modules/settings/settings-notifications-tab";
 import type { SettingsShopTabHandle } from "@/components/modules/settings/settings-shop-tab";
 import SettingsShopTab from "@/components/modules/settings/settings-shop-tab";
+import SettingsTradeTab from "@/components/modules/settings/settings-trade-tab";
 import SettingsUsersTab from "@/components/modules/settings/settings-users-tab";
 import TemplateEditor from "@/components/modules/settings/template-editor";
 import UnsavedChangesBar from "@/components/modules/settings/unsaved-changes-bar";
@@ -28,12 +29,20 @@ import { useDemoMode } from "@/lib/demo";
 import { useSettingsStore } from "@/stores/settings";
 import { useUsersStore } from "@/stores/users";
 
-type SettingsTab = "ai" | "cloud" | "shop" | "notifications" | "users" | "data";
+type SettingsTab =
+  | "ai"
+  | "cloud"
+  | "shop"
+  | "trade"
+  | "notifications"
+  | "users"
+  | "data";
 
 const TAB_KEYS: SettingsTab[] = [
   "ai",
   "cloud",
   "shop",
+  "trade",
   "notifications",
   "users",
   "data",
@@ -48,6 +57,7 @@ const TAB_ICONS: Record<SettingsTab, string> = {
   ai: "psychology",
   cloud: "cloud",
   shop: "storefront",
+  trade: "currency_exchange",
   notifications: "notifications",
   users: "group",
   data: "database",
@@ -79,6 +89,7 @@ export default function SettingsPage() {
     ai: null,
     cloud: null,
     shop: null,
+    trade: null,
     notifications: null,
     users: null,
     data: null,
@@ -138,6 +149,7 @@ export default function SettingsPage() {
     { key: "ai", label: t("ai_settings_title") },
     { key: "cloud", label: t("cloud_settings_title") },
     { key: "shop", label: t("shop_information") },
+    { key: "trade", label: t("trade_settings_title") },
     { key: "notifications", label: t("notifications_settings") },
     { key: "users", label: t("users_management") },
     { key: "data", label: t("data_io.tab") },
@@ -148,6 +160,7 @@ export default function SettingsPage() {
     ai: t("ai_settings_description"),
     cloud: t("cloud_settings_desc"),
     shop: t("shop_information_desc"),
+    trade: t("trade_settings_desc"),
     notifications: t("notifications_settings_desc"),
     users: t("users_management_desc"),
     data: t("data_io.tab_desc"),
@@ -345,6 +358,13 @@ export default function SettingsPage() {
                   type === "error" ? toast.error(msg) : toast.success(msg)
                 }
                 ref={shopTabRef}
+              />
+            )}
+            {activeTab === "trade" && !isDemo && (
+              <SettingsTradeTab
+                onToast={(msg, type) =>
+                  type === "error" ? toast.error(msg) : toast.success(msg)
+                }
               />
             )}
             {activeTab === "notifications" && (

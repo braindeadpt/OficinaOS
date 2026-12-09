@@ -53,6 +53,7 @@ const MERGE_PREVIEW_ROW = vi.hoisted(() => ({
   merged: { id: "gone", name: "Cliente", phone: "912345678" },
   mergedNotesLost: false,
   notes: "Prefere contacto ao final do dia",
+  notesFingerprint: "a".repeat(64),
   notesFrom: "merged",
   saleCount: 0,
   taxId: null,
@@ -868,6 +869,31 @@ describe("RBAC Matrix", () => {
         expect(res.statusCode).toBe(200);
         expect(res.json()).not.toHaveProperty("address");
         expect(res.json()).not.toHaveProperty("notes");
+        expect(res.json().notesFingerprint).toBe("a".repeat(64));
+      });
+
+      it("rejects a merge confirmation without the notes preview fingerprint", async () => {
+        const app = buildApp("user-1", Role.OWNER);
+        const res = await app.inject({
+          method: "POST",
+          url: "/api/customers/merge",
+          payload: { keepId: "keep", mergedId: "gone" },
+        });
+        expect(res.statusCode).toBe(400);
+      });
+
+      it("accepts the merge payload shape with the notes preview fingerprint", async () => {
+        const app = buildApp("user-1", Role.OWNER);
+        const res = await app.inject({
+          method: "POST",
+          url: "/api/customers/merge",
+          payload: {
+            keepId: "keep",
+            mergedId: "gone",
+            notesFingerprint: "a".repeat(64),
+          },
+        });
+        expect(res.statusCode).toBe(200);
       });
 
       it("TECHNICIAN still cannot execute the merge", async () => {

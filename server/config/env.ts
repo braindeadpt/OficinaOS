@@ -29,6 +29,21 @@ const boolish = z
   .optional()
   .transform((v) => v === "true");
 
+function isAllowedTradeApiUrl(raw: string): boolean {
+  try {
+    const url = new URL(raw);
+    if (url.protocol === "https:") {
+      return true;
+    }
+    return (
+      url.protocol === "http:" &&
+      ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)
+    );
+  } catch {
+    return false;
+  }
+}
+
 // TRUST_PROXY aceita true/false (compatibilidade) ou uma lista de proxies
 // em IPs/CIDRs separados por vírgulas — o formato que o Fastify passa ao
 // proxy-addr. Em produção atrás de proxy o valor correto é a lista, não true.
@@ -135,6 +150,9 @@ const schema = z
     // ── URLs (one required in prod, the rest optional) ───────
     APP_URL: z.string().url().optional(),
     API_URL: z.string().url().optional(),
+    // OficinaOS Trade API origin. Configurable for local/integration tests;
+    // production installs normally keep the default.
+    TRADE_API_URL: z.string().url().default("https://trade.oficinaos.app"),
     EXTRA_TRUSTED_ORIGINS: csvList,
 
     // ── Filesystem ────────────────────────────────────────────
@@ -202,6 +220,15 @@ const schema = z
     TZ: z.string().optional(),
   })
   .superRefine((val, ctx) => {
+    if (!isAllowedTradeApiUrl(val.TRADE_API_URL)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["TRADE_API_URL"],
+        message:
+          "must use https, except http on loopback for a local simulated Trade",
+      });
+    }
+
     // The demo must never hold real credentials: it is public, seeded with
     // fictional data and reset hourly. Real secrets defined alongside
     // DEMO_MODE mean a misconfigured deploy — refuse to start.
