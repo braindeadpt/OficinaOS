@@ -434,6 +434,35 @@ describe("certificado manual da loja", () => {
     await app.close();
   });
 
+  it("uma cadeia inválida no reload é recusada sem derrubar o HTTP", async () => {
+    const port = await freePort();
+    setEnv("HTTPS_PORT", String(port));
+    resetEnvForTests();
+    const app = Fastify({ logger: false });
+    registerLanHttpsApp(app);
+    const keyPem = newEcKeyPem();
+    const certificatePem = await makeCertificate({ keyPem });
+    const { prisma } = fakePrisma();
+    await installManualLanHttpsCertificate(prisma as never, {
+      certificatePem,
+      hostname: HOSTNAME,
+      keyPem,
+    });
+    expect(lanHttpsListenerState().certificateLoaded).toBe(true);
+
+    await fs.writeFile(
+      path.join(lanHttpsDir(), "manual-cert.pem"),
+      `${certificatePem}\n-----BEGIN CERTIFICATE-----\nAA\n-----END CERTIFICATE-----\n`,
+      { mode: 0o600 }
+    );
+
+    await expect(reapplyLanHttpsCertificate(prisma as never)).resolves.toBe(
+      false
+    );
+    expect(lanHttpsListenerState().listening).toBe(false);
+    await app.close();
+  });
+
   it("apagar o manual remove também cópias de recuperação da chave", async () => {
     const keyPem = newEcKeyPem();
     const certificatePem = await makeCertificate({ keyPem });

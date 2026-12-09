@@ -662,7 +662,7 @@ async function reapplyLanHttpsCertificateLocked(
       await stopLanHttpsListener();
       return false;
     }
-    return applyLanHttpsCertificate({
+    return await applyLanHttpsCertificate({
       cert: material.certificatePem,
       expiresAt: cert.validToDate,
       key: material.keyPem,

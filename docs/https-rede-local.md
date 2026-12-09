@@ -120,8 +120,14 @@ LAN_HTTPS_ADVERTISE_IP=192.168.1.20
 e recria o contentor para aplicar a variável (`docker compose restart` não relê `.env`):
 
 ```bash
-docker compose up -d --force-recreate app
+# build local com HTTPS ativado
+docker compose -f docker-compose.yml -f docker-compose.lan-https.yml up -d --force-recreate app
+
+# imagem GHCR com HTTPS ativado
+docker compose -f docker-compose.app.yml -f docker-compose.lan-https.yml up -d --force-recreate app
 ```
+
+Se a instalação ainda estiver no modo base HTTP-only, usa o mesmo comando sem `-f docker-compose.lan-https.yml`.
 
 ## Segurança em HTTPS
 
