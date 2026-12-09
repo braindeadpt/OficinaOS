@@ -14,6 +14,7 @@ const RELEASES_API =
 const OK_TTL_MS = 24 * 60 * 60 * 1000;
 const ERR_TTL_MS = 3 * 60 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 5000;
+const FRESH_CONFIRMATION_CACHE_WAIT_MS = 500;
 const CACHE_ID = "github-latest";
 const V_PREFIX_RE = /^v/i;
 const RETRY_AFTER_SECONDS_RE = /^\d+$/;
@@ -170,7 +171,7 @@ export async function storeFreshLatestRelease(
   release: FreshLatestRelease
 ): Promise<void> {
   const checkedAt = new Date();
-  await enqueueCacheOperation(() =>
+  const write = enqueueCacheOperation(() =>
     storeCache(prisma, {
       checkedAt,
       etag: release.etag,
@@ -178,7 +179,30 @@ export async function storeFreshLatestRelease(
       nextCheckAt: new Date(checkedAt.getTime() + OK_TTL_MS),
       releaseUrl: release.releaseUrl,
     })
-  );
+  ).catch((err) => {
+    logger.warn({ err }, "update check: fresh release cache write failed");
+  });
+
+  // Cache persistence is useful, but the installer has already confirmed the
+  // release with GitHub. Never hold the exclusive update admission behind an
+  // older refresh or a database write that does not settle. The queued write
+  // still finishes in the background and keeps writes ordered.
+  let timeout: NodeJS.Timeout | undefined;
+  const completed = await Promise.race([
+    write.then(() => true),
+    new Promise<false>((resolve) => {
+      timeout = setTimeout(
+        () => resolve(false),
+        FRESH_CONFIRMATION_CACHE_WAIT_MS
+      );
+    }),
+  ]);
+  if (timeout) {
+    clearTimeout(timeout);
+  }
+  if (!completed) {
+    logger.warn("update check: fresh release cache write still pending");
+  }
 }
 
 function validDate(value: Date | null): Date | null {
