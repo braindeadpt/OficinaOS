@@ -3203,7 +3203,8 @@
     "import_field_deliveredAt": "Date de livraison",
     "mapping_next": "Continuer vers le mappage des statuts",
     "mapping_back": "Retour aux colonnes",
-    "undo_changed_title": "Enregistrements modifiés après l’importation — laissés intacts"
+    "undo_changed_title": "Enregistrements modifiés après l’importation — laissés intacts",
+    "undo_done_partial": "Lot annulé : {{deleted}} supprimés, {{restored}} restaurés, {{partiallyRestored}} partiellement restaurés, {{changed}} conservés car modifiés."
   },
   "tasks": {
     "title": "Tâches",

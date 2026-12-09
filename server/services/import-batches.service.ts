@@ -1,8 +1,9 @@
-import { AuditAction } from "@generated/client";
+import { AuditAction, type Prisma } from "@generated/client";
 import { AppError } from "@shared/errors/app-error.js";
 import type { DbClient } from "../repositories/types.js";
 import { createAuditLog } from "./audit.service.js";
 import { lineageScalar } from "./import-lineage.js";
+import { withImportRowSavepoint } from "./import-transaction.js";
 
 const BRAND_FIELDS = ["name"] as const;
 const CUSTOMER_FIELDS = [
@@ -64,6 +65,7 @@ export interface ImportUndoResult {
   batchId: string;
   changed: Array<{ entity: string; recordId: string; rowNo: number }>;
   deleted: number;
+  partiallyRestored: number;
   restored: number;
   status: "UNDONE" | "PARTIALLY_UNDONE";
 }
@@ -139,7 +141,10 @@ async function hasLaterImportedStockMutation(
       entity: "part",
       id: { not: record.id },
       recordId: record.recordId,
-      OR: [{ undoState: null }, { undoState: { not: "undone" } }],
+      OR: [
+        { undoState: null },
+        { undoState: { notIn: ["stock-restored", "undone"] } },
+      ],
     },
   });
   return (
@@ -169,6 +174,7 @@ async function markRecord(
 interface RestoreOutcome {
   blocked: boolean;
   restored: boolean;
+  stockReleased: boolean;
 }
 
 async function restoreUpdatedCustomer(
@@ -186,7 +192,11 @@ async function restoreUpdatedCustomer(
     },
     where: { id: record.recordId },
   });
-  const outcome = { blocked: !current, restored: false };
+  const outcome = {
+    blocked: !current,
+    restored: false,
+    stockReleased: false,
+  };
   if (!current) {
     return outcome;
   }
@@ -224,7 +234,11 @@ async function restoreUpdatedRepair(
     },
     where: { id: record.recordId },
   });
-  const outcome = { blocked: !current, restored: false };
+  const outcome = {
+    blocked: !current,
+    restored: false,
+    stockReleased: false,
+  };
   if (!current) {
     return outcome;
   }
@@ -294,7 +308,9 @@ async function restorePartStock(
     return;
   }
   if (!sameScalar(current.stockQuantity, mutation.stockQuantity)) {
-    if (!sameScalar(current.stockQuantity, previous.stockQuantity)) {
+    if (sameScalar(current.stockQuantity, previous.stockQuantity)) {
+      outcome.stockReleased = true;
+    } else {
       outcome.blocked = true;
     }
     return;
@@ -324,6 +340,7 @@ async function restorePartStock(
   });
   outcome.restored ||= updated.count > 0;
   outcome.blocked ||= updated.count === 0;
+  outcome.stockReleased ||= updated.count > 0;
   if (updated.count > 0 && quantity !== 0) {
     await db.stockMovement.create({
       data: {
@@ -358,7 +375,11 @@ async function restoreUpdatedPart(
     },
     where: { id: record.recordId },
   });
-  const outcome = { blocked: !current, restored: false };
+  const outcome = {
+    blocked: !current,
+    restored: false,
+    stockReleased: false,
+  };
   if (!current) {
     return outcome;
   }
@@ -400,7 +421,7 @@ async function restoreUpdated(
   if (entity === "repair") {
     return await restoreUpdatedRepair(db, record);
   }
-  return { blocked: true, restored: false };
+  return { blocked: true, restored: false, stockReleased: false };
 }
 
 function changedAfterImport(
@@ -410,14 +431,50 @@ function changedAfterImport(
   return Boolean(current.updatedAt && current.updatedAt > record.writtenAt);
 }
 
-async function deleteCreatedBrand(db: DbClient, record: BatchRecordRow) {
+interface SameBatchUndoContext {
+  reversedUpdates: Map<string, number>;
+  totalUpdates: Map<string, number>;
+}
+
+function lineageKey(entity: string, recordId: string): string {
+  return `${entity}:${recordId}`;
+}
+
+function sameBatchUpdatesReversed(
+  record: BatchRecordRow,
+  context: SameBatchUndoContext | undefined
+): boolean {
+  if (!context) {
+    return false;
+  }
+  const key = lineageKey(record.entity, record.recordId);
+  const total = context.totalUpdates.get(key) ?? 0;
+  return total > 0 && (context.reversedUpdates.get(key) ?? 0) >= total;
+}
+
+function changedSinceImport(
+  current: { updatedAt?: Date },
+  record: BatchRecordRow,
+  context: SameBatchUndoContext | undefined
+): boolean {
+  return (
+    changedAfterImport(current, record) &&
+    !sameBatchUpdatesReversed(record, context)
+  );
+}
+
+async function deleteCreatedBrand(
+  db: DbClient,
+  record: BatchRecordRow,
+  context?: SameBatchUndoContext
+) {
   const current = await db.brand.findUnique({
     select: { name: true, updatedAt: true },
     where: { id: record.recordId },
   });
   if (
     !current ||
-    changedAfterImport(current, record) ||
+    changedSinceImport(current, record, context) ||
     !unchangedSnapshot(current, record.snapshot, BRAND_FIELDS)
   ) {
     return false;
@@ -428,7 +485,11 @@ async function deleteCreatedBrand(db: DbClient, record: BatchRecordRow) {
   return deleted.count > 0;
 }
 
-async function deleteCreatedDevice(db: DbClient, record: BatchRecordRow) {
+async function deleteCreatedDevice(
+  db: DbClient,
+  record: BatchRecordRow,
+  context?: SameBatchUndoContext
+) {
   const current = await db.device.findUnique({
     select: {
       brandId: true,
@@ -440,7 +501,7 @@ async function deleteCreatedDevice(db: DbClient, record: BatchRecordRow) {
   });
   if (
     !current ||
-    changedAfterImport(current, record) ||
+    changedSinceImport(current, record, context) ||
     !unchangedSnapshot(current, record.snapshot, DEVICE_FIELDS)
   ) {
     return false;
@@ -451,7 +512,11 @@ async function deleteCreatedDevice(db: DbClient, record: BatchRecordRow) {
   return deleted.count > 0;
 }
 
-async function deleteCreatedCustomer(db: DbClient, record: BatchRecordRow) {
+async function deleteCreatedCustomer(
+  db: DbClient,
+  record: BatchRecordRow,
+  context?: SameBatchUndoContext
+) {
   const current = await db.customer.findUnique({
     select: {
       address: true,
@@ -466,7 +531,7 @@ async function deleteCreatedCustomer(db: DbClient, record: BatchRecordRow) {
   });
   if (
     !current ||
-    changedAfterImport(current, record) ||
+    changedSinceImport(current, record, context) ||
     !unchangedSnapshot(current, record.snapshot, CUSTOMER_FIELDS)
   ) {
     return false;
@@ -519,7 +584,11 @@ async function hasPostImportJobActivity(
   ].some((count) => count > 0);
 }
 
-async function deleteCreatedJob(db: DbClient, record: BatchRecordRow) {
+async function deleteCreatedJob(
+  db: DbClient,
+  record: BatchRecordRow,
+  context?: SameBatchUndoContext
+) {
   const current = await db.job.findUnique({
     select: {
       customerId: true,
@@ -534,7 +603,7 @@ async function deleteCreatedJob(db: DbClient, record: BatchRecordRow) {
   });
   if (
     !current ||
-    changedAfterImport(current, record) ||
+    changedSinceImport(current, record, context) ||
     !unchangedSnapshot(current, record.snapshot, JOB_FIELDS)
   ) {
     return false;
@@ -542,8 +611,10 @@ async function deleteCreatedJob(db: DbClient, record: BatchRecordRow) {
   if (await hasPostImportJobActivity(db, record.recordId, record.writtenAt)) {
     return false;
   }
-  // Audit entries are evidence and stay behind; only their FK is detached so
-  // the imported job row itself can be removed.
+  const auditRows = await db.auditLog.findMany({
+    select: { id: true },
+    where: { jobId: record.recordId },
+  });
   await db.auditLog.updateMany({
     data: { jobId: null },
     where: { jobId: record.recordId },
@@ -551,13 +622,25 @@ async function deleteCreatedJob(db: DbClient, record: BatchRecordRow) {
   const deleted = await db.job.deleteMany({
     where: { id: record.recordId, updatedAt: current.updatedAt },
   });
-  return deleted.count > 0;
+  if (deleted.count === 0) {
+    if (auditRows.length > 0) {
+      await db.auditLog.updateMany({
+        data: { jobId: record.recordId },
+        where: { id: { in: auditRows.map((row) => row.id) } },
+      });
+    }
+    return false;
+  }
+  // Audit entries are evidence and stay behind; only their FK is detached,
+  // and entries are reattached if the conditional job delete does not win.
+  return true;
 }
 
 async function deleteCreatedPart(
   db: DbClient,
   record: BatchRecordRow,
-  userId: string
+  userId: string,
+  context?: SameBatchUndoContext
 ) {
   const current = await db.partsCatalog.findUnique({
     select: {
@@ -577,7 +660,7 @@ async function deleteCreatedPart(
   });
   if (
     !current ||
-    changedAfterImport(current, record) ||
+    changedSinceImport(current, record, context) ||
     !unchangedSnapshot(current, record.snapshot, PART_FIELDS)
   ) {
     return false;
@@ -585,6 +668,7 @@ async function deleteCreatedPart(
   const laterMovement = await db.stockMovement.count({
     where: {
       createdAt: { gt: record.createdAt },
+      OR: [{ note: null }, { note: { not: "import undo" } }],
       partId: record.recordId,
     },
   });
@@ -615,7 +699,11 @@ async function deleteCreatedPart(
   return true;
 }
 
-async function deleteCreatedRepair(db: DbClient, record: BatchRecordRow) {
+async function deleteCreatedRepair(
+  db: DbClient,
+  record: BatchRecordRow,
+  context?: SameBatchUndoContext
+) {
   const current = await db.repairCatalog.findUnique({
     select: {
       category: true,
@@ -630,7 +718,7 @@ async function deleteCreatedRepair(db: DbClient, record: BatchRecordRow) {
   });
   if (
     !current ||
-    changedAfterImport(current, record) ||
+    changedSinceImport(current, record, context) ||
     !unchangedSnapshot(current, record.snapshot, REPAIR_FIELDS)
   ) {
     return false;
@@ -645,25 +733,26 @@ async function deleteCreated(
   db: DbClient,
   entity: UndoEntity,
   record: BatchRecordRow,
-  userId: string
+  userId: string,
+  context?: SameBatchUndoContext
 ): Promise<boolean> {
   if (entity === "brand") {
-    return await deleteCreatedBrand(db, record);
+    return await deleteCreatedBrand(db, record, context);
   }
   if (entity === "customer") {
-    return await deleteCreatedCustomer(db, record);
+    return await deleteCreatedCustomer(db, record, context);
   }
   if (entity === "device") {
-    return await deleteCreatedDevice(db, record);
+    return await deleteCreatedDevice(db, record, context);
   }
   if (entity === "job") {
-    return await deleteCreatedJob(db, record);
+    return await deleteCreatedJob(db, record, context);
   }
   if (entity === "part") {
-    return await deleteCreatedPart(db, record, userId);
+    return await deleteCreatedPart(db, record, userId, context);
   }
   if (entity === "repair") {
-    return await deleteCreatedRepair(db, record);
+    return await deleteCreatedRepair(db, record, context);
   }
   return false;
 }
@@ -674,17 +763,32 @@ function isUndoEntity(entity: string): entity is UndoEntity {
   );
 }
 
+type UndoRecordOutcome =
+  | "changed"
+  | "changed-partial"
+  | "changed-stock-restored"
+  | "deleted"
+  | "restored"
+  | "skipped";
+
 async function undoOneRecord(
   db: DbClient,
   record: BatchRecordRow,
-  userId: string
-): Promise<"changed" | "deleted" | "restored" | "skipped"> {
+  userId: string,
+  context?: SameBatchUndoContext
+): Promise<UndoRecordOutcome> {
   if (!isUndoEntity(record.entity)) {
     return "skipped";
   }
   try {
     if (record.action === "create") {
-      const deleted = await deleteCreated(db, record.entity, record, userId);
+      const deleted = await deleteCreated(
+        db,
+        record.entity,
+        record,
+        userId,
+        context
+      );
       if (!deleted) {
         return "changed";
       }
@@ -693,7 +797,10 @@ async function undoOneRecord(
     }
     const restoration = await restoreUpdated(db, record.entity, record, userId);
     if (restoration.blocked) {
-      return "changed";
+      if (restoration.stockReleased) {
+        return "changed-stock-restored";
+      }
+      return restoration.restored ? "changed-partial" : "changed";
     }
     await markRecord(db, record.id, "undone");
     return "restored";
@@ -713,6 +820,13 @@ async function finalizeUndoBatch(
       status: result.status,
       undoneAt: new Date(),
       undoneById: userId,
+      undoResult: {
+        changed: result.changed,
+        deleted: result.deleted,
+        partiallyRestored: result.partiallyRestored,
+        restored: result.restored,
+        status: result.status,
+      } as Prisma.InputJsonValue,
     },
     where: { id: batch.id },
   });
@@ -724,10 +838,135 @@ async function finalizeUndoBatch(
       changed: result.changed.length,
       deleted: result.deleted,
       entity: batch.entity,
+      partiallyRestored: result.partiallyRestored,
       restored: result.restored,
     },
     userId,
   });
+}
+
+function storedUndoResult(
+  value: unknown,
+  batchId: string,
+  status: "UNDONE" | "PARTIALLY_UNDONE"
+): ImportUndoResult {
+  const stored = asObject(value);
+  const changed = Array.isArray(stored.changed)
+    ? stored.changed.flatMap((row) => {
+        const item = asObject(row);
+        return typeof item.entity === "string" &&
+          typeof item.recordId === "string" &&
+          typeof item.rowNo === "number"
+          ? [
+              {
+                entity: item.entity,
+                recordId: item.recordId,
+                rowNo: item.rowNo,
+              },
+            ]
+          : [];
+      })
+    : [];
+  return {
+    batchId,
+    changed,
+    deleted: Number(stored.deleted ?? 0),
+    partiallyRestored: Number(stored.partiallyRestored ?? 0),
+    restored: Number(stored.restored ?? 0),
+    status,
+  };
+}
+
+function countUpdatesByRecord(records: BatchRecordRow[]): Map<string, number> {
+  const totalUpdates = new Map<string, number>();
+  for (const record of records) {
+    if (record.action === "update") {
+      const key = lineageKey(record.entity, record.recordId);
+      totalUpdates.set(key, (totalUpdates.get(key) ?? 0) + 1);
+    }
+  }
+  return totalUpdates;
+}
+
+function countSuccessfulReversal(
+  record: BatchRecordRow,
+  outcome: UndoRecordOutcome,
+  context: SameBatchUndoContext
+): void {
+  if (
+    (outcome === "deleted" || outcome === "restored") &&
+    record.action === "update"
+  ) {
+    const key = lineageKey(record.entity, record.recordId);
+    context.reversedUpdates.set(
+      key,
+      (context.reversedUpdates.get(key) ?? 0) + 1
+    );
+  }
+}
+
+function undoStateForOutcome(outcome: UndoRecordOutcome): string {
+  if (outcome === "changed-stock-restored") {
+    return "stock-restored";
+  }
+  if (outcome === "changed-partial") {
+    return "partially-restored";
+  }
+  return "changed-after-import";
+}
+
+async function applyUndoOutcome(
+  db: DbClient,
+  result: ImportUndoResult,
+  record: BatchRecordRow,
+  outcome: UndoRecordOutcome,
+  context: SameBatchUndoContext
+): Promise<void> {
+  if (outcome === "deleted") {
+    result.deleted += 1;
+  } else if (outcome === "restored") {
+    result.restored += 1;
+  }
+  countSuccessfulReversal(record, outcome, context);
+  if (
+    outcome !== "changed" &&
+    outcome !== "changed-partial" &&
+    outcome !== "changed-stock-restored"
+  ) {
+    return;
+  }
+  result.changed.push({
+    entity: record.entity,
+    recordId: record.recordId,
+    rowNo: record.rowNo,
+  });
+  if (outcome === "changed-partial" || outcome === "changed-stock-restored") {
+    result.partiallyRestored += 1;
+  }
+  await markRecord(db, record.id, undoStateForOutcome(outcome));
+}
+
+async function undoBatchRecords(
+  db: DbClient,
+  records: BatchRecordRow[],
+  result: ImportUndoResult,
+  userId: string
+): Promise<void> {
+  const context: SameBatchUndoContext = {
+    reversedUpdates: new Map<string, number>(),
+    totalUpdates: countUpdatesByRecord(records),
+  };
+  for (const record of [...records].reverse()) {
+    let outcome: UndoRecordOutcome;
+    try {
+      outcome = await withImportRowSavepoint(db, record.sequence, () =>
+        undoOneRecord(db, record, userId, context)
+      );
+    } catch {
+      outcome = "changed";
+    }
+    await applyUndoOutcome(db, result, record, outcome, context);
+  }
 }
 
 /** Reverses one completed batch in reverse write order. Rows changed after
@@ -753,37 +992,29 @@ export async function undoImportBatch(
       throw new AppError("CONFLICT");
     }
     if (batch.status === "UNDONE" || batch.status === "PARTIALLY_UNDONE") {
-      return {
-        batchId,
-        changed: [],
-        deleted: 0,
-        restored: 0,
-        status: batch.status,
-      };
+      return storedUndoResult(batch.undoResult, batchId, batch.status);
+    }
+    const claimed = await txDb.importBatch.updateMany({
+      data: { status: "RUNNING" },
+      where: { id: batchId, status: { in: ["COMPLETED", "FAILED"] } },
+    });
+    if (claimed.count === 0) {
+      throw new AppError("CONFLICT");
     }
     const result: ImportUndoResult = {
       batchId,
       changed: [],
       deleted: 0,
+      partiallyRestored: 0,
       restored: 0,
       status: "UNDONE",
     };
-    const records = [...batch.records].reverse() as BatchRecordRow[];
-    for (const record of records) {
-      const outcome = await undoOneRecord(txDb, record, userId);
-      if (outcome === "deleted") {
-        result.deleted += 1;
-      } else if (outcome === "restored") {
-        result.restored += 1;
-      } else if (outcome === "changed") {
-        result.changed.push({
-          entity: record.entity,
-          recordId: record.recordId,
-          rowNo: record.rowNo,
-        });
-        await markRecord(txDb, record.id, "changed-after-import");
-      }
-    }
+    await undoBatchRecords(
+      txDb,
+      batch.records as BatchRecordRow[],
+      result,
+      userId
+    );
     result.status = result.changed.length > 0 ? "PARTIALLY_UNDONE" : "UNDONE";
     await finalizeUndoBatch(txDb, batch, result, userId);
     return result;

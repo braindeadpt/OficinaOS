@@ -3203,7 +3203,8 @@
     "import_field_deliveredAt": "Data de entrega",
     "mapping_next": "Continuar para o mapeamento dos estados",
     "mapping_back": "Voltar às colunas",
-    "undo_changed_title": "Registos alterados depois da importação — mantidos sem alterações"
+    "undo_changed_title": "Registos alterados depois da importação — mantidos sem alterações",
+    "undo_done_partial": "Lote desfeito: {{deleted}} eliminados, {{restored}} repostos, {{partiallyRestored}} parcialmente repostos, {{changed}} mantidos por terem sido alterados."
   },
   "tasks": {
     "title": "Tarefas",

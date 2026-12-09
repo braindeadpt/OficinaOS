@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS "import_batches" (
   "reviewCount" INTEGER NOT NULL DEFAULT 0,
   "errorCount" INTEGER NOT NULL DEFAULT 0,
   "reconciliation" JSONB,
+  "undoResult" JSONB,
   "createdById" TEXT NOT NULL,
   "createdAt" TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
   "undoneAt" TIMESTAMPTZ,

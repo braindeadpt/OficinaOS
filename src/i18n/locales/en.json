@@ -3203,7 +3203,8 @@
     "import_field_deliveredAt": "Delivered at",
     "mapping_next": "Continue to status mapping",
     "mapping_back": "Back to columns",
-    "undo_changed_title": "Records changed after the import — left untouched"
+    "undo_changed_title": "Records changed after the import — left untouched",
+    "undo_done_partial": "Batch undone: {{deleted}} deleted, {{restored}} restored, {{partiallyRestored}} partially restored, {{changed}} left unchanged."
   },
   "tasks": {
     "title": "Tasks",

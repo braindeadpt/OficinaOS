@@ -800,6 +800,7 @@ model ImportBatch {
   reviewCount    Int               @default(0)
   errorCount     Int               @default(0)
   reconciliation Json?
+  undoResult    Json?
   createdById    String
   createdBy      User              @relation("ImportBatchCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
   createdAt      DateTime          @default(now()) @db.Timestamptz

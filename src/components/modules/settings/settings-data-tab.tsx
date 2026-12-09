@@ -1474,15 +1474,23 @@ function ImportBatchesCard() {
       const result = res.data as {
         changed: { entity: string; rowNo: number }[];
         deleted: number;
+        partiallyRestored?: number;
         restored: number;
       };
       setLastUndoChanged(result.changed);
+      const partiallyRestored = result.partiallyRestored ?? 0;
       toast.success(
-        t("data_io.undo_done", {
-          changed: result.changed.length,
-          deleted: result.deleted,
-          restored: result.restored,
-        })
+        t(
+          partiallyRestored > 0
+            ? "data_io.undo_done_partial"
+            : "data_io.undo_done",
+          {
+            changed: result.changed.length,
+            deleted: result.deleted,
+            partiallyRestored,
+            restored: result.restored,
+          }
+        )
       );
       await loadBatches();
     } catch {

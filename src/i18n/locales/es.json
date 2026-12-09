@@ -3203,7 +3203,8 @@
     "import_field_deliveredAt": "Fecha de entrega",
     "mapping_next": "Continuar a la asignación de estados",
     "mapping_back": "Volver a las columnas",
-    "undo_changed_title": "Registros modificados después de la importación — se dejaron intactos"
+    "undo_changed_title": "Registros modificados después de la importación — se dejaron intactos",
+    "undo_done_partial": "Lote deshecho: {{deleted}} eliminados, {{restored}} restaurados, {{partiallyRestored}} parcialmente restaurados, {{changed}} mantidos por haber sido modificados."
   },
   "tasks": {
     "title": "Tareas",

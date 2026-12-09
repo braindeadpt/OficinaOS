@@ -94,6 +94,7 @@ function undoDb(options: {
     ...options.record,
   };
   const db = {
+    $executeRawUnsafe: vi.fn(async () => 0),
     $transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn(db)),
     auditLog: {
       create: vi.fn((args: { data: Record<string, unknown> }) => {
@@ -109,9 +110,25 @@ function undoDb(options: {
         status: "COMPLETED",
       })),
       update: vi.fn(async () => ({})),
+      updateMany: vi.fn(async () => ({ count: 1 })),
     },
     importBatchRecord: {
-      findMany: vi.fn(async () => options.laterImportRecords ?? []),
+      findMany: vi.fn((args: { where: Record<string, unknown> }) => {
+        const where = args.where;
+        const matches = (options.laterImportRecords ?? []).filter((row) => {
+          const undoState = row.undoState ?? null;
+          const released =
+            undoState === "undone" || undoState === "stock-restored";
+          return (
+            row.action === where.action &&
+            row.entity === where.entity &&
+            row.id !== (where.id as { not?: string }).not &&
+            row.recordId === where.recordId &&
+            !released
+          );
+        });
+        return Promise.resolve(matches);
+      }),
       update: vi.fn(async () => ({})),
     },
     partsCatalog: {
@@ -230,6 +247,7 @@ describe("desfazer lotes de importação", () => {
     });
     const result = await undoImportBatch(fixture.db, "batch-1", "owner-1");
     expect(result.status).toBe("PARTIALLY_UNDONE");
+    expect(result.partiallyRestored).toBe(1);
     expect(result.changed).toEqual([
       { entity: "part", recordId: "part-1", rowNo: 2 },
     ]);
@@ -277,9 +295,12 @@ describe("desfazer lotes de importação", () => {
       },
       laterImportRecords: [
         {
+          action: "update",
           batchId: "batch-2",
+          entity: "part",
           id: "line-2",
           mutationValues: { stockQuantity: 10 },
+          recordId: "part-1",
           sequence: 1,
           writtenAt: new Date("2026-01-02T00:00:02Z"),
         },
@@ -299,9 +320,131 @@ describe("desfazer lotes de importação", () => {
     expect(fixture.part.stockQuantity).toBe(10);
     expect(fixture.movements).toHaveLength(0);
   });
+
+  it("liberta a posse do stock quando a reversão posterior já aconteceu", async () => {
+    const fixture = undoDb({
+      current: {
+        ...createdPartSnapshot,
+        id: "part-1",
+        stockQuantity: 10,
+        updatedAt: new Date("2026-01-02T00:00:00Z"),
+      },
+      laterImportRecords: [
+        {
+          action: "update",
+          batchId: "batch-2",
+          entity: "part",
+          id: "line-2",
+          mutationValues: { stockQuantity: 10 },
+          recordId: "part-1",
+          sequence: 1,
+          undoState: "stock-restored",
+          writtenAt: new Date("2026-01-02T00:00:02Z"),
+        },
+      ],
+      record: {
+        action: "update",
+        mutationValues: { stockQuantity: 10 },
+        previousValues: { stockQuantity: 4 },
+        snapshot: null,
+      },
+    });
+    const result = await undoImportBatch(fixture.db, "batch-1", "owner-1");
+    expect(result.status).toBe("UNDONE");
+    expect(fixture.part.stockQuantity).toBe(4);
+    expect(fixture.movements[0]).toMatchObject({ quantity: -6 });
+  });
 });
 
-function jobUndoDb(noteCount: number) {
+function sameBatchCreateUpdateUndoDb() {
+  const createdSnapshot = {
+    ...createdPartSnapshot,
+    stockQuantity: 4,
+  };
+  const part = {
+    ...createdSnapshot,
+    id: "part-1",
+    stockQuantity: 10,
+    updatedAt: new Date("2026-01-02T00:00:03Z"),
+  };
+  const createRecord = {
+    action: "create",
+    batchId: "batch-1",
+    createdAt: new Date("2026-01-02T00:00:04Z"),
+    entity: "part",
+    id: "line-create",
+    mutationValues: null,
+    previousValues: null,
+    recordId: "part-1",
+    rowNo: 2,
+    sequence: 1,
+    snapshot: createdSnapshot,
+    writtenAt: new Date("2026-01-02T00:00:01Z"),
+  };
+  const updateRecord = {
+    action: "update",
+    batchId: "batch-1",
+    createdAt: new Date("2026-01-02T00:00:04Z"),
+    entity: "part",
+    id: "line-update",
+    mutationValues: { stockQuantity: 10 },
+    previousValues: { stockQuantity: 4 },
+    recordId: "part-1",
+    rowNo: 3,
+    sequence: 2,
+    snapshot: null,
+    writtenAt: new Date("2026-01-02T00:00:02Z"),
+  };
+  const movements: Record<string, unknown>[] = [];
+  let deleted = false;
+  const db = {
+    $executeRawUnsafe: vi.fn(async () => 0),
+    $transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn(db)),
+    auditLog: { create: vi.fn(async () => ({})) },
+    importBatch: {
+      findUnique: vi.fn(async () => ({
+        entity: "parts",
+        id: "batch-1",
+        records: [createRecord, updateRecord],
+        status: "COMPLETED",
+      })),
+      update: vi.fn(async () => ({})),
+      updateMany: vi.fn(async () => ({ count: 1 })),
+    },
+    importBatchRecord: {
+      findMany: vi.fn(async () => []),
+      update: vi.fn(async () => ({})),
+    },
+    partsCatalog: {
+      deleteMany: vi.fn(() => {
+        deleted = true;
+        return Promise.resolve({ count: 1 });
+      }),
+      findUnique: vi.fn(async () => (deleted ? null : { ...part })),
+      updateMany: vi.fn((args: { data: Record<string, unknown> }) => {
+        Object.assign(part, args.data, {
+          updatedAt: new Date("2026-01-02T00:00:05Z"),
+        });
+        return Promise.resolve({ count: 1 });
+      }),
+    },
+    stockMovement: {
+      count: vi.fn(async () => 0),
+      create: vi.fn((args: { data: Record<string, unknown> }) => {
+        movements.push(args.data);
+        return Promise.resolve({});
+      }),
+    },
+  };
+  return {
+    db: db as never,
+    deleted: () => deleted,
+    movements,
+    part,
+  };
+}
+
+function jobUndoDb(noteCount: number, deleteCount = 1) {
   const job = {
     customerId: "customer-1",
     deviceId: "device-1",
@@ -334,9 +477,11 @@ function jobUndoDb(noteCount: number) {
   };
   const zeroCount = vi.fn(async () => 0);
   const db = {
+    $executeRawUnsafe: vi.fn(async () => 0),
     $transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn(db)),
     auditLog: {
       create: vi.fn(async () => ({})),
+      findMany: vi.fn(async () => [{ id: "audit-1" }]),
       updateMany: vi.fn(async () => ({ count: 1 })),
     },
     importBatch: {
@@ -347,12 +492,13 @@ function jobUndoDb(noteCount: number) {
         status: "COMPLETED",
       })),
       update: vi.fn(async () => ({})),
+      updateMany: vi.fn(async () => ({ count: 1 })),
     },
     importBatchRecord: {
       update: vi.fn(async () => ({})),
     },
     job: {
-      deleteMany: vi.fn(async () => ({ count: 1 })),
+      deleteMany: vi.fn(async () => ({ count: deleteCount })),
       findUnique: vi.fn(async () => job),
     },
     jobNote: { count: vi.fn(async () => noteCount) },
@@ -369,6 +515,16 @@ function jobUndoDb(noteCount: number) {
 }
 
 describe("proteção de dados posteriores ao lote", () => {
+  it("desfaz uma atualização do próprio lote antes de apagar o artigo criado", async () => {
+    const fixture = sameBatchCreateUpdateUndoDb();
+    const result = await undoImportBatch(fixture.db, "batch-1", "owner-1");
+    expect(result.status).toBe("UNDONE");
+    expect(result.restored).toBe(1);
+    expect(result.deleted).toBe(1);
+    expect(fixture.deleted()).toBe(true);
+    expect(fixture.movements.map((row) => row.quantity)).toEqual([-6, -4]);
+  });
+
   it("não apaga uma reparação importada que recebeu uma nota depois", async () => {
     const fixture = jobUndoDb(1);
     const db = fixture.db as {
@@ -382,6 +538,57 @@ describe("proteção de dados posteriores ao lote", () => {
     ]);
     expect(db.job.deleteMany).not.toHaveBeenCalled();
     expect(db.auditLog.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("não desliga auditoria quando a eliminação condicional da reparação falha", async () => {
+    const fixture = jobUndoDb(0, 0);
+    const db = fixture.db as {
+      auditLog: { updateMany: ReturnType<typeof vi.fn> };
+    };
+    const result = await undoImportBatch(fixture.db, "batch-job", "owner-1");
+    expect(result.status).toBe("PARTIALLY_UNDONE");
+    expect(db.auditLog.updateMany).toHaveBeenNthCalledWith(1, {
+      data: { jobId: null },
+      where: { jobId: "job-1" },
+    });
+    expect(db.auditLog.updateMany).toHaveBeenNthCalledWith(2, {
+      data: { jobId: "job-1" },
+      where: { id: { in: ["audit-1"] } },
+    });
+  });
+
+  it("devolve o resultado persistido quando o lote já está desfeito", async () => {
+    const updateRecord = vi.fn(async () => ({}));
+    const stored = {
+      changed: [{ entity: "part", recordId: "part-1", rowNo: 2 }],
+      deleted: 3,
+      partiallyRestored: 1,
+      restored: 2,
+      status: "PARTIALLY_UNDONE",
+    };
+    const db = {
+      $executeRawUnsafe: vi.fn(async () => 0),
+      $transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn(db)),
+      importBatch: {
+        findUnique: vi.fn(async () => ({
+          entity: "parts",
+          id: "batch-1",
+          records: [],
+          status: "PARTIALLY_UNDONE",
+          undoResult: stored,
+        })),
+      },
+      importBatchRecord: { update: updateRecord },
+    };
+    const result = await undoImportBatch(db as never, "batch-1", "owner-1");
+    expect(result).toMatchObject({
+      changed: stored.changed,
+      deleted: 3,
+      partiallyRestored: 1,
+      restored: 2,
+      status: "PARTIALLY_UNDONE",
+    });
+    expect(updateRecord).not.toHaveBeenCalled();
   });
 
   it("marca lotes RUNNING interrompidos como FAILED ao reiniciar", async () => {

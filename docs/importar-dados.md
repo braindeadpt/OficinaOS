@@ -146,6 +146,11 @@ Undo works in reverse write order:
 - customer updates restore only fields that still hold the imported value;
 - a stock update is not reclaimed by an older batch when a later import batch
   still owns that stock mutation, even if the numeric balance happens to match;
+  once the later stock reversal succeeds, that ownership is released even if
+  another field in the same row stayed blocked;
+- rows can be partially restored (for example stock restored while a manually
+  edited price is left alone); the undo result is stored in the batch so an
+  idempotent retry returns the same counts instead of empty zeros;
 - stock is restored with inverse `ADJUSTMENT` movements — stock ledger rows are
   never deleted. When the imported article itself is deleted, the movement keeps
   the immutable `partName` snapshot and the nullable FK becomes `NULL`;
