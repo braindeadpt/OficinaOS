@@ -404,7 +404,7 @@ jobs:
 
           ## CI não arrancou? Fecha e reabre esta PR
 
-          As PRs criadas pelo `GITHUB_TOKEN` do Actions não disparam workflows (regra do GitHub contra recursão). Depois de aberta, **fechar e reabrir** a PR força a corrida do CI. Se a definição do repo «Allow GitHub Actions to create and approve pull requests» estiver desligada, o workflow não cria esta PR automaticamente: deixa o branch pushed e escreve no resumo do job a ligação `pull/new/<branch>` para abertura manual.
+          As PRs criadas pelo `GITHUB_TOKEN` do Actions não disparam workflows (regra do GitHub contra recursão). Depois de aberta, **fechar e reabrir** a PR força a corrida do CI. Se a definição do repo «Allow GitHub Actions to create and approve pull requests» estiver desligada, o workflow não cria esta PR automaticamente: deixa o branch pushed e escreve no resumo do job a ligação `compare/main...<branch>?expand=1` e o comando `gh pr create` para abertura manual no próprio repositório.
 
           ## Depois do merge
 
@@ -412,16 +412,21 @@ jobs:
           PRBODY
           )" >/tmp/demo-pin-pr-create-out 2>/tmp/demo-pin-pr-create-err; then
             if grep -qi "not permitted to create or approve pull requests" /tmp/demo-pin-pr-create-err; then
-              manual_pr_url="https://github.com/${{ github.repository }}/pull/new/${branch}"
+              manual_pr_url="https://github.com/${{ github.repository }}/compare/main...${branch}?expand=1"
+              manual_pr_command="gh pr create -R ${{ github.repository }} --base main --head ${branch}"
               echo "::notice::GitHub recusou a criação do PR pelo Actions; branch ${branch} pushed para abertura manual"
               {
                 echo "## PR do pin da demo — abertura manual"
                 echo ""
                 echo "O GitHub recusou a criação automática pelo Actions, mas o branch \`${branch}\` já foi pushed."
                 echo ""
-                echo "[Abrir a PR do pin da demo](${manual_pr_url})"
+                echo "[Abrir a PR do pin da demo neste repositório](${manual_pr_url})"
                 echo ""
                 echo "\`${manual_pr_url}\`"
+                echo ""
+                echo "Ou por CLI:"
+                echo ""
+                echo "\`${manual_pr_command}\`"
               } >> "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
