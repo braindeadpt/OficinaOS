@@ -2488,6 +2488,8 @@ model InboxDraft {
   conversationId String
   conversation   InboxConversation  @relation(fields: [conversationId], references: [id], onDelete: Cascade)
   text           String             @db.Text
+  // Chave gerada no browser para tornar o envio manual idempotente.
+  idempotencyKey String?            @unique
   // DRAFT | PENDING (aguarda aprovação) | SENT | FAILED | CANCELLED
   status         String             @default("DRAFT")
   createdById    String

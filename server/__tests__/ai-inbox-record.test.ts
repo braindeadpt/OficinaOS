@@ -14,7 +14,9 @@ import {
 
 const log = { info: vi.fn(), warn: vi.fn() } as never;
 
-function fakePrisma() {
+function fakePrisma(
+  customers: { id: string; name: string; phone: string }[] = []
+) {
   const conversations = new Map<string, Record<string, unknown>>();
   const messages: Record<string, unknown>[] = [];
   let convSeq = 0;
@@ -225,7 +227,7 @@ function fakePrisma() {
     ),
   };
   tx.customer = { findMany: vi.fn(() => Promise.resolve([])) };
-  tx.$queryRaw = vi.fn(() => Promise.resolve([]));
+  tx.$queryRaw = vi.fn(() => Promise.resolve(customers));
   tx.$transaction = (arg: unknown) => {
     if (typeof arg === "function") {
       return (arg as (t: unknown) => Promise<unknown>)(tx);
@@ -256,6 +258,41 @@ describe("recordInboundMessage", () => {
     // Mesma conversa — "+351912…" e "351912…" convergem na mesma key.
     expect(r2?.conversationId).toBe(r1?.conversationId);
     expect(messages).toHaveLength(2);
+  });
+
+  it("+351, 351 e número local convergem no mesmo cliente e conversa", async () => {
+    const { messages, tx } = fakePrisma([
+      { id: "cust-1", name: "Cliente Teste", phone: "+351912345678" },
+    ]);
+    const variants = ["+351912345678", "351912345678", "912345678"];
+    const conversationIds: string[] = [];
+    for (const [index, phone] of variants.entries()) {
+      const recorded = await recordInboundMessage(tx, log, {
+        channel: "whatsapp",
+        externalId: `wamid-format-${index}`,
+        phone,
+        text: "mensagem de teste",
+      });
+      expect(recorded?.created).toBe(true);
+      conversationIds.push(recorded?.conversationId ?? "");
+    }
+    expect(new Set(conversationIds).size).toBe(1);
+    expect(messages).toHaveLength(3);
+    expect(messages.every((m) => m.customerId === "cust-1")).toBe(true);
+    const conv = await (
+      tx as never as {
+        inboxConversation: {
+          findUnique: (a: { where: { conversationKey: string } }) => Promise<{
+            customerId?: string | null;
+            phone?: string;
+          } | null>;
+        };
+      }
+    ).inboxConversation.findUnique({
+      where: { conversationKey: "whatsapp:351912345678" },
+    });
+    expect(conv?.customerId).toBe("cust-1");
+    expect(conv?.phone).toBe("351912345678");
   });
 
   it("guarda o phone em dígitos internacionais — reply com '+' entrega", async () => {
