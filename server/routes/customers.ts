@@ -50,7 +50,9 @@ export const customersRoutes: FastifyPluginAsync = async (app) => {
   app.post(
     "/merge/preview",
     {
-      preHandler: [requirePermission({ customers: ["edit"] })],
+      // Leitura: quem vê clientes pode comparar o par; gravar a junção
+      // continua atrás de customers:edit.
+      preHandler: [requirePermission({ customers: ["view"] })],
       schema: {
         tags: ["customers"],
         summary: "Preview a pairwise customer merge",
@@ -69,7 +71,12 @@ export const customersRoutes: FastifyPluginAsync = async (app) => {
         body.keepId,
         body.mergedId
       );
-      return reply.send(preview);
+      return reply.send(
+        projectCustomerPersonalData(
+          preview,
+          await canViewCustomerPersonalData(req)
+        )
+      );
     }
   );
 
@@ -104,7 +111,12 @@ export const customersRoutes: FastifyPluginAsync = async (app) => {
         req.user.id,
         { confirmConsent: body.confirmConsent === true }
       );
-      return reply.send(result);
+      return reply.send(
+        projectCustomerPersonalData(
+          result,
+          await canViewCustomerPersonalData(req)
+        )
+      );
     }
   );
 
