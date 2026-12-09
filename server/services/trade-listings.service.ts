@@ -5,6 +5,7 @@ import { z } from "zod";
 import { loadEnv } from "../config/env.js";
 import { getOrCreateShopSettings } from "../repositories/settings.repository.js";
 import type { DbClient } from "../repositories/types.js";
+import { stripImageMetadata } from "../utils/image-metadata.js";
 import { getTradeCredentials, tradeFetch } from "./trade.service.js";
 
 const TRAILING_SLASHES = /\/+$/;
@@ -349,7 +350,12 @@ async function uploadJobPhoto(
   operationKey: string,
   filePath: string
 ): Promise<void> {
-  const buffer = await fs.readFile(filePath);
+  const original = await fs.readFile(filePath);
+  const stripped = stripImageMetadata(original);
+  if (!stripped) {
+    throw new AppError("TRADE_LISTING_FAILED");
+  }
+  const buffer = new Uint8Array(stripped);
   const contentType = uploadContentType(filePath);
   const sign = await tradeFetch(`/listings/${listingId}/photos/sign`, {
     method: "POST",

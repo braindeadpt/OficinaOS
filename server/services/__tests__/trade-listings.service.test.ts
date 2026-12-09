@@ -12,6 +12,25 @@ import {
 const fetchMock = vi.fn();
 vi.stubGlobal("fetch", fetchMock);
 
+function jpegSegment(marker: number, data: Buffer): Buffer {
+  const segment = Buffer.alloc(4 + data.length);
+  segment[0] = 0xff;
+  segment[1] = marker;
+  segment.writeUInt16BE(2 + data.length, 2);
+  data.copy(segment, 4);
+  return segment;
+}
+
+function jpegWithMetadata(text: string): Buffer {
+  return Buffer.concat([
+    Buffer.from([0xff, 0xd8]),
+    jpegSegment(0xe1, Buffer.from(text)),
+    jpegSegment(0xdb, Buffer.from([1, 2, 3])),
+    jpegSegment(0xda, Buffer.from([1])),
+    Buffer.from([9, 9, 0xff, 0xd9]),
+  ]);
+}
+
 function jsonResponse(body: unknown, status = 200) {
   return Promise.resolve(Response.json(body, { status }));
 }
@@ -343,7 +362,7 @@ describe("Trade listings — privacy and idempotency", () => {
     await fs.mkdir(photoPath, { recursive: true });
     await fs.writeFile(
       path.join(photoPath, "front.jpg"),
-      Buffer.from([0xff, 0xd8, 0xff, 0xd9])
+      jpegWithMetadata("GPS Rua Privada 1")
     );
 
     mockMe();
@@ -361,6 +380,9 @@ describe("Trade listings — privacy and idempotency", () => {
         "https://trade.oficinaos.app/api/v1/dev-upload/instance1"
       );
       expect(init?.method).toBe("PUT");
+      const uploaded = Buffer.from(init?.body as Uint8Array);
+      expect(uploaded.includes(Buffer.from("GPS Rua Privada 1"))).toBe(false);
+      expect(uploaded.includes(Buffer.from([0xff, 0xda]))).toBe(true);
       return Promise.resolve(new Response(null, { status: 200 }));
     });
     fetchMock.mockImplementationOnce((url) => {
