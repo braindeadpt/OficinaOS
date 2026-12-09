@@ -111,6 +111,7 @@ export interface QuoteRespondInput {
   /** Posse da geração diferida no momento da gravação. A decisão só é
    *  commitada se a sequência ainda pertencer ao worker que a compôs. */
   sequenceAuthority?: {
+    cancelVersion: number;
     claimToken: string;
     generation: number;
     sequenceId: string;
@@ -213,6 +214,7 @@ export async function respondToQuote(
           : {}),
         ...(input.sequenceAuthority
           ? {
+              botAiSequenceCancelVersion: input.sequenceAuthority.cancelVersion,
               botAiSequenceGeneration: input.sequenceAuthority.generation,
               botAiSequenceId: input.sequenceAuthority.sequenceId,
             }

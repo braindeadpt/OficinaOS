@@ -59,8 +59,9 @@ function fetchOk(body: unknown = {}) {
 }
 
 function fakePrisma(row: Record<string, unknown>) {
-  return {
+  const prisma = {
     $queryRaw: vi.fn(async () => []),
+    $transaction: vi.fn(),
     botInboundReceipt: {
       findUnique: vi.fn(async () => null),
       upsert: vi.fn(async (args: { create: Record<string, unknown> }) => ({
@@ -73,7 +74,11 @@ function fakePrisma(row: Record<string, unknown>) {
     shopSettings: {
       findUnique: vi.fn(async () => row),
     },
-  } as never;
+  };
+  prisma.$transaction.mockImplementation(async (fn: (tx: unknown) => unknown) =>
+    fn(prisma)
+  );
+  return prisma as never;
 }
 
 const ENABLED_ROW = {

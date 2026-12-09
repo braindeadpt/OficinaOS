@@ -42,6 +42,7 @@ const prisma = {
   whatsAppMigrationEvent: { create: createMigrationEvent },
 } as never;
 
+import { botAiReplyAccountKey } from "../bot-ai-sequences.js";
 import {
   maskPhone,
   pushCredentialsToCloud,
@@ -316,6 +317,68 @@ describe("sendWhatsAppText", () => {
       "olá",
       "PT"
     );
+  });
+
+  it("mantém o fallback local na mesma conta Meta pinned", async () => {
+    const config = { apiToken: "meta", businessId: "b", phoneNumberId: "p" };
+    mocks.cloudFetch.mockResolvedValue({ body: null, ok: false, status: 503 });
+    mocks.decryptWhatsAppConfig.mockReturnValue(config);
+    mocks.sendWhatsApp.mockResolvedValue({ success: true });
+    findUniqueSettings.mockResolvedValue({
+      ...entitled,
+      whatsappApiTokenEncrypted: "enc:meta",
+      whatsappCredentialsAtCloud: true,
+      whatsappEnabled: true,
+      whatsappLocalDeprecationStartedAt: new Date(),
+      whatsappTransport: "cloud",
+    });
+    const res = await sendWhatsAppText(
+      prisma,
+      channel,
+      "+351912345678",
+      "olá",
+      "PT",
+      entitled,
+      async () => true,
+      botAiReplyAccountKey("p")
+    );
+    expect(res.success).toBe(true);
+    expect(mocks.sendWhatsApp).toHaveBeenCalledWith(
+      config,
+      "+351912345678",
+      "olá",
+      "PT"
+    );
+  });
+
+  it("recusa o fallback local quando a conta Meta foi substituída", async () => {
+    const config = {
+      apiToken: "meta",
+      businessId: "b",
+      phoneNumberId: "p-new",
+    };
+    mocks.cloudFetch.mockResolvedValue({ body: null, ok: false, status: 503 });
+    mocks.decryptWhatsAppConfig.mockReturnValue(config);
+    findUniqueSettings.mockResolvedValue({
+      ...entitled,
+      whatsappApiTokenEncrypted: "enc:meta",
+      whatsappCredentialsAtCloud: true,
+      whatsappEnabled: true,
+      whatsappLocalDeprecationStartedAt: new Date(),
+      whatsappTransport: "cloud",
+    });
+    const res = await sendWhatsAppText(
+      prisma,
+      channel,
+      "+351912345678",
+      "olá",
+      "PT",
+      entitled,
+      async () => true,
+      botAiReplyAccountKey("p-original")
+    );
+    expect(res.success).toBe(false);
+    expect(mocks.sendWhatsApp).not.toHaveBeenCalled();
   });
 
   it("normalizes entitlement refusal", async () => {

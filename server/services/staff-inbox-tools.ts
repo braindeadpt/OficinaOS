@@ -30,6 +30,7 @@ import {
 import {
   isDefinitiveCloudError,
   sendSmsViaCloud,
+  smsCloudReplyAccount,
 } from "./sms-cloud.service.js";
 import {
   type BeforeSendHook,
@@ -711,13 +712,38 @@ async function rascunharResposta(
 
 async function sendPinnedSmsForConversation(args: {
   beforeSend?: BeforeSendHook;
+  draftId: string;
   local: ReturnType<typeof decryptSmsConfig>;
   replyRoute: BotAiReplyRoute;
   settings: Awaited<ReturnType<typeof getOrCreateShopSettings>>;
   text: string;
   to: string;
 }): Promise<SmsSendResult> {
-  const { beforeSend, local, replyRoute, settings, text, to } = args;
+  const { beforeSend, draftId, local, replyRoute, settings, text, to } = args;
+  if (replyRoute.transport === "sms_cloud") {
+    const cloudApiUrl = settings.cloudApiUrl;
+    const cloudToken = settings.cloudShopTokenEncrypted
+      ? decryptSecret(settings.cloudShopTokenEncrypted)
+      : null;
+    const wrongAccount =
+      !(replyRoute.account && cloudApiUrl && cloudToken) ||
+      smsCloudReplyAccount(cloudApiUrl) !== replyRoute.account;
+    if (wrongAccount) {
+      return {
+        error: "conta SMS Cloud de origem indisponível",
+        success: false,
+      };
+    }
+    if (beforeSend && !(await beforeSend().catch(() => false))) {
+      return { error: "cancelado", success: false };
+    }
+    // Sem fallback LAN numa resposta pinned: o cliente tem de receber pelo
+    // mesmo transporte por onde escreveu, mesmo que a Cloud falhe.
+    return sendSmsViaCloud(
+      { apiUrl: cloudApiUrl, token: cloudToken },
+      { dedupeId: `draft:${draftId}`, text, to }
+    );
+  }
   // Um SMS inbound só pode ter chegado pelo gateway LAN. A resposta
   // diferida nunca troca para a conta Cloud nem para outro aparelho.
   const wrongAccount =
@@ -756,6 +782,7 @@ async function sendSmsForConversation(
   if (replyRoute) {
     return sendPinnedSmsForConversation({
       beforeSend,
+      draftId,
       local,
       replyRoute,
       settings,
@@ -1205,7 +1232,8 @@ export async function sendConversationText(
     text,
     settings.countryCode ?? undefined,
     settings,
-    beforeSend
+    beforeSend,
+    replyRoute?.transport === "whatsapp_meta" ? replyRoute.account : undefined
   );
   return {
     error: res.error,

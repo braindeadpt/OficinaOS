@@ -128,9 +128,11 @@ it.each([
     phone: "123",
     generation: 1,
     claimToken: "claim",
+    messages: [{ id: "msg-1" }],
     replyAccount: "sms-account",
     replyTransport: "sms_lan",
   };
+  const sequenceMessageUpdateMany = vi.fn(async () => ({ count: 0 }));
   const app = {
     prisma: {
       $executeRaw: vi.fn(async () => 1),
@@ -143,7 +145,11 @@ it.each([
           generation: state === "new text" ? 2 : 1,
           claimToken: state === "reclaimed" ? "other" : "claim",
         })),
+        update: vi.fn(async () => ({})),
         updateMany: vi.fn(async () => ({ count: 1 })),
+      },
+      botAiReplySequenceMessage: {
+        updateMany: sequenceMessageUpdateMany,
       },
       botInboundReceipt: {
         updateMany: vi.fn(async () => ({ count: 1 })),
@@ -191,6 +197,62 @@ it.each([
       transport: "sms_lan",
     });
     expect(provider).toHaveBeenCalledTimes(state === "valid" ? 1 : 0);
+    expect(sequenceMessageUpdateMany).toHaveBeenCalledTimes(
+      state === "valid" ? 1 : 0
+    );
+    if (state === "valid") {
+      expect(sequenceMessageUpdateMany).toHaveBeenCalledWith({
+        data: { submittedGeneration: 1 },
+        where: { id: { in: ["msg-1"] }, sequenceId: "row" },
+      });
+    }
+  } finally {
+    await stop();
+  }
+});
+
+it("encaminha a rota pinned mesmo quando a conta Meta não tem identidade", async () => {
+  vi.useFakeTimers();
+  const settings = {
+    botAiEnabled: true,
+    cloudApiUrl: "http://cloud",
+    cloudEntitlements: ["whatsapp-bot"],
+    cloudShopTokenEncrypted: "test",
+    cloudSyncedAt: new Date(),
+    whatsappBotDisclaimerAt: new Date(),
+    whatsappEnabled: true,
+    whatsappTransport: "meta",
+  };
+  const sequence = {
+    channel: "whatsapp",
+    claimToken: "claim",
+    conversationKey: "whatsapp:123#bot-ai-route:route",
+    generation: 1,
+    id: "row-meta",
+    inboxConversationKey: "whatsapp:123",
+    lastMessageAt: new Date(),
+    messages: [],
+    phone: "123",
+    replyAccount: "",
+    replyTransport: "whatsapp_meta",
+  };
+  const app = {
+    prisma: { botAiReplySequence: { updateMany: vi.fn() } },
+    log: { warn: vi.fn() },
+  } as unknown as FastifyInstance;
+  mock.claim.mockResolvedValueOnce([sequence]).mockResolvedValue([]);
+  mock.settings.mockResolvedValue(settings);
+  mock.process.mockImplementation((_ctx, _claim, t: InboundTransport) =>
+    t.send("olá")
+  );
+  mock.send.mockResolvedValue({ success: true });
+  const stop = startBotAiSequenceWorker(app);
+  try {
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(mock.send.mock.calls[0][10]).toEqual({
+      account: "",
+      transport: "whatsapp_meta",
+    });
   } finally {
     await stop();
   }

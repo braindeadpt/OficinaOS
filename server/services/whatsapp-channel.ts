@@ -8,6 +8,7 @@ import { assertNotDemoMode } from "../lib/demo.js";
 import { getOrCreateShopSettings } from "../repositories/settings.repository.js";
 import type { DbClient } from "../repositories/types.js";
 import { isModuleEnabled } from "../utils/modules.js";
+import { botAiReplyAccountKey } from "./bot-ai-sequences.js";
 import { cloudFetch } from "./cloud.service.js";
 import {
   type EvolutionConfig,
@@ -322,7 +323,8 @@ async function tryLegacyLocalFallback(
   prisma: DbClient,
   reason: CloudFallbackReason,
   sendLocal: LegacyLocalSender,
-  beforeSend?: BeforeSendHook
+  beforeSend?: BeforeSendHook,
+  expectedAccount?: string
 ): Promise<SendResult | null> {
   let fresh: SettingsLike | null;
   try {
@@ -364,6 +366,14 @@ async function tryLegacyLocalFallback(
   if (!config) {
     return null;
   }
+  // O fallback lê a conta local no instante do envio. Uma resposta pinned a
+  // outra conta Meta falha fechada aqui em vez de sair pela substituta.
+  if (
+    expectedAccount !== undefined &&
+    botAiReplyAccountKey(config.phoneNumberId) !== expectedAccount
+  ) {
+    return null;
+  }
   try {
     await recordWhatsAppMigrationEvent(prisma, "LOCAL_FALLBACK", reason);
   } catch {
@@ -381,7 +391,8 @@ async function sendCloudWithLegacyFallback(
   channel: Extract<WhatsAppChannel, { mode: "cloud" }>,
   body: Record<string, unknown>,
   sendLocal: LegacyLocalSender,
-  beforeSend?: BeforeSendHook
+  beforeSend?: BeforeSendHook,
+  expectedAccount?: string
 ): Promise<SendResult> {
   if (beforeSend && !(await beforeSend().catch(() => false))) {
     return { error: "cancelado", success: false };
@@ -396,7 +407,8 @@ async function sendCloudWithLegacyFallback(
       prisma,
       fallbackReason,
       sendLocal,
-      beforeSend
+      beforeSend,
+      expectedAccount
     )) ?? publicCloudResult
   );
 }
@@ -408,7 +420,8 @@ export async function sendWhatsAppText(
   message: string,
   countryCode: string | undefined,
   settings: SettingsLike | null,
-  beforeSend?: BeforeSendHook
+  beforeSend?: BeforeSendHook,
+  expectedFallbackAccount?: string
 ): Promise<SendResult> {
   assertNotDemoMode();
   // Defesa em profundidade: a revogação entre o resolve e o envio não
@@ -449,7 +462,8 @@ export async function sendWhatsAppText(
       to: formatPhone(to, countryCode),
     },
     (config) => sendWhatsApp(config, to, message, countryCode),
-    beforeSend
+    beforeSend,
+    expectedFallbackAccount
   );
 }
 

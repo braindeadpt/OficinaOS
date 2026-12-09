@@ -2310,7 +2310,8 @@ model BotInboundReceipt {
 model BotAiReplySequence {
   claimToken          String?
   cancelVersion       Int       @default(0)
-  aiReplySlotClaimedAt DateTime? @db.Timestamptz
+  aiReplySlotClaimedAt        DateTime? @db.Timestamptz
+  pendingAiReplySlotClaimedAt DateTime? @db.Timestamptz
   reservedGeneration  Int?
   reservedReply       String?
   replyTransport      String?
@@ -2320,6 +2321,7 @@ model BotAiReplySequence {
   id                  String    @id @default(cuid())
   channel             String
   conversationKey     String    @unique
+  inboxConversationKey String?
   phone               String
   status              String    @default("PENDING")
   generation          Int       @default(1)
@@ -2335,6 +2337,7 @@ model BotAiReplySequence {
 
   messages BotAiReplySequenceMessage[]
 
+  @@index([inboxConversationKey])
   @@index([status, dueAt])
   @@map("bot_ai_reply_sequences")
 }
@@ -2346,6 +2349,9 @@ model BotAiReplySequenceMessage {
   channel          String
   externalId       String
   inboxMessageId   String?
+  senderPhone      String?
+  sequenceGeneration Int?
+  submittedGeneration Int?
   text             String    @db.Text
   messageCreatedAt DateTime  @db.Timestamptz
   createdAt        DateTime  @default(now()) @db.Timestamptz

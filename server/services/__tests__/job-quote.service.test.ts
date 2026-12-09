@@ -428,7 +428,17 @@ describe("respondToQuote", () => {
     expect(prisma.jobQuote.updateMany).not.toHaveBeenCalled();
   });
 
-  it("does not record a deferred decision after the sequence loses authority", async () => {
+  it.each([
+    ["status", { claimToken: "claim-1", generation: 1, status: "DONE" }],
+    [
+      "claim token",
+      { claimToken: "other-claim", generation: 1, status: "PROCESSING" },
+    ],
+    [
+      "generation",
+      { claimToken: "claim-1", generation: 2, status: "PROCESSING" },
+    ],
+  ])("does not record a deferred decision when the sequence %s mismatches", async (_label, sequenceState) => {
     (prisma.job.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue(
       baseJob
     );
@@ -437,11 +447,7 @@ describe("respondToQuote", () => {
     );
     (
       prisma.botAiReplySequence.findUnique as ReturnType<typeof vi.fn>
-    ).mockResolvedValue({
-      claimToken: "other-claim",
-      generation: 2,
-      status: "DONE",
-    });
+    ).mockResolvedValue(sequenceState);
 
     const result = await respondToQuote(
       prisma,
@@ -451,6 +457,7 @@ describe("respondToQuote", () => {
         phone4: "5678",
         quoteId: "quote-1",
         sequenceAuthority: {
+          cancelVersion: 0,
           claimToken: "claim-1",
           generation: 1,
           sequenceId: "seq-1",
@@ -493,6 +500,7 @@ describe("respondToQuote", () => {
         phone4: "5678",
         quoteId: "quote-1",
         sequenceAuthority: {
+          cancelVersion: 0,
           claimToken: "claim-1",
           generation: 1,
           sequenceId: "seq-1",
@@ -504,7 +512,16 @@ describe("respondToQuote", () => {
     expect(result.sequenceAuthorityLost).toBeUndefined();
     expect(result.quote?.status).toBe("APPROVED");
     expect(prisma.jobQuote.updateMany).toHaveBeenCalled();
-    expect(mockCreateAuditLog).toHaveBeenCalled();
+    expect(mockCreateAuditLog).toHaveBeenCalledWith(
+      prisma,
+      expect.objectContaining({
+        metadata: expect.objectContaining({
+          botAiSequenceCancelVersion: 0,
+          botAiSequenceGeneration: 1,
+          botAiSequenceId: "seq-1",
+        }),
+      })
+    );
   });
 
   it("reports ALREADY_RESPONDED when a concurrent response wins the race", async () => {

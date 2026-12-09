@@ -20,6 +20,81 @@ export function botAiReplyAccountKey(...parts: string[]): string {
   return createHash("sha256").update(parts.join("\0")).digest("hex");
 }
 
+/** Uma sequência é por conversa E por rota de receção. O sufixo é só um
+ *  fingerprint estável — não contém URL, instância nem id Meta em claro. */
+export function botAiSequenceConversationKey(
+  conversationKey: string,
+  route?: BotAiReplyRoute
+): string {
+  const routeKey = botAiReplyAccountKey(
+    route?.transport ?? "none",
+    route?.account ?? ""
+  );
+  return `${conversationKey}#bot-ai-route:${routeKey}`;
+}
+
+/** PARAR/STOP é uma revogação transversal de contacto automático: cancela
+ *  a fila do mesmo número em todos os canais do bot, não só na rota por
+ *  onde a última mensagem chegou. */
+function cancellationConversationKeys(
+  _channel: string,
+  phone: string,
+  countryCode: string
+): string[] {
+  return ["evolution", "sms", "whatsapp"].map((channel) =>
+    inboxConversationKey(channel, phone, countryCode)
+  );
+}
+
+function botAiConversationKeysWhere(conversationKeys: string[]) {
+  return {
+    OR: conversationKeys.flatMap((conversationKey) => [
+      { conversationKey },
+      { inboxConversationKey: conversationKey },
+    ]),
+  };
+}
+
+async function findLegacySequenceForRoute(
+  tx: Prisma.TransactionClient,
+  baseConversationKey: string,
+  sequenceConversationKey: string
+) {
+  const legacy = await tx.botAiReplySequence.findFirst({
+    where: {
+      conversationKey: baseConversationKey,
+      status: { in: ["PENDING", "PROCESSING"] },
+    },
+  });
+  if (
+    !legacy ||
+    botAiSequenceConversationKey(baseConversationKey, {
+      account: legacy.replyAccount ?? "",
+      transport: legacy.replyTransport ?? "none",
+    }) !== sequenceConversationKey
+  ) {
+    return null;
+  }
+  return legacy;
+}
+
+async function currentConversationCancelVersion(
+  tx: Prisma.TransactionClient,
+  input: BotAiSequenceEnqueueInput
+): Promise<number> {
+  const rows = await tx.botAiReplySequence.findMany({
+    where: botAiConversationKeysWhere(
+      cancellationConversationKeys(
+        input.channel,
+        input.phone,
+        input.countryCode ?? "PT"
+      )
+    ),
+    select: { cancelVersion: true },
+  });
+  return rows.reduce((max, row) => Math.max(max, row.cancelVersion), 0);
+}
+
 export interface BotAiSequenceEnqueueInput {
   cancelVersion: number;
   channel: string;
@@ -40,13 +115,16 @@ export async function readCancellationVersion(
   phone: string,
   countryCode: string
 ): Promise<number> {
-  const sequence = await prisma.botAiReplySequence.findUnique({
-    where: {
-      conversationKey: inboxConversationKey(channel, phone, countryCode),
-    },
+  const conversationKeys = cancellationConversationKeys(
+    channel,
+    phone,
+    countryCode
+  );
+  const rows = await prisma.botAiReplySequence.findMany({
+    where: botAiConversationKeysWhere(conversationKeys),
     select: { cancelVersion: true },
   });
-  return sequence?.cancelVersion ?? 0;
+  return rows.reduce((max, row) => Math.max(max, row.cancelVersion), 0);
 }
 
 function isUniqueViolation(error: unknown): boolean {
@@ -95,11 +173,12 @@ async function enqueueInTransaction(
   input: BotAiSequenceEnqueueInput,
   now: Date,
   phone: string,
-  conversationKey: string
+  baseConversationKey: string,
+  sequenceConversationKey: string
 ): Promise<"duplicate" | "enqueued"> {
   const key = { channel: input.channel, externalId: input.externalId };
   // Also serializes creation of a parent that does not exist yet.
-  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${conversationKey}, 0))`;
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${baseConversationKey}, 0))`;
   const receipt = await tx.botInboundReceipt.findUnique({
     where: { channel_externalId: key },
     select: { replyDoneAt: true },
@@ -127,19 +206,28 @@ async function enqueueInTransaction(
     return "duplicate";
   }
 
+  const conversationCancelVersion = await currentConversationCancelVersion(
+    tx,
+    input
+  );
+  if (input.cancelVersion !== conversationCancelVersion) {
+    return "duplicate";
+  }
+
   let sequence = await tx.botAiReplySequence.findUnique({
-    where: { conversationKey },
+    where: { conversationKey: sequenceConversationKey },
   });
+  sequence ??= await findLegacySequenceForRoute(
+    tx,
+    baseConversationKey,
+    sequenceConversationKey
+  );
   if (sequence) {
     // Serializa writers concorrentes da mesma conversa antes de reler.
     await tx.$executeRaw`SELECT "id" FROM "bot_ai_reply_sequences" WHERE "id" = ${sequence.id} FOR UPDATE`;
     sequence = await tx.botAiReplySequence.findUniqueOrThrow({
       where: { id: sequence.id },
     });
-  }
-
-  if (sequence && input.cancelVersion !== sequence.cancelVersion) {
-    return "duplicate";
   }
 
   const active =
@@ -174,7 +262,12 @@ async function enqueueInTransaction(
         aiReplySlotClaimedAt: transferSlot
           ? sequence.aiReplySlotClaimedAt
           : null,
+        pendingAiReplySlotClaimedAt: transferSlot
+          ? null
+          : (sequence.aiReplySlotClaimedAt ??
+            sequence.pendingAiReplySlotClaimedAt),
         attemptCount: 0,
+        conversationKey: sequenceConversationKey,
         reservedGeneration: null,
         reservedReply: null,
         ...replyRouteUpdateColumns(input.replyRoute),
@@ -196,8 +289,10 @@ async function enqueueInTransaction(
   } else {
     sequence = await tx.botAiReplySequence.create({
       data: {
+        cancelVersion: conversationCancelVersion,
         channel: input.channel,
-        conversationKey,
+        conversationKey: sequenceConversationKey,
+        inboxConversationKey: baseConversationKey,
         dueAt,
         firstMessageAt,
         lastMessageAt: input.messageCreatedAt,
@@ -215,6 +310,8 @@ async function enqueueInTransaction(
       externalId: input.externalId,
       inboxMessageId: input.inboxMessageId,
       messageCreatedAt: input.messageCreatedAt,
+      senderPhone: input.phone,
+      sequenceGeneration: sequence.generation,
       sequenceId: sequence.id,
       text: input.text,
     },
@@ -236,16 +333,27 @@ export async function enqueueBotAiSequenceMessage(
     input.phone,
     input.countryCode ?? "PT"
   );
-  const conversationKey = inboxConversationKey(
+  const baseConversationKey = inboxConversationKey(
     input.channel,
     input.phone,
     input.countryCode ?? "PT"
+  );
+  const sequenceConversationKey = botAiSequenceConversationKey(
+    baseConversationKey,
+    input.replyRoute
   );
 
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       return await prisma.$transaction((tx) =>
-        enqueueInTransaction(tx, input, now, phone, conversationKey)
+        enqueueInTransaction(
+          tx,
+          input,
+          now,
+          phone,
+          baseConversationKey,
+          sequenceConversationKey
+        )
       );
     } catch (error) {
       if (attempt === 0 && isUniqueViolation(error)) {
@@ -272,13 +380,15 @@ export async function cancelBotAiSequenceInTransaction(
   now = new Date()
 ): Promise<void> {
   const countryCode = input.countryCode ?? "PT";
-  const conversationKey = inboxConversationKey(
+  const conversationKeys = cancellationConversationKeys(
     input.channel,
     input.phone,
     countryCode
-  );
+  ).sort();
   const phone = internationalPhoneDigits(input.phone, countryCode);
-  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${conversationKey}, 0))`;
+  for (const conversationKey of conversationKeys) {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${conversationKey}, 0))`;
+  }
   if (input.externalId) {
     const receiptKey = {
       channel: input.channel,
@@ -292,37 +402,55 @@ export async function cancelBotAiSequenceInTransaction(
       return;
     }
   }
-  // ON CONFLICT ... DO UPDATE locks the parent before deleting its children.
-  const sequence = await tx.botAiReplySequence.upsert({
-    where: { conversationKey },
-    update: {
-      aiReplySlotClaimedAt: null,
-      cancelVersion: { increment: 1 },
-      generation: { increment: 1 },
-      claimToken: null,
-      reservedGeneration: null,
-      reservedReply: null,
-      processedAt: now,
-      processingStartedAt: null,
-      status: "DONE",
-    },
-    create: {
-      channel: input.channel,
-      phone,
-      conversationKey,
-      firstMessageAt: now,
-      lastMessageAt: now,
-      dueAt: now,
-      maxWaitUntil: now,
-      cancelVersion: 1,
-      processedAt: now,
-      status: "DONE",
-    },
-    select: { id: true },
+  const sequences = await tx.botAiReplySequence.findMany({
+    select: { cancelVersion: true, conversationKey: true, id: true },
+    where: botAiConversationKeysWhere(conversationKeys),
   });
-  await tx.botAiReplySequenceMessage.deleteMany({
-    where: { sequenceId: sequence.id },
-  });
+  const nextCancelVersion =
+    sequences.reduce((max, row) => Math.max(max, row.cancelVersion), 0) + 1;
+  const ids = sequences.map((sequence) => sequence.id);
+  if (ids.length > 0) {
+    await tx.botAiReplySequence.updateMany({
+      data: {
+        aiReplySlotClaimedAt: null,
+        pendingAiReplySlotClaimedAt: null,
+        cancelVersion: nextCancelVersion,
+        generation: { increment: 1 },
+        claimToken: null,
+        reservedGeneration: null,
+        reservedReply: null,
+        processedAt: now,
+        processingStartedAt: null,
+        status: "DONE",
+      },
+      where: { id: { in: ids } },
+    });
+    await tx.botAiReplySequenceMessage.deleteMany({
+      where: { sequenceId: { in: ids } },
+    });
+  }
+  if (ids.length === 0) {
+    for (const conversationKey of conversationKeys) {
+      // Tumba da conversa: conserva o cancelVersion mesmo antes de existir
+      // qualquer grupo de rota. A chave sem sufixo fica reservada a este
+      // marcador; sequências reais usam sempre o sufixo da rota.
+      await tx.botAiReplySequence.create({
+        data: {
+          cancelVersion: nextCancelVersion,
+          channel: conversationKey.split(":", 1)[0] ?? input.channel,
+          conversationKey,
+          inboxConversationKey: conversationKey,
+          phone,
+          firstMessageAt: now,
+          lastMessageAt: now,
+          dueAt: now,
+          maxWaitUntil: now,
+          processedAt: now,
+          status: "DONE",
+        },
+      });
+    }
+  }
   if (input.externalId) {
     const receiptKey = {
       channel: input.channel,
@@ -467,17 +595,27 @@ export async function finishBotAiSequenceSuccess(
     }
 
     await tx.botAiReplySequenceMessage.deleteMany({
+      where: {
+        OR: [
+          { id: { in: input.processedMessageIds } },
+          { submittedGeneration: { not: null } },
+        ],
+        sequenceId: fresh.id,
+      },
+    });
+    const remaining = await tx.botAiReplySequenceMessage.count({
       where: { sequenceId: fresh.id },
     });
     await tx.botAiReplySequence.update({
       data: {
         aiReplySlotClaimedAt: null,
+        pendingAiReplySlotClaimedAt: null,
         reservedGeneration: null,
         reservedReply: null,
         claimToken: null,
-        processedAt: now,
+        processedAt: remaining === 0 ? now : null,
         processingStartedAt: null,
-        status: "DONE",
+        status: remaining === 0 ? "DONE" : "PENDING",
       },
       where: { id: fresh.id },
     });
@@ -539,18 +677,28 @@ export async function completeUncertainBotAiSequence(
     }
 
     await tx.botAiReplySequenceMessage.deleteMany({
+      where: {
+        OR: [
+          { id: { in: input.processedMessageIds } },
+          { submittedGeneration: { not: null } },
+        ],
+        sequenceId: fresh.id,
+      },
+    });
+    const remaining = await tx.botAiReplySequenceMessage.count({
       where: { sequenceId: fresh.id },
     });
     await tx.botAiReplySequence.update({
       data: {
         ...reconciliation,
         aiReplySlotClaimedAt: null,
+        pendingAiReplySlotClaimedAt: null,
         reservedGeneration: null,
         reservedReply: null,
         claimToken: null,
-        processedAt: now,
+        processedAt: remaining === 0 ? now : null,
         processingStartedAt: null,
-        status: "UNCERTAIN",
+        status: remaining === 0 ? "UNCERTAIN" : "PENDING",
       },
       where: { id: fresh.id },
     });

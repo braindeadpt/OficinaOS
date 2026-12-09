@@ -1,3 +1,4 @@
+import type { Prisma } from "@generated/client";
 import { toSmsText } from "@shared/utils/gsm7.js";
 import type { FastifyInstance } from "fastify";
 import { resolveShopTimezone } from "../../shared/timezones";
@@ -24,6 +25,73 @@ function channelLabel(channel: string): string {
   return channel === "sms" ? "SMS" : "WhatsApp";
 }
 
+async function markSequenceSubmission(
+  tx: Prisma.TransactionClient,
+  sequence: ClaimedBotAiSequence,
+  submissionExternalIds: string[],
+  submissionMessageIds?: string[]
+): Promise<number> {
+  await tx.$executeRaw`SELECT "id" FROM "bot_ai_reply_sequences" WHERE "id" = ${sequence.id} FOR UPDATE`;
+  const fresh = await tx.botAiReplySequence.findUnique({
+    select: { claimToken: true, generation: true, status: true },
+    where: { id: sequence.id },
+  });
+  if (
+    !fresh ||
+    fresh.claimToken !== sequence.claimToken ||
+    fresh.generation !== sequence.generation ||
+    fresh.status !== "PROCESSING"
+  ) {
+    return 0;
+  }
+  const submittedAt = new Date();
+  for (const externalId of submissionExternalIds) {
+    const existing = await tx.botInboundReceipt.findUnique({
+      select: { replySubmittedAt: true },
+      where: {
+        channel_externalId: { channel: sequence.channel, externalId },
+      },
+    });
+    if (existing?.replySubmittedAt) {
+      return 0;
+    }
+  }
+  const updated = await tx.botInboundReceipt.updateMany({
+    data: { replySubmittedAt: submittedAt },
+    where: {
+      channel: sequence.channel,
+      externalId: `bot-ai-sequence:${sequence.id}:${sequence.generation}`,
+      replySubmittedAt: null,
+    },
+  });
+  if (updated.count === 0) {
+    return 0;
+  }
+  for (const externalId of submissionExternalIds) {
+    await tx.botInboundReceipt.upsert({
+      create: {
+        channel: sequence.channel,
+        externalId,
+        replySubmittedAt: submittedAt,
+      },
+      update: { replySubmittedAt: submittedAt },
+      where: {
+        channel_externalId: { channel: sequence.channel, externalId },
+      },
+    });
+  }
+  const coveredMessageIds =
+    submissionMessageIds ?? sequence.messages.map((message) => message.id);
+  await tx.botAiReplySequenceMessage.updateMany({
+    data: { submittedGeneration: sequence.generation },
+    where: {
+      id: { in: coveredMessageIds },
+      sequenceId: sequence.id,
+    },
+  });
+  return updated.count;
+}
+
 /** Transporte diferido — reutiliza o envio staff para herdar as regras
  *  anti-ban da Evolution, a janela de 24h da Meta e o fallback SMS. */
 function sequenceTransport(
@@ -31,8 +99,17 @@ function sequenceTransport(
   settings: Awaited<ReturnType<typeof getOrCreateShopSettings>>,
   sequence: ClaimedBotAiSequence
 ): InboundTransport {
-  const sendWithId = async (text: string, allowedPause?: Date) =>
-    sendConversationText(
+  const sendWithId = (
+    text: string,
+    allowedPause?: Date,
+    submissionExternalIds: string[] = [],
+    submissionMessageIds?: string[]
+  ) => {
+    // O fallback Meta chama beforeSend uma segunda vez dentro da MESMA
+    // tentativa de envio. A primeira marcação é suficiente; sem esta memória
+    // local o fallback recusava-se a si próprio por idempotência.
+    let submissionMarkedForThisSend = false;
+    return sendConversationText(
       app.prisma,
       app.log,
       settings,
@@ -49,7 +126,10 @@ function sequenceTransport(
           app.prisma.shopSettings.findUnique({ where: { id: "default" } }),
           app.prisma.inboxConversation.findUnique({
             select: { aiPausedAt: true },
-            where: { conversationKey: sequence.conversationKey },
+            where: {
+              conversationKey:
+                sequence.inboxConversationKey ?? sequence.conversationKey,
+            },
           }),
         ]).catch(() => [null, null] as const);
         if (
@@ -64,44 +144,34 @@ function sequenceTransport(
         ) {
           return false;
         }
+        if (submissionMarkedForThisSend) {
+          return true;
+        }
         // Marca a fronteira preparação/submissão no mesmo lock que valida a
         // geração: o enqueue só decide transferir/consumir a reserva AT2
         // depois desta fronteira ficar linearizada. Uma falha antes daqui
         // pode repetir; depois daqui a entrega é incerta e não se duplica.
         const submitted = await app.prisma
-          .$transaction(async (tx) => {
-            await tx.$executeRaw`SELECT "id" FROM "bot_ai_reply_sequences" WHERE "id" = ${sequence.id} FOR UPDATE`;
-            const fresh = await tx.botAiReplySequence.findUnique({
-              select: { claimToken: true, generation: true, status: true },
-              where: { id: sequence.id },
-            });
-            if (
-              !fresh ||
-              fresh.claimToken !== sequence.claimToken ||
-              fresh.generation !== sequence.generation ||
-              fresh.status !== "PROCESSING"
-            ) {
-              return 0;
-            }
-            const updated = await tx.botInboundReceipt.updateMany({
-              data: { replySubmittedAt: new Date() },
-              where: {
-                channel: sequence.channel,
-                externalId: `bot-ai-sequence:${sequence.id}:${sequence.generation}`,
-              },
-            });
-            return updated.count;
-          })
+          .$transaction((tx) =>
+            markSequenceSubmission(
+              tx,
+              sequence,
+              submissionExternalIds,
+              submissionMessageIds
+            )
+          )
           .catch(() => 0);
-        return submitted > 0;
+        submissionMarkedForThisSend = submitted > 0;
+        return submissionMarkedForThisSend;
       },
-      sequence.replyTransport && sequence.replyAccount
+      sequence.replyTransport
         ? {
-            account: sequence.replyAccount,
+            account: sequence.replyAccount ?? "",
             transport: sequence.replyTransport,
           }
         : undefined
     );
+  };
   return {
     allowQuoteDecision: true,
     channelLabel: channelLabel(sequence.channel),

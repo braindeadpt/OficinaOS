@@ -11,7 +11,7 @@ import {
   type InboundMessage,
   InboxPersistError,
   isStopText,
-  revokeConsentForPhone,
+  revokeConsentAndCancelAiSequenceForPhone,
 } from "./bot-intents.js";
 import { cloudFetch } from "./cloud.service.js";
 import {
@@ -386,7 +386,7 @@ async function pollWhatsAppInboundCycle(
       apiUrl,
       avgRepairDaysAfterPart: settings.botAvgRepairDaysAfterPart,
       botInfoText: settings.botInfoText,
-      channel: channel.mode === "evolution" ? "evolution" : "whatsapp",
+      channel: "whatsapp",
       enabled: settings.botAiEnabled,
       maxRepliesPerConv: settings.botAiMaxRepliesPerConv,
       replyDebounceSeconds: settings.botAiReplyDebounceSeconds,
@@ -399,7 +399,7 @@ async function pollWhatsAppInboundCycle(
     currency: settings.currency ?? "EUR",
     locale: documentLocaleForCountry(settings.countryCode),
     inbox: {
-      channel: channel.mode === "evolution" ? "evolution" : "whatsapp",
+      channel: "whatsapp",
       enabled: isModuleEnabled(settings, "ai-inbox"),
     },
     log,
@@ -551,7 +551,11 @@ async function drainStopOnly(
     inFlightIds.add(msg.id);
     processed.push(msg.id);
     try {
-      await revokeConsentForPhone(prisma, msg.fromPhone);
+      await revokeConsentAndCancelAiSequenceForPhone(prisma, {
+        channel: "whatsapp",
+        externalId: msg.id,
+        phone: msg.fromPhone,
+      });
       ackIds.push(msg.id);
     } catch (err) {
       // Sem escrita local não há ack — a revogação legal é repetida no ciclo seguinte.

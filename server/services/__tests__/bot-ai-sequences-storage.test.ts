@@ -5,6 +5,7 @@ import {
   claimDueBotAiSequences,
   completeUncertainBotAiSequence,
   enqueueBotAiSequenceMessage,
+  finishBotAiSequenceSuccess,
 } from "../bot-ai-sequences.js";
 
 const NOW = new Date("2026-01-01T10:00:00.000Z");
@@ -12,16 +13,21 @@ const NOW = new Date("2026-01-01T10:00:00.000Z");
 function txForNewSequence() {
   const createdSequence = vi.fn(
     async ({ data }: { data: Record<string, unknown> }) => ({
+      generation: 1,
       id: "seq-1",
       ...data,
     })
   );
-  const createdMessage = vi.fn(async () => ({ id: "row-1" }));
+  const createdMessage = vi.fn(
+    async (_args: { data: Record<string, unknown> }) => ({ id: "row-1" })
+  );
   const tx = {
     botInboundReceipt: { findUnique: vi.fn(), upsert: vi.fn() },
     $executeRaw: vi.fn(async () => 1),
     botAiReplySequence: {
       create: createdSequence,
+      findMany: vi.fn(async () => []),
+      findFirst: vi.fn(async () => null),
       findUnique: vi.fn(async () => null),
       findUniqueOrThrow: vi.fn(),
       update: vi.fn(),
@@ -42,7 +48,7 @@ function prismaFor<T>(tx: T) {
 
 describe("bot-ai-sequences — estado persistente", () => {
   it("mensagem sozinha fica devida ao fim de N segundos e com teto de 60 s", async () => {
-    const { createdSequence, tx } = txForNewSequence();
+    const { createdMessage, createdSequence, tx } = txForNewSequence();
     const result = await enqueueBotAiSequenceMessage(prismaFor(tx), {
       channel: "whatsapp",
       cancelVersion: 0,
@@ -66,6 +72,48 @@ describe("bot-ai-sequences — estado persistente", () => {
     expect(data.dueAt.getTime() - NOW.getTime()).toBe(8000);
     expect(data.maxWaitUntil.getTime() - NOW.getTime()).toBe(
       BOT_AI_SEQUENCE_MAX_WAIT_MS
+    );
+    expect(createdMessage.mock.calls[0]?.[0].data).toMatchObject({
+      senderPhone: "900000000",
+      sequenceGeneration: 1,
+    });
+  });
+
+  it("separa sequências da mesma conversa quando a rota de receção é diferente", async () => {
+    const first = txForNewSequence();
+    const second = txForNewSequence();
+    const base = {
+      channel: "whatsapp",
+      cancelVersion: 0,
+      debounceSeconds: 8,
+      messageCreatedAt: NOW,
+      now: NOW,
+      phone: "900000000",
+      text: "texto de teste",
+    };
+    await enqueueBotAiSequenceMessage(prismaFor(first.tx), {
+      ...base,
+      externalId: "meta-1",
+      replyRoute: { account: "meta-a", transport: "whatsapp_meta" },
+    });
+    await enqueueBotAiSequenceMessage(prismaFor(second.tx), {
+      ...base,
+      externalId: "evo-1",
+      replyRoute: { account: "evo-a", transport: "evolution" },
+    });
+    const firstData = first.createdSequence.mock.calls[0][0].data as {
+      conversationKey: string;
+      inboxConversationKey: string;
+    };
+    const secondData = second.createdSequence.mock.calls[0][0].data as {
+      conversationKey: string;
+      inboxConversationKey: string;
+    };
+    expect(firstData.inboxConversationKey).toBe("whatsapp:351900000000");
+    expect(secondData.inboxConversationKey).toBe("whatsapp:351900000000");
+    expect(firstData.conversationKey).not.toBe(secondData.conversationKey);
+    expect(firstData.conversationKey).toContain(
+      "whatsapp:351900000000#bot-ai-route:"
     );
   });
 
@@ -111,6 +159,7 @@ describe("bot-ai-sequences — estado persistente", () => {
       $executeRaw: vi.fn(async () => 1),
       botAiReplySequence: {
         create: vi.fn(),
+        findMany: vi.fn(async () => []),
         findUnique: vi.fn(async () => existing),
         findUniqueOrThrow: vi.fn(async () => existing),
         update,
@@ -162,6 +211,7 @@ describe("bot-ai-sequences — estado persistente", () => {
       $executeRaw: vi.fn(async () => 1),
       botAiReplySequence: {
         create: vi.fn(),
+        findMany: vi.fn(async () => []),
         findUnique: vi.fn(async () => existing),
         findUniqueOrThrow: vi.fn(async () => existing),
         update,
@@ -218,6 +268,7 @@ describe("bot-ai-sequences — estado persistente", () => {
       $executeRaw: vi.fn(async () => 1),
       botAiReplySequence: {
         create: vi.fn(),
+        findMany: vi.fn(async () => []),
         findUnique: vi.fn(async () => existing),
         findUniqueOrThrow: vi.fn(async () => existing),
         update,
@@ -238,6 +289,40 @@ describe("bot-ai-sequences — estado persistente", () => {
       text: "texto de teste",
     });
     expect(update.mock.calls[0][0].data.aiReplySlotClaimedAt).toBeNull();
+    expect(update.mock.calls[0][0].data.pendingAiReplySlotClaimedAt).toBe(
+      existing.aiReplySlotClaimedAt
+    );
+  });
+
+  it("sucesso parcial mantém mensagens não cobertas pendentes", async () => {
+    const update = vi.fn(async () => ({}));
+    const tx = {
+      $executeRaw: vi.fn(async () => 1),
+      botAiReplySequence: {
+        findUnique: vi.fn(async () => ({
+          claimToken: "token",
+          generation: 2,
+          id: "seq-1",
+          status: "PROCESSING",
+        })),
+        update,
+      },
+      botAiReplySequenceMessage: {
+        count: vi.fn(async () => 1),
+        deleteMany: vi.fn(async () => ({})),
+      },
+    };
+    await finishBotAiSequenceSuccess(prismaFor(tx), {
+      claimToken: "token",
+      generation: 2,
+      processedMessageIds: ["row-1"],
+      sequenceId: "seq-1",
+    });
+    expect(update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ status: "PENDING" }),
+      })
+    );
   });
 
   it("entrega incerta fecha sem retry e conserva a resposta para reconciliação", async () => {
@@ -254,7 +339,10 @@ describe("bot-ai-sequences — estado persistente", () => {
         })),
         update,
       },
-      botAiReplySequenceMessage: { deleteMany },
+      botAiReplySequenceMessage: {
+        count: vi.fn(async () => 0),
+        deleteMany,
+      },
     };
     await completeUncertainBotAiSequence(prismaFor(tx), {
       claimToken: "token",
@@ -265,7 +353,10 @@ describe("bot-ai-sequences — estado persistente", () => {
       uncertainReply: "resposta incerta",
     });
     expect(deleteMany).toHaveBeenCalledWith({
-      where: { sequenceId: "seq-1" },
+      where: {
+        OR: [{ id: { in: ["row-1"] } }, { submittedGeneration: { not: null } }],
+        sequenceId: "seq-1",
+      },
     });
     expect(update).toHaveBeenCalledWith({
       data: expect.objectContaining({
@@ -279,15 +370,59 @@ describe("bot-ai-sequences — estado persistente", () => {
     });
   });
 
+  it("cancelamento de STOP abrange todos os grupos de rota da conversa", async () => {
+    const updateMany = vi.fn(async () => ({ count: 2 }));
+    const deleteMany = vi.fn(async () => ({}));
+    const create = vi.fn(async () => ({ id: "tomb" }));
+    const tx = {
+      $executeRaw: vi.fn(async () => 1),
+      botAiReplySequence: {
+        create,
+        findMany: vi.fn(async () => [
+          { cancelVersion: 0, id: "seq-meta" },
+          { cancelVersion: 0, id: "seq-evo" },
+        ]),
+        updateMany,
+      },
+      botAiReplySequenceMessage: { deleteMany },
+      botInboundReceipt: {
+        findUnique: vi.fn(async () => null),
+        upsert: vi.fn(async () => ({})),
+      },
+    };
+    await cancelBotAiSequence(prismaFor(tx), {
+      channel: "whatsapp",
+      externalId: "stop-1",
+      phone: "900000000",
+    });
+    expect(updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ cancelVersion: 1 }),
+        where: { id: { in: ["seq-meta", "seq-evo"] } },
+      })
+    );
+    expect(tx.$executeRaw).toHaveBeenCalledTimes(3);
+    expect(deleteMany).toHaveBeenCalledWith({
+      where: { sequenceId: { in: ["seq-meta", "seq-evo"] } },
+    });
+    expect(create).not.toHaveBeenCalled();
+  });
+
   it("cancelamento de STOP é aplicado uma única vez por mensagem", async () => {
     const receiptState: { sequenceCancelledAt: Date | null } = {
       sequenceCancelledAt: null,
     };
-    const sequenceUpsert = vi.fn(async () => ({ id: "seq-1" }));
+    const sequenceCreate = vi.fn(
+      async (_args: { data: Record<string, unknown> }) => ({ id: "seq-1" })
+    );
     const receiptUpsert = vi.fn(async () => ({}));
     const tx = {
       $executeRaw: vi.fn(async () => 1),
-      botAiReplySequence: { upsert: sequenceUpsert },
+      botAiReplySequence: {
+        create: sequenceCreate,
+        findMany: vi.fn(async () => []),
+        updateMany: vi.fn(async () => ({ count: 0 })),
+      },
       botAiReplySequenceMessage: { deleteMany: vi.fn(async () => ({})) },
       botInboundReceipt: {
         findUnique: vi.fn(async () => receiptState),
@@ -300,11 +435,18 @@ describe("bot-ai-sequences — estado persistente", () => {
       phone: "900000000",
     };
     await cancelBotAiSequence(prismaFor(tx), input);
-    expect(sequenceUpsert).toHaveBeenCalledTimes(1);
+    expect(sequenceCreate).toHaveBeenCalledTimes(3);
+    expect(
+      sequenceCreate.mock.calls.map(([args]) => args.data.conversationKey)
+    ).toEqual([
+      "evolution:351900000000",
+      "sms:351900000000",
+      "whatsapp:351900000000",
+    ]);
     expect(receiptUpsert).toHaveBeenCalledTimes(1);
     receiptState.sequenceCancelledAt = new Date();
     await cancelBotAiSequence(prismaFor(tx), input);
-    expect(sequenceUpsert).toHaveBeenCalledTimes(1);
+    expect(sequenceCreate).toHaveBeenCalledTimes(3);
     expect(receiptUpsert).toHaveBeenCalledTimes(1);
   });
 
@@ -332,7 +474,15 @@ describe("bot-ai-sequences — estado persistente", () => {
       prisma,
       new Date("2026-01-01T10:00:09.000Z")
     );
+    expect(updateMany.mock.calls[0][0].data).toEqual({
+      claimToken: null,
+      processingStartedAt: null,
+      status: "PENDING",
+    });
     expect(updateMany.mock.calls[0][0].where.status).toBe("PROCESSING");
+    expect(
+      updateMany.mock.calls[0][0].where.processingStartedAt.lt.getTime()
+    ).toBe(new Date("2026-01-01T09:58:09.000Z").getTime());
     expect(claimed).toHaveLength(2);
     expect(claimed[0].claimToken).not.toBe(claimed[1].claimToken);
     expect(claimed[0].attemptCount).toBe(1);

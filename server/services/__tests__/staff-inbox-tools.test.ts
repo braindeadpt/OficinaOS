@@ -41,6 +41,7 @@ vi.mock("../whatsapp-channel.js", () => ({
 }));
 
 import { botAiReplyAccountKey } from "../bot-ai-sequences.js";
+import { smsCloudReplyAccount } from "../sms-cloud.service.js";
 import { sendConversationText } from "../staff-inbox-tools.js";
 
 const settings = {
@@ -132,6 +133,33 @@ it("pinned SMS replies fail closed when the LAN gateway account changed", async 
   const result = await sendConversationText(...args);
   expect(result).toMatchObject({
     error: "conta SMS de origem indisponível",
+    success: false,
+  });
+  expect(mocks.sendSmsViaCloud).not.toHaveBeenCalled();
+  expect(mocks.sendSms).not.toHaveBeenCalled();
+});
+
+it("pinned Cloud SMS replies use Cloud SMS without the LAN fallback", async () => {
+  const args = baseArgs();
+  args[10] = {
+    account: smsCloudReplyAccount("https://cloud.example"),
+    transport: "sms_cloud",
+  };
+  const result = await sendConversationText(...args);
+  expect(result).toMatchObject({ error: "DEVICE_MISSING", success: false });
+  expect(mocks.sendSmsViaCloud).toHaveBeenCalledTimes(1);
+  expect(mocks.sendSms).not.toHaveBeenCalled();
+});
+
+it("pinned Cloud SMS replies fail closed when the Cloud account changed", async () => {
+  const args = baseArgs();
+  args[10] = {
+    account: smsCloudReplyAccount("https://other-cloud.example"),
+    transport: "sms_cloud",
+  };
+  const result = await sendConversationText(...args);
+  expect(result).toMatchObject({
+    error: "conta SMS Cloud de origem indisponível",
     success: false,
   });
   expect(mocks.sendSmsViaCloud).not.toHaveBeenCalled();

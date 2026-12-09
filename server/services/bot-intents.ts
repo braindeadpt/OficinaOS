@@ -101,6 +101,13 @@ export interface InboundMessage {
    *  o livro de ponto mede a validade do código e a frescura do
    *  registo a partir daqui; ausente → createdAt (hora de receção). */
   sentAt?: string;
+  /** Recibos auxiliares de submissão que têm de ser marcados atomicamente
+   *  com o recibo principal antes de chamar o provider. Uso interno das
+   *  sequências diferidas (não vem do canal). */
+  submissionExternalIds?: string[];
+  /** Linhas da sequência cobertas por esta submissão concreta; ausente fora
+   *  das sequências diferidas. */
+  submissionMessageIds?: string[];
   text: string | null;
   /** wamid da mensagem inbound na Meta — necessário para marcar como lida
    *  com indicador «a escrever…»; o `id` local da fila Cloud não serve. */
@@ -223,10 +230,19 @@ async function upsertBotReceipt(
 ): Promise<boolean> {
   const channel = botReceiptChannel(ctx, t);
   try {
-    await ctx.prisma.botInboundReceipt.upsert({
-      create: { channel, externalId: msg.id, ...data },
-      update: data,
-      where: { channel_externalId: { channel, externalId: msg.id } },
+    await ctx.prisma.$transaction(async (tx) => {
+      await tx.botInboundReceipt.upsert({
+        create: { channel, externalId: msg.id, ...data },
+        update: data,
+        where: { channel_externalId: { channel, externalId: msg.id } },
+      });
+      for (const externalId of msg.submissionExternalIds ?? []) {
+        await tx.botInboundReceipt.upsert({
+          create: { channel, externalId, ...data },
+          update: data,
+          where: { channel_externalId: { channel, externalId } },
+        });
+      }
     });
     return true;
   } catch (err) {
@@ -388,14 +404,22 @@ async function findCustomerJobs(
 }
 
 interface CommittedQuoteDecision {
+  botAiSequenceCancelVersion?: number;
+  botAiSequenceGeneration?: number;
   customerName: string | null;
   decision: "approve" | "reject";
   jobCode: string;
   jobId: string;
   quoteAmount: number;
+  quoteId: string;
+}
+
+function quoteDecisionConfirmationExternalId(quoteId: string): string {
+  return `bot-ai-quote-decision:${quoteId}`;
 }
 
 function quoteDecisionAuditMetadata(raw: unknown): {
+  botAiSequenceCancelVersion?: number;
   botAiSequenceGeneration?: number;
   botAiSequenceId?: string;
   decision: "approve" | "reject";
@@ -406,6 +430,7 @@ function quoteDecisionAuditMetadata(raw: unknown): {
     return null;
   }
   const metadata = raw as {
+    botAiSequenceCancelVersion?: unknown;
     botAiSequenceGeneration?: unknown;
     botAiSequenceId?: unknown;
     decision?: unknown;
@@ -417,6 +442,9 @@ function quoteDecisionAuditMetadata(raw: unknown): {
     typeof metadata.quoteId === "string"
   ) {
     return {
+      ...(typeof metadata.botAiSequenceCancelVersion === "number"
+        ? { botAiSequenceCancelVersion: metadata.botAiSequenceCancelVersion }
+        : {}),
       ...(typeof metadata.botAiSequenceGeneration === "number"
         ? { botAiSequenceGeneration: metadata.botAiSequenceGeneration }
         : {}),
@@ -440,7 +468,12 @@ function quoteDecisionAuditMetadata(raw: unknown): {
 async function findCommittedQuoteDecision(
   ctx: BotReplyCtx,
   msg: InboundMessage,
-  sequence?: { channel: string; generation: number; id: string }
+  sequence?: {
+    cancelVersion: number;
+    channel: string;
+    generation: number;
+    id: string;
+  }
 ): Promise<CommittedQuoteDecision | null> {
   const customers = await findCustomersByPhone(ctx.prisma, msg.fromPhone);
   if (customers.length === 0) {
@@ -474,28 +507,35 @@ async function findCommittedQuoteDecision(
   if (!(audit?.job && parsed)) {
     return null;
   }
-  // Uma geração substituída nunca reenvia quando a original já passou a
-  // fronteira de submissão — essa entrega é aceite/incerta e duplicar era
-  // pior. Sem submissão registada, o worker anterior não chegou ao provider
-  // e esta geração recupera a confirmação obrigatória.
-  if (sequence && parsed.inboundMessageId !== msg.id) {
-    if (
-      parsed.botAiSequenceId !== sequence.id ||
-      typeof parsed.botAiSequenceGeneration !== "number"
-    ) {
-      return null;
-    }
-    const originalExternalId = `bot-ai-sequence:${sequence.id}:${parsed.botAiSequenceGeneration}`;
-    const originalReceipt = await ctx.prisma.botInboundReceipt.findUnique({
+  // Uma confirmação adiada só pode ser recuperada pela mesma versão da
+  // sequência que commitou a decisão. STOP/cancelamento incrementa essa
+  // versão: uma reutilização posterior da linha nunca ressuscita uma
+  // confirmação cancelada. A correspondência exata ao inbound sintético
+  // continua válida para o retry da própria geração.
+  if (
+    sequence &&
+    parsed.inboundMessageId !== msg.id &&
+    (parsed.botAiSequenceId !== sequence.id ||
+      parsed.botAiSequenceCancelVersion !== sequence.cancelVersion)
+  ) {
+    return null;
+  }
+  // A entrega da confirmação acompanha a decisão commitada, não a geração
+  // que a calculou primeiro: se outra geração recuperar e submeter essa
+  // confirmação, este recibo dedicado impede uma terceira repetição. Sem
+  // submissão registada (ou depois de uma rejeição confirmada, que limpa a
+  // marca) a recuperação continua obrigatória.
+  if (sequence) {
+    const confirmationReceipt = await ctx.prisma.botInboundReceipt.findUnique({
       select: { replySubmittedAt: true },
       where: {
         channel_externalId: {
           channel: sequence.channel,
-          externalId: originalExternalId,
+          externalId: quoteDecisionConfirmationExternalId(parsed.quoteId),
         },
       },
     });
-    if (originalReceipt?.replySubmittedAt) {
+    if (confirmationReceipt?.replySubmittedAt) {
       return null;
     }
   }
@@ -507,11 +547,15 @@ async function findCommittedQuoteDecision(
     return null;
   }
   return {
+    ...(parsed.botAiSequenceGeneration === undefined
+      ? {}
+      : { botAiSequenceGeneration: parsed.botAiSequenceGeneration }),
     customerName: customers[0]?.name ?? null,
     decision: parsed.decision,
     jobCode: audit.job.jobCode,
     jobId: audit.job.id,
     quoteAmount: quote.amount.toNumber(),
+    quoteId: parsed.quoteId,
   };
 }
 
@@ -697,6 +741,7 @@ async function executeCloudAction(
   customers: { id: string; name: string }[],
   replyText: string,
   sequenceAuthority?: {
+    cancelVersion: number;
     claimToken: string;
     generation: number;
     sequenceId: string;
@@ -832,6 +877,7 @@ export async function composeReply(
     /** Posse da sequência diferida — decisões de orçamento só commitam
      *  enquanto esta geração mantiver o lock/liderança. */
     sequenceAuthority?: {
+      cancelVersion: number;
       claimToken: string;
       generation: number;
       sequenceId: string;
@@ -952,6 +998,7 @@ async function replyFromCloudResult(args: {
   plainText: boolean;
   res: NonNullable<Awaited<ReturnType<typeof askBotAi>>>;
   sequenceAuthority?: {
+    cancelVersion: number;
     claimToken: string;
     generation: number;
     sequenceId: string;
@@ -1113,7 +1160,9 @@ export interface InboundTransport {
    *  canal não devolve ids (SMS, envio suprimido). */
   sendWithId?: (
     text: string,
-    allowedPause?: Date
+    allowedPause?: Date,
+    submissionExternalIds?: string[],
+    submissionMessageIds?: string[]
   ) => Promise<{
     messageId?: string;
     metaError?: TransportMetaError;
@@ -1165,9 +1214,7 @@ async function pontoClaimedReply(
     return null;
   }
   if (isStopText(msg.text ?? "")) {
-    await revokeConsentForPhone(ctx.prisma, msg.fromPhone).catch((err) =>
-      ctx.log.warn({ err }, `${t.channelLabel}: revogação PARAR falhou`)
-    );
+    await revokeConsentAndCancelAiSequence(ctx, msg);
   }
   return {
     reply: { customerName: null, escalate: false, jobId: null, text: "" },
@@ -1178,12 +1225,17 @@ async function pontoClaimedReply(
 export async function revokeConsentForStop(
   prisma: PrismaClient,
   phone: string,
-  text: string | null | undefined
+  text: string | null | undefined,
+  route?: { channel: string; externalId?: string }
 ): Promise<void> {
   if (!(text && isStopText(text))) {
     return;
   }
-  await revokeConsentForPhone(prisma, phone).catch(() => undefined);
+  await revokeConsentAndCancelAiSequenceForPhone(prisma, {
+    channel: route?.channel ?? "whatsapp",
+    externalId: route?.externalId,
+    phone,
+  });
 }
 
 async function applyConversationAiLimit(
@@ -1318,9 +1370,12 @@ async function sendAndRecordReply(
   let metaError: TransportMetaError | undefined;
   try {
     if (t.sendWithId) {
-      const result = allowedPause
-        ? await t.sendWithId(text, allowedPause)
-        : await t.sendWithId(text);
+      const result = await t.sendWithId(
+        text,
+        allowedPause,
+        msg.submissionExternalIds,
+        msg.submissionMessageIds
+      );
       sent = result.success;
       uncertain = result.uncertain === true;
       messageId = result.messageId;
@@ -1898,17 +1953,20 @@ async function handlePausedConversationMessage(
 /** Revoga o consentimento e cancela a fila da IA na mesma transação.
  *  Se qualquer parte falhar, a transação reverte as duas: a mensagem volta
  *  à fila e o opt-out nunca fica meio aplicado. */
-async function revokeConsentAndCancelAiSequence(
-  ctx: BotReplyCtx,
-  msg: InboundMessage
+export async function revokeConsentAndCancelAiSequenceForPhone(
+  prisma: PrismaClient,
+  input: {
+    channel: string;
+    externalId?: string;
+    phone: string;
+  }
 ): Promise<void> {
-  const channel = ctx.ai?.channel ?? ctx.inbox?.channel ?? "whatsapp";
-  await ctx.prisma.$transaction(async (tx) => {
+  await prisma.$transaction(async (tx) => {
     const settings = await tx.shopSettings.findUnique({
       select: { countryCode: true },
       where: { id: "default" },
     });
-    const customers = await findCustomersByPhone(tx, msg.fromPhone);
+    const customers = await findCustomersByPhone(tx, input.phone);
     for (const customer of customers) {
       await tx.customer.update({
         data: { whatsappConsent: false, whatsappConsentAt: null },
@@ -1916,11 +1974,22 @@ async function revokeConsentAndCancelAiSequence(
       });
     }
     await cancelBotAiSequenceInTransaction(tx, {
-      channel,
+      channel: input.channel,
       countryCode: settings?.countryCode ?? "PT",
-      externalId: msg.id,
-      phone: msg.fromPhone,
+      externalId: input.externalId,
+      phone: input.phone,
     });
+  });
+}
+
+async function revokeConsentAndCancelAiSequence(
+  ctx: BotReplyCtx,
+  msg: InboundMessage
+): Promise<void> {
+  await revokeConsentAndCancelAiSequenceForPhone(ctx.prisma, {
+    channel: ctx.ai?.channel ?? ctx.inbox?.channel ?? "whatsapp",
+    externalId: msg.id,
+    phone: msg.fromPhone,
   });
 }
 
@@ -1958,13 +2027,12 @@ async function recoverCommittedQuoteDecision(args: {
   handoffRetry: HandoffRetryState;
   inboxRecord: { conversationId: string } | null;
   msg: InboundMessage;
-  sequence?: { channel: string; generation: number; id: string };
   t: InboundTransport;
 }): Promise<InboundResult | null> {
-  const { convState, ctx, handoffRetry, inboxRecord, msg, sequence, t } = args;
+  const { convState, ctx, handoffRetry, inboxRecord, msg, t } = args;
   let committedQuote: CommittedQuoteDecision | null = null;
   try {
-    committedQuote = await findCommittedQuoteDecision(ctx, msg, sequence);
+    committedQuote = await findCommittedQuoteDecision(ctx, msg);
   } catch (err) {
     ctx.log.warn(
       { err },
@@ -1987,6 +2055,13 @@ async function recoverCommittedQuoteDecision(args: {
     text: committedQuoteConfirmation(ctx, committedQuote),
     via: "regra",
   };
+  const recoveryMsg: InboundMessage = {
+    ...msg,
+    submissionExternalIds: [
+      ...(msg.submissionExternalIds ?? []),
+      quoteDecisionConfirmationExternalId(committedQuote.quoteId),
+    ],
+  };
   return finalizeInboundReply({
     aiRepliesForSummary: convState?.aiReplyCount ?? 0,
     ctx,
@@ -1994,10 +2069,78 @@ async function recoverCommittedQuoteDecision(args: {
     inboxRecord,
     limitHandled: false,
     limitPausedAt: undefined,
-    msg,
+    msg: recoveryMsg,
     out: recovered,
     t,
   });
+}
+
+type SequenceSlotTx = Pick<
+  DbClient,
+  "$executeRaw" | "botAiReplySequence" | "botInboundReceipt"
+>;
+
+async function resolveSequenceSlotInheritance(
+  tx: SequenceSlotTx,
+  sequence: ClaimedBotAiSequence,
+  owned: {
+    aiReplySlotClaimedAt: Date | null;
+    pendingAiReplySlotClaimedAt: Date | null;
+  }
+): Promise<{
+  clearPendingSlot: boolean;
+  inheritedSlot: Date | null;
+  needsClaim: boolean;
+}> {
+  if (owned.aiReplySlotClaimedAt != null) {
+    return {
+      clearPendingSlot: false,
+      inheritedSlot: owned.aiReplySlotClaimedAt,
+      needsClaim: false,
+    };
+  }
+  let rejectedPriorSubmission = false;
+  if (sequence.generation > 1) {
+    const priorReceipt = await tx.botInboundReceipt.findUnique({
+      select: {
+        replyDoneAt: true,
+        replyFailedAt: true,
+        replySubmittedAt: true,
+      },
+      where: {
+        channel_externalId: {
+          channel: sequence.channel,
+          externalId: `bot-ai-sequence:${sequence.id}:${sequence.generation - 1}`,
+        },
+      },
+    });
+    const priorInFlight = Boolean(
+      priorReceipt?.replySubmittedAt &&
+        priorReceipt.replyDoneAt == null &&
+        priorReceipt.replyFailedAt == null
+    );
+    if (
+      priorInFlight ||
+      (!priorReceipt && owned.pendingAiReplySlotClaimedAt != null)
+    ) {
+      // A reserva da geração anterior só pode ser herdada ou consumida
+      // quando o resultado do transporte estiver persistido. Esta
+      // composição tenta de novo no próximo ciclo em vez de gastar AT2.
+      throw new Error("Previous sequence submission is unresolved");
+    }
+    rejectedPriorSubmission = Boolean(
+      priorReceipt?.replyFailedAt && priorReceipt.replySubmittedAt == null
+    );
+  }
+  const canInherit = Boolean(
+    rejectedPriorSubmission && owned.pendingAiReplySlotClaimedAt != null
+  );
+  return {
+    clearPendingSlot:
+      owned.pendingAiReplySlotClaimedAt != null && sequence.generation > 1,
+    inheritedSlot: canInherit ? owned.pendingAiReplySlotClaimedAt : null,
+    needsClaim: !canInherit,
+  };
 }
 
 function reserveSequenceSlot(
@@ -2013,6 +2156,7 @@ function reserveSequenceSlot(
     const owned = await tx.botAiReplySequence.findUnique({
       select: {
         aiReplySlotClaimedAt: true,
+        pendingAiReplySlotClaimedAt: true,
         claimToken: true,
         generation: true,
         status: true,
@@ -2027,15 +2171,19 @@ function reserveSequenceSlot(
     ) {
       throw new Error("Sequence claim expired");
     }
+    const slot = await resolveSequenceSlotInheritance(tx, sequence, owned);
     if (
-      owned.aiReplySlotClaimedAt == null &&
+      slot.needsClaim &&
       !(await claimAiReplySlot(tx, conversationId, limit, now))
     ) {
       return false;
     }
     await tx.botAiReplySequence.update({
       data: {
-        aiReplySlotClaimedAt: owned.aiReplySlotClaimedAt ?? now,
+        aiReplySlotClaimedAt: slot.inheritedSlot ?? now,
+        pendingAiReplySlotClaimedAt: slot.clearPendingSlot
+          ? null
+          : owned.pendingAiReplySlotClaimedAt,
         reservedGeneration: sequence.generation,
         reservedReply: JSON.stringify(out),
       },
@@ -2043,6 +2191,226 @@ function reserveSequenceSlot(
     });
     return true;
   });
+}
+
+async function assertPriorSequenceSubmissionResolved(
+  ctx: BotReplyCtx,
+  sequence: ClaimedBotAiSequence
+): Promise<void> {
+  if (sequence.generation <= 1) {
+    return;
+  }
+  const priorReceipt = await ctx.prisma.botInboundReceipt.findUnique({
+    select: {
+      replyDoneAt: true,
+      replyFailedAt: true,
+      replySubmittedAt: true,
+    },
+    where: {
+      channel_externalId: {
+        channel: sequence.channel,
+        externalId: `bot-ai-sequence:${sequence.id}:${sequence.generation - 1}`,
+      },
+    },
+  });
+  if (
+    priorReceipt?.replySubmittedAt &&
+    priorReceipt.replyDoneAt == null &&
+    priorReceipt.replyFailedAt == null
+  ) {
+    throw new Error("Previous sequence submission is unresolved");
+  }
+}
+
+function sequenceClaimMatches(
+  fresh: {
+    claimToken: string | null;
+    generation: number;
+    status: string;
+  } | null,
+  sequence: ClaimedBotAiSequence
+): boolean {
+  return Boolean(
+    fresh &&
+      fresh.generation === sequence.generation &&
+      fresh.claimToken === sequence.claimToken &&
+      fresh.status === "PROCESSING"
+  );
+}
+
+function deferredAiAvailable(
+  conversation: { aiPausedAt: Date | null } | null,
+  ctx: BotReplyCtx
+): boolean {
+  return Boolean(
+    !conversation?.aiPausedAt &&
+      ctx.ai?.enabled &&
+      ctx.ai.modules.includes(ctx.ai.module)
+  );
+}
+
+async function finishClaimedSequence(
+  ctx: BotReplyCtx,
+  sequence: ClaimedBotAiSequence,
+  processedMessageIds: string[],
+  uncertainReply?: string
+): Promise<void> {
+  const input = {
+    claimToken: sequence.claimToken,
+    generation: sequence.generation,
+    processedMessageIds,
+    sequenceId: sequence.id,
+  };
+  if (uncertainReply === undefined) {
+    await finishBotAiSequenceSuccess(ctx.prisma, input);
+    return;
+  }
+  await completeUncertainBotAiSequence(ctx.prisma, {
+    ...input,
+    uncertainReply,
+  });
+}
+
+async function resetRejectedSequenceSubmission(
+  ctx: BotReplyCtx,
+  sequence: ClaimedBotAiSequence,
+  processedMessageIds: string[]
+): Promise<void> {
+  await ctx.prisma
+    .$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT "id" FROM "bot_ai_reply_sequences" WHERE "id" = ${sequence.id} FOR UPDATE`;
+      await tx.botAiReplySequenceMessage.updateMany({
+        data: { submittedGeneration: null },
+        where: {
+          id: { in: processedMessageIds },
+          sequenceId: sequence.id,
+          submittedGeneration: sequence.generation,
+        },
+      });
+    })
+    .catch((err) =>
+      ctx.log.warn({ err }, "sequência IA: limpeza de rejeição falhou")
+    );
+}
+
+async function settleClaimedSequenceResult(
+  ctx: BotReplyCtx,
+  sequence: ClaimedBotAiSequence,
+  result: InboundResult,
+  processedMessageIds: string[]
+): Promise<void> {
+  if (
+    result.uncertainDelivery &&
+    !result.receiptIncomplete &&
+    !result.handoffIncomplete
+  ) {
+    // Entrega incerta fica com a fronteira de submissão preservada no
+    // recibo e o texto arquivado na sequência para reconciliação humana;
+    // sem um ack do provider, repetir automaticamente podia duplicar.
+    await finishClaimedSequence(
+      ctx,
+      sequence,
+      processedMessageIds,
+      result.reply.text
+    );
+    return;
+  }
+  if (result.sent && !result.receiptIncomplete && !result.handoffIncomplete) {
+    await finishClaimedSequence(ctx, sequence, processedMessageIds);
+    return;
+  }
+  if (result.transportFailed && !result.uncertainDelivery) {
+    await resetRejectedSequenceSubmission(ctx, sequence, processedMessageIds);
+  }
+  await retryClaimedBotAiSequence(ctx.prisma, sequence);
+}
+
+async function recoverSequenceQuoteDecision(args: {
+  activeMessages: ClaimedBotAiSequence["messages"];
+  conversation: { aiPausedAt: Date | null; aiReplyCount: number } | null;
+  ctx: BotReplyCtx;
+  handoffRetry: HandoffRetryState;
+  inboxRecord: { conversationId: string } | null;
+  sequence: ClaimedBotAiSequence;
+  synthetic: InboundMessage;
+  t: InboundTransport;
+}): Promise<{ processedMessageIds?: string[]; result?: InboundResult }> {
+  const {
+    activeMessages,
+    conversation,
+    ctx,
+    handoffRetry,
+    inboxRecord,
+    sequence,
+    synthetic,
+    t,
+  } = args;
+  let committedQuote: CommittedQuoteDecision | null = null;
+  try {
+    committedQuote = await findCommittedQuoteDecision(ctx, synthetic, {
+      cancelVersion: sequence.cancelVersion,
+      channel: sequence.channel,
+      generation: sequence.generation,
+      id: sequence.id,
+    });
+  } catch (err) {
+    ctx.log.warn(
+      { err },
+      `${t.channelLabel}: leitura da decisão commitada falhou`
+    );
+    return {
+      result: {
+        receiptIncomplete: true,
+        reply: { customerName: null, escalate: false, jobId: null, text: "" },
+        sent: false,
+      },
+    };
+  }
+  if (!committedQuote) {
+    return {};
+  }
+  const decisionGeneration = committedQuote.botAiSequenceGeneration;
+  const coveredIds = activeMessages
+    .filter(
+      (message) =>
+        decisionGeneration === undefined ||
+        (message.sequenceGeneration ?? sequence.generation) <=
+          decisionGeneration
+    )
+    .map((message) => message.id);
+  // Mensagens já cobertas por uma submissão anterior não podem provar que a
+  // confirmação ficou por enviar. Sem nada para cobrir, a decisão antiga é
+  // histórico da sequência — não deve voltar a sair antes de perguntas novas.
+  if (coveredIds.length === 0) {
+    return {};
+  }
+  const recovered: BotReply = {
+    customerName: committedQuote.customerName,
+    escalate: false,
+    jobCode: committedQuote.jobCode,
+    jobId: committedQuote.jobId,
+    text: committedQuoteConfirmation(ctx, committedQuote),
+    via: "regra",
+  };
+  const recoveryMsg: InboundMessage = {
+    ...synthetic,
+    submissionExternalIds: [
+      quoteDecisionConfirmationExternalId(committedQuote.quoteId),
+    ],
+    submissionMessageIds: coveredIds,
+  };
+  const result = await finalizeInboundReply({
+    aiRepliesForSummary: conversation?.aiReplyCount ?? 0,
+    ctx,
+    handoffRetry,
+    inboxRecord,
+    limitHandled: false,
+    limitPausedAt: undefined,
+    msg: recoveryMsg,
+    out: recovered,
+    t,
+  });
+  return { processedMessageIds: coveredIds, result };
 }
 
 /**
@@ -2056,44 +2424,15 @@ export async function processClaimedBotAiSequence(
   t: InboundTransport,
   beforeAiCall?: () => Promise<void>
 ): Promise<void> {
-  const finish = async (uncertainReply?: string) => {
-    const input = {
-      claimToken: sequence.claimToken,
-      generation: sequence.generation,
-      processedMessageIds: sequence.messages.map((m) => m.id),
-      sequenceId: sequence.id,
-    };
-    if (uncertainReply === undefined) {
-      await finishBotAiSequenceSuccess(ctx.prisma, input);
-      return;
-    }
-    await completeUncertainBotAiSequence(ctx.prisma, {
-      ...input,
-      uncertainReply,
-    });
-  };
-
-  const settle = async (result: InboundResult) => {
-    if (
-      result.uncertainDelivery &&
-      !result.receiptIncomplete &&
-      !result.handoffIncomplete
-    ) {
-      // Entrega incerta fica com a fronteira de submissão preservada no
-      // recibo e o texto arquivado na sequência para reconciliação humana;
-      // sem um ack do provider, repetir automaticamente podia duplicar.
-      await finish(result.reply.text);
-    } else if (
-      result.sent &&
-      !result.receiptIncomplete &&
-      !result.handoffIncomplete
-    ) {
-      await finish();
-    } else {
-      await retryClaimedBotAiSequence(ctx.prisma, sequence);
-    }
-  };
-  const latest = sequence.messages.at(-1);
+  const activeMessages = sequence.messages.filter(
+    (message) => message.submittedGeneration == null
+  );
+  let processedMessageIds = activeMessages.map((message) => message.id);
+  const finish = (uncertainReply?: string) =>
+    finishClaimedSequence(ctx, sequence, processedMessageIds, uncertainReply);
+  const settle = (result: InboundResult) =>
+    settleClaimedSequenceResult(ctx, sequence, result, processedMessageIds);
+  const latest = activeMessages.at(-1);
   if (!latest) {
     await finish();
     return;
@@ -2101,13 +2440,17 @@ export async function processClaimedBotAiSequence(
 
   const conversation = await ctx.prisma.inboxConversation.findUnique({
     select: { aiPausedAt: true, aiReplyCount: true, id: true },
-    where: { conversationKey: sequence.conversationKey },
+    where: {
+      conversationKey:
+        sequence.inboxConversationKey ?? sequence.conversationKey,
+    },
   });
   const synthetic: InboundMessage = {
     createdAt: latest.messageCreatedAt.toISOString(),
-    fromPhone: sequence.phone,
+    fromPhone: latest.senderPhone ?? sequence.phone,
     id: `bot-ai-sequence:${sequence.id}:${sequence.generation}`,
     messageType: "text",
+    submissionMessageIds: processedMessageIds,
     text: latest.text,
   };
   const sequenceMessageIds = sequence.messages
@@ -2134,31 +2477,28 @@ export async function processClaimedBotAiSequence(
     await settle(gate.result);
     return;
   }
-  // Se um crash aconteceu depois de a decisão commitar mas antes da
-  // confirmação ficar concluída, a recuperação reenvia exatamente essa
-  // confirmação — nunca se pede uma segunda decisão à Cloud.
-  const recoveredQuote = await recoverCommittedQuoteDecision({
-    convState: conversation ?? null,
+  await assertPriorSequenceSubmissionResolved(ctx, sequence);
+  // Uma decisão commitada envia primeiro a confirmação obrigatória e só
+  // cobre as mensagens da geração dessa decisão; perguntas mais novas ficam
+  // pendentes para a passagem seguinte da sequência.
+  const recoveredQuote = await recoverSequenceQuoteDecision({
+    activeMessages,
+    conversation: conversation ?? null,
     ctx,
     handoffRetry: gate.handoffRetry,
     inboxRecord,
-    msg: synthetic,
-    sequence: {
-      channel: sequence.channel,
-      generation: sequence.generation,
-      id: sequence.id,
-    },
+    sequence,
+    synthetic,
     t,
   });
-  if (recoveredQuote) {
-    await settle(recoveredQuote);
+  if (recoveredQuote.processedMessageIds) {
+    processedMessageIds = recoveredQuote.processedMessageIds;
+  }
+  if (recoveredQuote.result) {
+    await settle(recoveredQuote.result);
     return;
   }
-  if (
-    conversation?.aiPausedAt ||
-    !ctx.ai?.enabled ||
-    !ctx.ai.modules.includes(ctx.ai.module)
-  ) {
+  if (!deferredAiAvailable(conversation ?? null, ctx)) {
     await finish();
     return;
   }
@@ -2169,30 +2509,23 @@ export async function processClaimedBotAiSequence(
     ? JSON.parse(reserved)
     : await composeReply(ctx, synthetic, t.plainText, {
         beforeAiCall,
-        additionalUserMessages: sequence.messages
-          .slice(0, -1)
-          .map((m) => m.text),
+        additionalUserMessages: activeMessages.slice(0, -1).map((m) => m.text),
         allowQuoteDecision: t.allowQuoteDecision,
         inboxRecord: inboxRecord ?? undefined,
         sequenceAuthority: {
+          cancelVersion: sequence.cancelVersion,
           claimToken: sequence.claimToken,
           generation: sequence.generation,
           sequenceId: sequence.id,
         },
       });
-
   // Texto novo ou cancelamento durante a chamada à IA invalida esta geração —
   // verificação imediatamente antes do envio.
   const fresh = await ctx.prisma.botAiReplySequence.findUnique({
     select: { generation: true, claimToken: true, status: true },
     where: { id: sequence.id },
   });
-  if (
-    !fresh ||
-    fresh.generation !== sequence.generation ||
-    fresh.claimToken !== sequence.claimToken ||
-    fresh.status !== "PROCESSING"
-  ) {
+  if (!sequenceClaimMatches(fresh, sequence)) {
     await requeueInterruptedBotAiSequence(
       ctx.prisma,
       sequence.id,
@@ -2483,8 +2816,11 @@ export async function handleInboundMessage(
   if (ctx.pontoOnly) {
     // O bot de clientes não responde nem regista neste modo, mas STOP/PARAR
     // continua a ser uma revogação legal de consentimento de contactos já
-    // existentes — nunca pode ser engolido pela mudança de modo.
-    await revokeConsentForStop(ctx.prisma, msg.fromPhone, msg.text);
+    // existentes — nunca pode ser engolido pela mudança de modo. A fila
+    // diferida cancela-se na mesma transação; a confirmação fica suprimida.
+    if (isStopText(msg.text ?? "")) {
+      await revokeConsentAndCancelAiSequence(ctx, msg);
+    }
     return null;
   }
   const stop = await prepareStopRevocation(ctx, msg, t);

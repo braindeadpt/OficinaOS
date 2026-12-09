@@ -110,11 +110,24 @@ function makeSettings(over: Record<string, unknown> = {}) {
 }
 
 function makePrisma(staffUsers: unknown[] = [], customers: unknown[] = []) {
-  return {
+  const prisma = {
+    $executeRaw: vi.fn(() => Promise.resolve(1)),
     // findCustomersByPhone (bot-intents) pré-filtra em SQL sobre os
     // dígitos e lê o país da loja em shopSettings — o mock devolve as
     // fichas ao $queryRaw e deixa o casamento exato em memória decidir.
     $queryRaw: vi.fn(() => Promise.resolve(customers)),
+    botAiReplySequence: {
+      create: vi.fn(() => Promise.resolve({ id: "seq" })),
+      findMany: vi.fn(() => Promise.resolve([])),
+      updateMany: vi.fn(() => Promise.resolve({ count: 0 })),
+    },
+    botAiReplySequenceMessage: {
+      deleteMany: vi.fn(() => Promise.resolve({})),
+    },
+    botInboundReceipt: {
+      findUnique: vi.fn(() => Promise.resolve(null)),
+      upsert: vi.fn(() => Promise.resolve({})),
+    },
     customer: {
       findMany: vi.fn(() => Promise.resolve(customers)),
       update: vi.fn(() => Promise.resolve({})),
@@ -130,6 +143,11 @@ function makePrisma(staffUsers: unknown[] = [], customers: unknown[] = []) {
     },
     user: { findMany: vi.fn(() => Promise.resolve(staffUsers)) },
   };
+  return Object.assign(prisma, {
+    $transaction: vi.fn((fn: (tx: typeof prisma) => Promise<unknown>) =>
+      fn(prisma)
+    ),
+  });
 }
 
 function makeCtx(prisma: ReturnType<typeof makePrisma>) {

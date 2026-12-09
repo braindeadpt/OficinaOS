@@ -7,6 +7,7 @@ import { documentLocaleForCountry } from "../lib/document-locale.js";
 import { getOrCreateShopSettings } from "../repositories/settings.repository.js";
 import type { DbClient } from "../repositories/types.js";
 import { isModuleEnabled } from "../utils/modules.js";
+import { botAiReplyAccountKey } from "./bot-ai-sequences.js";
 import {
   type BotReplyCtx,
   handleInboundMessage,
@@ -55,6 +56,12 @@ interface CloudSmsItem {
 export interface CloudCredentials {
   apiUrl: string;
   token: string;
+}
+
+/** Fingerprint da rota Cloud SMS da loja. Não usa o token — segredos não
+ *  viram identificadores persistidos, mesmo hashados. */
+export function smsCloudReplyAccount(apiUrl: string): string {
+  return botAiReplyAccountKey("sms_cloud", apiUrl);
 }
 
 /**
@@ -241,6 +248,10 @@ async function processReceived(
       // POR_VALIDAR (sem localização); user.pontoSmsAllowed é o gate.
       ponto: { transport: "sms" },
       plainText: true,
+      replyRoute: {
+        account: smsCloudReplyAccount(c.apiUrl),
+        transport: "sms_cloud",
+      },
       send: async (text) => {
         const r = await sendSmsViaCloud(c, {
           dedupeId: `bot-${item.id}`,

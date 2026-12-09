@@ -286,6 +286,7 @@ describe("composeReply — transporte WP0.4 (regras na Cloud)", () => {
     const { ctx } = makeCtx({ ai: aiCfg, customers: [cust], jobs: [job()] });
     const out = await composeReply(ctx, msg("sim"), false, {
       sequenceAuthority: {
+        cancelVersion: 0,
         claimToken: "claim-1",
         generation: 3,
         sequenceId: "seq-1",
@@ -296,6 +297,7 @@ describe("composeReply — transporte WP0.4 (regras na Cloud)", () => {
       expect.anything(),
       expect.objectContaining({
         sequenceAuthority: {
+          cancelVersion: 0,
           claimToken: "claim-1",
           generation: 3,
           sequenceId: "seq-1",

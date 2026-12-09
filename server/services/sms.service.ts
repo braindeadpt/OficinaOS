@@ -13,7 +13,6 @@ import {
   type BotReplyCtx,
   handleInboundMessage,
   isStopText,
-  revokeConsentForPhone,
   revokeConsentForStop,
 } from "./bot-intents.js";
 import { recordInboundMessage } from "./inbox.service.js";
@@ -187,7 +186,9 @@ export async function handleInboundSms(
   // exceção legal: revoga consentimento mesmo sem módulo.
   if (inboxEnabled && !isModuleEnabled(settings, "sms")) {
     if (settings.shopMode === "ponto_only") {
-      await revokeConsentForStop(prisma, fromPhone, text);
+      await revokeConsentForStop(prisma, fromPhone, text, {
+        channel: "sms",
+      }).catch((err) => log.warn({ err }, "sms: revogação STOP falhou"));
       return;
     }
     await recordInboundMessage(prisma, log, {
@@ -196,7 +197,9 @@ export async function handleInboundSms(
       text,
     }).catch((err) => log.warn({ err }, "sms: inbox record falhou"));
     if (isStopText(text)) {
-      await revokeConsentForPhone(prisma, fromPhone).catch(() => undefined);
+      await revokeConsentForStop(prisma, fromPhone, text, {
+        channel: "sms",
+      }).catch((err) => log.warn({ err }, "sms: revogação STOP falhou"));
     }
     return;
   }

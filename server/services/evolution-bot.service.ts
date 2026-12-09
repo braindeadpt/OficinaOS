@@ -13,7 +13,6 @@ import {
   handleInboundMessage,
   type InboundMessage,
   isStopText,
-  revokeConsentForPhone,
   revokeConsentForStop,
 } from "./bot-intents.js";
 import {
@@ -663,8 +662,11 @@ async function processParsed(
       // PARAR/STOP — a revogação de consentimento é legal e corre na
       // mesma (§E.9/G.7), senão os avisos continuavam autorizados.
       if (parsed.text && isStopText(parsed.text)) {
-        await revokeConsentForPhone(prisma, parsed.fromPhone).catch(
-          () => undefined
+        await revokeConsentForStop(prisma, parsed.fromPhone, parsed.text, {
+          channel: "evolution",
+          externalId: msg.id,
+        }).catch((err) =>
+          log.warn({ err }, "evolution: revogação STOP falhou")
         );
       }
       return false;
@@ -675,7 +677,10 @@ async function processParsed(
     // Mensagens que não foram reclamadas pelo ponto são de clientes: no
     // modo standalone não há bot nem registo de clientes. STOP ainda
     // revoga consentimento legado, sem resposta.
-    await revokeConsentForStop(prisma, parsed.fromPhone, parsed.text);
+    await revokeConsentForStop(prisma, parsed.fromPhone, parsed.text, {
+      channel: "evolution",
+      externalId: msg.id,
+    }).catch((err) => log.warn({ err }, "evolution: revogação STOP falhou"));
     return false;
   }
   if (inboxEnabled) {
@@ -690,7 +695,10 @@ async function processParsed(
   if (!botOpen) {
     // Modo só-inbox: nada de respostas — mas PARAR/STOP é legal e
     // revoga consentimento mesmo sem o módulo do bot.
-    await revokeConsentForStop(prisma, parsed.fromPhone, parsed.text);
+    await revokeConsentForStop(prisma, parsed.fromPhone, parsed.text, {
+      channel: "evolution",
+      externalId: msg.id,
+    }).catch((err) => log.warn({ err }, "evolution: revogação STOP falhou"));
     return false;
   }
   return processOne(
@@ -781,6 +789,14 @@ async function processOne(
   // diária não foi realmente usada: devolve-a para um cliente abusivo
   // não esgotar o teto dos outros.
   if (out === null || out.reply.text.length === 0) {
+    dayCount -= 1;
+  } else if (
+    out.receiptIncomplete &&
+    out.transportFailed !== true &&
+    out.uncertainDelivery !== true
+  ) {
+    // O envio nunca chegou ao transporte quando a gravação local falhou
+    // antes da submissão: a reserva diária não foi usada e volta atrás.
     dayCount -= 1;
   }
   return Boolean(out?.receiptIncomplete);

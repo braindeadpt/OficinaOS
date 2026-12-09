@@ -369,6 +369,38 @@ describe("handleEvolutionInbound — proteções anti-ban", () => {
     expect(mocks.handleInboundMessage).toHaveBeenCalledTimes(2);
   });
 
+  it("falha local antes do transporte devolve a vaga diária para a reentrega", async () => {
+    vi.resetModules();
+    const fresh = await import("../evolution-bot.service.js");
+    mocks.getOrCreateShopSettings.mockResolvedValue({
+      ...SETTINGS,
+      whatsappBotDailyCap: 1,
+    });
+    mocks.handleInboundMessage.mockResolvedValueOnce({
+      receiptIncomplete: true,
+      reply: { text: "resposta" },
+      sent: false,
+    } as never);
+    const first = fresh.handleEvolutionInbound(
+      prisma,
+      log,
+      undefined,
+      envelope()
+    );
+    await vi.runAllTimersAsync();
+    await first;
+
+    const second = fresh.handleEvolutionInbound(
+      prisma,
+      log,
+      undefined,
+      envelope()
+    );
+    await vi.runAllTimersAsync();
+    await second;
+    expect(mocks.handleInboundMessage).toHaveBeenCalledTimes(2);
+  });
+
   it("PARAR acima do teto diário revoga na mesma — envio suprimido", async () => {
     // Módulo fresco — dayCount/seenMessageIds limpos; cap=0 → teto já
     // excedido na primeira mensagem.
@@ -411,24 +443,40 @@ describe("handleEvolutionInbound — proteções anti-ban", () => {
       username: "rui",
     };
     const customerUpdate = vi.fn(() => Promise.resolve({}));
-    const prismaFull = {
-      // revokeConsentForPhone usa a findCustomersByPhone real (a
-      // versão interna do módulo): o pré-filtro é SQL sobre os
-      // dígitos ($queryRaw) e o país da loja lê-se em shopSettings —
-      // o casamento exato faz-se em memória sobre estas fichas.
-      $queryRaw: vi.fn(async () => [
+    const queryRaw = vi.fn(async () => [
+      { id: "cust-1", name: "Rui", phone: "+351912345678" },
+    ]);
+    const customer = {
+      findMany: vi.fn(async () => [
         { id: "cust-1", name: "Rui", phone: "+351912345678" },
       ]),
-      customer: {
-        findMany: vi.fn(async () => [
-          { id: "cust-1", name: "Rui", phone: "+351912345678" },
-        ]),
-        update: customerUpdate,
+      update: customerUpdate,
+    };
+    const shopSettings = {
+      findUnique: vi.fn(async () => ({ countryCode: "PT" })),
+      update: mocks.updateSettings,
+    };
+    const tx = {
+      $executeRaw: vi.fn(async () => 1),
+      $queryRaw: queryRaw,
+      botAiReplySequence: {
+        create: vi.fn(async () => ({ id: "seq" })),
+        findMany: vi.fn(async () => []),
+        updateMany: vi.fn(async () => ({ count: 0 })),
       },
-      shopSettings: {
-        findUnique: vi.fn(async () => ({ countryCode: "PT" })),
-        update: mocks.updateSettings,
+      botAiReplySequenceMessage: { deleteMany: vi.fn(async () => ({})) },
+      botInboundReceipt: {
+        findUnique: vi.fn(async () => null),
+        upsert: vi.fn(async () => ({})),
       },
+      customer,
+      shopSettings,
+    };
+    const prismaFull = {
+      $queryRaw: queryRaw,
+      $transaction: vi.fn(async (fn) => fn(tx)),
+      customer,
+      shopSettings,
       user: { findMany: vi.fn(async () => [staff]) },
     } as never;
     mocks.getOrCreateShopSettings.mockResolvedValue({
