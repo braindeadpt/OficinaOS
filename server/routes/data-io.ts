@@ -367,12 +367,16 @@ export const dataIoRoutes: FastifyPluginAsync = async (app) => {
 
   app.get("/import/batches", { preHandler: dataIoPermission }, async (req) => {
     const query = z
-      .object({ entity: z.enum(IMPORT_ENTITIES).optional() })
+      .object({
+        entity: z.enum(IMPORT_ENTITIES).optional(),
+        offset: z.coerce.number().int().min(0).max(100_000).default(0),
+      })
       .safeParse(req.query);
     if (!query.success) {
       throw new AppError("VALIDATION_ERROR");
     }
-    return await app.prisma.importBatch.findMany({
+    const take = 20;
+    const batches = await app.prisma.importBatch.findMany({
       orderBy: { createdAt: "desc" },
       select: {
         createdAt: true,
@@ -390,9 +394,14 @@ export const dataIoRoutes: FastifyPluginAsync = async (app) => {
         undoneAt: true,
         updatedCount: true,
       },
-      take: 20,
+      skip: query.data.offset,
+      take: take + 1,
       where: query.data.entity ? { entity: query.data.entity } : {},
     });
+    return {
+      items: batches.slice(0, take),
+      nextOffset: batches.length > take ? query.data.offset + take : null,
+    };
   });
 
   app.post(

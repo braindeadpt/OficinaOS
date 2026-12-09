@@ -1449,13 +1449,31 @@ function ImportBatchesCard() {
     { entity: string; rowNo: number }[]
   >([]);
   const [undoingId, setUndoingId] = useState<string | null>(null);
+  const [nextOffset, setNextOffset] = useState<number | null>(null);
 
-  const loadBatches = useCallback(async () => {
+  const loadBatches = useCallback(async (offset = 0) => {
     try {
-      const res = await api.get("/import/batches");
-      setBatches(res.data as ImportBatchListItem[]);
+      const res = await api.get("/import/batches", { params: { offset } });
+      const body = res.data as {
+        items: ImportBatchListItem[];
+        nextOffset: number | null;
+      };
+      setBatches((current) => {
+        if (offset === 0) {
+          return body.items;
+        }
+        const knownIds = new Set(current.map((batch) => batch.id));
+        return [
+          ...current,
+          ...body.items.filter((batch) => !knownIds.has(batch.id)),
+        ];
+      });
+      setNextOffset(body.nextOffset);
     } catch {
-      setBatches([]);
+      if (offset === 0) {
+        setBatches([]);
+      }
+      setNextOffset(null);
     }
   }, []);
 
@@ -1587,6 +1605,16 @@ function ImportBatchesCard() {
             </div>
           </div>
         ))}
+        {nextOffset !== null && (
+          <Button
+            onClick={() => loadBatches(nextOffset)}
+            size="sm"
+            type="button"
+            variant="secondary"
+          >
+            {t("load_more")}
+          </Button>
+        )}
         {lastUndoChanged.length > 0 && (
           <div className="rounded-lg border border-outline-variant p-3">
             <p className="font-medium text-on-surface text-xs">

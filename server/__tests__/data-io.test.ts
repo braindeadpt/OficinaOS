@@ -978,3 +978,46 @@ describe("jobs import", () => {
     });
   });
 });
+
+describe("GET /api/import/batches pagination", () => {
+  it("returns the next offset and fetches the requested page", async () => {
+    const prisma = {
+      importBatch: {
+        findMany: vi.fn(async () =>
+          Array.from({ length: 21 }, (_, index) => ({ id: `batch-${index}` }))
+        ),
+      },
+    };
+    const app = buildApp(prisma);
+    const firstPage = await app.inject({
+      method: "GET",
+      url: "/api/import/batches",
+    });
+    expect(firstPage.statusCode).toBe(200);
+
+    const res = await app.inject({
+      method: "GET",
+      url: "/api/import/batches?offset=20",
+    });
+
+    expect(res.statusCode).toBe(200);
+    const body = res.json() as {
+      items: { id: string }[];
+      nextOffset: number | null;
+    };
+    expect(body.items).toHaveLength(20);
+    expect(body.nextOffset).toBe(40);
+    expect(prisma.importBatch.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ skip: 20, take: 21 })
+    );
+  });
+
+  it("rejects a negative offset", async () => {
+    const app = buildApp({ importBatch: { findMany: vi.fn(async () => []) } });
+    const res = await app.inject({
+      method: "GET",
+      url: "/api/import/batches?offset=-1",
+    });
+    expect(res.statusCode).toBe(400);
+  });
+});

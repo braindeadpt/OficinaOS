@@ -22,6 +22,9 @@ vi.mock("sonner", () => ({
   toast: { error: vi.fn(), success: vi.fn() },
 }));
 
+const OLD_BATCH_TEXT = /antigos\.csv/;
+const RECENT_BATCH_TEXT = /recentes\.csv/;
+
 vi.mock("@/lib/is-insecure-lan", () => ({
   isInsecureLanHttp: () => true,
 }));
@@ -50,8 +53,10 @@ vi.mock("@/stores/settings", () => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.mocked(api.get).mockImplementation(() =>
-    Promise.resolve({ data: [] } as never)
+  vi.mocked(api.get).mockImplementation((url: string) =>
+    Promise.resolve({
+      data: url === "/import/batches" ? { items: [], nextOffset: null } : [],
+    } as never)
   );
 });
 
@@ -104,6 +109,50 @@ describe("SettingsDataTab — aviso de transferência insegura", () => {
     expect(payload.mapping.name).toBeUndefined();
   });
 
+  it("carrega lotes antigos com o botão de paginação", async () => {
+    const firstBatch = {
+      createdAt: "2026-01-02T00:00:00.000Z",
+      createdCount: 1,
+      entity: "customers",
+      errorCount: 0,
+      fileName: "recentes.csv",
+      id: "batch-1",
+      reviewCount: 0,
+      skippedCount: 0,
+      status: "COMPLETED",
+      totalRows: 1,
+      updatedCount: 0,
+    };
+    const oldBatch = { ...firstBatch, fileName: "antigos.csv", id: "batch-2" };
+    vi.mocked(api.get).mockImplementation((url: string, config?: unknown) => {
+      const offset = (config as { params?: { offset?: number } } | undefined)
+        ?.params?.offset;
+      if (url !== "/import/batches") {
+        return Promise.resolve({ data: [] } as never);
+      }
+      if (offset) {
+        return Promise.resolve({
+          data: { items: [oldBatch], nextOffset: null },
+        } as never);
+      }
+      return Promise.resolve({
+        data: { items: [firstBatch], nextOffset: 20 },
+      } as never);
+    });
+
+    render(<SettingsDataTab />);
+    fireEvent.click(await screen.findByRole("button", { name: "load_more" }));
+
+    await waitFor(() => {
+      expect(screen.getByText(OLD_BATCH_TEXT)).toBeInTheDocument();
+    });
+    expect(screen.getByText(RECENT_BATCH_TEXT)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "load_more" })).toBeNull();
+    expect(api.get).toHaveBeenCalledWith("/import/batches", {
+      params: { offset: 20 },
+    });
+  });
+
   it("mostra o erro traduzido quando um lote mais recente bloqueia o undo", async () => {
     const batch = {
       createdAt: "2026-01-01T00:00:00.000Z",
@@ -120,7 +169,8 @@ describe("SettingsDataTab — aviso de transferência insegura", () => {
     };
     vi.mocked(api.get).mockImplementation((url: string) =>
       Promise.resolve({
-        data: url === "/import/batches" ? [batch] : [],
+        data:
+          url === "/import/batches" ? { items: [batch], nextOffset: null } : [],
       } as never)
     );
     vi.mocked(api.post).mockRejectedValue({
