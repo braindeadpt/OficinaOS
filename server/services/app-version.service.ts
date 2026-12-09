@@ -26,6 +26,7 @@ interface LatestCache {
 const V_PREFIX_RE = /^v/i;
 
 let cache: LatestCache | null = null;
+let inflightCacheLoad: Promise<LatestCache> | null = null;
 let inflightRefresh: Promise<LatestCache> | null = null;
 
 export interface AppVersionInfo {
@@ -77,6 +78,7 @@ export async function getAppVersionInfo(
 // Tests stub the cache through this instead of waiting on TTLs.
 export function resetAppVersionCache(): void {
   cache = null;
+  inflightCacheLoad = null;
   inflightRefresh = null;
 }
 
@@ -115,10 +117,17 @@ function normalizeCache(value: unknown): LatestCache | null {
   };
 }
 
-async function loadCache(): Promise<LatestCache> {
+function loadCache(): Promise<LatestCache> {
   if (cache) {
-    return cache;
+    return Promise.resolve(cache);
   }
+  inflightCacheLoad ??= readCacheFromDisk().finally(() => {
+    inflightCacheLoad = null;
+  });
+  return inflightCacheLoad;
+}
+
+async function readCacheFromDisk(): Promise<LatestCache> {
   try {
     const raw = await readFile(cacheFilePath(), "utf8");
     cache = normalizeCache(JSON.parse(raw)) ?? emptyCache();

@@ -1,4 +1,5 @@
 import { mkdtempSync, rmSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -7,6 +8,8 @@ import {
   resetAppVersionCache,
 } from "../services/app-version.service.js";
 import { isNewerVersion, parseVersion } from "../utils/version.js";
+
+vi.mock("node:fs/promises", { spy: true });
 
 const T0 = new Date("2026-01-01T00:00:00Z").getTime();
 const HOUR_MS = 60 * 60 * 1000;
@@ -79,6 +82,7 @@ describe("getAppVersionInfo", () => {
 
   afterEach(() => {
     resetAppVersionCache();
+    vi.mocked(readFile).mockReset();
     Reflect.deleteProperty(process.env, "UPLOAD_DIR");
     vi.useRealTimers();
     for (const dir of uploadDirs) {
@@ -139,6 +143,31 @@ describe("getAppVersionInfo", () => {
 
     expect(info.latest).toBe("99.0.0");
     expect(info.updateAvailable).toBe(true);
+  });
+
+  it("shares a cold cache read and preserves the retry deadline", async () => {
+    const expired = JSON.stringify({
+      latest: "99.0.0",
+      nextFetchAt: T0 - 1,
+    });
+    const readCacheFile = vi.mocked(readFile);
+    readCacheFile.mockResolvedValueOnce(expired);
+    const fetchRelease = vi.fn(
+      fetchReturning(errorResponse(429, { "retry-after": "7200" }))
+    );
+
+    const first = getAppVersionInfo(fetchRelease);
+    readCacheFile.mockImplementationOnce(async () => {
+      // A duplicate read would return the expired contents after refresh.
+      await first;
+      return expired;
+    });
+    const second = getAppVersionInfo(fetchRelease);
+
+    const results = await Promise.all([first, second]);
+    expect(results.map(({ latest }) => latest)).toEqual(["99.0.0", "99.0.0"]);
+    expect(fetchRelease).toHaveBeenCalledTimes(1);
+    expect(readCacheFile).toHaveBeenCalledTimes(1);
   });
 
   it("sends the persisted ETag and accepts a 304", async () => {
