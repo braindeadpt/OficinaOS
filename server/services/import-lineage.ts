@@ -212,6 +212,28 @@ function uniqueErrorRows(summary: ImportSummary): number {
   return new Set(summary.errors.map((error) => error.row)).size;
 }
 
+function provenanceColumnDate(value: unknown): Date | null {
+  if (typeof value !== "string") {
+    return null;
+  }
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+function lineageProvenanceColumns(
+  previousValues: Record<string, unknown> | undefined
+): { mutationUpdatedAt: Date | null; previousUpdatedAt: Date | null } {
+  const provenance = previousValues?.[IMPORT_UNDO_PROVENANCE_KEY];
+  if (!provenance || typeof provenance !== "object") {
+    return { mutationUpdatedAt: null, previousUpdatedAt: null };
+  }
+  const typed = provenance as Record<string, unknown>;
+  return {
+    mutationUpdatedAt: provenanceColumnDate(typed.mutationUpdatedAt),
+    previousUpdatedAt: provenanceColumnDate(typed.previousUpdatedAt),
+  };
+}
+
 /** Persists record lineage and the batch-level reconciliation after the row
  * writes. Sample rows are row numbers only: the file content itself is never
  * stored in the batch, while the client can still map those numbers back to
@@ -228,24 +250,29 @@ export async function finalizeImportBatch(
   // customer batch would cross it in a single createMany.
   for (let start = 0; start < collector.records.length; start += 1000) {
     await db.importBatchRecord.createMany({
-      data: collector.records.slice(start, start + 1000).map((record) => ({
-        action: record.action,
-        batchId,
-        entity: record.entity,
-        mutationFields: Object.keys(record.mutationValues ?? {}),
-        mutationValues: record.mutationValues as Prisma.InputJsonValue,
-        previousValues: record.previousValues as Prisma.InputJsonValue,
-        recordId: record.recordId,
-        rowNo: storedRowNo(record.rowNo, physicalRowNumbers),
-        sequence: record.sequence ?? 0,
-        snapshot: record.snapshot as Prisma.InputJsonValue,
-        stockMutation:
-          record.action === "update" &&
-          record.entity === "part" &&
-          record.mutationValues !== undefined &&
-          "stockQuantity" in record.mutationValues,
-        writtenAt: record.writtenAt ?? new Date(),
-      })),
+      data: collector.records.slice(start, start + 1000).map((record) => {
+        const provenance = lineageProvenanceColumns(record.previousValues);
+        return {
+          action: record.action,
+          batchId,
+          entity: record.entity,
+          mutationFields: Object.keys(record.mutationValues ?? {}),
+          mutationUpdatedAt: provenance.mutationUpdatedAt,
+          mutationValues: record.mutationValues as Prisma.InputJsonValue,
+          previousUpdatedAt: provenance.previousUpdatedAt,
+          previousValues: record.previousValues as Prisma.InputJsonValue,
+          recordId: record.recordId,
+          rowNo: storedRowNo(record.rowNo, physicalRowNumbers),
+          sequence: record.sequence ?? 0,
+          snapshot: record.snapshot as Prisma.InputJsonValue,
+          stockMutation:
+            record.action === "update" &&
+            record.entity === "part" &&
+            record.mutationValues !== undefined &&
+            "stockQuantity" in record.mutationValues,
+          writtenAt: record.writtenAt ?? new Date(),
+        };
+      }),
     });
   }
   const stock = await db.partsCatalog.aggregate({

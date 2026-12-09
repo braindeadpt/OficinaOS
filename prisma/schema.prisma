@@ -833,6 +833,11 @@ model ImportBatchRecord {
   stockMutation  Boolean    @default(false)
   undoState      String?
   writtenAt      DateTime    @default(now()) @db.Timestamptz
+  // Non-personal before/after timestamps of the catalogue write. They survive
+  // payload cleanup because undo uses them to distinguish import reversals
+  // from external edits.
+  previousUpdatedAt DateTime? @db.Timestamptz
+  mutationUpdatedAt DateTime? @db.Timestamptz
   // Global insertion order assigned at batch finalization. Row locks make it
   // match the mutation order for a catalogue row even across overlapping imports.
   writeOrder     BigInt      @unique @default(autoincrement())
@@ -841,6 +846,7 @@ model ImportBatchRecord {
   @@index([batchId])
   @@index([batchId, sequence])
   @@index([entity, recordId])
+  @@index([entity, recordId, mutationUpdatedAt])
   @@map("import_batch_records")
 }
 

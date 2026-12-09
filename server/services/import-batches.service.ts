@@ -64,7 +64,9 @@ interface BatchRecordRow {
   entity: string;
   id: string;
   mutationFields?: string[];
+  mutationUpdatedAt?: Date | null;
   mutationValues: unknown;
+  previousUpdatedAt?: Date | null;
   previousValues: unknown;
   recordId: string;
   rowNo: number;
@@ -144,11 +146,18 @@ function provenanceDate(value: unknown): Date | undefined {
   return Number.isNaN(parsed.getTime()) ? undefined : parsed;
 }
 
-function readUndoProvenance(previous: Record<string, unknown>): UndoProvenance {
+function readUndoProvenance(
+  record: BatchRecordRow,
+  previous: Record<string, unknown>
+): UndoProvenance {
   const provenance = asObject(previous[IMPORT_UNDO_PROVENANCE_KEY]);
   return {
-    mutationUpdatedAt: provenanceDate(provenance.mutationUpdatedAt),
-    previousUpdatedAt: provenanceDate(provenance.previousUpdatedAt),
+    mutationUpdatedAt:
+      provenanceDate(record.mutationUpdatedAt) ??
+      provenanceDate(provenance.mutationUpdatedAt),
+    previousUpdatedAt:
+      provenanceDate(record.previousUpdatedAt) ??
+      provenanceDate(provenance.previousUpdatedAt),
   };
 }
 
@@ -546,7 +555,7 @@ async function restoreUpdatedRepair(
   }
   const previous = asObject(record.previousValues);
   const mutation = asObject(record.mutationValues);
-  const provenance = readUndoProvenance(previous);
+  const provenance = readUndoProvenance(record, previous);
   const restoreUpdatedAt = canRestoreUpdatedAt(current, provenance);
   for (const field of Object.keys(previous)) {
     if (!(field in mutation)) {
@@ -563,7 +572,7 @@ async function restoreUpdatedRepair(
     const currentValue = (current as Record<string, unknown>)[field];
     if (sameFieldScalar(field, currentValue, mutation[field])) {
       const result = await db.repairCatalog.updateMany({
-        data: { [field]: previous[field] },
+        data: { [field]: previous[field], updatedAt: current.updatedAt },
         where: { id: record.recordId, [field]: mutation[field] },
       });
       outcome.restored ||= result.count > 0;
@@ -578,7 +587,13 @@ async function restoreUpdatedRepair(
     }
   }
   if (!outcome.blocked && restoreUpdatedAt) {
-    await restoreCatalogUpdatedAt(db, "repair", record.recordId, provenance);
+    await restoreCatalogUpdatedAt(
+      db,
+      "repair",
+      record.recordId,
+      provenance,
+      context
+    );
   }
   return outcome;
 }
@@ -769,7 +784,7 @@ async function restorePartScalarField(
     return;
   }
   const result = await db.partsCatalog.updateMany({
-    data: { [field]: previous[field] },
+    data: { [field]: previous[field], updatedAt: current.updatedAt },
     where: { id: record.recordId, [field]: mutation[field] },
   });
   if (field === "externalRef" && result.count > 0) {
@@ -890,16 +905,126 @@ async function restorePartStock(
   }
 }
 
+interface CatalogProvenanceRow {
+  id: string;
+  mutationUpdatedAt?: Date | null;
+  previousUpdatedAt?: Date | null;
+  sequence: number;
+  undoState: string | null;
+  writeOrder?: bigint | number;
+  writtenAt: Date;
+}
+
+type CatalogProvenanceIndex = Map<string, CatalogProvenanceRow[]>;
+
+function provenanceChainKey(
+  entity: CatalogUndoEntity,
+  recordId: string,
+  timestamp: Date
+): string {
+  return `${entity}:${recordId}:${timestamp.getTime()}`;
+}
+
+async function loadCatalogProvenanceIndex(
+  db: DbClient,
+  records: BatchRecordRow[]
+): Promise<CatalogProvenanceIndex> {
+  const index: CatalogProvenanceIndex = new Map();
+  const catalogRecords = records.filter((record) =>
+    catalogUndoEntity(record.entity)
+  );
+  const recordIds = [
+    ...new Set(catalogRecords.map((record) => record.recordId)),
+  ];
+  for (const chunk of chunkValues(recordIds, UNDO_BATCH_CHUNK_SIZE)) {
+    const rows = (await db.importBatchRecord.findMany({
+      select: {
+        entity: true,
+        id: true,
+        mutationUpdatedAt: true,
+        previousUpdatedAt: true,
+        recordId: true,
+        sequence: true,
+        undoState: true,
+        writeOrder: true,
+        writtenAt: true,
+      },
+      where: {
+        action: "update",
+        entity: { in: [...CATALOG_UNDO_ENTITIES] },
+        mutationUpdatedAt: { not: null },
+        recordId: { in: chunk },
+      },
+    })) as Array<
+      CatalogProvenanceRow & {
+        entity: CatalogUndoEntity;
+        recordId: string;
+      }
+    >;
+    for (const row of rows) {
+      if (!row.mutationUpdatedAt) {
+        continue;
+      }
+      const key = provenanceChainKey(
+        row.entity,
+        row.recordId,
+        row.mutationUpdatedAt
+      );
+      const chain = index.get(key) ?? [];
+      chain.push(row);
+      index.set(key, chain);
+    }
+  }
+  for (const chain of index.values()) {
+    chain.sort((a, b) =>
+      compareBigints(recordWriteOrder(b), recordWriteOrder(a))
+    );
+  }
+  return index;
+}
+
+function collapseReversedImportTimestamp(
+  index: CatalogProvenanceIndex | undefined,
+  entity: CatalogUndoEntity,
+  recordId: string,
+  timestamp: Date
+): Date {
+  let target = timestamp;
+  const seen = new Set<number>();
+  // At most one hop per already-reversed import write. The guard only prevents
+  // a malformed legacy chain from looping; normal chains are much shorter.
+  for (let depth = 0; depth < 100; depth += 1) {
+    if (seen.has(target.getTime())) {
+      return target;
+    }
+    seen.add(target.getTime());
+    const chain = index?.get(provenanceChainKey(entity, recordId, target));
+    const latest = chain?.[0];
+    if (!latest || latest.undoState !== "undone" || !latest.previousUpdatedAt) {
+      return target;
+    }
+    target = latest.previousUpdatedAt;
+  }
+  return target;
+}
+
 async function restoreCatalogUpdatedAt(
   db: DbClient,
   entity: CatalogUndoEntity,
   recordId: string,
-  provenance: UndoProvenance
+  provenance: UndoProvenance,
+  context?: SameBatchUndoContext
 ): Promise<void> {
   if (!provenance.previousUpdatedAt) {
     return;
   }
-  const data = { updatedAt: provenance.previousUpdatedAt };
+  const restoredTimestamp = collapseReversedImportTimestamp(
+    context?.catalogProvenance,
+    entity,
+    recordId,
+    provenance.previousUpdatedAt
+  );
+  const data = { updatedAt: restoredTimestamp };
   if (entity === "part") {
     await db.partsCatalog.updateMany({ data, where: { id: recordId } });
     return;
@@ -940,7 +1065,7 @@ async function restoreUpdatedPart(
   }
   const previous = asObject(record.previousValues);
   const mutation = asObject(record.mutationValues);
-  const provenance = readUndoProvenance(previous);
+  const provenance = readUndoProvenance(record, previous);
   const restoreUpdatedAt = canRestoreUpdatedAt(current, provenance);
   const typedCurrent = current as CurrentPartForUndo;
   // Ownership is field-scoped: a later batch that only changed the name does
@@ -974,7 +1099,13 @@ async function restoreUpdatedPart(
     context
   );
   if (!outcome.blocked && restoreUpdatedAt) {
-    await restoreCatalogUpdatedAt(db, "part", record.recordId, provenance);
+    await restoreCatalogUpdatedAt(
+      db,
+      "part",
+      record.recordId,
+      provenance,
+      context
+    );
   }
   return outcome;
 }
@@ -1012,6 +1143,7 @@ interface ExternalRefOwnershipJournalEntry {
 
 interface SameBatchUndoContext {
   catalogOwnership?: CatalogOwnershipIndex;
+  catalogProvenance?: CatalogProvenanceIndex;
   customerCreateExternallyChanged: Map<string, boolean>;
   externalRefJournal?: ExternalRefOwnershipJournalEntry[];
   externalRefOwners?: Map<string, Set<string>>;
@@ -1202,7 +1334,7 @@ function chunkValues<T>(values: T[], size: number): T[][] {
 
 async function lockUndoRows(
   db: DbClient,
-  table: "customers",
+  table: "customers" | "parts_catalog" | "repair_catalog",
   ids: string[]
 ): Promise<void> {
   for (const chunk of chunkValues([...ids].sort(), UNDO_BATCH_CHUNK_SIZE)) {
@@ -1211,6 +1343,31 @@ async function lockUndoRows(
       chunk
     );
   }
+}
+
+async function lockCatalogUndoRows(
+  db: DbClient,
+  records: BatchRecordRow[]
+): Promise<void> {
+  const partIds = [
+    ...new Set(
+      records
+        .filter((record) => record.entity === "part")
+        .map((record) => record.recordId)
+    ),
+  ];
+  const repairIds = [
+    ...new Set(
+      records
+        .filter((record) => record.entity === "repair")
+        .map((record) => record.recordId)
+    ),
+  ];
+  // Fixed table order plus sorted ids gives concurrent undos one global lock
+  // order. Row locks are reacquired later per row; that is harmless in the
+  // same transaction and keeps the reversal order unchanged.
+  await lockUndoRows(db, "parts_catalog", partIds);
+  await lockUndoRows(db, "repair_catalog", repairIds);
 }
 
 /** Customer lifecycle operations purge lineage while holding customer locks.
@@ -1589,7 +1746,7 @@ async function deleteCreatedPart(
   }
   if (
     ownership === "terminal" ||
-    changedSinceImport(current, record, context) ||
+    changedAfterImport(current, record) ||
     !unchangedSnapshot(current, record.snapshot, PART_FIELDS)
   ) {
     return false;
@@ -1671,7 +1828,7 @@ async function deleteCreatedRepair(
   }
   if (
     ownership === "terminal" ||
-    changedSinceImport(current, record, context) ||
+    changedAfterImport(current, record) ||
     !unchangedSnapshot(current, record.snapshot, REPAIR_FIELDS)
   ) {
     return false;
@@ -1923,6 +2080,27 @@ function countUpdatesByRecord(records: BatchRecordRow[]): Map<string, number> {
   return totalUpdates;
 }
 
+function markProvenanceRowUndone(
+  record: BatchRecordRow,
+  context: SameBatchUndoContext
+): void {
+  if (
+    !(
+      catalogUndoEntity(record.entity) &&
+      record.mutationUpdatedAt instanceof Date
+    )
+  ) {
+    return;
+  }
+  const chain = context.catalogProvenance?.get(
+    provenanceChainKey(record.entity, record.recordId, record.mutationUpdatedAt)
+  );
+  const row = chain?.find((candidate) => candidate.id === record.id);
+  if (row) {
+    row.undoState = "undone";
+  }
+}
+
 function countSuccessfulReversal(
   record: BatchRecordRow,
   outcome: UndoRecordOutcome,
@@ -1937,6 +2115,9 @@ function countSuccessfulReversal(
       key,
       (context.reversedUpdates.get(key) ?? 0) + 1
     );
+    if (outcome === "restored") {
+      markProvenanceRowUndone(record, context);
+    }
   }
 }
 
@@ -2067,8 +2248,12 @@ async function undoBatchRecords(
     // variants). Take the table lock before locking any individual parts.
     await db.$executeRaw`LOCK TABLE "parts_catalog" IN EXCLUSIVE MODE`;
   }
+  await lockCatalogUndoRows(db, records);
+  const catalogOwnership = await loadCatalogOwnershipIndex(db, records);
+  const catalogProvenance = await loadCatalogProvenanceIndex(db, records);
   const context: SameBatchUndoContext = {
-    catalogOwnership: await loadCatalogOwnershipIndex(db, records),
+    catalogOwnership,
+    catalogProvenance,
     customerCreateExternallyChanged: new Map<string, boolean>(),
     sameBatchOwnership: new Map<string, number>(),
     nonImportMovementCounts: new Map<string, number>(),

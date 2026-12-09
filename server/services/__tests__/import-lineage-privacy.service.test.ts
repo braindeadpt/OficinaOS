@@ -2,6 +2,7 @@ import { Prisma } from "@generated/client";
 import { describe, expect, it, vi } from "vitest";
 import {
   finalizeImportBatch,
+  IMPORT_UNDO_PROVENANCE_KEY,
   ImportLineageCollector,
 } from "../import-lineage.js";
 import {
@@ -87,7 +88,13 @@ describe("import lineage storage", () => {
     const collector = new ImportLineageCollector();
     collector.partUpdated({
       mutationValues: { name: "Depois" },
-      previousValues: { name: "Antes" },
+      previousValues: {
+        [IMPORT_UNDO_PROVENANCE_KEY]: {
+          mutationUpdatedAt: "2026-01-02T00:00:02.000Z",
+          previousUpdatedAt: "2026-01-02T00:00:01.000Z",
+        },
+        name: "Antes",
+      },
       recordId: "part-1",
       rowNo: 3,
     });
@@ -104,6 +111,8 @@ describe("import lineage storage", () => {
     };
     expect(lineage.data[0]).toMatchObject({
       mutationFields: ["name"],
+      mutationUpdatedAt: new Date("2026-01-02T00:00:02.000Z"),
+      previousUpdatedAt: new Date("2026-01-02T00:00:01.000Z"),
       rowNo: 5,
     });
     expect(summary.reconciliation?.sampleRowNumbers).toEqual([2, 5]);

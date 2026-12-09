@@ -170,7 +170,17 @@ Undo works in reverse write order:
   happened after the import, which lets a fully reversed later import stop
   blocking creation undo without hiding a genuine manual edit. Within one
   batch, a later row that stayed blocked keeps owning the affected field while
-  earlier rows are evaluated; a later row that was reversed releases it;
+  earlier rows are evaluated; a later row that was reversed releases it.
+  Catalogue rows are locked in a stable order before ownership is read, so a
+  newer import cannot commit in between and concurrent undos do not lock rows
+  in opposite orders. The non-personal before/after `updatedAt` timestamps are
+  also kept as lineage metadata after payload cleanup, and undo writes keep the
+  row's pre-undo `updatedAt` instead of masquerading as external edits. When
+  disjoint updates are reversed out of order, the undo collapses timestamps
+  only through import writes already marked as reversed. A created catalogue
+  row is deleted only
+  when that provenance shows no external write — reversal counts alone never
+  hide a manual edit, even one reverted to the same values;
 - rows can be partially restored (for example stock restored while a manually
   edited price is left alone); the undo result is stored in the batch so an
   idempotent retry returns the same counts instead of empty zeros. An
