@@ -438,8 +438,9 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
           }
         }
       }
-      // Responde sempre 200 — o gateway repete o POST em erros e não nos
-      // interessa revelar falhas de parsing a quem chama.
+      // Parsing inválido responde sempre 200; falhas da transação legal de
+      // STOP sobem como 500 para o gateway reentregar em vez de confirmar
+      // uma revogação meio aplicada.
       return reply.send({ ok: true });
     },
     schema: {

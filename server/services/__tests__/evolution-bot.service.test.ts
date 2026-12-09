@@ -180,6 +180,46 @@ it("propaga uma falta de resposta da Evolution como entrega incerta", async () =
   });
 });
 
+it("falha do transporte também consome a vaga diária anti-ban", async () => {
+  vi.resetModules();
+  const fresh = await import("../evolution-bot.service.js");
+  mocks.getOrCreateShopSettings.mockResolvedValue({ ...SETTINGS });
+  mocks.sendEvolutionText.mockResolvedValue({
+    error: "rejeitado",
+    success: false,
+  });
+  const config = { apiKey: "test", baseUrl: "http://evo", instance: "test" };
+  const first = fresh.sendViaEvolutionAntiBan(
+    prisma,
+    log,
+    config,
+    "351912345009",
+    "reply",
+    1,
+    undefined,
+    async () => true
+  );
+  await vi.runAllTimersAsync();
+  await expect(first).resolves.toMatchObject({ success: false });
+
+  const second = fresh.sendViaEvolutionAntiBan(
+    prisma,
+    log,
+    config,
+    "351912345009",
+    "reply",
+    1,
+    undefined,
+    async () => true
+  );
+  await vi.runAllTimersAsync();
+  await expect(second).resolves.toMatchObject({
+    error: "teto_diario_evolution",
+    success: false,
+  });
+  expect(mocks.sendEvolutionText).toHaveBeenCalledTimes(1);
+});
+
 describe("handleEvolutionInbound — gates", () => {
   it("sem termo do bot aceite → não processa", async () => {
     mocks.getOrCreateShopSettings.mockResolvedValue({

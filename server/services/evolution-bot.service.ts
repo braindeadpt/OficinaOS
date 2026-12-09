@@ -399,7 +399,8 @@ export async function sendViaEvolutionAntiBan(
   }
   const res = await sendEvolutionText(config, phone, text, settings);
   if (!res.success) {
-    dayCount -= 1;
+    // A tentativa já consumiu o padrão anti-ban (presença + atraso + POST);
+    // falhar o transporte não devolve a vaga diária.
     log.warn({ err: res.error }, "evolution staff send failed");
     return {
       error: res.error,
