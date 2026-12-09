@@ -278,6 +278,13 @@ export const ERRORS = {
     message: "errors.cloud_module_required",
   },
 
+  // ── OficinaOS Trade ─────────────────────────────────────────────────────
+  TRADE_UNREACHABLE: { status: 502, message: "errors.trade_unreachable" },
+  TRADE_PAIRING_FAILED: {
+    status: 502,
+    message: "errors.trade_pairing_failed",
+  },
+
   // ── HTTPS na rede local ──────────────────────────────────────────────────
   LAN_HTTPS_INVALID_CERTIFICATE: {
     status: 400,
