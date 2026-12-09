@@ -112,7 +112,7 @@ function unchangedSnapshot(
 }
 
 function isLaterImportMutation(
-  candidate: BatchRecordRow,
+  candidate: Pick<BatchRecordRow, "batchId" | "sequence" | "writtenAt">,
   record: BatchRecordRow
 ) {
   const candidateTime = candidate.writtenAt.getTime();
@@ -134,9 +134,10 @@ function isLaterImportMutation(
 async function laterImportedStockMutation(
   db: DbClient,
   record: BatchRecordRow
-): Promise<{ batchId: string } | undefined> {
+): Promise<{ batchId: string; batchStatus: string } | undefined> {
   const candidates = await db.importBatchRecord.findMany({
     select: {
+      batch: { select: { status: true } },
       batchId: true,
       id: true,
       mutationValues: true,
@@ -154,17 +155,21 @@ async function laterImportedStockMutation(
       ],
     },
   });
-  return (
+  const later = (
     candidates as Array<
       Pick<BatchRecordRow, "batchId" | "id" | "sequence" | "writtenAt"> & {
+        batch: { status: string };
         mutationValues: unknown;
       }
     >
   ).find(
     (candidate) =>
       "stockQuantity" in asObject(candidate.mutationValues) &&
-      isLaterImportMutation(candidate as BatchRecordRow, record)
+      isLaterImportMutation(candidate, record)
   );
+  return later
+    ? { batchId: later.batchId, batchStatus: later.batch.status }
+    : undefined;
 }
 
 async function markRecord(
@@ -325,7 +330,14 @@ async function restorePartStock(
   // Undoing batches out of reverse order can make a coincidental balance look
   // like a reversal and later resurrect stock. Refuse the whole undo so the
   // owner can undo the newer batch first without this batch becoming terminal.
-  if (laterImport && laterImport.batchId !== record.batchId) {
+  // A batch that can still be undone must be reversed first. Once it is
+  // terminally blocked, preserve this stock row as changed but let the rest
+  // of the older batch undo instead of rejecting unrelated records forever.
+  if (
+    laterImport &&
+    laterImport.batchId !== record.batchId &&
+    laterImport.batchStatus !== "PARTIALLY_UNDONE"
+  ) {
     throw new AppError("IMPORT_UNDO_NEWER_FIRST");
   }
   if (laterNonImportMovement > 0 || laterImport) {
@@ -474,11 +486,29 @@ function changedSinceImport(
   );
 }
 
+async function lockUndoRow(
+  db: DbClient,
+  table:
+    | "brands"
+    | "customers"
+    | "devices"
+    | "jobs"
+    | "parts_catalog"
+    | "repair_catalog",
+  id: string
+): Promise<void> {
+  await db.$queryRawUnsafe(
+    `SELECT "id" FROM "${table}" WHERE "id" = $1 FOR UPDATE`,
+    id
+  );
+}
+
 async function deleteCreatedBrand(
   db: DbClient,
   record: BatchRecordRow,
   context?: SameBatchUndoContext
 ) {
+  await lockUndoRow(db, "brands", record.recordId);
   const current = await db.brand.findUnique({
     select: { name: true, updatedAt: true },
     where: { id: record.recordId },
@@ -501,6 +531,7 @@ async function deleteCreatedDevice(
   record: BatchRecordRow,
   context?: SameBatchUndoContext
 ) {
+  await lockUndoRow(db, "devices", record.recordId);
   const current = await db.device.findUnique({
     select: {
       brandId: true,
@@ -589,6 +620,7 @@ async function deleteCreatedCustomer(
   record: BatchRecordRow,
   context?: SameBatchUndoContext
 ) {
+  await lockUndoRow(db, "customers", record.recordId);
   const current = await db.customer.findUnique({
     select: {
       address: true,
@@ -668,6 +700,7 @@ async function deleteCreatedJob(
   record: BatchRecordRow,
   context?: SameBatchUndoContext
 ) {
+  await lockUndoRow(db, "jobs", record.recordId);
   const current = await db.job.findUnique({
     select: {
       customerId: true,
@@ -721,6 +754,7 @@ async function deleteCreatedPart(
   userId: string,
   context?: SameBatchUndoContext
 ) {
+  await lockUndoRow(db, "parts_catalog", record.recordId);
   const current = await db.partsCatalog.findUnique({
     select: {
       category: true,
@@ -789,6 +823,7 @@ async function deleteCreatedRepair(
   record: BatchRecordRow,
   context?: SameBatchUndoContext
 ) {
+  await lockUndoRow(db, "repair_catalog", record.recordId);
   const current = await db.repairCatalog.findUnique({
     select: {
       category: true,

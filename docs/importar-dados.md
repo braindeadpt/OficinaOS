@@ -137,9 +137,10 @@ When the batch finishes, the reconciliation shows:
 The batches list in Settings → Data allows an OWNER to undo a completed batch.
 Undo works in reverse write order:
 
-- created records are deleted only when they are still unchanged (the checks
-  use the original values and conditional writes/deletes, so a concurrent edit
-  is not overwritten);
+- created records are deleted only when they are still unchanged (the row is
+  locked inside the undo transaction and the checks use the original values
+  plus conditional writes/deletes, so a concurrent edit or new operational
+  link is not overwritten);
 - records changed, used or removed after the import are listed and left
   untouched — for an imported job this includes later notes, photos, quotes,
   parts, payments, referrals or return claims; imported customers, articles and
@@ -148,9 +149,12 @@ Undo works in reverse write order:
 - customer updates restore only fields that still hold the imported value;
 - a stock update is not reclaimed by an older batch when a later import batch
   still owns that stock mutation, even if the numeric balance happens to match.
-  The older undo is refused with a clear conflict so the owner can undo the
-  newer batch first; once the later stock reversal succeeds, that ownership is
-  released even if another field in the same row stayed blocked;
+  While that newer batch can still be undone, the older undo is refused with a
+  clear conflict so the owner can undo the newer batch first. If the newer
+  batch is already terminally blocked, only the dependent stock row in the
+  older batch is kept as changed and unrelated rows can still be undone; once
+  a later stock reversal succeeds, that ownership is released even if another
+  field in the same row stayed blocked;
 - rows can be partially restored (for example stock restored while a manually
   edited price is left alone); the undo result is stored in the batch so an
   idempotent retry returns the same counts instead of empty zeros. An

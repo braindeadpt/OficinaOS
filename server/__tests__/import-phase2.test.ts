@@ -96,6 +96,7 @@ function undoDb(options: {
   const zeroCount = vi.fn(async () => 0);
   const db = {
     $executeRawUnsafe: vi.fn(async () => 0),
+    $queryRawUnsafe: vi.fn(async () => []),
     $transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn(db)),
     auditLog: {
       create: vi.fn((args: { data: Record<string, unknown> }) => {
@@ -136,7 +137,12 @@ function undoDb(options: {
             included
           );
         });
-        return Promise.resolve(matches);
+        return Promise.resolve(
+          matches.map((row) => ({
+            ...row,
+            batch: { status: row.batchStatus ?? "COMPLETED" },
+          }))
+        );
       }),
       update: vi.fn(async () => ({})),
     },
@@ -346,6 +352,43 @@ describe("desfazer lotes de importação", () => {
     expect(fixture.movements).toHaveLength(0);
   });
 
+  it("bloqueia só a linha de stock quando o lote posterior ficou terminalmente bloqueado", async () => {
+    const fixture = undoDb({
+      current: {
+        ...createdPartSnapshot,
+        id: "part-1",
+        stockQuantity: 10,
+        updatedAt: new Date("2026-01-02T00:00:00Z"),
+      },
+      laterImportRecords: [
+        {
+          action: "update",
+          batchId: "batch-2",
+          batchStatus: "PARTIALLY_UNDONE",
+          entity: "part",
+          id: "line-2",
+          mutationValues: { stockQuantity: 10 },
+          recordId: "part-1",
+          sequence: 1,
+          writtenAt: new Date("2026-01-02T00:00:02Z"),
+        },
+      ],
+      record: {
+        action: "update",
+        mutationValues: { stockQuantity: 10 },
+        previousValues: { stockQuantity: 4 },
+        snapshot: null,
+      },
+    });
+    const result = await undoImportBatch(fixture.db, "batch-1", "owner-1");
+    expect(result.status).toBe("PARTIALLY_UNDONE");
+    expect(result.changed).toEqual([
+      { entity: "part", recordId: "part-1", rowNo: 2 },
+    ]);
+    expect(fixture.part.stockQuantity).toBe(10);
+    expect(fixture.movements).toHaveLength(0);
+  });
+
   it("liberta a posse do stock quando a reversão posterior já aconteceu", async () => {
     const fixture = undoDb({
       current: {
@@ -468,6 +511,7 @@ function sameBatchCreateUpdateUndoDb() {
   const zeroCount = vi.fn(async () => 0);
   const db = {
     $executeRawUnsafe: vi.fn(async () => 0),
+    $queryRawUnsafe: vi.fn(async () => []),
     $transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn(db)),
     auditLog: { create: vi.fn(async () => ({})) },
     importBatch: {
@@ -561,6 +605,7 @@ function jobUndoDb(noteCount: number, deleteCount = 1) {
   const zeroCount = vi.fn(async () => 0);
   const db = {
     $executeRawUnsafe: vi.fn(async () => 0),
+    $queryRawUnsafe: vi.fn(async () => []),
     $transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn(db)),
     auditLog: {
       create: vi.fn(async () => ({})),
@@ -642,6 +687,15 @@ describe("proteção de dados posteriores ao lote", () => {
       { entity: "part", recordId: "part-1", rowNo: 2 },
     ]);
     expect(db.partsCatalog.deleteMany).not.toHaveBeenCalled();
+    const raw = (
+      fixture.db as unknown as {
+        $queryRawUnsafe: ReturnType<typeof vi.fn>;
+      }
+    ).$queryRawUnsafe;
+    expect(raw).toHaveBeenCalledWith(
+      expect.stringContaining('FROM "parts_catalog"'),
+      "part-1"
+    );
   });
 
   it("não apaga uma reparação importada que recebeu uma nota depois", async () => {
