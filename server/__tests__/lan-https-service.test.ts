@@ -440,6 +440,28 @@ describe("certificado manual da loja", () => {
     ).rejects.toThrow();
   });
 
+  it("apagar o fallback antes da primeira emissão Pro limpa metadados manuais públicos", async () => {
+    const keyPem = newEcKeyPem();
+    const certificatePem = await makeCertificate({ keyPem });
+    const { prisma, row } = fakePrisma();
+    await installManualLanHttpsCertificate(prisma as never, {
+      certificatePem,
+      hostname: HOSTNAME,
+      keyPem,
+    });
+
+    row.cloudEntitlements = ["lan-https"];
+    row.cloudSyncedAt = new Date();
+    await removeManualLanHttpsCertificate(prisma as never);
+
+    expect(row.lanHttpsCertificatePem).toBeNull();
+    expect(row.lanHttpsHostname).toBeNull();
+    expect(row.lanHttpsExpiresAt).toBeNull();
+    expect(row.lanHttpsMode).toBe("cloud");
+    expect(row.lanHttpsManualHostname).toBeNull();
+    expect(row.lanHttpsManualUpdatedAt).toBeNull();
+  });
+
   it("reconstrói os metadados do certificado manual ao voltar de um ciclo Pro", async () => {
     const keyPem = newEcKeyPem();
     const certificatePem = await makeCertificate({ keyPem });

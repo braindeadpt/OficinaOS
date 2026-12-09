@@ -87,15 +87,12 @@ function ManualCertificateForm({
       // O estado do ecrã pode estar velho; esta verificação imediata evita
       // enviar a chave privada por HTTP se outro operador já ativou HTTPS.
       const current = await api.get<LanHttpsStatus>("/settings/lan-https");
-      const replacementUrl =
-        current.data.manualConfigured && current.data.listener.certificateLoaded
-          ? current.data.url
-          : null;
-      if (replacementUrl && window.location.protocol !== "https:") {
-        onToast(
-          `${t("errors.lan_https_tls_required")} ${replacementUrl}`,
-          "error"
-        );
+      const replacementRequired =
+        current.data.manualConfigured &&
+        current.data.listener.certificateLoaded;
+      if (replacementRequired && window.location.protocol !== "https:") {
+        const guidance = current.data.url ? ` ${current.data.url}` : "";
+        onToast(`${t("errors.lan_https_tls_required")}${guidance}`, "error");
         return;
       }
       const res = await api.post<LanHttpsStatus>("/settings/lan-https/manual", {

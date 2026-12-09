@@ -1149,10 +1149,27 @@ async function removeManualLanHttpsCertificateLocked(
     clearLanHttpsCertificate();
   }
   if (proActive) {
-    // O endpoint é do fallback manual. Com Pro ativo as colunas públicas e o
-    // listener descrevem o certificado Cloud — apagar o fallback não os toca.
+    // Antes da primeira emissão Pro as colunas públicas ainda descrevem o
+    // manual que está a ser apagado; nesse caso não podem continuar a anunciar
+    // o endereço removido. Com um certificado Cloud já emitido preservam-se.
+    const publicMaterialIsManual = row?.lanHttpsMode !== "cloud";
     await prisma.shopSettings.update({
-      data: { lanHttpsManualHostname: null, lanHttpsManualUpdatedAt: null },
+      data: {
+        ...(publicMaterialIsManual
+          ? {
+              lanHttpsCertificatePem: null,
+              lanHttpsDnsDetail: null,
+              lanHttpsDnsStatus: "unknown",
+              lanHttpsExpiresAt: null,
+              lanHttpsHostname: null,
+              lanHttpsIssuedAt: null,
+              lanHttpsRenewAfter: null,
+            }
+          : {}),
+        lanHttpsManualHostname: null,
+        lanHttpsManualUpdatedAt: null,
+        lanHttpsMode: "cloud",
+      },
       where: { id: "default" },
     });
   } else {
