@@ -336,10 +336,17 @@ async function relinkCustomerHistory(
   keepPhone: string,
   mergedPhone: string
 ) {
+  // O undo tranca os trabalhos importados por id antes das fichas de
+  // cliente. A junção usa a mesma ordem aqui; como os locks ficam até ao
+  // commit, o update seguinte não os volta a adquirir noutra ordem.
+  const lockedJobs = await tx.$queryRaw<
+    Array<{ id: string }>
+  >`SELECT "id" FROM "jobs" WHERE "customerId" = ${mergedId} ORDER BY "id" FOR UPDATE`;
+  const lockedJobIds = lockedJobs.map((job) => job.id);
   const relink = [
     tx.job.updateMany({
       data: { customerId: keepId },
-      where: { customerId: mergedId },
+      where: { id: { in: lockedJobIds } },
     }),
     tx.sale.updateMany({
       data: { customerId: keepId },

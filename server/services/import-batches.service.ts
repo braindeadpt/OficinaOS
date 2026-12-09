@@ -1366,7 +1366,7 @@ function chunkValues<T>(values: T[], size: number): T[][] {
 
 async function lockUndoRows(
   db: DbClient,
-  table: "customers" | "parts_catalog" | "repair_catalog",
+  table: "customers" | "jobs" | "parts_catalog" | "repair_catalog",
   ids: string[]
 ): Promise<void> {
   for (const chunk of chunkValues([...ids].sort(), UNDO_BATCH_CHUNK_SIZE)) {
@@ -2406,6 +2406,13 @@ export async function undoImportBatch(
       // lineage. Read only non-personal ids above, then use the same order
       // here; locking the batch lineage first would invert it and could
       // deadlock with a merge of one of these customers.
+      const jobIds = [
+        ...new Set(
+          batch.records
+            .filter((record) => record.entity === "job")
+            .map((record) => record.recordId)
+        ),
+      ];
       const customerIds = [
         ...new Set(
           batch.records
@@ -2413,6 +2420,9 @@ export async function undoImportBatch(
             .map((record) => record.recordId)
         ),
       ];
+      // Merges re-link jobs before locking the customer; keep that table
+      // order here too, or an undo touching both rows can invert it.
+      await lockUndoRows(txDb, "jobs", jobIds);
       await lockUndoRows(txDb, "customers", customerIds);
       await lockImportBatchLineageRows(txDb, batchId);
       assertImportUndoNotExpired(batch.createdAt);

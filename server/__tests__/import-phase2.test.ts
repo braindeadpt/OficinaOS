@@ -2891,7 +2891,10 @@ describe("proteção de dados posteriores ao lote", () => {
             createdAt,
             entity: "parts",
             id: "batch-expiring",
-            records: [],
+            records: [
+              { entity: "job", recordId: "job-1" },
+              { entity: "customer", recordId: "customer-1" },
+            ],
             status: "COMPLETED",
           })),
           update: updateBatch,
@@ -2903,6 +2906,26 @@ describe("proteção de dados posteriores ao lote", () => {
       ).rejects.toMatchObject({ code: "IMPORT_UNDO_EXPIRED" });
       expect(db.importBatch.findUnique).toHaveBeenCalledTimes(1);
       expect(updateBatch).not.toHaveBeenCalled();
+      const calls = db.$queryRawUnsafe.mock.calls;
+      const lockIndex = (table: string) =>
+        calls.findIndex(
+          ([query]) =>
+            typeof query === "string" &&
+            query.includes(`FROM "${table}"`) &&
+            query.includes("FOR UPDATE")
+        );
+      const jobLock = lockIndex("jobs");
+      const customerLock = lockIndex("customers");
+      const lineageLock = lockIndex("import_batch_records");
+      expect(jobLock).toBeGreaterThanOrEqual(0);
+      expect(customerLock).toBeGreaterThanOrEqual(0);
+      expect(lineageLock).toBeGreaterThanOrEqual(0);
+      expect(db.$queryRawUnsafe.mock.invocationCallOrder[jobLock]).toBeLessThan(
+        db.$queryRawUnsafe.mock.invocationCallOrder[customerLock]
+      );
+      expect(
+        db.$queryRawUnsafe.mock.invocationCallOrder[customerLock]
+      ).toBeLessThan(db.$queryRawUnsafe.mock.invocationCallOrder[lineageLock]);
     } finally {
       vi.useRealTimers();
     }

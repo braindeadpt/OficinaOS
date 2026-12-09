@@ -86,7 +86,11 @@ describe("mergeCustomers", () => {
     });
     const tx = {
       $executeRaw: vi.fn().mockResolvedValue(1),
-      $queryRaw: vi.fn().mockResolvedValue([]),
+      $queryRaw: vi.fn((strings: TemplateStringsArray) =>
+        Promise.resolve(
+          strings[0]?.includes('FROM "jobs"') ? [{ id: "job-1" }] : []
+        )
+      ),
       auditLog: { create: vi.fn().mockResolvedValue({}) },
       businessMessage: { updateMany: vi.fn().mockResolvedValue({}) },
       commercialAgreement: { updateMany: vi.fn().mockResolvedValue({}) },
@@ -210,7 +214,7 @@ describe("mergeCustomers", () => {
 
     expect(tx.job.updateMany).toHaveBeenCalledWith({
       data: { customerId: "keep" },
-      where: { customerId: "gone" },
+      where: { id: { in: ["job-1"] } },
     });
     expect(tx.sale.updateMany).toHaveBeenCalled();
     expect(tx.tradeIn.updateMany).toHaveBeenCalled();
@@ -227,14 +231,26 @@ describe("mergeCustomers", () => {
 
     const purgeOrder =
       tx.importBatchRecord.updateMany.mock.invocationCallOrder[0];
+    const jobLockIndex = tx.$queryRaw.mock.calls.findIndex(
+      ([strings]) =>
+        Array.isArray(strings) &&
+        strings.some(
+          (part) => typeof part === "string" && part.includes('FROM "jobs"')
+        )
+    );
     const customerLockIndex = tx.$queryRaw.mock.calls.findIndex(
       ([strings]) =>
         Array.isArray(strings) &&
         strings.some(
-          (part) => typeof part === "string" && part.includes("FOR UPDATE")
+          (part) =>
+            typeof part === "string" && part.includes('FROM "customers"')
         )
     );
+    expect(jobLockIndex).toBeGreaterThanOrEqual(0);
     expect(customerLockIndex).toBeGreaterThanOrEqual(0);
+    expect(tx.$queryRaw.mock.invocationCallOrder[jobLockIndex]).toBeLessThan(
+      tx.$queryRaw.mock.invocationCallOrder[customerLockIndex]
+    );
     expect(
       tx.$queryRaw.mock.invocationCallOrder[customerLockIndex]
     ).toBeLessThan(purgeOrder);
