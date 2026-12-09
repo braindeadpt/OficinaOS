@@ -499,6 +499,16 @@ describe("desfazer lotes de importação", () => {
       quantity: -6,
       source: "IMPORT_UNDO",
     });
+    expect(
+      (
+        fixture.db as unknown as {
+          importBatchRecord: { update: ReturnType<typeof vi.fn> };
+        }
+      ).importBatchRecord.update
+    ).toHaveBeenCalledWith({
+      data: { undoState: "undone" },
+      where: { id: "line-1" },
+    });
     const stockCountWhere = (
       fixture.db as unknown as {
         stockMovement: { count: ReturnType<typeof vi.fn> };

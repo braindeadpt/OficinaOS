@@ -432,9 +432,11 @@ async function restoreUpdatedPart(
   // Check every later stock owner before writing scalar fields. A scalar write
   // can otherwise destroy the evidence a newer undoable batch needs, while a
   // terminal owner alone must not block the rest of this batch.
-  const laterImports = await laterImportedStockMutations(db, record);
-  if (laterImports.some((owner) => isUndoableLaterOwner(owner, record))) {
-    throw new AppError("IMPORT_UNDO_NEWER_FIRST");
+  if ("stockQuantity" in mutation) {
+    const laterImports = await laterImportedStockMutations(db, record);
+    if (laterImports.some((owner) => isUndoableLaterOwner(owner, record))) {
+      throw new AppError("IMPORT_UNDO_NEWER_FIRST");
+    }
   }
   await restorePartScalarFields(
     db,
@@ -1229,6 +1231,7 @@ async function applyUndoOutcome(
     outcome !== "changed-partial" &&
     outcome !== "changed-stock-restored"
   ) {
+    await markRecord(db, record.id, "undone");
     return;
   }
   result.changed.push({
