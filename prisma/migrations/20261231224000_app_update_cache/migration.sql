@@ -7,6 +7,6 @@ CREATE TABLE IF NOT EXISTS "app_update_cache" (
   "etag" TEXT,
   "checkedAt" TIMESTAMPTZ,
   "nextCheckAt" TIMESTAMPTZ,
-  "updatedAt" TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  "updatedAt" TIMESTAMPTZ NOT NULL,
   CONSTRAINT "app_update_cache_pkey" PRIMARY KEY ("id")
 );
