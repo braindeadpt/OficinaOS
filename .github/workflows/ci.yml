@@ -36,10 +36,24 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+        with:
+          # O guarda de migrações compara o PR com a base; o checkout
+          # shallow não chega para esse diff.
+          fetch-depth: 0
 
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4
+
+      - name: Migration timestamp guard self-test
+        run: bun scripts/check-migration-timestamps.ts --self-test
+
+      - name: New migrations use fresh timestamps
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: bun scripts/check-migration-timestamps.ts "$BASE_SHA" "$HEAD_SHA"
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
@@ -55,11 +69,6 @@ jobs:
         # when migrations and the schema disagree (e.g. a db push or a
         # hand-edited migration that drifted).
         run: bunx prisma migrate diff --from-config-datasource --to-schema prisma/schema.prisma --exit-code
-
-      - name: Unique migration timestamps
-        run: |
-          git fetch --depth=1 origin "${GITHUB_BASE_REF:-main}"
-          bun scripts/check-migration-timestamps.ts FETCH_HEAD
 
       - name: Ponto immutability at the database level (WP0.3)
         # UPDATE/DELETE têm de falhar mesmo com o GUC antigo ligado; a
