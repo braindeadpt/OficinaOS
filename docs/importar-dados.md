@@ -137,7 +137,8 @@ When the batch finishes, the reconciliation shows:
 - customers created and reused;
 - open imported jobs by status;
 - total stock units after the import;
-- up to 10 random row numbers for the shop to spot-check in its own file.
+- up to 10 random physical source-file line numbers for the shop to
+  spot-check in its own file (blank lines and multiline cells included).
 
 The batches list in Settings → Data allows an OWNER to undo a completed batch.
 Undo works in reverse write order:
@@ -152,14 +153,16 @@ Undo works in reverse write order:
   services are likewise kept when later sales, repairs, purchases, support or
   invoicing records reference them;
 - customer updates restore only fields that still hold the imported value;
-- a stock update is not reclaimed by an older batch when a later import batch
-  still owns that stock mutation, even if the numeric balance happens to match.
-  While that newer batch can still be undone, the older undo is refused with a
-  clear conflict so the owner can undo the newer batch first. If the newer
-  batch is already terminally blocked, only the dependent stock row in the
-  older batch is kept as changed and unrelated rows can still be undone; once
-  a later stock reversal succeeds, that ownership is released even if another
-  field in the same row stayed blocked;
+- a catalogue update is not reclaimed by an older batch when a later import
+  batch still owns the same field, even if the current value happens to match.
+  Ownership is field-scoped: a later batch that only changed an unrelated field
+  does not block the reversal. While that newer batch can still be undone, the
+  older undo is refused with a clear conflict so the owner can undo the newer
+  batch first. If the newer batch is already terminally blocked or outside its
+  own 30-day undo window, only the dependent row in the older batch is kept as
+  changed and unrelated rows can still be undone; once a later reversal
+  succeeds, that ownership is released even if another field in the same row
+  stayed blocked;
 - rows can be partially restored (for example stock restored while a manually
   edited price is left alone); the undo result is stored in the batch so an
   idempotent retry returns the same counts instead of empty zeros. An
@@ -184,8 +187,9 @@ Undo works in reverse write order:
   must use the same central hook;
 - once undo reaches a terminal state (`UNDONE` or `PARTIALLY_UNDONE`), the
   reversible before/after payloads are cleared from the batch records. The
-  batch keeps only counts, row outcomes, audit metadata and a non-sensitive
-  boolean marker for unreversed stock ownership, so customer addresses,
+  batch keeps only counts, row outcomes, audit metadata, non-sensitive field
+  names of fields still owned for reversal ordering and a boolean marker for
+  unreversed stock ownership, so customer addresses,
   contact details, tax IDs and notes are not retained after they are no
   longer needed for reversal.
 

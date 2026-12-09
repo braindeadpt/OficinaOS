@@ -282,6 +282,9 @@ function undoDb(options: {
     createdAt: new Date("2026-01-02T00:00:00Z"),
     entity: "part",
     id: "line-1",
+    mutationFields: Object.keys(
+      (options.record.mutationValues ?? {}) as Record<string, unknown>
+    ),
     mutationValues: null,
     previousValues: null,
     recordId: "part-1",
@@ -337,14 +340,19 @@ function undoDb(options: {
             row.entity === where.entity &&
             row.id !== (where.id as { not?: string }).not &&
             row.recordId === where.recordId &&
-            row.stockMutation === true &&
             included
           );
         });
         return Promise.resolve(
           matches.map((row) => ({
             ...row,
-            batch: { status: row.batchStatus ?? "COMPLETED" },
+            batch: {
+              createdAt: row.batchCreatedAt ?? new Date(),
+              status: row.batchStatus ?? "COMPLETED",
+            },
+            mutationFields:
+              row.mutationFields ??
+              (row.mutationValues ? Object.keys(row.mutationValues) : []),
           }))
         );
       }),
@@ -533,6 +541,8 @@ function customerCreatesUndoDb(
     customerDeleteMany: (
       db.customer as { deleteMany: ReturnType<typeof vi.fn> }
     ).deleteMany,
+    queryRawUnsafe: db.$queryRawUnsafe as ReturnType<typeof vi.fn>,
+    record,
   };
 }
 
@@ -581,6 +591,44 @@ describe("desfazer lotes de importação", () => {
         reason: "customer-lineage-purged",
       },
     ]);
+    expect(fixture.customerDeleteMany).not.toHaveBeenCalled();
+  });
+
+  it("usa o estado purgado atual depois de bloquear o cliente", async () => {
+    const fixture = customerCreatesUndoDb();
+    fixture.queryRawUnsafe.mockImplementation(async (query: string) =>
+      query.includes("import_batch_records")
+        ? [
+            {
+              id: fixture.record.id,
+              undoState: "customer-lineage-purged",
+            },
+          ]
+        : []
+    );
+    const result = await undoImportBatch(
+      fixture.db,
+      "batch-customers",
+      "owner-1"
+    );
+    expect(result.status).toBe("PARTIALLY_UNDONE");
+    expect(result.changed).toEqual([
+      {
+        entity: "customer",
+        recordId: "customer-1",
+        rowNo: 2,
+        reason: "customer-lineage-purged",
+      },
+    ]);
+    const batchRecordUpdate = (
+      fixture.db as never as {
+        importBatchRecord: { update: ReturnType<typeof vi.fn> };
+      }
+    ).importBatchRecord.update;
+    expect(batchRecordUpdate).toHaveBeenCalledWith({
+      data: { undoState: "customer-lineage-purged" },
+      where: { id: fixture.record.id },
+    });
     expect(fixture.customerDeleteMany).not.toHaveBeenCalled();
   });
 
@@ -1089,6 +1137,34 @@ describe("desfazer lotes de importação", () => {
     expect(fixture.mocks.stockMovement.count).toHaveBeenCalledTimes(1);
   });
 
+  it("exige desfazer primeiro um lote posterior mesmo quando só mudou texto de um artigo criado", async () => {
+    const fixture = undoDb({
+      current: {
+        ...createdPartSnapshot,
+        id: "part-1",
+        updatedAt: new Date("2026-01-02T00:00:00Z"),
+      },
+      laterImportRecords: [
+        {
+          action: "update",
+          batchId: "batch-2",
+          entity: "part",
+          id: "line-2",
+          mutationValues: { name: createdPartSnapshot.name },
+          recordId: "part-1",
+          stockMutation: false,
+          sequence: 1,
+          writtenAt: new Date("2026-01-02T00:00:02Z"),
+        },
+      ],
+      record: { snapshot: createdPartSnapshot },
+    });
+    await expect(
+      undoImportBatch(fixture.db, "batch-1", "owner-1")
+    ).rejects.toMatchObject({ code: "IMPORT_UNDO_NEWER_FIRST" });
+    expect(fixture.deleted()).toBe(false);
+  });
+
   it("não deixa um lote antigo reclamar stock importado depois, mesmo com o mesmo saldo", async () => {
     const fixture = undoDb({
       current: {
@@ -1175,6 +1251,203 @@ describe("desfazer lotes de importação", () => {
     expect(fixture.part.stockQuantity).toBe(10);
   });
 
+  it("permite reverter um campo quando um lote posterior só mudou outro campo", async () => {
+    const fixture = undoDb({
+      current: {
+        ...createdPartSnapshot,
+        defaultPrice: 20,
+        id: "part-1",
+        name: "Nome posterior",
+        updatedAt: new Date("2026-01-02T00:00:00Z"),
+      },
+      laterImportRecords: [
+        {
+          action: "update",
+          batchId: "batch-2",
+          entity: "part",
+          id: "line-2",
+          mutationValues: { name: "Nome posterior" },
+          recordId: "part-1",
+          stockMutation: false,
+          sequence: 1,
+          writtenAt: new Date("2026-01-02T00:00:02Z"),
+        },
+      ],
+      record: {
+        action: "update",
+        mutationValues: { defaultPrice: 20 },
+        previousValues: { defaultPrice: 10 },
+        snapshot: null,
+      },
+    });
+    const result = await undoImportBatch(fixture.db, "batch-1", "owner-1");
+    expect(result.status).toBe("UNDONE");
+    expect(fixture.part.defaultPrice).toBe(10);
+    expect(fixture.part.name).toBe("Nome posterior");
+  });
+
+  it("exige desfazer primeiro um lote posterior dono só do preço", async () => {
+    const fixture = undoDb({
+      current: {
+        ...createdPartSnapshot,
+        defaultPrice: 20,
+        id: "part-1",
+        updatedAt: new Date("2026-01-02T00:00:00Z"),
+      },
+      laterImportRecords: [
+        {
+          action: "update",
+          batchId: "batch-2",
+          entity: "part",
+          id: "line-2",
+          mutationValues: { defaultPrice: 25 },
+          recordId: "part-1",
+          stockMutation: false,
+          sequence: 1,
+          writtenAt: new Date("2026-01-02T00:00:02Z"),
+        },
+      ],
+      record: {
+        action: "update",
+        mutationValues: { defaultPrice: 20 },
+        previousValues: { defaultPrice: 10 },
+        snapshot: null,
+      },
+    });
+    await expect(
+      undoImportBatch(fixture.db, "batch-1", "owner-1")
+    ).rejects.toMatchObject({ code: "IMPORT_UNDO_NEWER_FIRST" });
+    expect(fixture.part.defaultPrice).toBe(20);
+  });
+
+  it("mantém a posse escalar de uma linha posterior cujo stock já foi libertado", async () => {
+    const fixture = undoDb({
+      current: {
+        ...createdPartSnapshot,
+        defaultPrice: 20,
+        id: "part-1",
+        updatedAt: new Date("2026-01-02T00:00:00Z"),
+      },
+      laterImportRecords: [
+        {
+          action: "update",
+          batchId: "batch-2",
+          entity: "part",
+          id: "line-2",
+          mutationFields: ["defaultPrice"],
+          mutationValues: { defaultPrice: 25, stockQuantity: 15 },
+          recordId: "part-1",
+          stockMutation: true,
+          sequence: 1,
+          undoState: "stock-restored",
+          writtenAt: new Date("2026-01-02T00:00:02Z"),
+        },
+      ],
+      record: {
+        action: "update",
+        mutationValues: { defaultPrice: 20 },
+        previousValues: { defaultPrice: 10 },
+        snapshot: null,
+      },
+    });
+    await expect(
+      undoImportBatch(fixture.db, "batch-1", "owner-1")
+    ).rejects.toMatchObject({ code: "IMPORT_UNDO_NEWER_FIRST" });
+    expect(fixture.part.defaultPrice).toBe(20);
+  });
+
+  it("trata um dono posterior expirado como bloqueio terminal da linha", async () => {
+    const fixture = undoDb({
+      current: {
+        ...createdPartSnapshot,
+        defaultPrice: 20,
+        id: "part-1",
+        updatedAt: new Date("2026-01-02T00:00:00Z"),
+      },
+      laterImportRecords: [
+        {
+          action: "update",
+          batchCreatedAt: new Date(Date.now() - 31 * 24 * 60 * 60 * 1000),
+          batchId: "batch-expired",
+          entity: "part",
+          id: "line-expired",
+          mutationValues: { defaultPrice: 25 },
+          recordId: "part-1",
+          stockMutation: false,
+          sequence: 1,
+          writtenAt: new Date("2026-01-02T00:00:02Z"),
+        },
+      ],
+      record: {
+        action: "update",
+        mutationValues: { defaultPrice: 20 },
+        previousValues: { defaultPrice: 10 },
+        snapshot: null,
+      },
+    });
+    const result = await undoImportBatch(fixture.db, "batch-1", "owner-1");
+    expect(result.status).toBe("PARTIALLY_UNDONE");
+    expect(result.changed).toEqual([
+      { entity: "part", recordId: "part-1", rowNo: 2 },
+    ]);
+    expect(fixture.part.defaultPrice).toBe(20);
+  });
+
+  it("trata um dono expirado de stock como bloqueio terminal da linha", async () => {
+    const fixture = undoDb({
+      current: {
+        ...createdPartSnapshot,
+        id: "part-1",
+        stockQuantity: 10,
+        updatedAt: new Date("2026-01-02T00:00:00Z"),
+      },
+      laterImportRecords: [
+        {
+          action: "update",
+          batchCreatedAt: new Date(Date.now() - 31 * 24 * 60 * 60 * 1000),
+          batchId: "batch-expired",
+          entity: "part",
+          id: "line-expired",
+          mutationValues: { stockQuantity: 15 },
+          recordId: "part-1",
+          stockMutation: true,
+          sequence: 1,
+          writtenAt: new Date("2026-01-02T00:00:02Z"),
+        },
+      ],
+      record: {
+        action: "update",
+        mutationValues: { stockQuantity: 10 },
+        previousValues: { stockQuantity: 4 },
+        snapshot: null,
+      },
+    });
+    const result = await undoImportBatch(fixture.db, "batch-1", "owner-1");
+    expect(result.status).toBe("PARTIALLY_UNDONE");
+    expect(fixture.part.stockQuantity).toBe(10);
+    expect(fixture.movements).toHaveLength(0);
+  });
+
+  it("compara texto exato mesmo quando ambos os valores parecem números", async () => {
+    const fixture = undoDb({
+      current: {
+        ...createdPartSnapshot,
+        code: "1",
+        id: "part-1",
+        updatedAt: new Date("2026-01-02T00:00:00Z"),
+      },
+      record: {
+        action: "update",
+        mutationValues: { code: "001" },
+        previousValues: { code: "000" },
+        snapshot: null,
+      },
+    });
+    const result = await undoImportBatch(fixture.db, "batch-1", "owner-1");
+    expect(result.status).toBe("PARTIALLY_UNDONE");
+    expect(fixture.part.code).toBe("1");
+  });
+
   it("bloqueia só a linha de stock quando o lote posterior ficou terminalmente bloqueado", async () => {
     const fixture = undoDb({
       current: {
@@ -1252,12 +1525,14 @@ describe("desfazer lotes de importação", () => {
       }
     ).importBatchRecord;
     const lineageQuery = importBatchRecord.findMany.mock.calls[0]?.[0] as {
+      select: { stockMutation?: boolean };
       where: { AND: Record<string, unknown>[]; stockMutation?: boolean };
     };
-    expect(lineageQuery.where.stockMutation).toBe(true);
+    expect(lineageQuery.select.stockMutation).toBe(true);
+    expect(lineageQuery.where.stockMutation).toBeUndefined();
     expect(lineageQuery.where.AND[0]?.OR).toEqual([
       { undoState: null },
-      { undoState: { notIn: ["stock-restored", "undone"] } },
+      { undoState: { notIn: ["undone"] } },
     ]);
     expect(lineageQuery.where.AND[1]?.OR).toEqual([
       { writtenAt: { gt: fixture.batchRecord.writtenAt } },
@@ -1272,6 +1547,36 @@ describe("desfazer lotes de importação", () => {
         ],
       },
     ]);
+  });
+
+  it("remove o stock dos campos pertencentes à linha quando só o preço fica bloqueado", async () => {
+    const fixture = undoDb({
+      current: {
+        ...createdPartSnapshot,
+        defaultPrice: 999,
+        id: "part-1",
+        stockQuantity: 10,
+        updatedAt: new Date("2026-01-02T00:00:00Z"),
+      },
+      record: {
+        action: "update",
+        mutationValues: { defaultPrice: 20, stockQuantity: 10 },
+        previousValues: { defaultPrice: 10, stockQuantity: 4 },
+        snapshot: null,
+      },
+    });
+    const result = await undoImportBatch(fixture.db, "batch-1", "owner-1");
+    expect(result.status).toBe("PARTIALLY_UNDONE");
+    expect(result.partiallyRestored).toBe(1);
+    const recordUpdate = (
+      fixture.db as unknown as {
+        importBatchRecord: { update: ReturnType<typeof vi.fn> };
+      }
+    ).importBatchRecord.update;
+    expect(recordUpdate).toHaveBeenCalledWith({
+      data: { mutationFields: ["defaultPrice"] },
+      where: { id: fixture.batchRecord.id },
+    });
   });
 
   it("não fixa um resultado terminal quando a base de dados falha durante a reversão", async () => {

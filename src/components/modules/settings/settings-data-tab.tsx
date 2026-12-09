@@ -746,9 +746,7 @@ function ImportCard({
       summary.reconciliation
         ? {
             ...summary.reconciliation,
-            sampleRowNumbers: summary.reconciliation.sampleRowNumbers.map(
-              (row) => confirmedPreview.lines[row - 2] ?? row
-            ),
+            sampleRowNumbers: summary.reconciliation.sampleRowNumbers,
           }
         : undefined
     );
@@ -817,6 +815,7 @@ function ImportCard({
     setBusy(true);
     try {
       const res = await api.post(`/import/${entity}`, {
+        lines: preview.lines,
         previewId: preview.previewId,
         previewToken: preview.previewToken,
       });

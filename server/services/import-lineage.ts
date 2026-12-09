@@ -171,13 +171,22 @@ export async function failInterruptedImportBatches(
   });
 }
 
-function sampleRowNumbers(rows: unknown[]): number[] {
-  const rowNumbers = rows.map((_, index) => index + 2);
+function sampleRowNumbers(
+  rows: unknown[],
+  physicalRowNumbers?: number[]
+): number[] {
+  const rowNumbers = rows.map(
+    (_, index) => physicalRowNumbers?.[index] ?? index + 2
+  );
   for (let i = rowNumbers.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
     [rowNumbers[i], rowNumbers[j]] = [rowNumbers[j], rowNumbers[i]];
   }
   return rowNumbers.slice(0, 10).sort((a, b) => a - b);
+}
+
+function storedRowNo(rowNo: number, physicalRowNumbers?: number[]): number {
+  return physicalRowNumbers?.[rowNo - 2] ?? rowNo;
 }
 
 function uniqueErrorRows(summary: ImportSummary): number {
@@ -193,7 +202,8 @@ export async function finalizeImportBatch(
   batchId: string,
   collector: ImportLineageCollector,
   summary: ImportSummary,
-  rows: unknown[]
+  rows: unknown[],
+  physicalRowNumbers?: number[]
 ): Promise<ImportSummary> {
   // PostgreSQL caps one statement at 65535 bind parameters; a 20k-row
   // customer batch would cross it in a single createMany.
@@ -203,10 +213,11 @@ export async function finalizeImportBatch(
         action: record.action,
         batchId,
         entity: record.entity,
+        mutationFields: Object.keys(record.mutationValues ?? {}),
         mutationValues: record.mutationValues as Prisma.InputJsonValue,
         previousValues: record.previousValues as Prisma.InputJsonValue,
         recordId: record.recordId,
-        rowNo: record.rowNo,
+        rowNo: storedRowNo(record.rowNo, physicalRowNumbers),
         sequence: record.sequence ?? 0,
         snapshot: record.snapshot as Prisma.InputJsonValue,
         stockMutation:
@@ -227,7 +238,7 @@ export async function finalizeImportBatch(
     errorRows: uniqueErrorRows(summary),
     openJobsByStatus: collector.openJobsByStatus,
     rowsRead: rows.length,
-    sampleRowNumbers: sampleRowNumbers(rows),
+    sampleRowNumbers: sampleRowNumbers(rows, physicalRowNumbers),
     skipped: summary.skipped,
     totalStockUnits: Number(stock._sum.stockQuantity ?? 0),
   };

@@ -276,6 +276,10 @@ export const importPreviewChunkSchema = z
 
 export const importConfirmSchema = z.union([
   z.object({
+    lines: z
+      .array(z.number().int().positive().max(2_147_483_647))
+      .max(IMPORT_FILE_MAX_ROWS)
+      .optional(),
     previewId: previewIdSchema,
     previewToken: z.string().trim().min(8).max(80),
   }),

@@ -1,6 +1,10 @@
 import { Prisma } from "@generated/client";
 import { describe, expect, it, vi } from "vitest";
 import {
+  finalizeImportBatch,
+  ImportLineageCollector,
+} from "../import-lineage.js";
+import {
   CUSTOMER_IMPORT_LINEAGE_PURGED_STATE,
   cleanupExpiredImportLineage,
   IMPORT_LINEAGE_EXPIRED_STATE,
@@ -58,10 +62,50 @@ describe("import lineage privacy", () => {
       snapshot: Prisma.DbNull,
       undoState: IMPORT_LINEAGE_EXPIRED_STATE,
     });
+    expect(args.data).not.toHaveProperty("mutationFields");
     expect(args.where.undoState).toBeNull();
     expect(args.where.batch.status.in).toEqual(["COMPLETED", "FAILED"]);
     expect(args.where.batch.createdAt.lt.toISOString()).toBe(
       "2026-11-09T12:00:00.000Z"
     );
+  });
+});
+
+describe("import lineage storage", () => {
+  it("stores physical source rows and non-sensitive mutation field names", async () => {
+    const createMany = vi.fn(
+      async (_args: { data: Record<string, unknown>[] }) => ({ count: 1 })
+    );
+    const update = vi.fn(async () => ({}));
+    const db = {
+      importBatch: { update },
+      importBatchRecord: { createMany },
+      partsCatalog: {
+        aggregate: vi.fn(async () => ({ _sum: { stockQuantity: 0 } })),
+      },
+    };
+    const collector = new ImportLineageCollector();
+    collector.partUpdated({
+      mutationValues: { name: "Depois" },
+      previousValues: { name: "Antes" },
+      recordId: "part-1",
+      rowNo: 3,
+    });
+    const summary = await finalizeImportBatch(
+      db as never,
+      "batch-1",
+      collector,
+      { created: 0, errors: [], review: 0, skipped: 0, updated: 1 },
+      [{}, {}],
+      [2, 5]
+    );
+    const lineage = createMany.mock.calls[0]?.[0] as {
+      data: Record<string, unknown>[];
+    };
+    expect(lineage.data[0]).toMatchObject({
+      mutationFields: ["name"],
+      rowNo: 5,
+    });
+    expect(summary.reconciliation?.sampleRowNumbers).toEqual([2, 5]);
   });
 });

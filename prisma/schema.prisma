@@ -827,7 +827,10 @@ model ImportBatchRecord {
   snapshot       Json?
   previousValues Json?
   mutationValues Json?
-  stockMutation  Boolean     @default(false)
+  // Non-sensitive names of catalogue fields still owned by this row. They
+  // survive payload cleanup so undo ordering needs no copied values.
+  mutationFields String[]   @default([])
+  stockMutation  Boolean    @default(false)
   undoState      String?
   writtenAt      DateTime    @default(now()) @db.Timestamptz
   createdAt      DateTime    @default(now()) @db.Timestamptz

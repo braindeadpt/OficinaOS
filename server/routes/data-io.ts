@@ -131,6 +131,16 @@ function handleImportWriteError(error: unknown, previewId?: string): never {
   throw error;
 }
 
+function validatedPhysicalRowNumbers(
+  lines: number[] | undefined,
+  rowCount: number
+): number[] | undefined {
+  if (lines && lines.length !== rowCount) {
+    throw new AppError("VALIDATION_ERROR");
+  }
+  return lines;
+}
+
 async function runConfirmedImport(
   app: Parameters<FastifyPluginAsync>[0],
   entity: ImportEntity,
@@ -140,7 +150,8 @@ async function runConfirmedImport(
   locale: string,
   previewId: string | undefined,
   expectedFingerprint: string | undefined,
-  fileMetadata: { fileHash?: string; fileName?: string }
+  fileMetadata: { fileHash?: string; fileName?: string },
+  physicalRowNumbers?: number[]
 ): Promise<ImportSummary> {
   const batch = await createImportBatch(app.prisma, {
     entity,
@@ -181,7 +192,8 @@ async function runConfirmedImport(
             batch.id,
             collector,
             written,
-            rows
+            rows,
+            physicalRowNumbers
           );
         },
         {
@@ -221,7 +233,8 @@ async function runConfirmedImport(
           batch.id,
           collector,
           written,
-          rows
+          rows,
+          physicalRowNumbers
         );
       },
       {
@@ -516,6 +529,7 @@ export const dataIoRoutes: FastifyPluginAsync = async (app) => {
       let previewId: string | undefined;
       let expectedFingerprint: string | undefined;
       let fileMetadata: { fileHash?: string; fileName?: string } = {};
+      let physicalRowNumbers: number[] | undefined;
       if ("previewId" in body) {
         const claimed = claimPreview(body.previewId, entity, body.previewToken);
         previewId = body.previewId;
@@ -533,6 +547,10 @@ export const dataIoRoutes: FastifyPluginAsync = async (app) => {
           }
         }
         rows = claimed.rows;
+        physicalRowNumbers = validatedPhysicalRowNumbers(
+          body.lines,
+          rows.length
+        );
         options = claimed.options;
         expectedFingerprint = claimed.decisionFingerprint;
         fileMetadata = {
@@ -566,7 +584,8 @@ export const dataIoRoutes: FastifyPluginAsync = async (app) => {
           req.locale,
           previewId,
           expectedFingerprint,
-          fileMetadata
+          fileMetadata,
+          physicalRowNumbers
         );
       } catch (error) {
         handleImportWriteError(error, previewId);
