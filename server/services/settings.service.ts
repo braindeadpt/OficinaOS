@@ -142,15 +142,16 @@ export async function upsertAiSettings(
   return publicAiSettings(row);
 }
 
-function publicShopSettings<T extends { cloudShopTokenEncrypted: unknown }>(
-  row: T
-) {
-  // Never expose the encrypted cloud shop token through the settings API.
+function publicShopSettings<
+  T extends { cloudShopTokenEncrypted: unknown; tradeTokenEncrypted?: unknown },
+>(row: T) {
+  // Never expose encrypted integration tokens through the settings API.
   // invoicingProvider é configuração interna do adaptador, não uma definição
   // editável nem um campo novo da API pública.
   const {
     cloudShopTokenEncrypted: _cloudToken,
     invoicingProvider: _invoicingProvider,
+    tradeTokenEncrypted: _tradeToken,
     ...rest
   } = row as T & { invoicingProvider?: unknown };
   return rest;
@@ -364,8 +365,7 @@ export async function upsertShopSettings(
       () => null
     );
   }
-  const { invoicingProvider: _invoicingProvider, ...response } = saved;
-  return response;
+  return publicShopSettings(saved);
 }
 
 async function pushClosedTextToCloud(
