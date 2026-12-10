@@ -217,13 +217,16 @@ jobs:
           $reader = "$env:RUNNER_TEMP\canary-read.cmd"
           $cmdLines = @(
             ('type "C:\ProgramData\OficinaOS\backups\upgrade-canary.sql" > "' + $env:RUNNER_TEMP + '\canary-sql.txt" 2>&1'),
-            ('type "C:\ProgramData\OficinaOS\lan-https\upgrade-canary.key" > "' + $env:RUNNER_TEMP + '\canary-key.txt" 2>&1')
+            ('type "C:\ProgramData\OficinaOS\lan-https\upgrade-canary.key" > "' + $env:RUNNER_TEMP + '\canary-key.txt" 2>&1'),
+            ('echo done> "' + $env:RUNNER_TEMP + '\canary-read.done"')
           )
           [System.IO.File]::WriteAllLines($reader, $cmdLines)
           schtasks /create /tn "oficinaos-canary-read" /sc once /st 00:00 /ru SYSTEM /tr "`"$reader`"" /f | Out-Null
           schtasks /run /tn "oficinaos-canary-read" | Out-Null
           $readWait = (Get-Date).AddSeconds(30)
-          while ((Get-Date) -lt $readWait -and -not (Test-Path "$env:RUNNER_TEMP\canary-key.txt")) {
+          # Espera pelo marcador final do .cmd — a existencia do ficheiro de
+          # saida nao garante que a escrita terminou (revisao cb9bc780).
+          while ((Get-Date) -lt $readWait -and -not (Test-Path "$env:RUNNER_TEMP\canary-read.done")) {
             Start-Sleep -Seconds 2
           }
           schtasks /delete /tn "oficinaos-canary-read" /f | Out-Null

@@ -126,9 +126,12 @@ function New-Secret([int]$len = 48) {
 # o ficheiro herdava a DACL do Program Files (leitura a Users) até ao icacls
 # tardio, e WriteAllText num ficheiro existente preserva a DACL. Versões
 # antigas sem ACL restrita ficam protegidas aqui, antes dos writes abaixo.
-$envExisted = Test-Path $envPath
-if (-not $envExisted) {
-    New-Item -ItemType File -Path $envPath -Force | Out-Null
+# Vazio conta como inexistente: se uma tentativa anterior abortou depois de
+# criar o ficheiro vazio (ex.: falha de ACL), o retry tem de regenerar os
+# segredos em vez de preservar um ficheiro sem conteudo nenhum.
+$envExisted = (Test-Path $envPath) -and ((Get-Item $envPath).Length -gt 0)
+if (-not (Test-Path $envPath)) {
+    New-Item -ItemType File -Path $envPath | Out-Null
 }
 # SIDs porque os nomes sao localizados (Administradores em pt-PT) e nao
 # resolvem no icacls fora de en-US — era por isso que este icacls nunca

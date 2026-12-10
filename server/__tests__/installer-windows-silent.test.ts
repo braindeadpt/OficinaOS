@@ -144,5 +144,9 @@ describe("instalador Windows silencioso", () => {
     expect(setup).toContain(
       "ACL do app\\.env nao ficou restrita aos principais esperados"
     );
+    // Recuperação de retry: se uma tentativa abortar depois de criar o
+    // ficheiro vazio (ex.: falha de ACL), $envExisted verdadeiro saltava a
+    // geração para sempre — vazio tem de contar como inexistente.
+    expect(setup).toContain("(Get-Item $envPath).Length -gt 0");
   });
 });
