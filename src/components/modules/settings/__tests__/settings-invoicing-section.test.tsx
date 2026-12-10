@@ -706,6 +706,33 @@ describe("SettingsInvoicingSection", () => {
     );
   });
 
+  it("mudança de conta ligada após gravação ambígua sincroniza o formulário", async () => {
+    let account = "contaA";
+    mocks.get.mockImplementation((url: string) => {
+      if (url === "/settings/invoicing/taxes") {
+        return Promise.resolve({ data: { taxes: defaultTaxes() } });
+      }
+      return Promise.resolve({
+        data: {
+          ...invoicingStatusData(),
+          account,
+          taxExternalId: "101",
+          taxName: "IVA Normal",
+        },
+      });
+    });
+    mocks.put.mockRejectedValue(new Error("falha ambígua"));
+    render(<SettingsInvoicingSection onToast={vi.fn()} />);
+
+    await screen.findByDisplayValue("contaA");
+    // A gravação falha mas a Cloud aplicou a transição para a conta nova:
+    // a reconciliação da leitura tem de sincronizar o formulário com ela.
+    account = "contaB";
+    fireEvent.click(screen.getByRole("button", { name: "save" }));
+
+    await screen.findByDisplayValue("contaB");
+  });
+
   it("falha da lista durável mostra erro e permite retry", async () => {
     let pendingReads = 0;
     mocks.get.mockImplementation((url: string) => {

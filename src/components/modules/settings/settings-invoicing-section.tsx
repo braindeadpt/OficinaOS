@@ -609,6 +609,33 @@ export default function SettingsInvoicingSection({
 
   const connectedAccount = connectedAccountFor(status);
 
+  // Quando a conta ligada muda fora de uma gravação reconhecida (ex.: uma
+  // gravação ambígua em que a Cloud aplicou a conta nova), a seleção de
+  // imposto — que é por conta — deixou de pertencer ao formulário: limpa-a
+  // para nunca ser apresentada como válida na conta nova e sincroniza o
+  // campo da conta. Na carga inicial mantém-se a seleção restaurada.
+  const lastConnectedAccountRef = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    if (lastConnectedAccountRef.current === undefined) {
+      lastConnectedAccountRef.current = connectedAccount;
+      return;
+    }
+    if (lastConnectedAccountRef.current === connectedAccount) {
+      return;
+    }
+    const previous = lastConnectedAccountRef.current;
+    lastConnectedAccountRef.current = connectedAccount;
+    // Sem conta anterior não há seleção em risco de ser alheia: a transição
+    // null→conta é a carga inicial (ou a primeira ligação), onde a seleção
+    // restaurada se mantém. Só uma conta diferente e conhecida reconcilia.
+    if (!(previous && connectedAccount)) {
+      return;
+    }
+    setAccount(connectedAccount);
+    setTaxExternalId("");
+    setTaxName("");
+  }, [connectedAccount]);
+
   useEffect(() => {
     if (!connectedAccount || isDemo) {
       setTaxes(null);

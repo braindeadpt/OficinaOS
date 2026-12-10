@@ -190,9 +190,39 @@ export async function listCloudVendusOptions(
   prisma: DbClient,
   apiKey: string
 ): Promise<CloudVendusOptions> {
-  return await callMoloniEndpoint(async () =>
-    (await cloudInvoicingProvider(prisma)).listVendusOptions(apiKey)
-  );
+  // Só uma rejeição explícita da chave (400 INVALID_CREDENTIALS) pode ser
+  // apresentada como "chave rejeitada"; falhas de rede ou da Cloud têm de
+  // chegar ao utilizador como indisponibilidade, nunca como culpa da chave.
+  try {
+    return await (await cloudInvoicingProvider(prisma)).listVendusOptions(
+      apiKey
+    );
+  } catch (err) {
+    if (err instanceof ProviderError) {
+      const upstream = err.upstream as {
+        code?: unknown;
+        error?: { code?: unknown };
+      } | null;
+      let upstreamCode: string | null = null;
+      if (typeof upstream?.code === "string") {
+        upstreamCode = upstream.code;
+      } else if (typeof upstream?.error?.code === "string") {
+        upstreamCode = upstream.error.code;
+      }
+      if (
+        err.providerStatus === 400 &&
+        upstreamCode === "INVALID_CREDENTIALS"
+      ) {
+        throw new AppError("VALIDATION_ERROR", {
+          errors: { apiKey: ["validations.invoicing_credentials_rejected"] },
+        });
+      }
+      throw new AppError(
+        err.kind === "network" ? "CLOUD_UNREACHABLE" : "CLOUD_REQUEST_FAILED"
+      );
+    }
+    throw err;
+  }
 }
 
 export async function saveCloudVendusCredentials(

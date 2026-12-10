@@ -301,6 +301,24 @@ async function readInvoicingConnectionState(
   }
 }
 
+// Configuração Vendus explícita sem chave não pode ser aplicada — a Cloud
+// exige a chave em cada gravação e ela nunca é recuperável. O browser já
+// bloqueia esta submissão; a API recusa-a em vez de a omitir com sucesso.
+function assertNoKeylessVendusConfig(
+  input: UpdateInvoicingSettingsInput,
+  vendusCredentialsRequested: boolean,
+  apiKey: string
+): void {
+  const vendusConfigExplicit = Boolean(
+    input.vendusMode ?? input.vendusPaymentMethodId ?? input.vendusRegisterId
+  );
+  if (!vendusCredentialsRequested && vendusConfigExplicit && !apiKey) {
+    throw new AppError("VALIDATION_ERROR", {
+      errors: { apiKey: ["validations.required"] },
+    });
+  }
+}
+
 async function saveNewInvoicingCredentials(
   prisma: PrismaClient,
   input: UpdateInvoicingSettingsInput
@@ -309,6 +327,7 @@ async function saveNewInvoicingCredentials(
   const apiKey = input.apiKey?.trim() ?? "";
   const vendusCredentialsRequested =
     input.provider === "vendus" && Boolean(apiKey);
+  assertNoKeylessVendusConfig(input, vendusCredentialsRequested, apiKey);
   if (!vendusCredentialsRequested && Boolean(account) !== Boolean(apiKey)) {
     throw new AppError("VALIDATION_ERROR", {
       errors: account
@@ -1340,18 +1359,12 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
           errors: { apiKey: ["validations.required"] },
         });
       }
-      try {
-        return reply.send(
-          await listCloudVendusOptions(app.prisma, parsed.data.apiKey)
-        );
-      } catch (err) {
-        if (err instanceof AppError && err.code === "CLOUD_REQUEST_FAILED") {
-          throw new AppError("VALIDATION_ERROR", {
-            errors: { apiKey: ["validations.invoicing_credentials_rejected"] },
-          });
-        }
-        throw err;
-      }
+      // O serviço distingue a rejeição explícita da chave (400
+      // INVALID_CREDENTIALS → VALIDATION_ERROR no campo) de falhas de
+      // rede/Cloud — estas nunca podem ser reportadas como chave rejeitada.
+      return reply.send(
+        await listCloudVendusOptions(app.prisma, parsed.data.apiKey)
+      );
     }
   );
 
