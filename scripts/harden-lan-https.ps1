@@ -20,16 +20,34 @@ $principals = @(
     [System.Security.Principal.SecurityIdentifier]"S-1-5-32-544"
 )
 
+$allowedSids = $principals | ForEach-Object { $_.Value }
+
+function Invoke-LanHttpsIcacls([string]$Target, [string[]]$Options) {
+    & icacls.exe $Target @Options | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw "icacls falhou ao proteger: $Target"
+    }
+}
+
 function Set-LanHttpsAcl([string]$Target, [string]$Inheritance) {
     # icacls e idempotente tambem sem elevacao; Set-Acl voltava a exigir
     # SeSecurityPrivilege quando reaplicado sobre uma DACL ja protegida.
-    $arguments = @($Target, "/inheritance:r", "/grant:r")
-    foreach ($principal in $principals) {
-        $arguments += "*$($principal.Value):$($Inheritance)F"
+    $arguments = @("/inheritance:r", "/grant:r")
+    foreach ($sid in $allowedSids) {
+        $arguments += "*${sid}:$($Inheritance)F"
     }
-    & icacls.exe @arguments | Out-Null
-    if ($LASTEXITCODE -ne 0) {
-        throw "icacls falhou ao proteger: $Target"
+    Invoke-LanHttpsIcacls $Target $arguments
+
+    # /grant:r so substitui ACEs de concessao dos SIDs indicados.
+    # Retira ACEs explicitos antigos, incluindo negacoes aos SIDs permitidos.
+    $acl = Get-Acl -LiteralPath $Target
+    $rules = $acl.GetAccessRules($true, $false, [System.Security.Principal.SecurityIdentifier])
+    foreach ($group in ($rules | Group-Object { $_.IdentityReference.Value })) {
+        if ($group.Name -notin $allowedSids) {
+            Invoke-LanHttpsIcacls $Target @("/remove", "*$($group.Name)")
+        } elseif ($group.Group.AccessControlType -contains [System.Security.AccessControl.AccessControlType]::Deny) {
+            Invoke-LanHttpsIcacls $Target @("/remove:d", "*$($group.Name)")
+        }
     }
 }
 
