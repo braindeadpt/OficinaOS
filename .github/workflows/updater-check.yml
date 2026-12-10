@@ -426,6 +426,19 @@ jobs:
             (New-Object System.Text.UTF8Encoding($false)))
           echo ".env pre-semeado (emula loja real que veio de v<=1.0.22)"
 
+          # Segundo bug dos instaladores v1.0.23–v1.0.27: o icacls /inheritance:r
+          # em data\ e backups\ corre ANTES do initdb. O initdb/postgres, corrido
+          # elevado, relanca-se com o grupo Administrators removido do token —
+          # sem ACE explicito para o utilizador, o initdb nao consegue escrever
+          # e a instalacao aborta. A v1.0.28 corrigiu a ordem (lockdown depois
+          # do initdb). Para criar o baseline antigo: ACE explicito ao
+          # utilizador corrente — /inheritance:r so remove ACEs herdados.
+          $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+          foreach ($d in @('C:\ProgramData\OficinaOS\data','C:\ProgramData\OficinaOS\backups')) {
+            New-Item -ItemType Directory -Force $d | Out-Null
+            icacls.exe $d /grant "${me}:(OI)(CI)F" | Out-Null
+          }
+
       - name: Install v1.0.26 (silent)
         shell: powershell
         run: |
