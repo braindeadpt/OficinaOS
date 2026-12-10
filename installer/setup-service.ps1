@@ -56,6 +56,39 @@ function Remove-OurServices {
     }
 }
 
+# ACLs por tipo de objeto: (OI)(CI) sao flags de propagacao de diretorio —
+# aplicadas a ficheiros geram ACEs ineficazes (DACL vazia) e nem o proprietario
+# do processo le o ficheiro. Diretorios levam heranca (ficheiros futuros
+# herdam corretamente); ficheiros existentes levam direitos simples. SIDs em
+# vez de nomes: sao localizados (Administradores em pt-PT) e nao resolvem no
+# icacls fora de en-US. Devolve quantos itens falharam — nunca silenciar,
+# foi o silencio que escondeu estes bugs em producao.
+#   S-1-5-32-544 = Administrators   S-1-5-18 = SYSTEM
+#   S-1-5-20 = NETWORK SERVICE      S-1-5-32-545 = Users
+function Protect-TreeAcl {
+    param(
+        [string]$Path,
+        [string[]]$Sids,
+        [string]$Rights = 'F',
+        [switch]$Reset
+    )
+    $failures = 0
+    # @() obrigatorio: com exatamente um filho o Get-ChildItem devolve escalar
+    # e o + passa a ser adicao de objetos (op_Addition) em vez de concatenacao
+    # de arrays — rebentava em backups\ com um unico dump, por exemplo.
+    foreach ($item in (@(Get-ChildItem $Path -Recurse -Force) + (Get-Item -Force $Path))) {
+        $inh = if ($item.PSIsContainer) { '(OI)(CI)' } else { '' }
+        $perms = foreach ($s in $Sids) { "*${s}:${inh}${Rights}" }
+        $icaclsArgs = @()
+        if ($Reset) { $icaclsArgs += '/inheritance:r' }
+        $icaclsArgs += '/grant'
+        $icaclsArgs += $perms
+        & icacls.exe $item.FullName @icaclsArgs | Out-Null
+        if ($LASTEXITCODE -ne 0) { $failures++ }
+    }
+    return $failures
+}
+
 # ── Uninstall / Stop ────────────────────────────────────────────────────────
 Stop-OurServices
 if ($Stop) { Stop-Transcript | Out-Null; exit 0 }
@@ -74,14 +107,14 @@ if ($Uninstall) {
 # ── Install ──────────────────────────────────────────────────────────────────
 Remove-OurServices  # reinstalacao limpa — os dados em $dataRoot ficam
 
-foreach ($d in @($pgData, "$dataRoot\uploads", "$dataRoot\backups", $logDir)) {
+foreach ($d in @($dataRoot, "$dataRoot\uploads", "$dataRoot\backups", $logDir)) {
     New-Item -ItemType Directory -Force $d | Out-Null
 }
 
 function New-Secret([int]$len = 48) {
     $chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_'
     # CSPRNG compatível com PowerShell 5.1 e 7+ (GetInt32 só existe no .NET Core)
-    $rng = [System.Security.Cryptography.RandomNumberGenerator]::new()
+    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
     $bytes = [byte[]]::new($len)
     $rng.GetBytes($bytes)
     $rng.Dispose()
@@ -89,8 +122,46 @@ function New-Secret([int]$len = 48) {
     -join ($bytes | ForEach-Object { $chars[$_ % $chars.Length] })
 }
 
-# app\.env — segredos gerados uma vez; upgrades preservam o ficheiro
+# app\.env — criado vazio e protegido ANTES de receber qualquer segredo:
+# o ficheiro herdava a DACL do Program Files (leitura a Users) até ao icacls
+# tardio, e WriteAllText num ficheiro existente preserva a DACL. Versões
+# antigas sem ACL restrita ficam protegidas aqui, antes dos writes abaixo.
+# Vazio conta como inexistente: se uma tentativa anterior abortou depois de
+# criar o ficheiro vazio (ex.: falha de ACL), o retry tem de regenerar os
+# segredos em vez de preservar um ficheiro sem conteudo nenhum.
+$envExisted = (Test-Path $envPath) -and ((Get-Item $envPath).Length -gt 0)
 if (-not (Test-Path $envPath)) {
+    New-Item -ItemType File -Path $envPath | Out-Null
+}
+# SIDs porque os nomes sao localizados (Administradores em pt-PT) e nao
+# resolvem no icacls fora de en-US — era por isso que este icacls nunca
+# tinha aplicado nada em producao.
+$envAllowedSids = @('S-1-5-32-544', 'S-1-5-18', 'S-1-5-20')
+& icacls.exe $envPath /inheritance:r /grant "*S-1-5-32-544:F" "*S-1-5-18:F" `
+    "*S-1-5-20:F" | Out-Null
+if ($LASTEXITCODE -ne 0) {
+    Write-Error "Falha ao proteger app\.env antes de escrever segredos — instalacao abortada por seguranca"
+}
+# Verificar a ACL aplicada: DACL protegida (sem heranca) e apenas os
+# principais esperados. Sem esta verificacao, uma falha parcial do icacls
+# deixava os segredos legiveis a qualquer utilizador local.
+$envAcl = Get-Acl $envPath
+$envAclOk = $envAcl.AreAccessRulesProtected -and
+    ($envAcl.Access.Count -eq $envAllowedSids.Count)
+foreach ($ace in $envAcl.Access) {
+    $aceSid = $null
+    try {
+        $aceSid = $ace.IdentityReference.Translate(
+            [System.Security.Principal.SecurityIdentifier]).Value
+    } catch { }
+    if ($envAllowedSids -notcontains $aceSid) { $envAclOk = $false }
+}
+if (-not $envAclOk) {
+    Write-Error "ACL do app\.env nao ficou restrita aos principais esperados — instalacao abortada por seguranca"
+}
+
+# segredos gerados uma vez; upgrades preservam o ficheiro
+if (-not $envExisted) {
     $pgPass = New-Secret 24
     $ip = (Get-NetIPAddress -AddressFamily IPv4 |
         Where-Object {
@@ -168,42 +239,56 @@ if ($envText -match '(?m)^SEED_ADMIN_PASSWORD=braindead\s*$') {
 # 0600 escrito pela app nao altera DACLs herdadas no Windows.
 $lanHttpsDir = "$dataRoot\lan-https"
 New-Item -ItemType Directory -Force -Path $lanHttpsDir | Out-Null
-& icacls.exe $dataRoot /grant "SYSTEM:(OI)(CI)F" "NETWORK SERVICE:(OI)(CI)F" /t /c | Out-Null
-foreach ($d in @($pgData, "$dataRoot\backups", $lanHttpsDir)) {
-    & icacls.exe $d /inheritance:r /grant "Administrators:(OI)(CI)F" `
-        "SYSTEM:(OI)(CI)F" "NETWORK SERVICE:(OI)(CI)F" /t /c | Out-Null
+# Em upgrades estas pastas ja tem ficheiros (dumps, chave TLS): o padrao
+# antigo (/inheritance:r + (OI)(CI) + /t) deixava-os com DACLs ineficazes e
+# ilegiveis ate para o servico. Protect-TreeAcl aplica ACEs corretos por
+# tipo de objeto e conta as falhas em vez de as silenciar.
+$dataAclFails = 0
+$dataAclFails += Protect-TreeAcl $dataRoot @('S-1-5-18', 'S-1-5-20')
+foreach ($d in @("$dataRoot\backups", $lanHttpsDir)) {
+    $dataAclFails += Protect-TreeAcl $d `
+        @('S-1-5-32-544', 'S-1-5-18', 'S-1-5-20') -Reset
 }
 foreach ($d in @("$dataRoot\uploads", $logDir)) {
-    & icacls.exe $d /grant "Users:(OI)(CI)M" /t /c | Out-Null
+    $dataAclFails += Protect-TreeAcl $d @('S-1-5-32-545') -Rights 'M'
 }
-# app\.env tem todos os segredos (inclui a password do postgres) — Program
-# Files deixa Users ler. So admins + contas de servico.
-& icacls.exe $envPath /inheritance:r /grant "Administrators:F" "SYSTEM:F" `
-    "NETWORK SERVICE:F" | Out-Null
-
+if ($dataAclFails -gt 0) {
+    Write-Error "icacls falhou em $dataAclFails itens de $dataRoot — instalacao abortada"
+}
 # Postgres — initdb so na primeira vez (pasta ASCII, sem acentos).
 # scram-sha-256 + --pwfile: sem o trust, nenhum processo local entra no
 # Postgres sem a password do .env.
 if (-not (Test-Path "$pgData\PG_VERSION")) {
     Write-Output "A inicializar a base de dados (primeira vez)..."
-    $pwFile = New-TemporaryFile
+    $pwFile = [IO.Path]::GetTempFileName()
     try {
-        [IO.File]::WriteAllText($pwFile.FullName, "$pgPass`n",
+        [IO.File]::WriteAllText($pwFile, "$pgPass`n",
             (New-Object System.Text.UTF8Encoding($false)))
-        & "$pgBin\initdb.exe" -D $pgData -U postgres -E UTF8 --locale=C `
-            --auth=scram-sha-256 "--pwfile=$($pwFile.FullName)" |
-            Out-File (Join-Path $logDir "initdb.log") -Encoding utf8
+        $eap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            & "$pgBin\initdb.exe" -D $pgData -U postgres -E UTF8 --locale=C `
+                --auth=scram-sha-256 "--pwfile=$pwFile" 2>&1 |
+                Out-File (Join-Path $logDir "initdb.log") -Encoding utf8
+            $initdbExit = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $eap
+        }
     } finally {
-        Remove-Item $pwFile.FullName -Force -ErrorAction SilentlyContinue
+        Remove-Item $pwFile -Force -ErrorAction SilentlyContinue
     }
-    if (-not (Test-Path "$pgData\PG_VERSION")) {
-        Write-Error "initdb falhou — ver $logDir\initdb.log"
+    if ($initdbExit -ne 0 -or -not (Test-Path "$pgData\PG_VERSION")) {
+        Write-Error "initdb falhou (exit $initdbExit) — ver $logDir\initdb.log"
     }
     Add-Content "$pgData\postgresql.conf" "`nlisten_addresses = '127.0.0.1'`nport = 5433"
 }
 
 & "$pgBin\pg_ctl.exe" register -N $svcDb -D $pgData -S auto | Out-Null
-Start-Service -Name $svcDb
+# O registo nao ativa o servico — so o arranque o faz. O servico NUNCA fica ativo
+# antes do lockdown verificado do cluster; a unica excecao e a migracao trust de
+# clusters antigos, que precisa do servidor a correr para o ALTER USER — nesse
+# caso arranca, migra e PARA antes do lockdown (nesses clusters a exposicao
+# pre-existe e e estritamente pior: trust total sem password).
 
 # Clusters pre-v1.0.12 com auth=trust → scram-sha-256. O trust ainda esta
 # ativo aqui — o ALTER USER corre sem password antiga. Depois disto todas
@@ -212,9 +297,11 @@ $hba = Join-Path $pgData "pg_hba.conf"
 if ((Test-Path $hba) -and
     ([IO.File]::ReadAllText($hba) -match '(?m)^[^#\r\n][^\r\n]*\btrust\b')) {
     Write-Output "A migrar autenticacao do Postgres de trust para scram-sha-256..."
+    Start-Service -Name $svcDb
     & "$pgBin\psql.exe" -h 127.0.0.1 -p 5433 -U postgres -d postgres -tAc `
         "ALTER USER postgres PASSWORD '$pgPass'"
     if ($LASTEXITCODE -ne 0) {
+        Stop-Service $svcDb -Force -ErrorAction SilentlyContinue
         Write-Error "ALTER USER falhou — ver $logDir\setup.log"
     }
     $lines = [IO.File]::ReadAllLines($hba) | ForEach-Object {
@@ -222,7 +309,37 @@ if ((Test-Path $hba) -and
     }
     [IO.File]::WriteAllLines($hba, $lines)
     & "$pgBin\pg_ctl.exe" -D $pgData reload | Out-Null
+    # Migracao concluida — o servico PARA aqui e so volta a arrancar depois do
+    # lockdown verificado: nunca fica ativo com o cluster por proteger.
+    Stop-Service $svcDb -Force -ErrorAction SilentlyContinue
 }
+
+# Lockdown do cluster aqui, no fim de tudo o que mexe em ficheiros do pgData.
+# Nunca antes do initdb: o initdb/postgres larga o grupo Administrators do
+# token no arranque (design do PostgreSQL no Windows) e nao entra numa pasta
+# pre-criada fechada a administradores — era o "could not access directory:
+# Permission denied". E nunca antes dos writes do proprio script (postgresql
+# .conf, pg_hba, reload): na VM de CI o Add-Content morreu com Access denied
+# depois do lockdown, apesar do grant a Administrators. Como no Windows o
+# initdb nao revoga permissoes, fecha-se aqui — o servico corre como SYSTEM
+# ou NETWORK SERVICE e ambos ficam com acesso total.
+# Nota: (OI)(CI) sao flags de propagacao de diretorio — aplicadas a ficheiros
+# pelo /t geram ACEs ineficazes (DACL vazia) e o postgres deixa de ler os seus
+# proprios ficheiros ("server closed the connection unexpectedly" na primeira
+# ligacao TCP). Reproduzido e confirmado localmente: diretorios levam (OI)(CI)F
+# para os ficheiros futuros herdarem; ficheiros existentes levam F simples.
+$aclFailures = Protect-TreeAcl $pgData `
+    @('S-1-5-32-544', 'S-1-5-18', 'S-1-5-20') -Reset
+# Lockdown verificado: sem esta contagem, uma falha do icacls passava em
+# silencio (foi o que escondeu o bug em producao) e o cluster ficava com a
+# leitura herdada a Users. Se falhar, o servico nao fica a correr exposto.
+if ($aclFailures -gt 0) {
+    Stop-Service $svcDb -Force -ErrorAction SilentlyContinue
+    Write-Error "Lockdown do cluster PostgreSQL falhou em $aclFailures itens — a instalacao nao continua com o servico ativo nem os dados expostos. Ver $logDir\setup.log."
+}
+
+# Protecao verificada — so agora o servico fica ativo.
+Start-Service -Name $svcDb
 
 # base de dados da app — cria so se ainda nao existir
 $dbExists = & "$pgBin\psql.exe" -h 127.0.0.1 -p 5433 -U postgres -tAc `
