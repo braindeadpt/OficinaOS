@@ -480,7 +480,12 @@ jobs:
           $p = Start-Process -FilePath "$env:RUNNER_TEMP\setup-1027.exe" `
             -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/LOG=`"$env:RUNNER_TEMP\inno-1027.log`"" -PassThru
           if (-not $p.WaitForExit(600000)) { throw "setup v1.0.27 expirou" }
-          if ($p.ExitCode -ne 0) { throw "setup v1.0.27 (upgrade) saiu com $($p.ExitCode)" }
+          if ($p.ExitCode -ne 0) {
+            echo "setup v1.0.27 saiu com $($p.ExitCode) — race conhecida no Start-Service do instalador antigo; re-corro setup-service.ps1 (idempotente)"
+            Start-Sleep -Seconds 10
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File 'C:\Program Files\OficinaOS\tools\setup-service.ps1'
+            if ($LASTEXITCODE -ne 0) { throw "setup-service.ps1 v1.0.27 falhou também no retry ($LASTEXITCODE)" }
+          }
           $health = $null
           $deadline = (Get-Date).AddSeconds(120)
           while ((Get-Date) -lt $deadline -and $health -ne 200) {

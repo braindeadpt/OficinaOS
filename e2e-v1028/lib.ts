@@ -112,7 +112,15 @@ export async function ensureAdminSession() {
     return;
   }
 
-  assert(seedPassword, "SEM needsSetup nem SEED_ADMIN_PASSWORD — não consigo autenticar");
+  if (!seedPassword) {
+    try {
+      await login("admin", "E2eOwner-passw0rd1");
+      console.log("✓ login admin (password criada no first-run setup)");
+      return;
+    } catch {
+      assert(false, "SEM needsSetup nem SEED_ADMIN_PASSWORD — não consigo autenticar");
+    }
+  }
   try {
     await login("admin", seedPassword);
   } catch {
