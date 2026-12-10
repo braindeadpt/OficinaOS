@@ -99,7 +99,7 @@ jobs:
   silent-install:
     name: Silent install in clean VM (Windows PowerShell 5.1)
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
 
@@ -108,18 +108,25 @@ jobs:
         # rebuildar aqui custava ~15min e o que esta sob teste neste job sao
         # os ficheiros installer/ do PR. O passo replica a montagem do job
         # "setup" da release.yml, incluindo as DLLs VC++ app-local.
+        # O zip tem ~474MB: curl.exe e ZipFile sao muito mais rapidos que
+        # Invoke-WebRequest/Expand-Archive no PS 5.1, e a extracao cai no
+        # workspace para o Move-Item ser rename no mesmo volume (o robocopy
+        # integral levava >15min e rebentava o timeout do job).
         shell: powershell
         run: |
-          Invoke-WebRequest -UseBasicParsing "https://github.com/${{ github.repository }}/releases/latest/download/oficinaos-portable.zip" `
-            -OutFile "$env:RUNNER_TEMP\portable.zip"
-          Expand-Archive "$env:RUNNER_TEMP\portable.zip" "$env:RUNNER_TEMP\portable"
-          $payload = "$env:RUNNER_TEMP\portable\oficinaos-portable"
+          curl.exe -sSfL "https://github.com/${{ github.repository }}/releases/latest/download/oficinaos-portable.zip" `
+            -o "installer\portable.zip"
+          if ($LASTEXITCODE -ne 0) { throw "download do portable zip falhou: $LASTEXITCODE" }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [IO.Compression.ZipFile]::ExtractToDirectory("$PWD\installer\portable.zip", "$PWD\installer\portable-x")
+          Remove-Item "installer\portable.zip" -Force
+          $payload = "installer\portable-x\oficinaos-portable"
           $s = "installer\stage-silent"
-          New-Item -ItemType Directory -Force "$s\app", "$s\bun", "$s\pgsql", "$s\tools" | Out-Null
+          New-Item -ItemType Directory -Force "$s\tools" | Out-Null
           foreach ($d in @('app','bun','pgsql')) {
-            robocopy (Join-Path $payload $d) (Join-Path $s $d) /E /NFL /NDL /NJH /NJS /NP | Out-Null
-            if ($LASTEXITCODE -ge 8) { throw "robocopy $d falhou: $LASTEXITCODE" }
+            Move-Item (Join-Path $payload $d) (Join-Path $s $d)
           }
+          Remove-Item "installer\portable-x" -Recurse -Force
           foreach ($dll in @('vcruntime140.dll','vcruntime140_1.dll','msvcp140.dll')) {
             $src = Join-Path "$env:SystemRoot\System32" $dll
             if (-not (Test-Path $src)) { throw "VC++ runtime em falta no runner: $dll" }
