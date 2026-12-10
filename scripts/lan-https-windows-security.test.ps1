@@ -113,9 +113,13 @@ $aclRoot = Join-Path $env:TEMP ('oficinaos-acl-test-' + [guid]::NewGuid().ToStri
 try {
   New-Item -ItemType Directory -Force $aclRoot | Out-Null
   Set-Content (Join-Path $aclRoot 'manual-key.pem') 'PRIVATE KEY TEST'
-  # Pior caso: uma permissao explicita legivel por qualquer utilizador local.
-  & icacls.exe $aclRoot /grant '*S-1-5-32-545:(OI)(CI)R' /t /c | Out-Null
-  & icacls.exe (Join-Path $aclRoot 'manual-key.pem') /grant '*S-1-5-32-545:R' | Out-Null
+  # Permissoes explicitas para Users e Authenticated Users; desligar heranca nao as remove.
+  $keyPath = Join-Path $aclRoot 'manual-key.pem'
+  & icacls.exe $aclRoot /grant '*S-1-5-32-545:(OI)(CI)R' | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw 'Nao foi possivel preparar a ACL do diretorio' }
+  # X e um direito avancado do icacls e precisa de parentesis.
+  & icacls.exe $keyPath /grant '*S-1-5-32-545:R' '*S-1-5-11:R' /deny '*S-1-5-32-544:(X)' | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw 'Nao foi possivel preparar a ACL da chave' }
 
   $rc = Invoke-ScriptFile $aclScript @('-Path', $aclRoot)
   Assert ($rc -eq 0) "B: harden sai 0 (era $rc)"
@@ -131,9 +135,13 @@ try {
     Assert ($ids -contains $currentSid) "${label}: utilizador atual com acesso"
     Assert ($ids -contains 'S-1-5-18') "${label}: SYSTEM com acesso"
     Assert ($ids -contains 'S-1-5-32-544') "${label}: Administrators com acesso"
+    $unexpectedIds = @($ids | Where-Object { $_ -notin @($currentSid, 'S-1-5-18', 'S-1-5-32-544') })
+    Assert ($unexpectedIds.Count -eq 0) "${label}: sem outros SIDs ($unexpectedIds)"
+    $denyRules = @($acl.Access | Where-Object { $_.AccessControlType -eq 'Deny' })
+    Assert ($denyRules.Count -eq 0) "${label}: sem ACEs de negacao"
   }
   Assert-KeyAcl $aclRoot 'B: diretorio' $true
-  Assert-KeyAcl (Join-Path $aclRoot 'manual-key.pem') 'B: chave existente' $true
+  Assert-KeyAcl $keyPath 'B: chave existente' $true
 
   $rc = Invoke-ScriptFile $aclScript @('-Path', $aclRoot)
   Assert ($rc -eq 0) "B: harden repetido e idempotente (era $rc)"

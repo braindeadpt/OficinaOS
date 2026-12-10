@@ -63,12 +63,18 @@ describe("scripts Windows do HTTPS LAN", () => {
     expect(script).toContain(
       "Test-Path -LiteralPath $Path -PathType Container"
     );
-    expect(script).toContain("SetAccessRuleProtection($true, $false)");
-    expect(script).toContain("FileSystemAccessRule");
+    expect(script).toContain('"/inheritance:r"');
+    expect(script).toContain('"/grant:r"');
     expect(script).toContain("WindowsIdentity]::GetCurrent().User");
     expect(script).toContain('SecurityIdentifier]"S-1-5-18"');
     expect(script).toContain('SecurityIdentifier]"S-1-5-32-544"');
     expect(script).not.toContain("Users:(OI)(CI)");
+    // Dois passes: os grants fora da lista caem antes de qualquer deny ser
+    // removido, para nenhum estado intermedio alargar o acesso efetivo.
+    expect(script.indexOf('"/remove:g"')).toBeGreaterThan(-1);
+    expect(script.indexOf('"/remove:g"')).toBeLessThan(
+      script.indexOf('"/remove:d"')
+    );
   });
 
   it("a escrita da chave e o ciclo TLS chamam as proteções Windows", () => {
