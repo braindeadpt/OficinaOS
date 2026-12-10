@@ -2459,7 +2459,7 @@
     "total_tax_mismatch": "Le total des taxes ne correspond pas aux lignes fiscales plus le droit de timbre",
     "inventory_at_rows_invalid": "Des lignes de stock existent, mais aucune ne peut être exportée. Résolvez d’abord les avertissements.",
     "invalid_shop_tax_id": "Le NIF du magasin doit comporter 9 chiffres valides",
-    "invoicing_credentials_rejected": "InvoiceXpress a rejeté cette clé API. Vérifiez le compte et la clé.",
+    "invoicing_credentials_rejected": "Le service de facturation a rejeté cette clé API. Vérifiez la clé et réessayez.",
     "invalid_tax_id": "Entrez un NIF portugais ou un NIF/NIE/CIF espagnol valide.",
     "import_status_required": "Les réparations ouvertes doivent inclure un statut",
     "import_open_terminal_status": "Une réparation livrée, retournée ou annulée n'est pas ouverte",

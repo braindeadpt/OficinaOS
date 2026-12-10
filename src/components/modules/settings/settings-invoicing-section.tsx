@@ -406,6 +406,7 @@ function useVendusLookup({
   setVendusPaymentMethodId,
   setVendusRegisterId,
   t,
+  vendusLookupGeneration,
 }: {
   apiKey: string;
   moloniErrorMessage: (err: unknown, fallback: string) => string;
@@ -416,8 +417,12 @@ function useVendusLookup({
   setVendusPaymentMethodId: (value: string) => void;
   setVendusRegisterId: (value: string) => void;
   t: (key: string) => string;
+  vendusLookupGeneration: { current: number };
 }) {
   return useCallback(async () => {
+    // Resultados de uma procura iniciada com outra chave/fornecedor nunca se
+    // aplicam: a geração é incrementada quando a chave ou o fornecedor mudam.
+    const generation = vendusLookupGeneration.current;
     setVendusBusy(true);
     setVendusError(null);
     try {
@@ -425,6 +430,9 @@ function useVendusLookup({
         "/settings/invoicing/vendus/options",
         { apiKey: apiKey.trim() }
       );
+      if (generation !== vendusLookupGeneration.current) {
+        return;
+      }
       setVendusOptions(res.data);
       setVendusRegisterId(
         singleOptionId(res.data.registers.filter((row) => row.type === "api"))
@@ -453,6 +461,7 @@ function useVendusLookup({
     setVendusPaymentMethodId,
     setVendusRegisterId,
     t,
+    vendusLookupGeneration,
   ]);
 }
 
@@ -548,6 +557,8 @@ export default function SettingsInvoicingSection({
   );
   const refreshSequence = useRef(0);
   const appliedRefreshSequence = useRef(0);
+  const vendusLookupGeneration = useRef(0);
+  const [vendusDirty, setVendusDirty] = useState(false);
 
   const refresh = useCallback(
     async (syncForm = true): Promise<InvoicingStatus | null> => {
@@ -781,10 +792,20 @@ export default function SettingsInvoicingSection({
     setVendusOptions(null);
     setVendusRegisterId("");
     setVendusPaymentMethodId("");
+    setVendusDirty(false);
+    vendusLookupGeneration.current += 1;
     setPendingSwitchProvider(connectedLike ? next : null);
   }
 
   async function handleSave() {
+    // Alterações à configuração Vendus sem a chave não chegam à Cloud: sem
+    // este bloqueio o toast de sucesso reportava uma gravação que omitiu
+    // exatamente os campos que o utilizador editou.
+    if (provider === "vendus" && vendusDirty && !apiKey.trim()) {
+      setApiKeyError(t("invoicing.vendus_key_required"));
+      onToast(t("invoicing.vendus_key_required"), "error");
+      return;
+    }
     setBusy(true);
     setApiKeyError(null);
     try {
@@ -810,6 +831,7 @@ export default function SettingsInvoicingSection({
           : {}),
       });
       await refresh();
+      setVendusDirty(false);
       onDirtyChange?.(false);
       onToast(t("invoicing.saved"), "success");
     } catch (err) {
@@ -828,6 +850,7 @@ export default function SettingsInvoicingSection({
     setVendusBusy,
     setVendusError,
     setVendusOptions,
+    vendusLookupGeneration,
     setVendusPaymentMethodId,
     setVendusRegisterId,
     t,
@@ -1051,13 +1074,25 @@ export default function SettingsInvoicingSection({
             setApiKey(value);
             setApiKeyError(null);
             setVendusOptions(null);
+            setVendusRegisterId("");
+            setVendusPaymentMethodId("");
+            vendusLookupGeneration.current += 1;
             onDirtyChange?.(true);
           }}
           onDirty={() => onDirtyChange?.(true)}
           onLookup={handleVendusLookup}
-          onModeChange={setVendusMode}
-          onPaymentMethodChange={setVendusPaymentMethodId}
-          onRegisterChange={setVendusRegisterId}
+          onModeChange={(value) => {
+            setVendusMode(value);
+            setVendusDirty(true);
+          }}
+          onPaymentMethodChange={(value) => {
+            setVendusPaymentMethodId(value);
+            setVendusDirty(true);
+          }}
+          onRegisterChange={(value) => {
+            setVendusRegisterId(value);
+            setVendusDirty(true);
+          }}
           options={vendusOptions}
           paymentMethodId={vendusPaymentMethodId}
           registerId={vendusRegisterId}
