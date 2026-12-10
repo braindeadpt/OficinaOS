@@ -481,7 +481,7 @@ jobs:
             -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/LOG=`"$env:RUNNER_TEMP\inno-1027.log`"" -PassThru
           if (-not $p.WaitForExit(600000)) { throw "setup v1.0.27 expirou" }
           if ($p.ExitCode -ne 0) {
-            echo "setup v1.0.27 saiu com $($p.ExitCode) — race conhecida no Start-Service do instalador antigo; re-corro setup-service.ps1 (idempotente)"
+            echo "setup v1.0.27 saiu com $($p.ExitCode) - race conhecida no Start-Service do instalador antigo; re-corro setup-service.ps1 (idempotente)"
             Start-Sleep -Seconds 10
             & powershell.exe -NoProfile -ExecutionPolicy Bypass -File 'C:\Program Files\OficinaOS\tools\setup-service.ps1'
             if ($LASTEXITCODE -ne 0) { throw "setup-service.ps1 v1.0.27 falhou também no retry ($LASTEXITCODE)" }
@@ -493,7 +493,7 @@ jobs:
             catch { Start-Sleep -Seconds 3 }
           }
           if ($health -ne 200) { throw "v1.0.27 (upgrade) sem health 200" }
-          echo "upgrade v1.0.26 → v1.0.27 concluído e saudável"
+          echo "upgrade v1.0.26 -> v1.0.27 concluido e saudavel"
 
       - name: Upgrade to v1.0.28 installer (silent)
         shell: powershell
