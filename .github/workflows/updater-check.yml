@@ -370,7 +370,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        chain: [direct-26, chain-26-27]
+        chain: [direct-26, chain-26-27, broken-27-28]
     steps:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
@@ -386,7 +386,7 @@ jobs:
         run: |
           curl.exe -sSfL "https://github.com/${{ github.repository }}/releases/download/v1.0.26/OficinaOS-Setup.exe" -o "$env:RUNNER_TEMP\setup-1026.exe"
           if ($LASTEXITCODE -ne 0) { throw "download v1.0.26 falhou" }
-          if ("${{ matrix.chain }}" -eq "chain-26-27") {
+          if ("${{ matrix.chain }}" -ne "direct-26") {
             curl.exe -sSfL "https://github.com/${{ github.repository }}/releases/download/v1.0.27/OficinaOS-Setup.exe" -o "$env:RUNNER_TEMP\setup-1027.exe"
             if ($LASTEXITCODE -ne 0) { throw "download v1.0.27 falhou" }
           }
@@ -473,14 +473,22 @@ jobs:
           if (-not $dumps) { throw "nenhuma cópia de segurança produzida antes do upgrade" }
           echo "dumps presentes: $($dumps.Name -join ', ')"
 
-      - name: Upgrade v1.0.26 → v1.0.27 (chain only)
-        if: matrix.chain == 'chain-26-27'
+      - name: Upgrade v1.0.26 → v1.0.27 (pernas com cadeia)
+        if: matrix.chain != 'direct-26'
         shell: powershell
         run: |
           $p = Start-Process -FilePath "$env:RUNNER_TEMP\setup-1027.exe" `
             -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/LOG=`"$env:RUNNER_TEMP\inno-1027.log`"" -PassThru
           if (-not $p.WaitForExit(600000)) { throw "setup v1.0.27 expirou" }
-          if ($p.ExitCode -ne 0) {
+          if ($p.ExitCode -ne 0 -and "${{ matrix.chain }}" -eq 'broken-27-28') {
+            echo "setup v1.0.27 saiu com $($p.ExitCode) - estado bloqueado esperado"
+            # Bug shipped v1.0.23-v1.0.27: icacls /inheritance:r + (OI)(CI) /t
+            # deixa cada FICHEIRO com DACL efetivamente vazia (inherit-only).
+            # Esta perna NAO repara nada: entrega a maquina exatamente como a
+            # loja real fica e deixa a v1.0.28 provar se se auto-recupera.
+            sc.exe qc OficinaOS-DB
+            icacls 'C:\ProgramData\OficinaOS\data\postgresql.conf'
+          } elseif ($p.ExitCode -ne 0) {
             echo "setup v1.0.27 saiu com $($p.ExitCode) - diagnostico + retry como SYSTEM"
             Get-Process postgres -ErrorAction SilentlyContinue | Select-Object Id, ProcessName, StartTime | Format-Table
             netstat -ano | findstr ":5433"
@@ -527,6 +535,12 @@ jobs:
             Get-Content "$env:RUNNER_TEMP\acl-data.txt" -ErrorAction SilentlyContinue | Select-Object -First 15
             Get-Content 'C:\ProgramData\OficinaOS\logs\setup.log' -ErrorAction SilentlyContinue | Select-Object -Last 30
             if ((Select-String -Path "$env:RUNNER_TEMP\diag.txt" -Pattern 'setup_rc=0' -Quiet) -ne $true) { throw "setup-service.ps1 v1.0.27 falhou tambem como SYSTEM" }
+          }
+          # Na perna broken-27-28 com 1.0.27 falhada a BD esta propositadamente
+          # bricada — a app nao pode dar health. A v1.0.28 tem de recuperar.
+          if ("${{ matrix.chain }}" -eq 'broken-27-28' -and $p.ExitCode -ne 0) {
+            echo "health skip: maquina entregue bloqueada a v1.0.28"
+            return
           }
           $health = $null
           $deadline = (Get-Date).AddSeconds(120)
