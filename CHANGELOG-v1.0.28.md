@@ -9,9 +9,9 @@
 
 ### Instalador do Windows (grátis)
 
-- **Instalação nova corrigida.** Na v1.0.27, a instalação podia falhar num computador onde o OficinaOS nunca tinha sido instalado; esta versão corrige o problema, tanto no assistente como na instalação silenciosa.
+- **Instalação nova corrigida.** Nas versões 1.0.26 e 1.0.27, a instalação falhava num computador onde o OficinaOS nunca tinha sido instalado — pedimos desculpa a quem tentou e não conseguiu. Esta versão corrige o problema, tanto no assistente como na instalação silenciosa, e cada versão passa a ser testada num Windows limpo antes de ser publicada.
 - **Instalação fiável em qualquer idioma do Windows.** As permissões das pastas e dos ficheiros sensíveis (configuração, base de dados, cópias de segurança e chaves) passam a ser aplicadas pela identidade do sistema, independentemente do idioma do Windows — incluindo o português.
-- **Menos alertas do SmartScreen e do antivírus.** O instalador e o serviço deixam de despoletar a maioria dos alertas falsos.
+- **Menos alertas de antivírus.** O instalador e o serviço passam a ter 0 deteções no VirusTotal. O SmartScreen do Windows pode continuar a avisar porque o programa não está assinado — nesse caso, escolha «Mais informações» → «Executar mesmo assim» para continuar.
 - **Firewall só em redes privadas.** As regras de firewall passam a abrir o acesso à app apenas em redes «Privada» ou «Domínio», nunca em redes «Públicas».
 
 ### Importação de dados (grátis)
@@ -53,9 +53,9 @@
 
 ### Windows installer (free)
 
-- **Fresh installation fixed.** In v1.0.27, the installation could fail on a computer where OficinaOS had never been installed; this version fixes the problem, both in the wizard and in silent installation.
+- **Fresh installation fixed.** In versions 1.0.26 and 1.0.27, the installation failed on a computer where OficinaOS had never been installed — our apologies to everyone who tried and couldn't. This version fixes the problem, both in the wizard and in silent installation, and every version is now tested on clean Windows before being published.
 - **Reliable installation in any Windows language.** Permissions on folders and sensitive files (configuration, database, backups and keys) are now applied by system identity, regardless of the Windows language — including Portuguese.
-- **Fewer SmartScreen and antivirus alerts.** The installer and the service no longer trigger most false alerts.
+- **Fewer antivirus alerts.** The installer and the service now have 0 detections on VirusTotal. Windows SmartScreen may still warn because the program is not signed — in that case, choose "More info" → "Run anyway" to continue.
 - **Firewall on private networks only.** Firewall rules now open access to the app only on "Private" or "Domain" networks, never on "Public" networks.
 
 ### Data import (free)
