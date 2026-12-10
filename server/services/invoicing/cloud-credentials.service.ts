@@ -7,6 +7,7 @@ import {
   type CloudInvoicingConnection,
   type CloudMoloniCompany,
   type CloudMoloniOptions,
+  type CloudVendusOptions,
   createCloudInvoicingProvider,
 } from "./cloud.provider.js";
 import type { ExternalTax } from "./provider.js";
@@ -125,12 +126,33 @@ export async function clearInvoicingCustomerCodes(
   });
 }
 
+function invalidVendusConfigurationError(body: unknown): AppError {
+  const message = cloudError(body)?.message;
+  const text = typeof message === "string" ? message : "";
+  if (text.includes("caixa")) {
+    return new AppError("VALIDATION_ERROR", {
+      errors: { vendusRegisterId: ["validations.vendus_register_not_api"] },
+    });
+  }
+  if (text.includes("meio de pagamento")) {
+    return new AppError("VALIDATION_ERROR", {
+      errors: {
+        vendusPaymentMethodId: ["validations.vendus_payment_method_inactive"],
+      },
+    });
+  }
+  return new AppError("VALIDATION_ERROR");
+}
+
 function throwCloudCredentialError(status: number, body: unknown): never {
   const code = cloudErrorCode(body);
   if (status === 400 && code === "INVALID_CREDENTIALS") {
     throw new AppError("VALIDATION_ERROR", {
       errors: { apiKey: ["validations.invoicing_credentials_rejected"] },
     });
+  }
+  if (status === 400 && code === "INVALID_BODY") {
+    throw invalidVendusConfigurationError(body);
   }
   if (status === 400) {
     throw new AppError("VALIDATION_ERROR");
@@ -162,6 +184,74 @@ function throwCloudCredentialError(status: number, body: unknown): never {
     throw new AppError("RATE_LIMITED");
   }
   throw new AppError("CLOUD_REQUEST_FAILED");
+}
+
+export async function listCloudVendusOptions(
+  prisma: DbClient,
+  apiKey: string
+): Promise<CloudVendusOptions> {
+  // Só uma rejeição explícita da chave (400 INVALID_CREDENTIALS) pode ser
+  // apresentada como "chave rejeitada"; falhas de rede ou da Cloud têm de
+  // chegar ao utilizador como indisponibilidade, nunca como culpa da chave.
+  try {
+    return await (await cloudInvoicingProvider(prisma)).listVendusOptions(
+      apiKey
+    );
+  } catch (err) {
+    if (err instanceof ProviderError) {
+      const upstream = err.upstream as {
+        code?: unknown;
+        error?: { code?: unknown };
+      } | null;
+      let upstreamCode: string | null = null;
+      if (typeof upstream?.code === "string") {
+        upstreamCode = upstream.code;
+      } else if (typeof upstream?.error?.code === "string") {
+        upstreamCode = upstream.error.code;
+      }
+      if (
+        err.providerStatus === 400 &&
+        upstreamCode === "INVALID_CREDENTIALS"
+      ) {
+        throw new AppError("VALIDATION_ERROR", {
+          errors: { apiKey: ["validations.invoicing_credentials_rejected"] },
+        });
+      }
+      throw new AppError(
+        err.kind === "network" ? "CLOUD_UNREACHABLE" : "CLOUD_REQUEST_FAILED"
+      );
+    }
+    throw err;
+  }
+}
+
+export async function saveCloudVendusCredentials(
+  prisma: DbClient,
+  input: {
+    apiKey: string;
+    mode: "normal" | "tests";
+    paymentMethodId: string;
+    registerId: string;
+  }
+): Promise<void> {
+  const { apiUrl, token } = await cloudInvoicingAuth(prisma);
+  const res = await cloudFetch(apiUrl, "/shops/invoicing-credentials", {
+    body: {
+      apiKey: input.apiKey,
+      mode: input.mode,
+      paymentMethodId: input.paymentMethodId,
+      provider: "vendus",
+      registerId: input.registerId,
+    },
+    method: "POST",
+    token,
+  }).catch(() => null);
+  if (!res) {
+    throw new AppError("CLOUD_UNREACHABLE");
+  }
+  if (!res.ok) {
+    throwCloudCredentialError(res.status, res.body);
+  }
 }
 
 export async function saveCloudInvoicingCredentials(

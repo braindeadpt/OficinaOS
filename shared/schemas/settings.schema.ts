@@ -377,6 +377,10 @@ export const updateInvoicingSettingsSchema = z
       )
       .optional(),
     enabled: z.boolean().optional(),
+    provider: z.enum(["invoicexpress", "moloni", "vendus"]).optional(),
+    vendusMode: z.enum(["normal", "tests"]).optional(),
+    vendusPaymentMethodId: z.string().trim().regex(/^\d+$/).max(20).optional(),
+    vendusRegisterId: z.string().trim().regex(/^\d+$/).max(20).optional(),
     fiscalRegion: z.enum(["CONTINENTE", "MADEIRA", "ACORES"]).optional(),
     tradeInAutoPurgeYears: z
       .number()

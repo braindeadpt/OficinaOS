@@ -141,7 +141,7 @@ begin
     // para o ícone voltar já e não só no próximo login. Falha não é fatal:
     // a entrada [Registry] Run arranca-o na próxima sessão na mesma.
     TrayExe := ExpandConstant('{app}\tools\OficinaOSTray.exe');
-    if FileExists(TrayExe) then
+    if FileExists(TrayExe) and (not WizardSilent()) then
       ExecAsOriginalUser(TrayExe, '', '', SW_SHOW, ewNoWait, ResultCode);
   end;
 end;

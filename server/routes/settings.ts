@@ -1,4 +1,6 @@
+import type { PrismaClient } from "@generated/client";
 import { AppError, isAppError } from "@shared/errors/app-error.js";
+import type { UpdateInvoicingSettingsInput } from "@shared/schemas/settings.schema";
 import {
   pairCloudSchema,
   updateAiSettingsSchema,
@@ -63,7 +65,9 @@ import {
   listCloudInvoicingTaxes,
   listCloudMoloniCompanies,
   listCloudMoloniOptions,
+  listCloudVendusOptions,
   saveCloudInvoicingCredentials,
+  saveCloudVendusCredentials,
   startCloudMoloni,
 } from "../services/invoicing/cloud-credentials.service.js";
 import {
@@ -259,8 +263,11 @@ interface InvoicingConnectionState {
     nativeIdempotency: boolean;
     sendEmail: boolean;
     stock: boolean;
+    documentKinds?: ("FR" | "FS" | "FT")[];
+    finalOnCreate?: boolean;
+    supportsDiscard?: boolean;
   } | null;
-  provider: "invoicexpress" | "moloni";
+  provider: "invoicexpress" | "moloni" | "vendus";
   status:
     | "connected"
     | "needs_company"
@@ -292,6 +299,141 @@ async function readInvoicingConnectionState(
           : "unknown",
     };
   }
+}
+
+// Configuração Vendus explícita sem chave não pode ser aplicada — a Cloud
+// exige a chave em cada gravação e ela nunca é recuperável. O browser já
+// bloqueia esta submissão; a API recusa-a em vez de a omitir com sucesso.
+function assertNoKeylessVendusConfig(
+  input: UpdateInvoicingSettingsInput,
+  vendusCredentialsRequested: boolean,
+  apiKey: string
+): void {
+  const vendusConfigExplicit = Boolean(
+    input.vendusMode ?? input.vendusPaymentMethodId ?? input.vendusRegisterId
+  );
+  if (!vendusCredentialsRequested && vendusConfigExplicit && !apiKey) {
+    throw new AppError("VALIDATION_ERROR", {
+      errors: { apiKey: ["validations.required"] },
+    });
+  }
+  // Campos Vendus com outro serviço (ou com o legacy conta+chave) seriam
+  // silenciosamente ignorados: a API recusa a combinação em vez de aplicar
+  // uma gravação que omite exatamente o que o cliente pediu.
+  if (vendusConfigExplicit && input.provider !== "vendus") {
+    throw new AppError("VALIDATION_ERROR", {
+      errors: { vendusConfiguration: ["validations.required"] },
+    });
+  }
+}
+
+// A transição credenciais+definições é serializada na loja: sem este lock,
+// duas gravações sobrepostas podiam aplicar a configuração Cloud de uma e o
+// enablement/fiscal local da outra, conforme a ordem de chegada das respostas
+// — o lock da Cloud serializa as escritas lá, mas não a transição completa.
+let invoicingSettingsTransition: Promise<unknown> = Promise.resolve();
+function enqueueInvoicingTransition<T>(work: () => Promise<T>): Promise<T> {
+  const run = invoicingSettingsTransition.then(work);
+  invoicingSettingsTransition = run.then(
+    () => undefined,
+    () => undefined
+  );
+  return run;
+}
+
+async function commitInvoicingSettingsTransition(
+  prisma: PrismaClient,
+  data: UpdateInvoicingSettingsInput
+): Promise<{ ok: true; updated: boolean }> {
+  // Rejeições definitivas da Cloud (4xx de validação, bloqueios
+  // pré-commit) provam que nada foi aplicado. Falhas de rede/5xx ou uma
+  // falha local depois da escrita Cloud são ambíguas: a configuração pode
+  // ter ficado aplicada e o operador tem de reconciliar o estado efetivo
+  // antes de retomar emissões — daí o erro dedicado em vez do genérico.
+  const definitiveCredentialRejections = new Set([
+    "CLOUD_MODULE_REQUIRED",
+    "CLOUD_NOT_PAIRED",
+    "CLOUD_TOKEN_REJECTED",
+    "INVOICING_CAPABILITY_UNAVAILABLE",
+    "INVOICING_NEEDS_REAUTH",
+    "INVOICING_PENDING_ISSUANCE",
+    "MOLONI_NOT_CONFIGURED",
+    "RATE_LIMITED",
+    "VALIDATION_ERROR",
+  ]);
+  let credentialsProvided = false;
+  try {
+    credentialsProvided = await saveNewInvoicingCredentials(prisma, data);
+  } catch (err) {
+    if (isAppError(err) && definitiveCredentialRejections.has(err.code)) {
+      throw err;
+    }
+    throw new AppError("INVOICING_SAVE_OUTCOME_UNKNOWN");
+  }
+  try {
+    if (data.enabled === true) {
+      await assertInvoicingConnected(prisma, credentialsProvided);
+    }
+    const settingsInput = credentialsProvided
+      ? { ...data, taxExternalId: "", taxName: "" }
+      : data;
+    const updated = await upsertInvoicingSettings(prisma, settingsInput);
+    return { ok: true, updated: Boolean(updated) };
+  } catch (err) {
+    if (credentialsProvided) {
+      throw new AppError("INVOICING_SAVE_OUTCOME_UNKNOWN");
+    }
+    throw err;
+  }
+}
+
+async function saveNewInvoicingCredentials(
+  prisma: PrismaClient,
+  input: UpdateInvoicingSettingsInput
+): Promise<boolean> {
+  const account = input.account?.trim() ?? "";
+  const apiKey = input.apiKey?.trim() ?? "";
+  const vendusCredentialsRequested =
+    input.provider === "vendus" && Boolean(apiKey);
+  assertNoKeylessVendusConfig(input, vendusCredentialsRequested, apiKey);
+  if (!vendusCredentialsRequested && Boolean(account) !== Boolean(apiKey)) {
+    throw new AppError("VALIDATION_ERROR", {
+      errors: account
+        ? { apiKey: ["validations.required"] }
+        : { account: ["validations.required"] },
+    });
+  }
+  if (
+    vendusCredentialsRequested &&
+    !(input.vendusRegisterId && input.vendusPaymentMethodId && input.vendusMode)
+  ) {
+    throw new AppError("VALIDATION_ERROR", {
+      errors: { vendusConfiguration: ["validations.required"] },
+    });
+  }
+  const credentialsProvided =
+    vendusCredentialsRequested || Boolean(account && apiKey);
+  if (!credentialsProvided) {
+    return false;
+  }
+  // Conta/serviço novo: limpa antes da escrita possivelmente irreversível na
+  // Cloud. Se a Cloud recusar, a re-sincronização na próxima fatura é segura;
+  // se a resposta se perder, nenhum código da conta anterior pode atravessar.
+  await clearInvoicingCustomerCodes(prisma);
+  await clearInvoicingTaxSelection(prisma);
+  // A chave vai uma vez para a Cloud, que a valida e guarda cifrada. Nunca é
+  // copiada para a base de dados nem para logs desta loja.
+  if (vendusCredentialsRequested) {
+    await saveCloudVendusCredentials(prisma, {
+      apiKey,
+      mode: input.vendusMode ?? "normal",
+      paymentMethodId: input.vendusPaymentMethodId ?? "",
+      registerId: input.vendusRegisterId ?? "",
+    });
+  } else {
+    await saveCloudInvoicingCredentials(prisma, { account, apiKey });
+  }
+  return true;
 }
 
 async function assertInvoicingConnected(
@@ -1200,46 +1342,56 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
         body: { type: "object", additionalProperties: true },
       },
     },
+    async (req, reply) =>
+      enqueueInvoicingTransition(async () => {
+        assertNotDemoMode();
+        const parsed = updateInvoicingSettingsSchema.safeParse(req.body);
+        if (!parsed.success) {
+          throw new AppError("VALIDATION_ERROR", {
+            errors: resolveZodErrors(
+              parsed.error.flatten().fieldErrors,
+              req.locale
+            ),
+          });
+        }
+        return reply.send(
+          await commitInvoicingSettingsTransition(app.prisma, parsed.data)
+        );
+      })
+  );
+
+  app.post(
+    "/invoicing/vendus/options",
+    {
+      preHandler: [requirePermission({ settings: ["edit"] })],
+      schema: {
+        tags: ["settings"],
+        summary:
+          "Validate a Vendus API key and list API registers/payment methods",
+        body: {
+          type: "object",
+          additionalProperties: false,
+          properties: { apiKey: { type: "string" } },
+          required: ["apiKey"],
+        },
+      },
+    },
     async (req, reply) => {
       assertNotDemoMode();
-      const parsed = updateInvoicingSettingsSchema.safeParse(req.body);
+      const parsed = z
+        .object({ apiKey: z.string().trim().min(8).max(256) })
+        .safeParse(req.body);
       if (!parsed.success) {
         throw new AppError("VALIDATION_ERROR", {
-          errors: resolveZodErrors(
-            parsed.error.flatten().fieldErrors,
-            req.locale
-          ),
+          errors: { apiKey: ["validations.required"] },
         });
       }
-      const account = parsed.data.account?.trim() ?? "";
-      const apiKey = parsed.data.apiKey ?? "";
-      if (Boolean(account) !== Boolean(apiKey)) {
-        throw new AppError("VALIDATION_ERROR", {
-          errors: account
-            ? { apiKey: ["validations.required"] }
-            : { account: ["validations.required"] },
-        });
-      }
-      const credentialsProvided = Boolean(account && apiKey);
-      if (credentialsProvided) {
-        // Conta/serviço novo: limpa antes da escrita possivelmente
-        // irreversível na Cloud. Se a Cloud recusar, a re-sincronização na
-        // próxima fatura é segura; se a resposta se perder, nenhum código
-        // da conta anterior pode atravessar.
-        await clearInvoicingCustomerCodes(app.prisma);
-        await clearInvoicingTaxSelection(app.prisma);
-        // A chave vai uma vez para a Cloud, que a valida e guarda cifrada.
-        // Nunca é copiada para a base de dados nem para logs desta loja.
-        await saveCloudInvoicingCredentials(app.prisma, { account, apiKey });
-      }
-      if (parsed.data.enabled === true) {
-        await assertInvoicingConnected(app.prisma, credentialsProvided);
-      }
-      const settingsInput = credentialsProvided
-        ? { ...parsed.data, taxExternalId: "", taxName: "" }
-        : parsed.data;
-      const updated = await upsertInvoicingSettings(app.prisma, settingsInput);
-      return reply.send({ ok: true, updated: Boolean(updated) });
+      // O serviço distingue a rejeição explícita da chave (400
+      // INVALID_CREDENTIALS → VALIDATION_ERROR no campo) de falhas de
+      // rede/Cloud — estas nunca podem ser reportadas como chave rejeitada.
+      return reply.send(
+        await listCloudVendusOptions(app.prisma, parsed.data.apiKey)
+      );
     }
   );
 
@@ -1340,16 +1492,20 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
         summary: "Disconnect the invoicing provider stored in the cloud",
       },
     },
-    async (_req, reply) => {
-      assertNotDemoMode();
-      await deleteCloudInvoicingCredentials(app.prisma);
-      await upsertInvoicingSettings(app.prisma, {
-        enabled: false,
-        taxExternalId: "",
-        taxName: "",
-      });
-      return reply.send({ ok: true });
-    }
+    // O disconnect entra na mesma fila da gravação: sem isto, uma gravação
+    // confirmada na Cloud podia ser desligada em concorrência antes de aplicar
+    // o seu enablement, deixando a loja ativa sem ligação efetiva.
+    async (_req, reply) =>
+      enqueueInvoicingTransition(async () => {
+        assertNotDemoMode();
+        await deleteCloudInvoicingCredentials(app.prisma);
+        await upsertInvoicingSettings(app.prisma, {
+          enabled: false,
+          taxExternalId: "",
+          taxName: "",
+        });
+        return reply.send({ ok: true });
+      })
   );
 };
 

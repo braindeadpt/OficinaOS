@@ -13,10 +13,7 @@ on:
       - scripts/harden-lan-https.ps1
       - scripts/lan-https-windows-security.test.ps1
       - server/services/windows-lan-security.ts
-      - installer/setup-service.ps1
-      - installer/oficinaos.iss
-      - installer/tray/OficinaOSTray.cs
-      - installer/build-windows.ps1
+      - installer/**
       - .github/workflows/release.yml
       - .github/workflows/updater-check.yml
   workflow_dispatch:
@@ -55,7 +52,7 @@ jobs:
           $installDir = Join-Path $env:RUNNER_TEMP "oficinaos-install-smoke"
           try {
             # Start-Process -Wait no Windows espera pela arvore de processos
-            # (incl. OficinaOSTray.exe lancado no pos-install). WaitForExit()
+            # (incl. processos pos-install em instalacoes interactivas). WaitForExit()
             # espera apenas pelo instalador.
             $p = Start-Process -FilePath (Resolve-Path "dist\OficinaOS-Setup.exe").Path `
               -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOICONS", "/DIR=`"$installDir`"" `
@@ -69,15 +66,11 @@ jobs:
             }
 
             $trayInstalled = Join-Path $installDir "tools\OficinaOSTray.exe"
-            $trayDeadline = (Get-Date).AddSeconds(15)
-            $trayProc = $null
-            while (-not $trayProc -and (Get-Date) -lt $trayDeadline) {
-              $trayProc = Get-Process OficinaOSTray -ErrorAction SilentlyContinue |
-                Where-Object { $_.Path -eq $trayInstalled }
-              if (-not $trayProc) { Start-Sleep -Milliseconds 250 }
-            }
-            if (-not $trayProc) {
-              throw "OficinaOSTray.exe nao arrancou a partir de $trayInstalled antes da desinstalacao"
+            Start-Sleep -Seconds 5
+            $trayProc = Get-Process OficinaOSTray -ErrorAction SilentlyContinue |
+              Where-Object { $_.Path -eq $trayInstalled }
+            if ($trayProc) {
+              throw "OficinaOSTray.exe arrancou numa instalacao silenciosa"
             }
 
             $u = Start-Process -FilePath (Join-Path $installDir "unins000.exe") `
@@ -102,3 +95,219 @@ jobs:
           } finally {
             Get-Process OficinaOSTray -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
           }
+
+  silent-install:
+    name: Silent install in clean VM (Windows PowerShell 5.1)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Assemble installer with real payload from latest release
+        # O payload (app/bun/pgsql) vem do zip portable da ultima release —
+        # rebuildar aqui custava ~15min e o que esta sob teste neste job sao
+        # os ficheiros installer/ do PR. O passo replica a montagem do job
+        # "setup" da release.yml, incluindo as DLLs VC++ app-local.
+        # O zip tem ~474MB: curl.exe e ZipFile sao muito mais rapidos que
+        # Invoke-WebRequest/Expand-Archive no PS 5.1, e a extracao cai no
+        # workspace para o Move-Item ser rename no mesmo volume (o robocopy
+        # integral levava >15min e rebentava o timeout do job).
+        shell: powershell
+        run: |
+          curl.exe -sSfL "https://github.com/${{ github.repository }}/releases/latest/download/oficinaos-portable.zip" `
+            -o "installer\portable.zip"
+          if ($LASTEXITCODE -ne 0) { throw "download do portable zip falhou: $LASTEXITCODE" }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [IO.Compression.ZipFile]::ExtractToDirectory("$PWD\installer\portable.zip", "$PWD\installer\portable-x")
+          Remove-Item "installer\portable.zip" -Force
+          $payload = "installer\portable-x\oficinaos-portable"
+          $s = "installer\stage-silent"
+          New-Item -ItemType Directory -Force "$s\tools" | Out-Null
+          foreach ($d in @('app','bun','pgsql')) {
+            Move-Item (Join-Path $payload $d) (Join-Path $s $d)
+          }
+          Remove-Item "installer\portable-x" -Recurse -Force
+          foreach ($dll in @('vcruntime140.dll','vcruntime140_1.dll','msvcp140.dll')) {
+            $src = Join-Path "$env:SystemRoot\System32" $dll
+            if (-not (Test-Path $src)) { throw "VC++ runtime em falta no runner: $dll" }
+            Copy-Item $src (Join-Path "$s\pgsql\bin" $dll)
+          }
+          Copy-Item installer\setup-service.ps1, installer\backup.ps1, installer\recover-access.ps1, installer\WinSW.NET4.xml "$s\tools\"
+          Invoke-WebRequest -UseBasicParsing "https://github.com/winsw/winsw/releases/download/v2.12.0/WinSW.NET4.exe" `
+            -OutFile "$s\tools\WinSW.NET4.exe"
+          $global:LASTEXITCODE = 0
+
+      - name: Install Inno Setup 6 + compile installer
+        shell: powershell
+        run: |
+          choco install innosetup --no-progress -y
+          .\installer\build-windows.ps1 -Version "v1.2.3-ci" -SourceDir "stage-silent"
+
+      - name: Run silent install (VERYSILENT, like winget validation)
+        # Replica o teste da Microsoft no winget: instalador direto, silencioso,
+        # conduzido por Windows PowerShell 5.1 (shell: powershell, nao pwsh).
+        shell: powershell
+        run: |
+          $innoLog = "$env:RUNNER_TEMP\silent-inno.log"
+          $installArgs = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/LOG=`"$innoLog`"")
+          $proc = Start-Process -FilePath (Resolve-Path "dist\OficinaOS-Setup.exe").Path `
+            -ArgumentList $installArgs -PassThru
+          if (-not $proc.WaitForExit(600000)) {
+            $code = 'timeout'
+          } else {
+            $code = $proc.ExitCode
+          }
+          [ordered]@{ exitCode = $code; finishedAt = (Get-Date).ToString('o') } |
+            ConvertTo-Json | Set-Content "$env:RUNNER_TEMP\install-result.json"
+
+      - name: Verify .env, database, services and health
+        shell: powershell
+        run: |
+          $v = [ordered]@{}
+          $envFile = 'C:\Program Files\OficinaOS\app\.env'
+          $v.envExists = Test-Path $envFile
+          $v.envHasDatabaseUrl = $v.envExists -and [bool]([IO.File]::ReadAllText($envFile) -match 'DATABASE_URL=postgresql')
+          if ($v.envExists) {
+            $envAcl = Get-Acl $envFile
+            $v.envAclProtected = $envAcl.AreAccessRulesProtected
+            $v.envAclSids = @($envAcl.Access | ForEach-Object {
+              try { $_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value }
+              catch { 'unresolved' }
+            })
+          }
+          $v.pgVersionExists = Test-Path 'C:\ProgramData\OficinaOS\data\PG_VERSION'
+          $v.services = [ordered]@{}
+          foreach ($name in @('OficinaOS','OficinaOS-DB')) {
+            $svc = Get-Service -Name $name -ErrorAction SilentlyContinue
+            $v.services[$name] = if ($svc) { $svc.Status.ToString() } else { 'missing' }
+          }
+          $v.health = $null
+          $deadline = (Get-Date).AddSeconds(30)
+          while ((Get-Date) -lt $deadline -and $v.health -ne 200) {
+            try {
+              $v.health = (Invoke-WebRequest -UseBasicParsing http://localhost:4000/health -TimeoutSec 10).StatusCode
+            } catch {
+              Start-Sleep -Seconds 2
+            }
+          }
+          $v | ConvertTo-Json -Depth 3 | Set-Content "$env:RUNNER_TEMP\verification.json"
+
+      - name: Simulate upgrade with existing backups and TLS key
+        # Numa atualizacao o setup-service.ps1 re-corre com ficheiros reais ja
+        # nas pastas sensiveis — era ai que o padrao antigo (/inheritance:r +
+        # (OI)(CI) aplicado a ficheiros pelo /t) deixava dumps e a chave TLS
+        # com DACLs ineficazes, ilegiveis ate para a conta de servico.
+        shell: powershell
+        run: |
+          $bk = 'C:\ProgramData\OficinaOS\backups'
+          $lh = 'C:\ProgramData\OficinaOS\lan-https'
+          'canary-dump' | Set-Content (Join-Path $bk 'upgrade-canary.sql')
+          'canary-key' | Set-Content (Join-Path $lh 'upgrade-canary.key')
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File `
+            'C:\Program Files\OficinaOS\tools\setup-service.ps1'
+          [ordered]@{ exitCode = $LASTEXITCODE } | ConvertTo-Json |
+            Set-Content "$env:RUNNER_TEMP\upgrade-result.json"
+
+      - name: Verify upgrade kept files readable by the service account
+        shell: powershell
+        run: |
+          $u = [ordered]@{}
+          # Leitura real como SYSTEM (a conta dos dois servicos) via tarefa
+          # agendada — prova de acesso efetivo, nao apenas inspecao de ACL.
+          $reader = "$env:RUNNER_TEMP\canary-read.cmd"
+          $cmdLines = @(
+            ('type "C:\ProgramData\OficinaOS\backups\upgrade-canary.sql" > "' + $env:RUNNER_TEMP + '\canary-sql.txt" 2>&1'),
+            ('type "C:\ProgramData\OficinaOS\lan-https\upgrade-canary.key" > "' + $env:RUNNER_TEMP + '\canary-key.txt" 2>&1'),
+            ('echo done> "' + $env:RUNNER_TEMP + '\canary-read.done"')
+          )
+          [System.IO.File]::WriteAllLines($reader, $cmdLines)
+          schtasks /create /tn "oficinaos-canary-read" /sc once /st 00:00 /ru SYSTEM /tr "`"$reader`"" /f | Out-Null
+          schtasks /run /tn "oficinaos-canary-read" | Out-Null
+          $readWait = (Get-Date).AddSeconds(30)
+          # Espera pelo marcador final do .cmd — a existencia do ficheiro de
+          # saida nao garante que a escrita terminou (revisao cb9bc780).
+          while ((Get-Date) -lt $readWait -and -not (Test-Path "$env:RUNNER_TEMP\canary-read.done")) {
+            Start-Sleep -Seconds 2
+          }
+          schtasks /delete /tn "oficinaos-canary-read" /f | Out-Null
+          $u.canarySqlReadAsSystem = (Test-Path "$env:RUNNER_TEMP\canary-sql.txt") -and
+            ([bool]([IO.File]::ReadAllText("$env:RUNNER_TEMP\canary-sql.txt") -match 'canary-dump'))
+          $u.canaryKeyReadAsSystem = (Test-Path "$env:RUNNER_TEMP\canary-key.txt") -and
+            ([bool]([IO.File]::ReadAllText("$env:RUNNER_TEMP\canary-key.txt") -match 'canary-key'))
+          $u.services = [ordered]@{}
+          foreach ($name in @('OficinaOS','OficinaOS-DB')) {
+            $svc = Get-Service -Name $name -ErrorAction SilentlyContinue
+            $u.services[$name] = if ($svc) { $svc.Status.ToString() } else { 'missing' }
+          }
+          $u.health = $null
+          $deadline = (Get-Date).AddSeconds(30)
+          while ((Get-Date) -lt $deadline -and $u.health -ne 200) {
+            try {
+              $u.health = (Invoke-WebRequest -UseBasicParsing http://localhost:4000/health -TimeoutSec 10).StatusCode
+            } catch {
+              Start-Sleep -Seconds 2
+            }
+          }
+          $u | ConvertTo-Json -Depth 3 | Set-Content "$env:RUNNER_TEMP\upgrade-verification.json"
+
+      - name: Collect diagnostics
+        if: always()
+        shell: powershell
+        run: |
+          $out = "$env:RUNNER_TEMP\diag"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          foreach ($f in @("$env:RUNNER_TEMP\install-result.json","$env:RUNNER_TEMP\verification.json","$env:RUNNER_TEMP\silent-inno.log","$env:RUNNER_TEMP\upgrade-result.json","$env:RUNNER_TEMP\upgrade-verification.json","$env:RUNNER_TEMP\canary-sql.txt","$env:RUNNER_TEMP\canary-key.txt")) {
+            if (Test-Path $f) { Copy-Item $f $out }
+          }
+          if (Test-Path 'C:\ProgramData\OficinaOS\logs') {
+            Copy-Item 'C:\ProgramData\OficinaOS\logs' (Join-Path $out 'oficinaos-logs') -Recurse -Force
+          }
+          # Quem corre isto e como ficou a ACL do cluster — decide os modos de
+          # falha de permissoes sem adivinhar tokens.
+          whoami.exe /all | Out-File (Join-Path $out 'whoami.txt') -Encoding utf8
+          if (Test-Path 'C:\ProgramData\OficinaOS\data') {
+            icacls 'C:\ProgramData\OficinaOS\data' | Out-File (Join-Path $out 'icacls-data.txt') -Encoding utf8
+          }
+          foreach ($name in @('OficinaOS','OficinaOS-DB')) {
+            sc.exe qc $name | Out-File (Join-Path $out "sc-qc-$name.txt") -Encoding utf8
+          }
+
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: silent-install-diagnostics
+          path: ${{ runner.temp }}/diag
+          retention-days: 14
+
+      - name: Assert silent installation succeeded
+        shell: powershell
+        run: |
+          $r = Get-Content "$env:RUNNER_TEMP\install-result.json" -Raw | ConvertFrom-Json
+          if ($r.exitCode -ne 0) { throw "instalador saiu com $($r.exitCode) (esperado 0)" }
+          $v = Get-Content "$env:RUNNER_TEMP\verification.json" -Raw | ConvertFrom-Json
+          if (-not $v.envExists) { throw "app\.env nao foi criado" }
+          if (-not $v.envHasDatabaseUrl) { throw "app\.env sem DATABASE_URL postgres" }
+          if (-not $v.pgVersionExists) { throw "base de dados nao preparada (PG_VERSION em falta)" }
+          foreach ($name in @('OficinaOS','OficinaOS-DB')) {
+            if ($v.services.$name -ne 'Running') { throw "servico $name esta $($v.services.$name), esperado Running" }
+          }
+          if ($v.health -ne 200) { throw "health da app nao respondeu 200 (ultimo: $($v.health))" }
+          if (-not $v.envAclProtected) { throw "ACL do .env nao esta protegida (heranca ativa)" }
+            foreach ($sid in $v.envAclSids) {
+              if (@('S-1-5-32-544','S-1-5-18','S-1-5-20') -notcontains $sid) {
+                throw ".env com principal inesperado na ACL: $sid"
+              }
+            }
+          if ($v.envAclSids.Count -ne 3) { throw ".env devia ter exatamente 3 ACEs, tem $($v.envAclSids.Count)" }
+          Write-Output "Instalacao silenciosa validada: exit 0, .env protegido, BD, servicos Running, health 200."
+          $g = Get-Content "$env:RUNNER_TEMP\upgrade-result.json" -Raw | ConvertFrom-Json
+          if ($g.exitCode -ne 0) { throw "setup-service.ps1 (upgrade) saiu com $($g.exitCode)" }
+          $u = Get-Content "$env:RUNNER_TEMP\upgrade-verification.json" -Raw | ConvertFrom-Json
+          if (-not $u.canarySqlReadAsSystem) { throw "backup pre-existente ilegivel para a conta de servico apos upgrade" }
+          if (-not $u.canaryKeyReadAsSystem) { throw "chave TLS pre-existente ilegivel para a conta de servico apos upgrade" }
+          foreach ($name in @('OficinaOS','OficinaOS-DB')) {
+            if ($u.services.$name -ne 'Running') { throw "apos upgrade: servico $name esta $($u.services.$name)" }
+          }
+          if ($u.health -ne 200) { throw "apos upgrade: health nao respondeu 200 (ultimo: $($u.health))" }
+          Write-Output "Upgrade validado: backups e chave TLS pre-existentes legiveis pela conta de servico, servicos Running, health 200."

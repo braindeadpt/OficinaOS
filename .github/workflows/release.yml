@@ -150,6 +150,14 @@ jobs:
           Remove-Item "$b\app\node_modules\.cache" -Recurse -Force -ErrorAction SilentlyContinue
           Copy-Item bun-tmp\bun-windows-x64\bun.exe "$b\bun\"
           Expand-Archive pg.zip "$b"
+          # Os binários EDB são MSVC e o zip não traz o redistributable. Num
+          # Windows limpo sem VC++ 2015-2022 o initdb/postgres nem carregam;
+          # app-local evita instalar um runtime global dentro do instalador.
+          foreach ($dll in @('vcruntime140.dll','vcruntime140_1.dll','msvcp140.dll')) {
+            $src = Join-Path "$env:SystemRoot\System32" $dll
+            if (-not (Test-Path $src)) { throw "VC++ runtime em falta no runner: $dll" }
+            Copy-Item $src (Join-Path "$b\pgsql\bin" $dll)
+          }
           Copy-Item scripts\portable\* "$b\"
           # `tar -a -cf` (bsdtar) fazia segfault 0xC0000005 a comprimir o
           # bundle — 3 releases seguidas morreram aqui aos ~80s de silêncio.

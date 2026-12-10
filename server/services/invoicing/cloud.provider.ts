@@ -44,6 +44,22 @@ export interface CloudMoloniOptions {
   paymentMethods: CloudMoloniCompany[];
 }
 
+export interface CloudVendusOptions {
+  account: { id: string; name: string | null };
+  paymentMethods: {
+    id: string;
+    status: string | null;
+    title: string | null;
+    type: string | null;
+  }[];
+  registers: {
+    id: string;
+    mode: string | null;
+    title: string | null;
+    type: string | null;
+  }[];
+}
+
 interface CloudErrorEnvelope {
   ambiguous?: unknown;
   code?: unknown;
@@ -256,11 +272,25 @@ function parseCapabilities(value: unknown): ProviderCapabilities {
     ...(typeof row?.lineDiscounts === "boolean"
       ? { lineDiscounts: row.lineDiscounts }
       : {}),
+    ...(Array.isArray(row?.documentKinds)
+      ? {
+          documentKinds: row.documentKinds.filter(
+            (kind): kind is DocumentKind =>
+              kind === "FR" || kind === "FS" || kind === "FT"
+          ),
+        }
+      : {}),
+    ...(typeof row?.finalOnCreate === "boolean"
+      ? { finalOnCreate: row.finalOnCreate }
+      : {}),
     customers: row?.customers === true,
     modifiedSince: row?.modifiedSince === true,
     nativeIdempotency: row?.nativeIdempotency === true,
     sendEmail: row?.sendEmail === true,
     stock: row?.stock === true,
+    ...(typeof row?.supportsDiscard === "boolean"
+      ? { supportsDiscard: row.supportsDiscard }
+      : {}),
   };
 }
 
@@ -284,7 +314,10 @@ function parseConnection(body: unknown): CloudInvoicingConnection {
     account: typeof row.account === "string" ? row.account : null,
     accountKey: typeof row.accountKey === "string" ? row.accountKey : null,
     capabilities: parseCapabilities(row.capabilities),
-    provider: provider === "moloni" ? "moloni" : "invoicexpress",
+    provider:
+      provider === "moloni" || provider === "vendus"
+        ? provider
+        : "invoicexpress",
     status,
   };
 }
@@ -422,6 +455,28 @@ export class CloudInvoicingProvider implements InvoicingProvider {
       "/shops/invoicing/moloni/company",
       { body: input, method: "POST", timeoutMs: WRITE_TIMEOUT_MS },
       () => undefined
+    );
+  }
+
+  listVendusOptions(apiKey: string): Promise<CloudVendusOptions> {
+    return this.request(
+      "/shops/invoicing-vendus-options",
+      { body: { apiKey }, method: "POST", timeoutMs: WRITE_TIMEOUT_MS },
+      (body) => {
+        const row = asObject(body);
+        const account = asObject(row?.account);
+        if (
+          !(
+            account &&
+            typeof account.id === "string" &&
+            Array.isArray(row?.registers) &&
+            Array.isArray(row?.paymentMethods)
+          )
+        ) {
+          throw new Error("missing vendus options");
+        }
+        return row as unknown as CloudVendusOptions;
+      }
     );
   }
 

@@ -1,15 +1,21 @@
-export type InvoicingProviderId = "invoicexpress" | "moloni";
+export type InvoicingProviderId = "invoicexpress" | "moloni" | "vendus";
 
 export type DocumentKind = "FR" | "FS" | "FT";
 
 export interface ProviderCapabilities {
   customers: boolean;
+  /** Tipos de documento suportados pelo serviço ligado. */
+  documentKinds?: DocumentKind[];
+  /** true quando a criação já emite o documento final fiscal. */
+  finalOnCreate?: boolean;
   /** O serviço aplica o desconto do documento linha a linha (Moloni). */
   lineDiscounts?: boolean;
   modifiedSince: boolean;
   nativeIdempotency: boolean;
   sendEmail: boolean;
   stock: boolean;
+  /** false quando não existe descarte seguro depois da criação. */
+  supportsDiscard?: boolean;
 }
 
 export type ProviderErrorKind =
