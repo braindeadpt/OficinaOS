@@ -743,6 +743,58 @@ describe("PUT /api/settings/invoicing — configuração Vendus explícita", () 
   });
 });
 
+describe("PUT /api/settings/invoicing — loja não emparelhada", () => {
+  it("sem URL/token Cloud o erro é CLOUD_NOT_PAIRED e nunca outcome desconhecido", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => jsonResponsePromise(200, {}))
+    );
+    const { prisma } = fakePrisma({
+      cloudApiUrl: null,
+      cloudShopTokenEncrypted: null,
+    });
+    const app = buildApp(prisma);
+    const res = await app.inject({
+      method: "PUT",
+      payload: { account: "loja-fix", apiKey: "chave-qualquer" },
+      url: "/api/settings/invoicing",
+    });
+
+    expect(res.json().code).toBe("CLOUD_NOT_PAIRED");
+    expect(res.json().code).not.toBe("INVOICING_SAVE_OUTCOME_UNKNOWN");
+  });
+});
+
+describe("PUT /api/settings/invoicing — provider vendus com legacy", () => {
+  it("provider vendus com conta+chave legacy mas sem campos vendus não chega ao legacy", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => jsonResponsePromise(200, {}))
+    );
+    const { prisma } = fakePrisma();
+    const app = buildApp(prisma);
+    const res = await app.inject({
+      method: "PUT",
+      payload: {
+        account: "loja-fix",
+        apiKey: "chave-legacy-valida",
+        provider: "vendus",
+      },
+      url: "/api/settings/invoicing",
+    });
+
+    // Comportamento esperado: nunca a substituição InvoiceXpress.
+    const calls = vi.mocked(fetch).mock.calls as [string, RequestInit][];
+    const credCalls = calls.filter(([url]) =>
+      url.endsWith("/shops/invoicing-credentials")
+    );
+    for (const [, init] of credCalls) {
+      expect(String(init?.body)).not.toContain("chave-legacy-valida");
+    }
+    expect(res.statusCode).toBe(400);
+  });
+});
+
 describe("PUT /api/settings/invoicing — transições sobrepostas", () => {
   it("a segunda gravação só entra na Cloud depois da primeira terminar", async () => {
     const events: string[] = [];

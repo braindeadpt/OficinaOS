@@ -836,6 +836,7 @@ export default function SettingsInvoicingSection({
     setVendusMode("");
     setVendusDirty(false);
     vendusLookupGeneration.current += 1;
+    setVendusBusy(false);
     setPendingSwitchProvider(connectedLike ? next : null);
   }
 
@@ -1146,6 +1147,7 @@ export default function SettingsInvoicingSection({
             setVendusRegisterId("");
             setVendusPaymentMethodId("");
             vendusLookupGeneration.current += 1;
+            setVendusBusy(false);
             onDirtyChange?.(true);
           }}
           onDirty={() => onDirtyChange?.(true)}

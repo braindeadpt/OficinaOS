@@ -352,6 +352,7 @@ async function commitInvoicingSettingsTransition(
   // antes de retomar emissões — daí o erro dedicado em vez do genérico.
   const definitiveCredentialRejections = new Set([
     "CLOUD_MODULE_REQUIRED",
+    "CLOUD_NOT_PAIRED",
     "CLOUD_TOKEN_REJECTED",
     "INVOICING_CAPABILITY_UNAVAILABLE",
     "INVOICING_NEEDS_REAUTH",
@@ -1491,16 +1492,20 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
         summary: "Disconnect the invoicing provider stored in the cloud",
       },
     },
-    async (_req, reply) => {
-      assertNotDemoMode();
-      await deleteCloudInvoicingCredentials(app.prisma);
-      await upsertInvoicingSettings(app.prisma, {
-        enabled: false,
-        taxExternalId: "",
-        taxName: "",
-      });
-      return reply.send({ ok: true });
-    }
+    // O disconnect entra na mesma fila da gravação: sem isto, uma gravação
+    // confirmada na Cloud podia ser desligada em concorrência antes de aplicar
+    // o seu enablement, deixando a loja ativa sem ligação efetiva.
+    async (_req, reply) =>
+      enqueueInvoicingTransition(async () => {
+        assertNotDemoMode();
+        await deleteCloudInvoicingCredentials(app.prisma);
+        await upsertInvoicingSettings(app.prisma, {
+          enabled: false,
+          taxExternalId: "",
+          taxName: "",
+        });
+        return reply.send({ ok: true });
+      })
   );
 };
 
