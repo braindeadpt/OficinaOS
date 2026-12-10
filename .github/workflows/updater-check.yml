@@ -487,15 +487,21 @@ jobs:
             sc.exe qc OficinaOS-DB
             icacls 'C:\ProgramData\OficinaOS\data\postgresql.conf'
             # O serviço DB corre como LocalSystem e o step do job não é elevado:
-            # só uma tarefa SYSTEM consegue repor as ACLs e arrancar o postgres.
-            $fix = "$env:RUNNER_TEMP\fix-1027.cmd"
+            # só uma tarefa SYSTEM consegue mexer nas ACLs e arrancar o postgres.
+            # O pg_ctl manual captura o erro real do postgres (conf, porto, versão).
+            $T = $env:RUNNER_TEMP
+            $fix = "$T\fix-1027.cmd"
             [System.IO.File]::WriteAllLines($fix, @(
-              'icacls "C:\ProgramData\OficinaOS\data" /reset /t /c /q',
-              'icacls "C:\ProgramData\OficinaOS\data" /grant "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" "NETWORK SERVICE:(OI)(CI)F" /t /c /q',
-              'icacls "C:\ProgramData\OficinaOS\data\postgresql.conf"',
+              ('icacls "C:\ProgramData\OficinaOS\data" > "' + $T + '\acl-data.txt" /t 2>&1'),
+              ('"C:\Program Files\OficinaOS\pgsql\bin\pg_ctl.exe" -D "C:\ProgramData\OficinaOS\data" -l "' + $T + '\pg-manual.log" -w -t 60 start'),
+              ('echo pgctl_rc=%errorlevel%> "' + $T + '\diag.txt"'),
+              ('type "' + $T + '\pg-manual.log" >> "' + $T + '\diag.txt" 2>&1'),
+              '"C:\Program Files\OficinaOS\pgsql\bin\pg_ctl.exe" -D "C:\ProgramData\OficinaOS\data" stop -m fast',
+              ('icacls "C:\ProgramData\OficinaOS\data" /grant "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" "NETWORK SERVICE:(OI)(CI)F" /t /c /q >> "' + $T + '\diag.txt" 2>&1'),
               'del "C:\ProgramData\OficinaOS\data\postmaster.pid" 2>nul',
-              'powershell -NoProfile -ExecutionPolicy Bypass -File "C:\Program Files\OficinaOS\tools\setup-service.ps1"',
-              ('echo %errorlevel%> "' + $env:RUNNER_TEMP + '\fix-1027.done"')
+              ('powershell -NoProfile -ExecutionPolicy Bypass -File "C:\Program Files\OficinaOS\tools\setup-service.ps1" >> "' + $T + '\diag.txt" 2>&1'),
+              ('echo setup_rc=%errorlevel%>> "' + $T + '\diag.txt"'),
+              ('echo done> "' + $T + '\fix-1027.done"')
             ))
             schtasks /create /tn "oficinaos-fix-1027" /sc once /st 00:00 /ru SYSTEM /tr "`"$fix`"" /f | Out-Null
             schtasks /run /tn "oficinaos-fix-1027" | Out-Null
@@ -503,10 +509,10 @@ jobs:
             while ((Get-Date) -lt $w -and -not (Test-Path "$env:RUNNER_TEMP\fix-1027.done")) { Start-Sleep -Seconds 5 }
             schtasks /delete /tn "oficinaos-fix-1027" /f | Out-Null
             if (-not (Test-Path "$env:RUNNER_TEMP\fix-1027.done")) { throw "fix SYSTEM nao terminou em 5min" }
-            $rc = (Get-Content "$env:RUNNER_TEMP\fix-1027.done").Trim()
-            echo "fix-1027 rc=$rc"
+            Get-Content "$env:RUNNER_TEMP\diag.txt" -ErrorAction SilentlyContinue | Select-Object -Last 60
+            Get-Content "$env:RUNNER_TEMP\acl-data.txt" -ErrorAction SilentlyContinue | Select-Object -First 15
             Get-Content 'C:\ProgramData\OficinaOS\logs\setup.log' -ErrorAction SilentlyContinue | Select-Object -Last 30
-            if ($rc -ne "0") { throw "setup-service.ps1 v1.0.27 falhou também como SYSTEM ($rc)" }
+            if ((Select-String -Path "$env:RUNNER_TEMP\diag.txt" -Pattern 'setup_rc=0' -Quiet) -ne $true) { throw "setup-service.ps1 v1.0.27 falhou tambem como SYSTEM" }
           }
           $health = $null
           $deadline = (Get-Date).AddSeconds(120)
