@@ -169,7 +169,7 @@ if ($envText -match '(?m)^SEED_ADMIN_PASSWORD=braindead\s*$') {
 $lanHttpsDir = "$dataRoot\lan-https"
 New-Item -ItemType Directory -Force -Path $lanHttpsDir | Out-Null
 & icacls.exe $dataRoot /grant "SYSTEM:(OI)(CI)F" "NETWORK SERVICE:(OI)(CI)F" /t /c | Out-Null
-foreach ($d in @($pgData, "$dataRoot\backups", $lanHttpsDir)) {
+foreach ($d in @("$dataRoot\backups", $lanHttpsDir)) {
     & icacls.exe $d /inheritance:r /grant "Administrators:(OI)(CI)F" `
         "SYSTEM:(OI)(CI)F" "NETWORK SERVICE:(OI)(CI)F" /t /c | Out-Null
 }
@@ -206,17 +206,15 @@ if (-not (Test-Path "$pgData\PG_VERSION")) {
     if ($initdbExit -ne 0 -or -not (Test-Path "$pgData\PG_VERSION")) {
         Write-Error "initdb falhou (exit $initdbExit) — ver $logDir\initdb.log"
     }
-    # Lockdown do cluster aqui, nunca antes do initdb: o initdb/postgres larga
-    # o grupo Administrators do token no arranque (design do PostgreSQL no
-    # Windows) e nao entra numa pasta pre-criada fechada a Administrators —
-    # era o "could not access directory: Permission denied". Criada por ele,
-    # a pasta herda a leitura a Users do ProgramData e no Windows o initdb
-    # nao revoga permissoes — fecha-se depois de o cluster existir. SYSTEM e
-    # NETWORK SERVICE ficam porque o servico arranca com uma dessas contas.
-    & icacls.exe $pgData /inheritance:r /grant "Administrators:(OI)(CI)F" `
-        "SYSTEM:(OI)(CI)F" "NETWORK SERVICE:(OI)(CI)F" /t /c | Out-Null
     Add-Content "$pgData\postgresql.conf" "`nlisten_addresses = '127.0.0.1'`nport = 5433"
 }
+
+# Numa instalacao nova, fechar o cluster so depois de o initdb e a escrita
+# da configuracao terminarem: o initdb larga o grupo Administrators, e os
+# ficheiros ja fechados podem recusar a escrita pelo instalador. Manter o
+# lockdown tambem nos upgrades, antes de arrancar o servico.
+& icacls.exe $pgData /inheritance:r /grant "Administrators:(OI)(CI)F" `
+    "SYSTEM:(OI)(CI)F" "NETWORK SERVICE:(OI)(CI)F" /t /c | Out-Null
 
 & "$pgBin\pg_ctl.exe" register -N $svcDb -D $pgData -S auto | Out-Null
 Start-Service -Name $svcDb
