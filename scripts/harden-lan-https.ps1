@@ -57,6 +57,30 @@ function Set-LanHttpsAcl([string]$Target, [string]$Inheritance) {
             Invoke-LanHttpsIcacls $Target @("/remove:d", "*$($group.Name)")
         }
     }
+
+    Assert-LanHttpsAclExact $Target
+}
+
+# Verificacao final exata: a DACL tem de ficar apenas com ACEs de concessao
+# da lista permitida. Um principal fora da lista com escrita na DACL podia
+# reintroduzir um grant depois do snapshot de limpeza; se sobrar qualquer
+# ACE explicito ou herdado fora da lista — ou qualquer negacao — o hardening
+# falha em vez de reportar uma protecao que nao existe.
+function Assert-LanHttpsAclExact([string]$Target) {
+    $acl = Get-Acl -LiteralPath $Target
+    $rules = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
+    foreach ($rule in $rules) {
+        $sid = $rule.IdentityReference.Value
+        if ($sid -notin $allowedSids) {
+            throw "ACL de $Target contem um principal fora da lista permitida: $sid"
+        }
+        if ($rule.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow) {
+            throw "ACL de $Target contem uma negacao residual para $sid"
+        }
+    }
+    if ($acl.AreAccessRulesProtected -ne $true) {
+        throw "ACL de $Target nao ficou protegida de heranca"
+    }
 }
 
 function Protect-LanHttpsDirectory([string]$Target) {

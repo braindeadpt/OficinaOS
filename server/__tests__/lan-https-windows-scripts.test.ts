@@ -75,6 +75,15 @@ describe("scripts Windows do HTTPS LAN", () => {
     expect(script.indexOf('"/remove:g"')).toBeLessThan(
       script.indexOf('"/remove:d"')
     );
+    // Verificação final exata: depois da limpeza a ACL é lida de volta e o
+    // hardening falha se sobrar qualquer principal fora da lista, qualquer
+    // negação ou herança ativa — nunca reporta uma proteção que não existe.
+    expect(script).toContain("Assert-LanHttpsAclExact $Target");
+    expect(script.indexOf('"/remove:d"')).toBeLessThan(
+      script.indexOf("Assert-LanHttpsAclExact $Target")
+    );
+    expect(script).toContain("GetAccessRules($true, $true");
+    expect(script).toContain("AreAccessRulesProtected");
   });
 
   it("a escrita da chave e o ciclo TLS chamam as proteções Windows", () => {
