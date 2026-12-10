@@ -715,6 +715,86 @@ describe("PUT /api/settings/invoicing — configuração Vendus explícita", () 
       calls.some(([url]) => url.endsWith("/shops/invoicing-credentials"))
     ).toBe(false);
   });
+  it("campos Vendus com outro serviço são recusados em vez de ignorados", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => jsonResponsePromise(200, {}))
+    );
+    const { prisma, upsert } = fakePrisma();
+    const app = buildApp(prisma);
+    const res = await app.inject({
+      method: "PUT",
+      payload: {
+        account: "loja-fix",
+        apiKey: "chave-invoicexpress",
+        provider: "invoicexpress",
+        vendusMode: "tests",
+      },
+      url: "/api/settings/invoicing",
+    });
+
+    expect(res.statusCode).toBe(400);
+    expect(res.json().code).toBe("VALIDATION_ERROR");
+    expect(upsert).not.toHaveBeenCalled();
+    const calls = vi.mocked(fetch).mock.calls as [string, RequestInit][];
+    expect(
+      calls.some(([url]) => url.endsWith("/shops/invoicing-credentials"))
+    ).toBe(false);
+  });
+});
+
+describe("PUT /api/settings/invoicing — transições sobrepostas", () => {
+  it("a segunda gravação só entra na Cloud depois da primeira terminar", async () => {
+    const events: string[] = [];
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string | URL, init?: RequestInit) => {
+        if (String(url).endsWith("/shops/invoicing-credentials")) {
+          const key = String(JSON.parse(String(init?.body)).apiKey);
+          events.push(`start:${key}`);
+          if (key === "primeira-chave") {
+            await firstGate;
+          }
+          events.push(`end:${key}`);
+        }
+        return jsonResponsePromise(200, {});
+      })
+    );
+    const { prisma } = fakePrisma();
+    const app = buildApp(prisma);
+    const first = app.inject({
+      method: "PUT",
+      payload: { account: "conta", apiKey: "primeira-chave" },
+      url: "/api/settings/invoicing",
+    });
+    for (
+      let i = 0;
+      i < 100 && !events.includes("start:primeira-chave");
+      i += 1
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(events).toContain("start:primeira-chave");
+    const second = app.inject({
+      method: "PUT",
+      payload: { account: "conta", apiKey: "segunda-chave" },
+      url: "/api/settings/invoicing",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    // Com a primeira transição retida na Cloud, a segunda nem sequer começa.
+    expect(events).not.toContain("start:segunda-chave");
+    releaseFirst();
+    const [firstRes, secondRes] = await Promise.all([first, second]);
+    expect(firstRes.statusCode).toBe(200);
+    expect(secondRes.statusCode).toBe(200);
+    expect(events.indexOf("end:primeira-chave")).toBeLessThan(
+      events.indexOf("start:segunda-chave")
+    );
+  });
 });
 
 describe("GET /api/settings/invoicing/taxes", () => {

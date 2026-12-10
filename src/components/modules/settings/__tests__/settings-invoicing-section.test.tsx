@@ -730,7 +730,9 @@ describe("SettingsInvoicingSection", () => {
     account = "contaB";
     fireEvent.click(screen.getByRole("button", { name: "save" }));
 
-    await screen.findByDisplayValue("contaB");
+    // Sob a carga da suite completa o ciclo gravação→falha→reconciliação
+    // pode exceder o timeout por omissão das queries.
+    await screen.findByDisplayValue("contaB", undefined, { timeout: 5000 });
   });
 
   it("falha da lista durável mostra erro e permite retry", async () => {

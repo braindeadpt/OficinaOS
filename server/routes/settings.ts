@@ -317,6 +317,73 @@ function assertNoKeylessVendusConfig(
       errors: { apiKey: ["validations.required"] },
     });
   }
+  // Campos Vendus com outro serviço (ou com o legacy conta+chave) seriam
+  // silenciosamente ignorados: a API recusa a combinação em vez de aplicar
+  // uma gravação que omite exatamente o que o cliente pediu.
+  if (vendusConfigExplicit && input.provider !== "vendus") {
+    throw new AppError("VALIDATION_ERROR", {
+      errors: { vendusConfiguration: ["validations.required"] },
+    });
+  }
+}
+
+// A transição credenciais+definições é serializada na loja: sem este lock,
+// duas gravações sobrepostas podiam aplicar a configuração Cloud de uma e o
+// enablement/fiscal local da outra, conforme a ordem de chegada das respostas
+// — o lock da Cloud serializa as escritas lá, mas não a transição completa.
+let invoicingSettingsTransition: Promise<unknown> = Promise.resolve();
+function enqueueInvoicingTransition<T>(work: () => Promise<T>): Promise<T> {
+  const run = invoicingSettingsTransition.then(work);
+  invoicingSettingsTransition = run.then(
+    () => undefined,
+    () => undefined
+  );
+  return run;
+}
+
+async function commitInvoicingSettingsTransition(
+  prisma: PrismaClient,
+  data: UpdateInvoicingSettingsInput
+): Promise<{ ok: true; updated: boolean }> {
+  // Rejeições definitivas da Cloud (4xx de validação, bloqueios
+  // pré-commit) provam que nada foi aplicado. Falhas de rede/5xx ou uma
+  // falha local depois da escrita Cloud são ambíguas: a configuração pode
+  // ter ficado aplicada e o operador tem de reconciliar o estado efetivo
+  // antes de retomar emissões — daí o erro dedicado em vez do genérico.
+  const definitiveCredentialRejections = new Set([
+    "CLOUD_MODULE_REQUIRED",
+    "CLOUD_TOKEN_REJECTED",
+    "INVOICING_CAPABILITY_UNAVAILABLE",
+    "INVOICING_NEEDS_REAUTH",
+    "INVOICING_PENDING_ISSUANCE",
+    "MOLONI_NOT_CONFIGURED",
+    "RATE_LIMITED",
+    "VALIDATION_ERROR",
+  ]);
+  let credentialsProvided = false;
+  try {
+    credentialsProvided = await saveNewInvoicingCredentials(prisma, data);
+  } catch (err) {
+    if (isAppError(err) && definitiveCredentialRejections.has(err.code)) {
+      throw err;
+    }
+    throw new AppError("INVOICING_SAVE_OUTCOME_UNKNOWN");
+  }
+  try {
+    if (data.enabled === true) {
+      await assertInvoicingConnected(prisma, credentialsProvided);
+    }
+    const settingsInput = credentialsProvided
+      ? { ...data, taxExternalId: "", taxName: "" }
+      : data;
+    const updated = await upsertInvoicingSettings(prisma, settingsInput);
+    return { ok: true, updated: Boolean(updated) };
+  } catch (err) {
+    if (credentialsProvided) {
+      throw new AppError("INVOICING_SAVE_OUTCOME_UNKNOWN");
+    }
+    throw err;
+  }
 }
 
 async function saveNewInvoicingCredentials(
@@ -1274,63 +1341,22 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
         body: { type: "object", additionalProperties: true },
       },
     },
-    async (req, reply) => {
-      assertNotDemoMode();
-      const parsed = updateInvoicingSettingsSchema.safeParse(req.body);
-      if (!parsed.success) {
-        throw new AppError("VALIDATION_ERROR", {
-          errors: resolveZodErrors(
-            parsed.error.flatten().fieldErrors,
-            req.locale
-          ),
-        });
-      }
-      // Rejeições definitivas da Cloud (4xx de validação, bloqueios
-      // pré-commit) provam que nada foi aplicado. Falhas de rede/5xx ou uma
-      // falha local depois da escrita Cloud são ambíguas: a configuração pode
-      // ter ficado aplicada e o operador tem de reconciliar o estado efetivo
-      // antes de retomar emissões — daí o erro dedicado em vez do genérico.
-      const definitiveCredentialRejections = new Set([
-        "CLOUD_MODULE_REQUIRED",
-        "CLOUD_TOKEN_REJECTED",
-        "INVOICING_CAPABILITY_UNAVAILABLE",
-        "INVOICING_NEEDS_REAUTH",
-        "INVOICING_PENDING_ISSUANCE",
-        "MOLONI_NOT_CONFIGURED",
-        "RATE_LIMITED",
-        "VALIDATION_ERROR",
-      ]);
-      let credentialsProvided = false;
-      try {
-        credentialsProvided = await saveNewInvoicingCredentials(
-          app.prisma,
-          parsed.data
+    async (req, reply) =>
+      enqueueInvoicingTransition(async () => {
+        assertNotDemoMode();
+        const parsed = updateInvoicingSettingsSchema.safeParse(req.body);
+        if (!parsed.success) {
+          throw new AppError("VALIDATION_ERROR", {
+            errors: resolveZodErrors(
+              parsed.error.flatten().fieldErrors,
+              req.locale
+            ),
+          });
+        }
+        return reply.send(
+          await commitInvoicingSettingsTransition(app.prisma, parsed.data)
         );
-      } catch (err) {
-        if (isAppError(err) && definitiveCredentialRejections.has(err.code)) {
-          throw err;
-        }
-        throw new AppError("INVOICING_SAVE_OUTCOME_UNKNOWN");
-      }
-      try {
-        if (parsed.data.enabled === true) {
-          await assertInvoicingConnected(app.prisma, credentialsProvided);
-        }
-        const settingsInput = credentialsProvided
-          ? { ...parsed.data, taxExternalId: "", taxName: "" }
-          : parsed.data;
-        const updated = await upsertInvoicingSettings(
-          app.prisma,
-          settingsInput
-        );
-        return reply.send({ ok: true, updated: Boolean(updated) });
-      } catch (err) {
-        if (credentialsProvided) {
-          throw new AppError("INVOICING_SAVE_OUTCOME_UNKNOWN");
-        }
-        throw err;
-      }
-    }
+      })
   );
 
   app.post(

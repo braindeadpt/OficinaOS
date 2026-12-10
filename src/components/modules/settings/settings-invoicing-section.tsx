@@ -631,7 +631,12 @@ export default function SettingsInvoicingSection({
     if (!(previous && connectedAccount)) {
       return;
     }
-    setAccount(connectedAccount);
+    // Preserva uma edição feita entretanto: só sincroniza o campo se ele
+    // ainda mostrar a conta anterior (ou estiver vazio) — texto escrito pelo
+    // utilizador depois da transição não é sobrescrito pela reconciliação.
+    setAccount((current) =>
+      current === previous || current.trim() === "" ? connectedAccount : current
+    );
     setTaxExternalId("");
     setTaxName("");
   }, [connectedAccount]);
