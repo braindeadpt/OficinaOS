@@ -76,8 +76,14 @@ the owner confirms the preview.
    batches list within 30 days. Undo removes or restores only what the batch
    wrote and still owns; stock is reversed with inverse adjustment movements,
    never by deleting ledger rows. Before importing again, reconcile the rows
-   the undo left in place — the batch lists them — and exclude them from the
-   corrected file unless they have been separately resolved. A retained repair
+   the undo left in place and exclude them from the corrected file unless they
+   have been separately resolved. Immediately after undo, the current view
+   lists the affected source rows; record that list because reloading the page
+   or undoing another batch replaces it, and the batch list does not retain it.
+   A row still listed as changed may already have its stock reverted — for
+   example, when a later price edit blocks the price restore but not the stock
+   restore. Before excluding such a row, compare its stock with the intended
+   value and correct stock separately when they differ. A retained repair
    without a job code or external reference can otherwise be imported as a
    duplicate. Then fix the file and import again.
 
