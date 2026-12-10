@@ -9,7 +9,21 @@ import {
   findManyUsers,
 } from "../repositories/notification.repository.js";
 import type { DbClient } from "../repositories/types.js";
-import { askBotAi, type BotAiRulesContext } from "./bot-ai.js";
+import { askBotAi, type BotAiRulesContext, probeBotRules } from "./bot-ai.js";
+import {
+  type BotAiReplyRoute,
+  botAiCloudPairingAccount,
+  type ClaimedBotAiSequence,
+  cancelBotAiSequenceInTransaction,
+  completeUncertainBotAiSequence,
+  enqueueBotAiSequenceMessage,
+  exhaustBotAiSequenceGeneration,
+  finishBotAiSequenceSuccess,
+  readCancellationVersion,
+  requeueBotAiSequence,
+  requeueBotAiSequenceAwaitingHandoff,
+  requeueInterruptedBotAiSequence,
+} from "./bot-ai-sequences.js";
 import type { BotToolCtx } from "./bot-tools.js";
 import {
   CUSTOMER_JOB_VIEW_SELECT,
@@ -24,6 +38,7 @@ import {
   INBOX_HANDLED_SYSTEM,
   recordInboundMessage,
   recordOutboundMessage,
+  redactHistoryLinks,
 } from "./inbox.service.js";
 import {
   buildHandoffSummary,
@@ -89,6 +104,13 @@ export interface InboundMessage {
    *  o livro de ponto mede a validade do código e a frescura do
    *  registo a partir daqui; ausente → createdAt (hora de receção). */
   sentAt?: string;
+  /** Recibos auxiliares de submissão que têm de ser marcados atomicamente
+   *  com o recibo principal antes de chamar o provider. Uso interno das
+   *  sequências diferidas (não vem do canal). */
+  submissionExternalIds?: string[];
+  /** Linhas da sequência cobertas por esta submissão concreta; ausente fora
+   *  das sequências diferidas. */
+  submissionMessageIds?: string[];
   text: string | null;
   /** wamid da mensagem inbound na Meta — necessário para marcar como lida
    *  com indicador «a escrever…»; o `id` local da fila Cloud não serve. */
@@ -100,6 +122,8 @@ export interface BotAiChannelConfig {
   avgRepairDaysAfterPart: number;
   botInfoText: string | null;
   channel: "evolution" | "sms" | "whatsapp";
+  /** Id estável da loja na pairing Cloud usada para classificar o inbound. */
+  cloudShopId?: string | null;
   /** settings.botAiEnabled — flag de rollout; off → só regras. */
   enabled: boolean;
   maxRepliesPerConv?: number;
@@ -107,6 +131,8 @@ export interface BotAiChannelConfig {
   module: string;
   /** Módulos ativos conforme último sync de entitlements. */
   modules: string[];
+  /** Espera (0–30 s) sem mensagens novas antes de uma resposta de IA. */
+  replyDebounceSeconds?: number;
   /** Token da loja na Cloud (bearer do /ai/bot-reply). */
   token: string;
 }
@@ -145,6 +171,8 @@ interface BotReceiptState {
   replyDoneAt: Date | null;
   replyFailedAt: Date | null;
   replyStartedAt: Date | null;
+  replySubmittedAt: Date | null;
+  replyText: string | null;
   silentReply: boolean;
 }
 
@@ -174,6 +202,8 @@ async function loadBotReceipt(
         replyDoneAt: true,
         replyFailedAt: true,
         replyStartedAt: true,
+        replySubmittedAt: true,
+        replyText: true,
         silentReply: true,
       },
       where: {
@@ -201,15 +231,65 @@ async function upsertBotReceipt(
     replyDoneAt?: Date | null;
     replyFailedAt?: Date | null;
     replyStartedAt?: Date | null;
+    replySubmittedAt?: Date | null;
+    replyText?: string | null;
     silentReply?: boolean;
   }
 ): Promise<boolean> {
   const channel = botReceiptChannel(ctx, t);
+  const restoreRejectedCoverage = Boolean(
+    data.replyFailedAt instanceof Date &&
+      data.replySubmittedAt === null &&
+      msg.submissionMessageIds?.length
+  );
   try {
-    await ctx.prisma.botInboundReceipt.upsert({
-      create: { channel, externalId: msg.id, ...data },
-      update: data,
-      where: { channel_externalId: { channel, externalId: msg.id } },
+    await ctx.prisma.$transaction(async (tx) => {
+      if (restoreRejectedCoverage) {
+        // O fecho terminal também bloqueia a linha da sequência. Serializar
+        // aqui a rejeição definitiva impede que o esgotamento apague uma
+        // mensagem enquanto a prova da rejeição está a ser gravada.
+        const rows = await tx.botAiReplySequenceMessage.findMany({
+          select: { sequenceId: true },
+          where: { id: { in: msg.submissionMessageIds ?? [] } },
+        });
+        const sequenceIds = [
+          ...new Set(rows.map((row) => row.sequenceId)),
+        ].sort();
+        for (const sequenceId of sequenceIds) {
+          await tx.$executeRaw`SELECT "id" FROM "bot_ai_reply_sequences" WHERE "id" = ${sequenceId} FOR UPDATE`;
+        }
+      }
+      await tx.botInboundReceipt.upsert({
+        create: { channel, externalId: msg.id, ...data },
+        update: data,
+        where: { channel_externalId: { channel, externalId: msg.id } },
+      });
+      for (const externalId of msg.submissionExternalIds ?? []) {
+        if (externalId === msg.id) {
+          continue;
+        }
+        await tx.botInboundReceipt.upsert({
+          create: { channel, externalId, ...data },
+          update: data,
+          where: { channel_externalId: { channel, externalId } },
+        });
+      }
+      if (restoreRejectedCoverage) {
+        // Rejeição confirmada e reposição da cobertura são uma só
+        // transação: se esta escrita falhar, o recibo também não fica
+        // persistido e a reentrega recomeça sem deixar mensagens órfãs.
+        await tx.botAiReplySequenceMessage.updateMany({
+          data: {
+            submissionRejectedAt: new Date(),
+            submittedExternalId: null,
+            submittedGeneration: null,
+          },
+          where: {
+            id: { in: msg.submissionMessageIds },
+            submittedExternalId: msg.id,
+          },
+        });
+      }
     });
     return true;
   } catch (err) {
@@ -371,25 +451,59 @@ async function findCustomerJobs(
 }
 
 interface CommittedQuoteDecision {
+  botAiSequenceCancelVersion?: number;
+  botAiSequenceGeneration?: number;
   customerName: string | null;
   decision: "approve" | "reject";
   jobCode: string;
   jobId: string;
   quoteAmount: number;
+  quoteId: string;
 }
 
-function quoteDecisionAuditMetadata(
-  raw: unknown
-): { decision: "approve" | "reject"; quoteId: string } | null {
+function quoteDecisionConfirmationExternalId(quoteId: string): string {
+  return `bot-ai-quote-decision:${quoteId}`;
+}
+
+function quoteDecisionAuditMetadata(raw: unknown): {
+  botAiSequenceCancelVersion?: number;
+  botAiSequenceGeneration?: number;
+  botAiSequenceId?: string;
+  decision: "approve" | "reject";
+  inboundMessageId?: string;
+  quoteId: string;
+} | null {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
     return null;
   }
-  const metadata = raw as { decision?: unknown; quoteId?: unknown };
+  const metadata = raw as {
+    botAiSequenceCancelVersion?: unknown;
+    botAiSequenceGeneration?: unknown;
+    botAiSequenceId?: unknown;
+    decision?: unknown;
+    inboundMessageId?: unknown;
+    quoteId?: unknown;
+  };
   if (
     (metadata.decision === "approve" || metadata.decision === "reject") &&
     typeof metadata.quoteId === "string"
   ) {
-    return { decision: metadata.decision, quoteId: metadata.quoteId };
+    return {
+      ...(typeof metadata.botAiSequenceCancelVersion === "number"
+        ? { botAiSequenceCancelVersion: metadata.botAiSequenceCancelVersion }
+        : {}),
+      ...(typeof metadata.botAiSequenceGeneration === "number"
+        ? { botAiSequenceGeneration: metadata.botAiSequenceGeneration }
+        : {}),
+      ...(typeof metadata.botAiSequenceId === "string"
+        ? { botAiSequenceId: metadata.botAiSequenceId }
+        : {}),
+      decision: metadata.decision,
+      ...(typeof metadata.inboundMessageId === "string"
+        ? { inboundMessageId: metadata.inboundMessageId }
+        : {}),
+      quoteId: metadata.quoteId,
+    };
   }
   return null;
 }
@@ -400,13 +514,20 @@ function quoteDecisionAuditMetadata(
  *  substituído/respondido. A auditoria transacional é a fonte da verdade. */
 async function findCommittedQuoteDecision(
   ctx: BotReplyCtx,
-  msg: InboundMessage
+  msg: InboundMessage,
+  sequence?: {
+    cancelVersion: number;
+    channel: string;
+    generation: number;
+    id: string;
+  }
 ): Promise<CommittedQuoteDecision | null> {
   const customers = await findCustomersByPhone(ctx.prisma, msg.fromPhone);
   if (customers.length === 0) {
     return null;
   }
   const audit = await ctx.prisma.auditLog.findFirst({
+    orderBy: { createdAt: "desc" },
     select: {
       job: { select: { id: true, jobCode: true } },
       metadata: true,
@@ -414,12 +535,56 @@ async function findCommittedQuoteDecision(
     where: {
       action: AuditAction.QUOTE_RESPONDED,
       job: { customerId: { in: customers.map((c) => c.id) } },
-      metadata: { path: ["inboundMessageId"], equals: msg.id },
+      ...(sequence
+        ? {
+            OR: [
+              { metadata: { path: ["inboundMessageId"], equals: msg.id } },
+              {
+                metadata: {
+                  path: ["botAiSequenceId"],
+                  equals: sequence.id,
+                },
+              },
+            ],
+          }
+        : { metadata: { path: ["inboundMessageId"], equals: msg.id } }),
     },
   });
   const parsed = quoteDecisionAuditMetadata(audit?.metadata);
   if (!(audit?.job && parsed)) {
     return null;
+  }
+  // Uma confirmação adiada só pode ser recuperada pela mesma versão da
+  // sequência que commitou a decisão. STOP/cancelamento incrementa essa
+  // versão: uma reutilização posterior da linha nunca ressuscita uma
+  // confirmação cancelada. A correspondência exata ao inbound sintético
+  // continua válida para o retry da própria geração.
+  if (
+    sequence &&
+    parsed.inboundMessageId !== msg.id &&
+    (parsed.botAiSequenceId !== sequence.id ||
+      parsed.botAiSequenceCancelVersion !== sequence.cancelVersion)
+  ) {
+    return null;
+  }
+  // A entrega da confirmação acompanha a decisão commitada, não a geração
+  // que a calculou primeiro: se outra geração recuperar e submeter essa
+  // confirmação, este recibo dedicado impede uma terceira repetição. Sem
+  // submissão registada (ou depois de uma rejeição confirmada, que limpa a
+  // marca) a recuperação continua obrigatória.
+  if (sequence) {
+    const confirmationReceipt = await ctx.prisma.botInboundReceipt.findUnique({
+      select: { replySubmittedAt: true },
+      where: {
+        channel_externalId: {
+          channel: sequence.channel,
+          externalId: quoteDecisionConfirmationExternalId(parsed.quoteId),
+        },
+      },
+    });
+    if (confirmationReceipt?.replySubmittedAt) {
+      return null;
+    }
   }
   const quote = await ctx.prisma.jobQuote.findUnique({
     select: { amount: true },
@@ -429,11 +594,15 @@ async function findCommittedQuoteDecision(
     return null;
   }
   return {
+    ...(parsed.botAiSequenceGeneration === undefined
+      ? {}
+      : { botAiSequenceGeneration: parsed.botAiSequenceGeneration }),
     customerName: customers[0]?.name ?? null,
     decision: parsed.decision,
     jobCode: audit.job.jobCode,
     jobId: audit.job.id,
     quoteAmount: quote.amount.toNumber(),
+    quoteId: parsed.quoteId,
   };
 }
 
@@ -469,6 +638,9 @@ export interface InboundResult {
   /** Handoff local obrigatório ainda por completar — não é falha de
    *  transporte e não pode contar para o teto de tentativas de envio. */
   handoffIncomplete?: boolean;
+  /** A gravação local falhou antes de qualquer tentativa de transporte —
+   *  só este caso pode libertar reservas anti-ban ainda não usadas. */
+  preSendFailure?: boolean;
   /** Leitura/escrita do recibo falhou — infraestrutura temporária, não
    *  falha do transporte nem mensagem envenenada. */
   receiptIncomplete?: boolean;
@@ -477,6 +649,12 @@ export interface InboundResult {
   /** O transporte do cliente falhou — só este caso consome uma
    *  tentativa de envio nas filas com teto. */
   transportFailed?: boolean;
+  /** O transporte não confirmou se o provider aceitou a mensagem. Não
+   *  é uma rejeição confirmada: repetir automaticamente podia duplicar. */
+  uncertainDelivery?: boolean;
+  /** Texto exato recuperado da fronteira de submissão quando a resposta
+   *  incerta já não pode ser recomposta. */
+  uncertainReplyText?: string;
 }
 
 function serializeJobs(
@@ -614,7 +792,13 @@ async function executeCloudAction(
   jobs: ActiveJob[],
   quoteDecisionsAllowed: boolean,
   customers: { id: string; name: string }[],
-  replyText: string
+  replyText: string,
+  sequenceAuthority?: {
+    cancelVersion: number;
+    claimToken: string;
+    generation: number;
+    sequenceId: string;
+  }
 ): Promise<{ quoteApplied: boolean; quoteError: boolean; text: string }> {
   if (res.action?.kind === "stop_consent") {
     // Belt-and-braces: o caminho normal já revogou acima; idempotente.
@@ -688,9 +872,13 @@ async function executeCloudAction(
         inboundMessageId: msg.id,
         phone4: msg.fromPhone.slice(-4),
         quoteId: action.quoteId,
+        ...(sequenceAuthority ? { sequenceAuthority } : {}),
       },
       ctx.notifyCtx ?? { prisma: ctx.prisma }
     );
+    if (result.sequenceAuthorityLost) {
+      return { quoteApplied: false, quoteError: true, text: failureText };
+    }
     // Recusas vêm como resultado, não exceção: SUPERSEDED /
     // ALREADY_RESPONDED / PHONE_MISMATCH — confirmar o sucesso
     // nesses casos mentia ao cliente sobre uma decisão que ficou
@@ -725,12 +913,28 @@ export async function composeReply(
   msg: InboundMessage,
   plainText = false,
   opts: {
+    /** Mensagens anteriores da mesma sequência — entram como user messages
+     *  antes da atual sem dependerem de a inbox estar ativa. */
+    additionalUserMessages?: string[];
+    beforeAiCall?: () => Promise<void>;
     allowQuoteDecision?: boolean;
     /** Mensagem inbound já gravada na inbox — a IA lê o histórico da
      *  conversa excluindo-a (o userText vai à parte, §G.4). */
-    inboxRecord?: { conversationId: string; messageId: string };
+    inboxRecord?: {
+      conversationId: string;
+      excludeMessageIds?: string[];
+      messageId: string;
+    };
     /** Chamado imediatamente antes de pedir a resposta à IA. */
     onAiStart?: () => void;
+    /** Posse da sequência diferida — decisões de orçamento só commitam
+     *  enquanto esta geração mantiver o lock/liderança. */
+    sequenceAuthority?: {
+      cancelVersion: number;
+      claimToken: string;
+      generation: number;
+      sequenceId: string;
+    };
   } = {}
 ): Promise<BotReply> {
   const { customers, jobs } = await findCustomerJobs(ctx, msg.fromPhone);
@@ -778,15 +982,29 @@ export async function composeReply(
   const toolCtx = buildToolCtx(ctx, ai, customers);
   // §G.4 — com a inbox ativa, o contexto vem das últimas 6 mensagens
   // gravadas (a atual excluída: vai como userText à parte).
-  const history = opts.inboxRecord
+  const persistedHistory = opts.inboxRecord
     ? await getConversationHistory(
         ctx.prisma,
         opts.inboxRecord.conversationId,
         6,
-        opts.inboxRecord.messageId
+        opts.inboxRecord.excludeMessageIds ?? opts.inboxRecord.messageId
       ).catch(() => undefined)
     : undefined;
+  const sequenceHistory = (opts.additionalUserMessages ?? []).map(
+    (content) => ({
+      content: redactHistoryLinks(content),
+      role: "user" as const,
+    })
+  );
+  const history =
+    persistedHistory || sequenceHistory.length > 0
+      ? [...(persistedHistory ?? []), ...sequenceHistory]
+      : undefined;
 
+  // Mesmo com `ai.enabled` falso a Cloud recebe o texto para correr as
+  // regras determinísticas; a autorização tem de ser revalidada antes de
+  // qualquer pedido Cloud, não só quando a IA generativa está ligada.
+  await opts.beforeAiCall?.();
   if (ai.enabled) {
     opts.onAiStart?.();
   }
@@ -811,14 +1029,57 @@ export async function composeReply(
     return escalateFallback();
   }
 
+  return replyFromCloudResult({
+    allowQuoteDecision: opts.allowQuoteDecision,
+    ctx,
+    customerName,
+    customers,
+    jobs,
+    msg,
+    plainText,
+    res,
+    sequenceAuthority: opts.sequenceAuthority,
+  });
+}
+
+/** Aplica a ação da Cloud e compõe o BotReply final — partilhado pelo
+ *  pipeline normal e por uma regra classificada antes da espera da IA. */
+async function replyFromCloudResult(args: {
+  allowQuoteDecision?: boolean;
+  ctx: BotReplyCtx;
+  customerName: string | null;
+  customers: { id: string; name: string }[];
+  jobs: ActiveJob[];
+  msg: InboundMessage;
+  plainText: boolean;
+  res: NonNullable<Awaited<ReturnType<typeof askBotAi>>>;
+  sequenceAuthority?: {
+    cancelVersion: number;
+    claimToken: string;
+    generation: number;
+    sequenceId: string;
+  };
+}): Promise<BotReply> {
+  const {
+    allowQuoteDecision,
+    ctx,
+    customerName,
+    customers,
+    jobs,
+    msg,
+    plainText,
+    res,
+    sequenceAuthority,
+  } = args;
   const executed = await executeCloudAction(
     ctx,
     res,
     msg,
     jobs,
-    opts.allowQuoteDecision !== false,
+    allowQuoteDecision !== false,
     customers,
-    res.reply
+    res.reply,
+    sequenceAuthority
   );
   const replyText = plainText
     ? executed.text.replace(WA_BOLD_RE, "")
@@ -941,6 +1202,9 @@ export interface InboundTransport {
   };
   /** Evolution usa 10/h; oficial e SMS ficam no default de 20/h. */
   rateLimitPerHour?: number;
+  /** Conta/transporte que recebeu esta mensagem — a resposta diferida fica
+   *  presa a essa rota em vez de seguir uma mudança posterior de definições. */
+  replyRoute?: BotAiReplyRoute;
   /** Filas (Cloud): se o registo inbox falhar, lança InboxPersistError
    *  em vez de seguir sem registo — sem ele a mensagem perder-se-ia. */
   requireInboxPersist?: boolean;
@@ -950,10 +1214,18 @@ export interface InboundTransport {
    *  perguntas de seguimento para a citação da resposta apontar para a
    *  mensagem real a que o trabalhador respondeu. Ausente quando o
    *  canal não devolve ids (SMS, envio suprimido). */
-  sendWithId?: (text: string) => Promise<{
+  sendWithId?: (
+    text: string,
+    allowedPause?: Date,
+    submissionExternalIds?: string[],
+    submissionMessageIds?: string[]
+  ) => Promise<{
     messageId?: string;
     metaError?: TransportMetaError;
+    /** O envio foi recusado antes de qualquer submissão ao provider. */
+    preSendFailure?: boolean;
     success: boolean;
+    uncertain?: boolean;
   }>;
   /** Envio suprimido (mensagem >23 h Meta, bot suspenso): o pipeline
    *  corre mas nada sai — a inbox grava o inbound, não o "envio". */
@@ -991,6 +1263,14 @@ async function tryHandlePonto(
  *  avisos automáticos continuavam autorizados. A revogação é
  *  transversal (§E.9): corre na mesma, idempotente com o
  *  applyStopConsent do pipeline normal. */
+function stopCancellationRetryResult(): InboundResult {
+  return {
+    receiptIncomplete: true,
+    reply: { customerName: null, escalate: false, jobId: null, text: "" },
+    sent: false,
+  };
+}
+
 async function pontoClaimedReply(
   ctx: BotReplyCtx,
   msg: InboundMessage,
@@ -1000,9 +1280,15 @@ async function pontoClaimedReply(
     return null;
   }
   if (isStopText(msg.text ?? "")) {
-    await revokeConsentForPhone(ctx.prisma, msg.fromPhone).catch((err) =>
-      ctx.log.warn({ err }, `${t.channelLabel}: revogação PARAR falhou`)
-    );
+    try {
+      await revokeConsentAndCancelAiSequence(ctx, msg);
+    } catch (err) {
+      ctx.log.warn(
+        { err },
+        `${t.channelLabel}: revogação STOP no ponto falhou`
+      );
+      return stopCancellationRetryResult();
+    }
   }
   return {
     reply: { customerName: null, escalate: false, jobId: null, text: "" },
@@ -1013,12 +1299,17 @@ async function pontoClaimedReply(
 export async function revokeConsentForStop(
   prisma: PrismaClient,
   phone: string,
-  text: string | null | undefined
+  text: string | null | undefined,
+  route?: { channel: string; externalId?: string }
 ): Promise<void> {
   if (!(text && isStopText(text))) {
     return;
   }
-  await revokeConsentForPhone(prisma, phone).catch(() => undefined);
+  await revokeConsentAndCancelAiSequenceForPhone(prisma, {
+    channel: route?.channel ?? "whatsapp",
+    externalId: route?.externalId,
+    phone,
+  });
 }
 
 async function applyConversationAiLimit(
@@ -1026,7 +1317,8 @@ async function applyConversationAiLimit(
   msg: InboundMessage,
   out: BotReply,
   conversationId: string,
-  currentCount: number
+  currentCount: number,
+  reserve?: (limit: number, now: Date) => Promise<boolean>
 ): Promise<{
   aiReplies: number;
   limitHandled: boolean;
@@ -1036,8 +1328,13 @@ async function applyConversationAiLimit(
   const now = new Date();
   let claimed: boolean;
   try {
-    claimed = await claimAiReplySlot(ctx.prisma, conversationId, limit, now);
+    claimed = reserve
+      ? await reserve(limit, now)
+      : await claimAiReplySlot(ctx.prisma, conversationId, limit, now);
   } catch (err) {
+    if (reserve) {
+      throw err;
+    }
     ctx.log.warn({ err }, "bot: claimAiReplySlot falhou (fail-closed)");
     out.text = "";
     out.escalate = true;
@@ -1089,6 +1386,15 @@ async function applyConversationAiLimit(
 }
 
 function botReplyExternalId(msg: InboundMessage, text: string): string {
+  // Uma geração da sequência é por si só a chave idempotente: o texto pode
+  // ser regenerado depois de um crash e a reentrega tem de bater na mesma
+  // mensagem outbound. Mensagens imediatas mantêm o digest do texto.
+  if (
+    msg.id.startsWith("bot-ai-sequence:") ||
+    msg.id.startsWith("bot-ai-quote-decision:")
+  ) {
+    return `bot-reply:${msg.id}`;
+  }
   const digest = createHash("sha256").update(text).digest("hex").slice(0, 16);
   return `bot-reply:${msg.id}:${digest}`;
 }
@@ -1111,10 +1417,12 @@ async function sendAndRecordReply(
   msg: InboundMessage,
   t: InboundTransport,
   text: string,
-  handledBy: string = INBOX_HANDLED_BOT
-): Promise<boolean> {
+  handledBy: string = INBOX_HANDLED_BOT,
+  allowedPause?: Date,
+  conversationId?: string
+): Promise<{ preSendFailure: boolean; sent: boolean; uncertain: boolean }> {
   if (text.length === 0) {
-    return true;
+    return { preSendFailure: false, sent: true, uncertain: false };
   }
   const externalId = botReplyExternalId(msg, text);
   if (ctx.inbox?.enabled && !t.silentSend) {
@@ -1130,18 +1438,27 @@ async function sendAndRecordReply(
       })
       .catch(() => null);
     if (alreadySent) {
-      return true;
+      return { preSendFailure: false, sent: true, uncertain: false };
     }
   }
   let sent = true;
+  let uncertain = false;
   let messageId: string | undefined;
   let metaError: TransportMetaError | undefined;
+  let preSendFailure = false;
   try {
     if (t.sendWithId) {
-      const result = await t.sendWithId(text);
+      const result = await t.sendWithId(
+        text,
+        allowedPause,
+        msg.submissionExternalIds,
+        msg.submissionMessageIds
+      );
       sent = result.success;
+      uncertain = result.uncertain === true;
       messageId = result.messageId;
       metaError = result.metaError;
+      preSendFailure = result.preSendFailure === true;
     } else {
       sent = await t.send(text);
     }
@@ -1154,9 +1471,10 @@ async function sendAndRecordReply(
   }
   // §G — a resposta do bot também vai para a conversa (SENT/FAILED).
   // silentSend=true: envio suprimido, não há outbound a registar.
-  if (ctx.inbox?.enabled && !t.silentSend) {
+  if (ctx.inbox?.enabled && !t.silentSend && !preSendFailure) {
     await recordOutboundMessage(ctx.prisma, ctx.log, {
       channel: ctx.inbox.channel,
+      conversationId,
       deliveryStatus: sent ? "SENT" : "FAILED",
       externalId,
       handledBy,
@@ -1170,7 +1488,7 @@ async function sendAndRecordReply(
       ctx.log.warn({ err }, `${t.channelLabel}: inbox outbound falhou`)
     );
   }
-  return sent;
+  return { preSendFailure, sent, uncertain };
 }
 
 async function handleEscalation(
@@ -1246,6 +1564,122 @@ async function markInboundAttempt(args: {
   });
 }
 
+function sequenceArchiveTarget(externalId: string) {
+  if (!externalId.startsWith("bot-ai-sequence:")) {
+    return null;
+  }
+  const rest = externalId.slice("bot-ai-sequence:".length);
+  const separator = rest.lastIndexOf(":");
+  const generation = Number(rest.slice(separator + 1));
+  if (separator <= 0 || !Number.isInteger(generation)) {
+    return null;
+  }
+  return { generation, id: rest.slice(0, separator) };
+}
+
+async function archiveUncertainSequenceReply(
+  ctx: BotReplyCtx,
+  msg: InboundMessage,
+  text: string
+): Promise<void> {
+  const target = sequenceArchiveTarget(msg.id);
+  if (!(target && text)) {
+    return;
+  }
+  // Mesmo quando a falha de handoff obriga a uma passagem de recuperação,
+  // o fecho posterior não pode perder o texto necessário à reconciliação.
+  await ctx.prisma.botAiReplySequence
+    .updateMany({
+      data: { uncertainReply: text, uncertainReplyAt: new Date() },
+      where: {
+        generation: target.generation,
+        id: target.id,
+        status: "PROCESSING",
+      },
+    })
+    .catch((err) =>
+      ctx.log.warn(
+        { err },
+        `${msg.messageType}: arquivo de entrega incerta falhou`
+      )
+    );
+}
+
+function failedReceiptState(now: Date, uncertain: boolean) {
+  return {
+    replyFailedAt: now,
+    // Uma rejeição confirmada limpa a fronteira da tentativa anterior;
+    // uma incógnita conserva `replyStartedAt`/`replySubmittedAt` para a
+    // recuperação reconhecer que o provider pode já ter aceite o texto.
+    ...(uncertain ? {} : { replyStartedAt: null, replySubmittedAt: null }),
+  };
+}
+
+async function finalizeLimitedHandoffFailure(args: {
+  ctx: BotReplyCtx;
+  inboxRecord: { conversationId: string };
+  limitPausedAt: Date;
+  msg: InboundMessage;
+  out: BotReply;
+  t: InboundTransport;
+  uncertainDelivery: boolean;
+}): Promise<InboundResult> {
+  const { ctx, inboxRecord, limitPausedAt, msg, out, t, uncertainDelivery } =
+    args;
+  await rollbackFailedLimitHandoff(
+    ctx.prisma,
+    inboxRecord.conversationId,
+    limitPausedAt
+  );
+  const staffNotified = await escalateToStaff(
+    ctx,
+    t.channelLabel,
+    msg,
+    out.customerName,
+    out.jobId
+  ).then(
+    (notified) => notified,
+    (err) => {
+      ctx.log.warn({ err }, `${t.channelLabel}-bot escalate failed`);
+      return false;
+    }
+  );
+  const receiptPersisted = await upsertBotReceipt(ctx, msg, t, {
+    handoffCompletedAt: staffNotified ? new Date() : null,
+    handoffPendingAt: staffNotified ? null : new Date(),
+    jobCode: out.jobCode ?? null,
+    jobId: out.jobId,
+    ...failedReceiptState(new Date(), uncertainDelivery),
+    ...(uncertainDelivery ? {} : { replyText: null }),
+    silentReply: false,
+  });
+  return {
+    handoffIncomplete: !staffNotified,
+    receiptIncomplete: !receiptPersisted,
+    reply: out,
+    sent: false,
+    transportFailed: out.text.length > 0,
+    uncertainDelivery,
+  };
+}
+
+async function rollbackLimitHandoffPause(args: {
+  ctx: BotReplyCtx;
+  inboxRecord: { conversationId: string } | null;
+  limitHandled: boolean;
+  limitPausedAt: Date | undefined;
+}): Promise<void> {
+  const { ctx, inboxRecord, limitHandled, limitPausedAt } = args;
+  if (!(limitHandled && inboxRecord && limitPausedAt)) {
+    return;
+  }
+  await rollbackFailedLimitHandoff(
+    ctx.prisma,
+    inboxRecord.conversationId,
+    limitPausedAt
+  );
+}
+
 async function finalizeInboundReply(args: {
   aiRepliesForSummary: number;
   ctx: BotReplyCtx;
@@ -1256,6 +1690,9 @@ async function finalizeInboundReply(args: {
   msg: InboundMessage;
   out: BotReply;
   t: InboundTransport;
+  /** Recuperação de uma submissão incerta: não volta a sair texto ao
+   *  cliente, mas o recibo conserva o estado incerto até ao fecho da fila. */
+  uncertainReplyText?: string;
 }): Promise<InboundResult> {
   const {
     aiRepliesForSummary,
@@ -1267,62 +1704,77 @@ async function finalizeInboundReply(args: {
     msg,
     out,
     t,
+    uncertainReplyText,
   } = args;
   const handoffRequired = out.escalate || handoffRetry.pending;
-  const attemptMarked = await markInboundAttempt({
-    ctx,
-    handoffRequired,
-    handoffRetry,
-    msg,
-    out,
-    t,
-  });
+  const attemptMarked = uncertainReplyText
+    ? true
+    : await markInboundAttempt({
+        ctx,
+        handoffRequired,
+        handoffRetry,
+        msg,
+        out,
+        t,
+      });
   if (!attemptMarked) {
-    if (limitHandled && inboxRecord && limitPausedAt) {
-      await rollbackFailedLimitHandoff(
-        ctx.prisma,
-        inboxRecord.conversationId,
-        limitPausedAt
-      );
-    }
-    return { receiptIncomplete: true, reply: out, sent: false };
-  }
-  const sent = await sendAndRecordReply(ctx, msg, t, out.text);
-  if (limitHandled && !sent && inboxRecord && limitPausedAt) {
-    await rollbackFailedLimitHandoff(
-      ctx.prisma,
-      inboxRecord.conversationId,
-      limitPausedAt
-    );
-    const staffNotified = await escalateToStaff(
+    await rollbackLimitHandoffPause({
       ctx,
-      t.channelLabel,
-      msg,
-      out.customerName,
-      out.jobId
-    ).then(
-      (notified) => notified,
-      (err) => {
-        ctx.log.warn({ err }, `${t.channelLabel}-bot escalate failed`);
-        return false;
-      }
-    );
-    const receiptPersisted = await upsertBotReceipt(ctx, msg, t, {
-      handoffCompletedAt: staffNotified ? new Date() : null,
-      handoffPendingAt: staffNotified ? null : new Date(),
-      jobCode: out.jobCode ?? null,
-      jobId: out.jobId,
-      replyFailedAt: new Date(),
-      replyStartedAt: null,
-      silentReply: false,
+      inboxRecord,
+      limitHandled,
+      limitPausedAt,
     });
     return {
-      handoffIncomplete: !staffNotified,
-      receiptIncomplete: !receiptPersisted,
+      preSendFailure: true,
+      receiptIncomplete: true,
       reply: out,
       sent: false,
-      transportFailed: out.text.length > 0,
     };
+  }
+  const sendResult = uncertainReplyText
+    ? { preSendFailure: false, sent: false, uncertain: true }
+    : await sendAndRecordReply(
+        ctx,
+        msg,
+        t,
+        out.text,
+        INBOX_HANDLED_BOT,
+        limitPausedAt,
+        inboxRecord?.conversationId
+      );
+  if (sendResult.preSendFailure) {
+    // A pausa AT2 só pode ficar ativa se a confirmação obrigatória chegar
+    // ao transporte. Uma recusa antes da submissão não é entrega ao
+    // cliente, por isso o handoff de limite volta ao estado anterior com
+    // o mesmo timestamp-guarda da falha de transporte.
+    await rollbackLimitHandoffPause({
+      ctx,
+      inboxRecord,
+      limitHandled,
+      limitPausedAt,
+    });
+    return {
+      preSendFailure: true,
+      reply: out,
+      sent: false,
+    };
+  }
+  const sent = sendResult.sent;
+  const uncertainDelivery =
+    Boolean(uncertainReplyText) || (!sent && sendResult.uncertain);
+  if (uncertainDelivery && out.text) {
+    await archiveUncertainSequenceReply(ctx, msg, out.text);
+  }
+  if (limitHandled && !sent && inboxRecord && limitPausedAt) {
+    return await finalizeLimitedHandoffFailure({
+      ctx,
+      inboxRecord,
+      limitPausedAt,
+      msg,
+      out,
+      t,
+      uncertainDelivery,
+    });
   }
   const handoffComplete =
     handoffRetry.completed ||
@@ -1342,6 +1794,8 @@ async function finalizeInboundReply(args: {
     handoffRequired,
     msg,
     out,
+    preserveUncertainReceipt: Boolean(uncertainReplyText),
+    sendUncertain: uncertainDelivery,
     sent,
     t,
   });
@@ -1351,6 +1805,8 @@ async function finalizeInboundReply(args: {
     reply: out,
     sent: sent && handoffComplete && receiptPersisted,
     transportFailed: out.text.length > 0 && !sent,
+    uncertainDelivery,
+    uncertainReplyText,
   };
 }
 
@@ -1360,24 +1816,39 @@ async function persistInboundReceipt(args: {
   handoffRequired: boolean;
   msg: InboundMessage;
   out: BotReply;
+  preserveUncertainReceipt: boolean;
+  sendUncertain: boolean;
   sent: boolean;
   t: InboundTransport;
 }): Promise<boolean> {
-  const { ctx, handoffComplete, handoffRequired, msg, out, sent, t } = args;
-  const replyDone = sent || out.text.length === 0;
+  const {
+    ctx,
+    handoffComplete,
+    handoffRequired,
+    msg,
+    out,
+    preserveUncertainReceipt,
+    sendUncertain,
+    sent,
+    t,
+  } = args;
+  const replyDone =
+    !preserveUncertainReceipt && (sent || out.text.length === 0);
   const now = new Date();
   const metadata = {
     jobCode: out.jobCode ?? null,
     jobId: out.jobId,
-    silentReply: out.text.length === 0,
+    silentReply: preserveUncertainReceipt ? false : out.text.length === 0,
   };
   const replyState = replyDone
     ? { replyDoneAt: now, replyFailedAt: null, replyStartedAt: null }
-    : { replyFailedAt: now, replyStartedAt: null };
+    : failedReceiptState(now, sendUncertain);
+  const replyTextState = replyDone || !sendUncertain ? { replyText: null } : {};
   if (handoffRequired && !handoffComplete) {
     return await upsertBotReceipt(ctx, msg, t, {
       ...metadata,
       ...replyState,
+      ...replyTextState,
       handoffPendingAt: now,
     });
   }
@@ -1385,6 +1856,7 @@ async function persistInboundReceipt(args: {
     return await upsertBotReceipt(ctx, msg, t, {
       ...metadata,
       ...replyState,
+      ...replyTextState,
       handoffPendingAt: null,
       ...(handoffRequired ? { handoffCompletedAt: now } : {}),
     });
@@ -1392,8 +1864,56 @@ async function persistInboundReceipt(args: {
   return await upsertBotReceipt(ctx, msg, t, {
     ...metadata,
     ...replyState,
+    ...replyTextState,
     handoffPendingAt: null,
     ...(handoffRequired ? { handoffCompletedAt: now } : {}),
+  });
+}
+
+async function recoverInboundReceipt(args: {
+  convState: { aiPausedAt: Date | null; aiReplyCount: number } | null;
+  ctx: BotReplyCtx;
+  handoffRetry: HandoffRetryState;
+  inboxRecord: { conversationId: string } | null;
+  msg: InboundMessage;
+  receipt: BotReceiptState | null;
+  t: InboundTransport;
+  uncertainReplyText?: string;
+}): Promise<InboundResult> {
+  const {
+    convState,
+    ctx,
+    handoffRetry,
+    inboxRecord,
+    msg,
+    receipt,
+    t,
+    uncertainReplyText,
+  } = args;
+  const retryCustomers = handoffRetry.pending
+    ? await findCustomersByPhone(ctx.prisma, msg.fromPhone).catch(
+        (): { id: string; name: string }[] => []
+      )
+    : [];
+  const silentOut: BotReply = {
+    customerName: retryCustomers[0]?.name ?? null,
+    escalate: handoffRetry.pending,
+    jobCode: receipt?.jobCode ?? null,
+    jobId: receipt?.jobId ?? null,
+    text: "",
+    via: "regra",
+  };
+  return await finalizeInboundReply({
+    aiRepliesForSummary: convState?.aiReplyCount ?? 0,
+    ctx,
+    handoffRetry,
+    inboxRecord,
+    limitHandled: false,
+    limitPausedAt: undefined,
+    msg,
+    out: silentOut,
+    t,
+    ...(uncertainReplyText ? { uncertainReplyText } : {}),
   });
 }
 
@@ -1447,7 +1967,15 @@ async function inboundReceiptGate(args: {
     handoffRetry.pending && convState?.aiPausedAt != null
   );
   const replyUncertain = Boolean(
-    receipt?.replyStartedAt != null && receipt.replyDoneAt == null
+    receipt?.replyStartedAt != null &&
+      receipt.replyDoneAt == null &&
+      // Para sequências diferidas há uma marcação explícita antes de chamar
+      // o transporte: `replyStartedAt` sozinho é só preparação local e pode
+      // repetir com segurança; o caminho imediato mantém a leitura anterior.
+      (msg.id.startsWith("bot-ai-sequence:") ||
+      msg.id.startsWith("bot-ai-quote-decision:")
+        ? receipt.replySubmittedAt != null
+        : true)
   );
   if (
     !(
@@ -1459,31 +1987,19 @@ async function inboundReceiptGate(args: {
   ) {
     return { handoffRetry };
   }
-  const retryCustomers = handoffRetry.pending
-    ? await findCustomersByPhone(ctx.prisma, msg.fromPhone).catch(
-        (): { id: string; name: string }[] => []
-      )
-    : [];
-  const silentOut: BotReply = {
-    customerName: retryCustomers[0]?.name ?? null,
-    escalate: handoffRetry.pending,
-    jobCode: receipt?.jobCode ?? null,
-    jobId: receipt?.jobId ?? null,
-    text: "",
-    via: "regra",
-  };
   return {
     handoffRetry,
-    result: await finalizeInboundReply({
-      aiRepliesForSummary: convState?.aiReplyCount ?? 0,
+    result: await recoverInboundReceipt({
+      convState,
       ctx,
       handoffRetry,
       inboxRecord,
-      limitHandled: false,
-      limitPausedAt: undefined,
       msg,
-      out: silentOut,
+      receipt,
       t,
+      ...(replyUncertain && receipt?.replyText
+        ? { uncertainReplyText: receipt.replyText }
+        : {}),
     }),
   };
 }
@@ -1605,13 +2121,9 @@ async function handlePausedConversationMessage(
   // SYSTEM e não BOT: a IA está calada nesta conversa — a confirmação
   // é um ato automático determinístico, não uma resposta do bot. Uma
   // falha de envio fica visível como FAILED na conversa.
-  const confirmSent = await sendAndRecordReply(
-    ctx,
-    msg,
-    t,
-    confirmText,
-    INBOX_HANDLED_SYSTEM
-  );
+  const confirmSent = (
+    await sendAndRecordReply(ctx, msg, t, confirmText, INBOX_HANDLED_SYSTEM)
+  ).sent;
   // A confirmação é uma mensagem real ao cliente e tem de constar do
   // resultado como no pipeline normal: a Evolution reserva uma vaga do
   // teto diário ANTES do pipeline e devolve-a quando reply.text vem
@@ -1632,8 +2144,51 @@ async function handlePausedConversationMessage(
   };
 }
 
+/** Revoga o consentimento e cancela a fila da IA na mesma transação.
+ *  Se qualquer parte falhar, a transação reverte as duas: a mensagem volta
+ *  à fila e o opt-out nunca fica meio aplicado. */
+export async function revokeConsentAndCancelAiSequenceForPhone(
+  prisma: PrismaClient,
+  input: {
+    channel: string;
+    externalId?: string;
+    phone: string;
+  }
+): Promise<void> {
+  await prisma.$transaction(async (tx) => {
+    const settings = await tx.shopSettings.findUnique({
+      select: { countryCode: true },
+      where: { id: "default" },
+    });
+    const customers = await findCustomersByPhone(tx, input.phone);
+    for (const customer of customers) {
+      await tx.customer.update({
+        data: { whatsappConsent: false, whatsappConsentAt: null },
+        where: { id: customer.id },
+      });
+    }
+    await cancelBotAiSequenceInTransaction(tx, {
+      channel: input.channel,
+      countryCode: settings?.countryCode ?? "PT",
+      externalId: input.externalId,
+      phone: input.phone,
+    });
+  });
+}
+
+async function revokeConsentAndCancelAiSequence(
+  ctx: BotReplyCtx,
+  msg: InboundMessage
+): Promise<void> {
+  await revokeConsentAndCancelAiSequenceForPhone(ctx.prisma, {
+    channel: ctx.ai?.channel ?? ctx.inbox?.channel ?? "whatsapp",
+    externalId: msg.id,
+    phone: msg.fromPhone,
+  });
+}
+
 /** Opt-out legal primeiro que tudo: nem inbox nem recibo podem impedir
- *  PARAR/STOP. Falha da própria revogação é infraestrutura local —
+ *  PARAR/STOP. Falha da revogação/cancelamento é infraestrutura local —
  *  volta à fila e nunca é tratada como mensagem envenenada. */
 async function prepareStopRevocation(
   ctx: BotReplyCtx,
@@ -1645,7 +2200,7 @@ async function prepareStopRevocation(
     return { isStop };
   }
   try {
-    await revokeConsentForPhone(ctx.prisma, msg.fromPhone);
+    await revokeConsentAndCancelAiSequence(ctx, msg);
   } catch (err) {
     ctx.log.warn({ err }, `${t.channelLabel}: revogação STOP falhou`);
     return {
@@ -1694,6 +2249,13 @@ async function recoverCommittedQuoteDecision(args: {
     text: committedQuoteConfirmation(ctx, committedQuote),
     via: "regra",
   };
+  const recoveryMsg: InboundMessage = {
+    ...msg,
+    submissionExternalIds: [
+      ...(msg.submissionExternalIds ?? []),
+      quoteDecisionConfirmationExternalId(committedQuote.quoteId),
+    ],
+  };
   return finalizeInboundReply({
     aiRepliesForSummary: convState?.aiReplyCount ?? 0,
     ctx,
@@ -1701,8 +2263,1232 @@ async function recoverCommittedQuoteDecision(args: {
     inboxRecord,
     limitHandled: false,
     limitPausedAt: undefined,
-    msg,
+    msg: recoveryMsg,
     out: recovered,
+    t,
+  });
+}
+
+type SequenceSlotTx = Pick<
+  DbClient,
+  "$executeRaw" | "botAiReplySequence" | "botInboundReceipt"
+>;
+
+async function resolveSequenceSlotInheritance(
+  tx: SequenceSlotTx,
+  sequence: ClaimedBotAiSequence,
+  owned: {
+    aiReplySlotClaimedAt: Date | null;
+    pendingAiReplySlotClaimedAt: Date | null;
+    pendingAiReplySlotGeneration: number | null;
+  }
+): Promise<{
+  clearPendingSlot: boolean;
+  inheritedSlot: Date | null;
+  needsClaim: boolean;
+}> {
+  if (owned.aiReplySlotClaimedAt != null) {
+    return {
+      clearPendingSlot: false,
+      inheritedSlot: owned.aiReplySlotClaimedAt,
+      needsClaim: false,
+    };
+  }
+  let rejectedPriorSubmission = false;
+  if (owned.pendingAiReplySlotClaimedAt != null) {
+    const priorGeneration = owned.pendingAiReplySlotGeneration;
+    if (priorGeneration == null) {
+      throw new Error("Previous sequence submission is unresolved");
+    }
+    const priorReceipt = await tx.botInboundReceipt.findUnique({
+      select: {
+        replyDoneAt: true,
+        replyFailedAt: true,
+        replySubmittedAt: true,
+      },
+      where: {
+        channel_externalId: {
+          channel: sequence.channel,
+          externalId: `bot-ai-sequence:${sequence.id}:${priorGeneration}`,
+        },
+      },
+    });
+    const priorInFlight = Boolean(
+      priorReceipt?.replySubmittedAt &&
+        priorReceipt.replyDoneAt == null &&
+        priorReceipt.replyFailedAt == null
+    );
+    if (priorInFlight || !priorReceipt) {
+      // A reserva da geração anterior só pode ser herdada ou consumida
+      // quando o resultado do transporte estiver persistido. Esta
+      // composição tenta de novo no próximo ciclo em vez de gastar AT2.
+      throw new Error("Previous sequence submission is unresolved");
+    }
+    rejectedPriorSubmission = Boolean(
+      priorReceipt?.replyFailedAt && priorReceipt.replySubmittedAt == null
+    );
+  }
+  const canInherit = Boolean(
+    rejectedPriorSubmission && owned.pendingAiReplySlotClaimedAt != null
+  );
+  return {
+    clearPendingSlot:
+      owned.pendingAiReplySlotClaimedAt != null && sequence.generation > 1,
+    inheritedSlot: canInherit ? owned.pendingAiReplySlotClaimedAt : null,
+    needsClaim: !canInherit,
+  };
+}
+
+function reserveSequenceSlot(
+  prisma: PrismaClient,
+  sequence: ClaimedBotAiSequence,
+  out: BotReply,
+  conversationId: string,
+  limit: number,
+  now: Date
+) {
+  return prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT "id" FROM "bot_ai_reply_sequences" WHERE "id" = ${sequence.id} FOR UPDATE`;
+    const owned = await tx.botAiReplySequence.findUnique({
+      select: {
+        aiReplySlotClaimedAt: true,
+        pendingAiReplySlotClaimedAt: true,
+        pendingAiReplySlotGeneration: true,
+        claimToken: true,
+        generation: true,
+        status: true,
+      },
+      where: { id: sequence.id },
+    });
+    if (
+      !owned ||
+      owned.status !== "PROCESSING" ||
+      owned.claimToken !== sequence.claimToken ||
+      owned.generation !== sequence.generation
+    ) {
+      throw new Error("Sequence claim expired");
+    }
+    const slot = await resolveSequenceSlotInheritance(tx, sequence, owned);
+    if (
+      slot.needsClaim &&
+      !(await claimAiReplySlot(tx, conversationId, limit, now))
+    ) {
+      return false;
+    }
+    await tx.botAiReplySequence.update({
+      data: {
+        aiReplySlotClaimedAt: slot.inheritedSlot ?? now,
+        pendingAiReplySlotClaimedAt: slot.clearPendingSlot
+          ? null
+          : owned.pendingAiReplySlotClaimedAt,
+        pendingAiReplySlotGeneration: slot.clearPendingSlot
+          ? null
+          : owned.pendingAiReplySlotGeneration,
+        reservedGeneration: sequence.generation,
+        reservedReply: JSON.stringify(out),
+      },
+      where: { id: sequence.id },
+    });
+    return true;
+  });
+}
+
+function latestPriorSubmittedGeneration(
+  sequence: ClaimedBotAiSequence
+): number | null {
+  const generations = sequence.messages
+    .filter(
+      (message) =>
+        message.submittedExternalId == null ||
+        message.submittedExternalId.startsWith("bot-ai-sequence:")
+    )
+    .map((message) => message.submittedGeneration)
+    .filter(
+      (generation): generation is number =>
+        typeof generation === "number" && generation < sequence.generation
+    );
+  return generations.length > 0 ? Math.max(...generations) : null;
+}
+
+/** Completa o recibo/handoff de uma submissão aceite cujo fecho local falhou.
+ * A prova é a mensagem outbound SENT com a chave idempotente dessa geração;
+ * sem ela a entrega continua incerta e a geração seguinte espera. */
+async function recoverPriorSequenceSubmission(args: {
+  conversation: { aiReplyCount: number; escalatedAt?: Date | null } | null;
+  ctx: BotReplyCtx;
+  /** `replyDoneAt` já prova entrega mesmo quando o registo inbox está off
+   *  ou o outbound antigo já saiu pela retenção. */
+  deliveryProven?: boolean;
+  externalId: string;
+  generation: number;
+  inboxRecord: { conversationId: string } | null;
+  receipt: {
+    handoffCompletedAt: Date | null;
+    handoffPendingAt: Date | null;
+    jobCode: string | null;
+    jobId: string | null;
+    silentReply: boolean;
+  };
+  sequence: ClaimedBotAiSequence;
+  t: InboundTransport;
+}): Promise<"handoff-failed" | "no-proof" | "recovered"> {
+  const {
+    conversation,
+    ctx,
+    deliveryProven = false,
+    externalId,
+    generation,
+    inboxRecord,
+    receipt,
+    sequence,
+    t,
+  } = args;
+  if (!deliveryProven) {
+    if (!ctx.inbox?.enabled) {
+      return "no-proof";
+    }
+    const outbound = await ctx.prisma.businessMessage.findFirst({
+      select: { id: true },
+      where: {
+        channel: ctx.inbox.channel,
+        deliveryStatus: "SENT",
+        direction: "OUTBOUND",
+        externalId: `bot-reply:${externalId}`,
+      },
+    });
+    if (!outbound) {
+      return "no-proof";
+    }
+  }
+  const coveredMessages = sequence.messages.filter(
+    (message) =>
+      message.submittedGeneration === generation &&
+      (message.submittedExternalId == null ||
+        message.submittedExternalId === externalId)
+  );
+  const lastCovered = coveredMessages.at(-1) ?? sequence.messages.at(-1);
+  const handoffPending = receipt.handoffPendingAt != null;
+  const customers = handoffPending
+    ? await findCustomersByPhone(ctx.prisma, sequence.phone).catch(
+        (): { id: string; name: string }[] => []
+      )
+    : [];
+  const handoffRetry: HandoffRetryState = {
+    completed:
+      receipt.handoffCompletedAt != null || conversation?.escalatedAt != null,
+    pending: handoffPending,
+    replyFailed: false,
+    suppressReply: receipt.silentReply,
+  };
+  const recoveryMsg: InboundMessage = {
+    createdAt: (
+      lastCovered?.messageCreatedAt ?? sequence.lastMessageAt
+    ).toISOString(),
+    fromPhone: lastCovered?.senderPhone ?? sequence.phone,
+    id: externalId,
+    messageType: "text",
+    text: lastCovered?.text ?? "",
+  };
+  const result = await finalizeInboundReply({
+    aiRepliesForSummary: conversation?.aiReplyCount ?? 0,
+    ctx,
+    handoffRetry,
+    inboxRecord,
+    limitHandled: false,
+    limitPausedAt: undefined,
+    msg: recoveryMsg,
+    out: {
+      customerName: customers[0]?.name ?? null,
+      escalate: handoffPending,
+      jobCode: receipt.jobCode,
+      jobId: receipt.jobId,
+      text: "",
+      via: "regra",
+    },
+    t,
+  });
+  return result.receiptIncomplete || result.handoffIncomplete
+    ? "handoff-failed"
+    : "recovered";
+}
+
+const PRIOR_SUBMISSION_RECOVERY_GRACE_MS = 60_000;
+const PRIOR_HANDOFF_MAX_RETRIES = 5;
+
+/** Marca uma recuperação de handoff falhada. O contador vive no recibo e
+ *  não é reposto pelo orçamento normal de resposta; quando esgota, a prova
+ *  fica pendente para reconciliação sem bloquear perguntas novas. */
+async function markPriorHandoffRetry(
+  ctx: BotReplyCtx,
+  sequence: ClaimedBotAiSequence,
+  externalId: string
+): Promise<"exhausted" | "retry" | "write-failed"> {
+  const result = await ctx.prisma.botInboundReceipt
+    .updateMany({
+      data: { handoffRetryCount: { increment: 1 } },
+      where: {
+        channel: sequence.channel,
+        externalId,
+        handoffCompletedAt: null,
+        handoffPendingAt: { not: null },
+        handoffRetryCount: { lt: PRIOR_HANDOFF_MAX_RETRIES },
+      },
+    })
+    .catch(() => null);
+  if (!result) {
+    return "write-failed";
+  }
+  return result.count === 1 ? "retry" : "exhausted";
+}
+
+/** Fecha uma submissão abandonada como incógnita: `replyFailedAt` sai do
+ *  estado em voo, mas `replySubmittedAt` fica preservado porque o provider
+ *  pode ter aceite o texto. Isto consome a reserva AT2 em vez de a libertar. */
+async function resolveAbandonedPriorSequenceSubmission(
+  ctx: BotReplyCtx,
+  sequence: ClaimedBotAiSequence,
+  externalId: string,
+  t: InboundTransport
+): Promise<boolean> {
+  const result = await ctx.prisma.botInboundReceipt
+    .updateMany({
+      data: { replyFailedAt: new Date() },
+      where: {
+        channel: sequence.channel,
+        externalId,
+        replyDoneAt: null,
+        replyFailedAt: null,
+        replySubmittedAt: { not: null },
+      },
+    })
+    .catch((err) => {
+      ctx.log.warn(
+        { err },
+        `${t.channelLabel}: fecho de submissão abandonada falhou`
+      );
+      return { count: 0 };
+    });
+  return result.count === 1;
+}
+
+async function recoverHandoffOrCountRetry(args: {
+  conversation: { aiReplyCount: number; escalatedAt?: Date | null } | null;
+  ctx: BotReplyCtx;
+  deliveryProven?: boolean;
+  externalId: string;
+  generation: number;
+  inboxRecord: { conversationId: string } | null;
+  receipt: {
+    handoffCompletedAt: Date | null;
+    handoffPendingAt: Date | null;
+    jobCode: string | null;
+    jobId: string | null;
+    replyDoneAt: Date | null;
+    replyFailedAt: Date | null;
+    replySubmittedAt: Date | null;
+    silentReply: boolean;
+  };
+  sequence: ClaimedBotAiSequence;
+  t: InboundTransport;
+}): Promise<"handoff" | null> {
+  const recovered = await recoverPriorSequenceSubmission(args);
+  if (recovered === "recovered") {
+    return null;
+  }
+  if (recovered === "no-proof") {
+    return "handoff";
+  }
+  const retry = await markPriorHandoffRetry(
+    args.ctx,
+    args.sequence,
+    args.externalId
+  );
+  return retry === "exhausted" ? null : "handoff";
+}
+
+async function assertPriorSequenceSubmissionResolved(args: {
+  conversation: { aiReplyCount: number; escalatedAt?: Date | null } | null;
+  ctx: BotReplyCtx;
+  inboxRecord: { conversationId: string } | null;
+  sequence: ClaimedBotAiSequence;
+  t: InboundTransport;
+}): Promise<"handoff" | null> {
+  const { conversation, ctx, inboxRecord, sequence, t } = args;
+  const generation = latestPriorSubmittedGeneration(sequence);
+  if (generation == null) {
+    return null;
+  }
+  const externalId = `bot-ai-sequence:${sequence.id}:${generation}`;
+  const receipt = await ctx.prisma.botInboundReceipt.findUnique({
+    select: {
+      handoffCompletedAt: true,
+      handoffPendingAt: true,
+      handoffRetryCount: true,
+      jobCode: true,
+      jobId: true,
+      replyDoneAt: true,
+      replyFailedAt: true,
+      replySubmittedAt: true,
+      silentReply: true,
+    },
+    where: {
+      channel_externalId: {
+        channel: sequence.channel,
+        externalId,
+      },
+    },
+  });
+  if (!receipt) {
+    return null;
+  }
+  const handoffPending = receipt.handoffPendingAt != null;
+  const submissionInFlight = Boolean(
+    receipt?.replySubmittedAt &&
+      receipt.replyDoneAt == null &&
+      receipt.replyFailedAt == null
+  );
+  if (!(handoffPending || submissionInFlight)) {
+    return null;
+  }
+  if (
+    handoffPending &&
+    receipt.handoffRetryCount >= PRIOR_HANDOFF_MAX_RETRIES
+  ) {
+    return null;
+  }
+  if (handoffPending && receipt?.replyDoneAt != null) {
+    return recoverHandoffOrCountRetry({
+      conversation,
+      ctx,
+      deliveryProven: true,
+      externalId,
+      generation,
+      inboxRecord,
+      receipt,
+      sequence,
+      t,
+    });
+  }
+  if (!(submissionInFlight && receipt.replySubmittedAt)) {
+    return null;
+  }
+  const recovered = await recoverPriorSequenceSubmission({
+    conversation,
+    ctx,
+    externalId,
+    generation,
+    inboxRecord,
+    receipt,
+    sequence,
+    t,
+  });
+  if (recovered === "recovered") {
+    return null;
+  }
+  if (recovered === "handoff-failed") {
+    const retry = await markPriorHandoffRetry(ctx, sequence, externalId);
+    return retry === "exhausted" ? null : "handoff";
+  }
+  const abandoned =
+    receipt.replySubmittedAt.getTime() <=
+    Date.now() - PRIOR_SUBMISSION_RECOVERY_GRACE_MS;
+  if (
+    abandoned &&
+    (await resolveAbandonedPriorSequenceSubmission(
+      ctx,
+      sequence,
+      externalId,
+      t
+    ))
+  ) {
+    return null;
+  }
+  throw new Error("Previous sequence submission is unresolved");
+}
+
+function sequenceClaimMatches(
+  fresh: {
+    claimToken: string | null;
+    generation: number;
+    status: string;
+  } | null,
+  sequence: ClaimedBotAiSequence
+): boolean {
+  return Boolean(
+    fresh &&
+      fresh.generation === sequence.generation &&
+      fresh.claimToken === sequence.claimToken &&
+      fresh.status === "PROCESSING"
+  );
+}
+
+function deferredAiAvailable(
+  conversation: { aiPausedAt: Date | null } | null,
+  ctx: BotReplyCtx
+): boolean {
+  return Boolean(
+    !conversation?.aiPausedAt &&
+      ctx.ai?.enabled &&
+      ctx.ai.modules.includes(ctx.ai.module)
+  );
+}
+
+async function finishClaimedSequence(
+  ctx: BotReplyCtx,
+  sequence: ClaimedBotAiSequence,
+  processedMessageIds: string[],
+  uncertainReply?: string
+): Promise<void> {
+  const input = {
+    claimToken: sequence.claimToken,
+    generation: sequence.generation,
+    processedMessageIds,
+    sequenceId: sequence.id,
+  };
+  if (uncertainReply === undefined) {
+    await finishBotAiSequenceSuccess(ctx.prisma, input);
+    return;
+  }
+  await completeUncertainBotAiSequence(ctx.prisma, {
+    ...input,
+    uncertainReply,
+  });
+}
+
+async function settleClaimedSequenceResult(
+  ctx: BotReplyCtx,
+  sequence: ClaimedBotAiSequence,
+  result: InboundResult,
+  processedMessageIds: string[]
+): Promise<void> {
+  if (
+    result.uncertainDelivery &&
+    !result.receiptIncomplete &&
+    !result.handoffIncomplete
+  ) {
+    // Entrega incerta fica com a fronteira de submissão preservada no
+    // recibo e o texto arquivado na sequência para reconciliação humana;
+    // sem um ack do provider, repetir automaticamente podia duplicar.
+    await finishClaimedSequence(
+      ctx,
+      sequence,
+      processedMessageIds,
+      result.uncertainReplyText ?? result.reply.text
+    );
+    return;
+  }
+  if (result.sent && !result.receiptIncomplete && !result.handoffIncomplete) {
+    await finishClaimedSequence(ctx, sequence, processedMessageIds);
+    return;
+  }
+  await retryClaimedBotAiSequence(ctx.prisma, sequence);
+}
+
+async function recoverSequenceQuoteDecision(args: {
+  activeMessages: ClaimedBotAiSequence["messages"];
+  conversation: { aiPausedAt: Date | null; aiReplyCount: number } | null;
+  ctx: BotReplyCtx;
+  handoffRetry: HandoffRetryState;
+  inboxRecord: { conversationId: string } | null;
+  sequence: ClaimedBotAiSequence;
+  synthetic: InboundMessage;
+  t: InboundTransport;
+}): Promise<{ processedMessageIds?: string[]; result?: InboundResult }> {
+  const {
+    activeMessages,
+    conversation,
+    ctx,
+    handoffRetry,
+    inboxRecord,
+    sequence,
+    synthetic,
+    t,
+  } = args;
+  let committedQuote: CommittedQuoteDecision | null = null;
+  try {
+    committedQuote = await findCommittedQuoteDecision(ctx, synthetic, {
+      cancelVersion: sequence.cancelVersion,
+      channel: sequence.channel,
+      generation: sequence.generation,
+      id: sequence.id,
+    });
+  } catch (err) {
+    ctx.log.warn(
+      { err },
+      `${t.channelLabel}: leitura da decisão commitada falhou`
+    );
+    return {
+      result: {
+        receiptIncomplete: true,
+        reply: { customerName: null, escalate: false, jobId: null, text: "" },
+        sent: false,
+      },
+    };
+  }
+  if (!committedQuote) {
+    return {};
+  }
+  const decisionGeneration = committedQuote.botAiSequenceGeneration;
+  const coveredIds = activeMessages
+    .filter(
+      (message) =>
+        decisionGeneration === undefined ||
+        (message.sequenceGeneration ?? sequence.generation) <=
+          decisionGeneration
+    )
+    .map((message) => message.id);
+  // Mensagens já cobertas por uma submissão anterior não podem provar que a
+  // confirmação ficou por enviar. Sem nada para cobrir, a decisão antiga é
+  // histórico da sequência — não deve voltar a sair antes de perguntas novas.
+  if (coveredIds.length === 0) {
+    return {};
+  }
+  const recovered: BotReply = {
+    customerName: committedQuote.customerName,
+    escalate: false,
+    jobCode: committedQuote.jobCode,
+    jobId: committedQuote.jobId,
+    text: committedQuoteConfirmation(ctx, committedQuote),
+    via: "regra",
+  };
+  const confirmationExternalId = quoteDecisionConfirmationExternalId(
+    committedQuote.quoteId
+  );
+  const recoveryMsg: InboundMessage = {
+    ...synthetic,
+    // A confirmação determinística é uma submissão própria: sem identidade
+    // separada, o recibo da geração ficava consumido e as perguntas novas
+    // eram descartadas como duplicado na passagem seguinte.
+    id: confirmationExternalId,
+    submissionExternalIds: [confirmationExternalId],
+    submissionMessageIds: coveredIds,
+  };
+  const result = await finalizeInboundReply({
+    aiRepliesForSummary: conversation?.aiReplyCount ?? 0,
+    ctx,
+    handoffRetry,
+    inboxRecord,
+    limitHandled: false,
+    limitPausedAt: undefined,
+    msg: recoveryMsg,
+    out: recovered,
+    t,
+  });
+  return { processedMessageIds: coveredIds, result };
+}
+
+async function restoreRejectedSequenceCoverage(
+  ctx: BotReplyCtx,
+  sequence: ClaimedBotAiSequence
+): Promise<Set<string>> {
+  const submissions = new Map<string, string[]>();
+  for (const message of sequence.messages) {
+    const generation = message.submittedGeneration;
+    if (typeof generation !== "number" || generation > sequence.generation) {
+      continue;
+    }
+    const externalId =
+      message.submittedExternalId ??
+      `bot-ai-sequence:${sequence.id}:${generation}`;
+    const ids = submissions.get(externalId) ?? [];
+    ids.push(message.id);
+    submissions.set(externalId, ids);
+  }
+  const rejectedMessageIds: string[] = [];
+  for (const [externalId, messageIds] of submissions) {
+    const receipt = await ctx.prisma.botInboundReceipt.findUnique({
+      select: { replyFailedAt: true, replySubmittedAt: true },
+      where: {
+        channel_externalId: {
+          channel: sequence.channel,
+          externalId,
+        },
+      },
+    });
+    if (receipt?.replyFailedAt && receipt.replySubmittedAt == null) {
+      rejectedMessageIds.push(...messageIds);
+    }
+  }
+  if (rejectedMessageIds.length === 0) {
+    return new Set();
+  }
+  const restored = await ctx.prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT "id" FROM "bot_ai_reply_sequences" WHERE "id" = ${sequence.id} FOR UPDATE`;
+    const fresh = await tx.botAiReplySequence.findUnique({
+      select: { claimToken: true, generation: true, status: true },
+      where: { id: sequence.id },
+    });
+    if (!sequenceClaimMatches(fresh, sequence)) {
+      return false;
+    }
+    await tx.botAiReplySequenceMessage.updateMany({
+      data: { submittedExternalId: null, submittedGeneration: null },
+      where: {
+        id: { in: rejectedMessageIds },
+        sequenceId: sequence.id,
+      },
+    });
+    return true;
+  });
+  return restored ? new Set(rejectedMessageIds) : new Set();
+}
+
+/** Uma rejeição definitiva preservada na BD garante UMA nova passagem de
+ *  processamento. Ao entrar nessa passagem, a prova é consumida: se este
+ *  ciclo também esgotar sem chegar ao provider, a mensagem sai para o estado
+ *  terminal em vez de ganhar orçamentos ilimitados. */
+async function consumeRejectedSubmissionRetries(
+  ctx: BotReplyCtx,
+  sequence: ClaimedBotAiSequence
+): Promise<void> {
+  if (!sequence.messages.some((message) => message.submissionRejectedAt)) {
+    return;
+  }
+  await ctx.prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT "id" FROM "bot_ai_reply_sequences" WHERE "id" = ${sequence.id} FOR UPDATE`;
+    const fresh = await tx.botAiReplySequence.findUnique({
+      select: { claimToken: true, generation: true, status: true },
+      where: { id: sequence.id },
+    });
+    if (!sequenceClaimMatches(fresh, sequence)) {
+      return;
+    }
+    // Cada marcador é consumido pela sua versão exata: uma rejeição que
+    // chegue depois do snapshot reclamado pertence à passagem seguinte e
+    // não pode ser apagada por esta limpeza.
+    const consumedAt = new Date();
+    for (const message of sequence.messages) {
+      if (!message.submissionRejectedAt) {
+        continue;
+      }
+      await tx.botAiReplySequenceMessage.updateMany({
+        data: {
+          submissionRejectedAt: null,
+          submissionRecoveryAt: message.submissionRecoveryAt ?? consumedAt,
+        },
+        where: {
+          id: message.id,
+          sequenceId: sequence.id,
+          submissionRejectedAt: message.submissionRejectedAt,
+          submittedExternalId: null,
+          submittedGeneration: null,
+        },
+      });
+    }
+  });
+}
+
+async function restorableActiveSequenceMessages(
+  ctx: BotReplyCtx,
+  sequence: ClaimedBotAiSequence
+): Promise<ClaimedBotAiSequence["messages"]> {
+  await consumeRejectedSubmissionRetries(ctx, sequence);
+  const restoredCoverage = await restoreRejectedSequenceCoverage(ctx, sequence);
+  return sequence.messages.filter(
+    (message) =>
+      (message.submittedGeneration == null &&
+        message.submittedExternalId == null) ||
+      restoredCoverage.has(message.id)
+  );
+}
+
+async function prepareSequenceReply(args: {
+  activeMessages: ClaimedBotAiSequence["messages"];
+  beforeAiCall?: () => Promise<void>;
+  conversation: { aiReplyCount: number } | null;
+  ctx: BotReplyCtx;
+  inboxRecord: {
+    conversationId: string;
+    excludeMessageIds?: string[];
+    messageId: string;
+  } | null;
+  sequence: ClaimedBotAiSequence;
+  synthetic: InboundMessage;
+  t: InboundTransport;
+}): Promise<
+  | {
+      aiRepliesForSummary: number;
+      interrupted: true;
+      limitHandled: boolean;
+      limitPausedAt?: Date;
+      out?: undefined;
+    }
+  | {
+      aiRepliesForSummary: number;
+      interrupted: false;
+      limitHandled: boolean;
+      limitPausedAt?: Date;
+      out: BotReply;
+    }
+> {
+  const {
+    activeMessages,
+    beforeAiCall,
+    conversation,
+    ctx,
+    inboxRecord,
+    sequence,
+    synthetic,
+    t,
+  } = args;
+  const reserved =
+    sequence.reservedGeneration === sequence.generation &&
+    sequence.reservedReply;
+  const out: BotReply = reserved
+    ? JSON.parse(reserved)
+    : await composeReply(ctx, synthetic, t.plainText, {
+        beforeAiCall,
+        additionalUserMessages: activeMessages.slice(0, -1).map((m) => m.text),
+        allowQuoteDecision: t.allowQuoteDecision,
+        inboxRecord: inboxRecord ?? undefined,
+        sequenceAuthority: {
+          cancelVersion: sequence.cancelVersion,
+          claimToken: sequence.claimToken,
+          generation: sequence.generation,
+          sequenceId: sequence.id,
+        },
+      });
+  // Texto novo ou cancelamento durante a chamada à IA invalida esta geração —
+  // verificação imediatamente antes do envio.
+  const fresh = await ctx.prisma.botAiReplySequence.findUnique({
+    select: { generation: true, claimToken: true, status: true },
+    where: { id: sequence.id },
+  });
+  if (!sequenceClaimMatches(fresh, sequence)) {
+    return {
+      aiRepliesForSummary: conversation?.aiReplyCount ?? 0,
+      interrupted: true,
+      limitHandled: false,
+    };
+  }
+
+  let limitHandled = false;
+  let limitPausedAt: Date | undefined;
+  let aiRepliesForSummary = conversation?.aiReplyCount ?? 0;
+  const isAiReply = out.via !== "regra" && out.text.length > 0 && !t.silentSend;
+  if (inboxRecord && isAiReply && !reserved) {
+    const res = await applyConversationAiLimit(
+      ctx,
+      synthetic,
+      out,
+      inboxRecord.conversationId,
+      aiRepliesForSummary,
+      (limit, now) =>
+        reserveSequenceSlot(
+          ctx.prisma,
+          sequence,
+          out,
+          inboxRecord.conversationId,
+          limit,
+          now
+        )
+    );
+    aiRepliesForSummary = res.aiReplies;
+    limitHandled = res.limitHandled;
+    limitPausedAt = res.limitPausedAt;
+  }
+  return {
+    aiRepliesForSummary,
+    interrupted: false,
+    limitHandled,
+    limitPausedAt,
+    out,
+  };
+}
+
+/**
+ * Processa uma sequência já reclamada pelo worker. A resposta conta UMA
+ * vez no limite AT2 e passa pelo mesmo finalize/recibos das respostas
+ * imediatas; o id sintético por geração é a chave idempotente da sequência.
+ */
+export async function processClaimedBotAiSequence(
+  ctx: BotReplyCtx,
+  sequence: ClaimedBotAiSequence,
+  t: InboundTransport,
+  beforeAiCall?: () => Promise<void>
+): Promise<void> {
+  const activeMessages = await restorableActiveSequenceMessages(ctx, sequence);
+  let processedMessageIds = activeMessages.map((message) => message.id);
+  const finish = (uncertainReply?: string) =>
+    finishClaimedSequence(ctx, sequence, processedMessageIds, uncertainReply);
+  const settle = (result: InboundResult) =>
+    settleClaimedSequenceResult(ctx, sequence, result, processedMessageIds);
+  // Quando todas as mensagens já foram submetidas mas o handoff ao staff
+  // ficou pendente, a reentrega/recuperação tem de usar a última mensagem
+  // coberta como contexto — sem compor nem enviar outra resposta ao cliente.
+  const coveredMessages = sequence.messages.filter(
+    (message) =>
+      message.submittedGeneration != null || message.submittedExternalId != null
+  );
+  const contextMessages =
+    activeMessages.length > 0 ? activeMessages : coveredMessages;
+  const latest = contextMessages.at(-1);
+  if (!latest) {
+    await finish();
+    return;
+  }
+
+  const conversation = await ctx.prisma.inboxConversation.findUnique({
+    select: {
+      aiPausedAt: true,
+      aiReplyCount: true,
+      escalatedAt: true,
+      id: true,
+    },
+    where: {
+      conversationKey:
+        sequence.inboxConversationKey ?? sequence.conversationKey,
+    },
+  });
+  const synthetic: InboundMessage = {
+    createdAt: latest.messageCreatedAt.toISOString(),
+    fromPhone: latest.senderPhone ?? sequence.phone,
+    id: `bot-ai-sequence:${sequence.id}:${sequence.generation}`,
+    messageType: "text",
+    submissionMessageIds: processedMessageIds,
+    text: latest.text,
+  };
+  const sequenceMessageIds = sequence.messages
+    .map((m) => m.inboxMessageId)
+    .filter((id): id is string => typeof id === "string" && id.length > 0);
+  const latestInboxId = latest.inboxMessageId ?? synthetic.id;
+  const inboxRecord =
+    ctx.inbox?.enabled && conversation
+      ? {
+          conversationId: conversation.id,
+          excludeMessageIds: sequenceMessageIds,
+          messageId: latestInboxId,
+        }
+      : null;
+
+  const gate = await inboundReceiptGate({
+    ctx,
+    convState: conversation,
+    inboxRecord,
+    msg: synthetic,
+    t,
+  });
+  if (gate.result) {
+    await settle(gate.result);
+    return;
+  }
+  if (activeMessages.length === 0) {
+    // Sem trabalho por responder e sem recuperação reconhecida pelo recibo,
+    // nunca se recompõe texto a partir de mensagens já cobertas.
+    await finish();
+    return;
+  }
+  const priorBlocker = await assertPriorSequenceSubmissionResolved({
+    conversation: conversation ?? null,
+    ctx,
+    inboxRecord,
+    sequence,
+    t,
+  });
+  if (priorBlocker === "handoff") {
+    // Um handoff por concluir não é uma tentativa nova de resposta ao
+    // cliente: a pergunta nova fica pendente em backoff e não entra no
+    // orçamento de esgotamento que apagaria o trabalho por responder.
+    const retryMs = Math.min(60_000, 10_000 * sequence.attemptCount);
+    await requeueBotAiSequenceAwaitingHandoff(ctx.prisma, {
+      claimToken: sequence.claimToken,
+      generation: sequence.generation,
+      retryAt: new Date(Date.now() + retryMs),
+      sequenceId: sequence.id,
+    });
+    return;
+  }
+  // Uma decisão commitada envia primeiro a confirmação obrigatória e só
+  // cobre as mensagens da geração dessa decisão; perguntas mais novas ficam
+  // pendentes para a passagem seguinte da sequência.
+  const recoveredQuote = await recoverSequenceQuoteDecision({
+    activeMessages,
+    conversation: conversation ?? null,
+    ctx,
+    handoffRetry: gate.handoffRetry,
+    inboxRecord,
+    sequence,
+    synthetic,
+    t,
+  });
+  if (recoveredQuote.processedMessageIds) {
+    processedMessageIds = recoveredQuote.processedMessageIds;
+  }
+  if (recoveredQuote.result) {
+    await settle(recoveredQuote.result);
+    return;
+  }
+  if (!deferredAiAvailable(conversation ?? null, ctx)) {
+    await finish();
+    return;
+  }
+  const prepared = await prepareSequenceReply({
+    activeMessages,
+    beforeAiCall,
+    conversation: conversation ?? null,
+    ctx,
+    inboxRecord,
+    sequence,
+    synthetic,
+    t,
+  });
+  if (prepared.interrupted) {
+    await requeueInterruptedBotAiSequence(
+      ctx.prisma,
+      sequence.id,
+      sequence.claimToken
+    );
+    return;
+  }
+
+  const result = await finalizeInboundReply({
+    aiRepliesForSummary: prepared.aiRepliesForSummary,
+    ctx,
+    handoffRetry: gate.handoffRetry,
+    inboxRecord,
+    limitHandled: prepared.limitHandled,
+    limitPausedAt: prepared.limitPausedAt,
+    msg: synthetic,
+    out: prepared.out,
+    t,
+  });
+
+  await settle(result);
+}
+
+export async function retryClaimedBotAiSequence(
+  prisma: PrismaClient,
+  sequence: ClaimedBotAiSequence
+) {
+  if (sequence.attemptCount >= 5) {
+    await exhaustBotAiSequenceGeneration(prisma, {
+      claimToken: sequence.claimToken,
+      generation: sequence.generation,
+      sequenceId: sequence.id,
+      // O snapshot inteiro é o trabalho esgotado. Mensagens que chegarem
+      // depois do claim não constam deste array e sobrevivem na BD com orçamento próprio.
+      exhaustedMessageIds: sequence.messages.map((message) => message.id),
+    });
+    return;
+  }
+  const retryMs = Math.min(60_000, 10_000 * sequence.attemptCount);
+  await requeueBotAiSequence(prisma, {
+    claimToken: sequence.claimToken,
+    generation: sequence.generation,
+    retryAt: new Date(Date.now() + retryMs),
+    sequenceId: sequence.id,
+  });
+}
+
+type AiSequenceClassification =
+  | { kind: "deferred"; result: InboundResult }
+  | { kind: "immediate"; out: BotReply }
+  | { kind: "normal" };
+
+/**
+ * Decide se uma mensagem entra na espera da IA. A classificação usa uma
+ * ronda rulesOnly da Cloud — nunca chama IA nem consome quota. Regras
+ * determinísticas continuam imediatas; falha da Cloud cai no comportamento
+ * anterior (resposta imediata) em vez de prender a mensagem numa fila.
+ */
+async function classifyMessageForAiSequence(args: {
+  convState: { aiPausedAt: Date | null; aiReplyCount: number } | null;
+  ctx: BotReplyCtx;
+  handoffRetry: HandoffRetryState;
+  inboxRecord: { conversationId: string; messageId: string } | null;
+  isStop: boolean;
+  msg: InboundMessage;
+  t: InboundTransport;
+}): Promise<AiSequenceClassification> {
+  const { convState, ctx, handoffRetry, inboxRecord, isStop, msg, t } = args;
+  const ai = ctx.ai;
+  const waitSeconds = ai?.replyDebounceSeconds ?? 0;
+  const aiOpen = Boolean(ai?.enabled && ai.modules.includes(ai.module));
+  const text = (msg.text ?? "").trim();
+  if (
+    !(ai && aiOpen) ||
+    waitSeconds <= 0 ||
+    waitSeconds > 30 ||
+    isStop ||
+    convState?.aiPausedAt ||
+    handoffRetry.pending ||
+    handoffRetry.replyFailed ||
+    t.silentSend ||
+    msg.messageType !== "text" ||
+    text.length === 0
+  ) {
+    return { kind: "normal" };
+  }
+
+  let countryCode: string;
+  let cancelVersion: number;
+  try {
+    const settings = await ctx.prisma.shopSettings.findUnique({
+      select: { countryCode: true },
+      where: { id: "default" },
+    });
+    countryCode = settings?.countryCode ?? "PT";
+    cancelVersion = await readCancellationVersion(
+      ctx.prisma,
+      ai.channel,
+      msg.fromPhone,
+      countryCode
+    );
+  } catch (err) {
+    ctx.log.warn({ err }, "bot-ai-sequence: ordering marker unavailable");
+    return { kind: "normal" };
+  }
+  const { customers, jobs } = await findCustomerJobs(ctx, msg.fromPhone);
+  const customerName = customers[0]?.name ?? null;
+  const toolCtx = buildToolCtx(ctx, ai, customers);
+  const probe = await probeBotRules(toolCtx, ai, {
+    channel: ai.channel,
+    context: rulesContextInput(
+      ctx,
+      ai,
+      msg,
+      customerName,
+      jobs,
+      t.allowQuoteDecision
+    ),
+    phone: msg.fromPhone,
+    userText: text,
+  }).catch((err) => {
+    ctx.log.warn({ err }, `${t.channelLabel}: classificação rulesOnly falhou`);
+    return "failure" as const;
+  });
+
+  if (probe === "failure") {
+    return { kind: "normal" };
+  }
+  if (probe !== "none") {
+    const out = await replyFromCloudResult({
+      allowQuoteDecision: t.allowQuoteDecision,
+      ctx,
+      customerName,
+      customers,
+      jobs,
+      msg,
+      plainText: t.plainText === true,
+      res: probe,
+    });
+    return { kind: "immediate", out };
+  }
+
+  try {
+    const sentAt = msg.sentAt ? new Date(msg.sentAt) : null;
+    const createdAt =
+      sentAt && !Number.isNaN(sentAt.getTime())
+        ? sentAt
+        : new Date(msg.createdAt);
+    await enqueueBotAiSequenceMessage(ctx.prisma, {
+      aiCloudAccount:
+        ai.apiUrl && ai.cloudShopId
+          ? botAiCloudPairingAccount(ai.apiUrl, ai.cloudShopId)
+          : null,
+      channel: ai.channel,
+      countryCode,
+      cancelVersion,
+      debounceSeconds: waitSeconds,
+      externalId: msg.id,
+      inboxMessageId: inboxRecord?.messageId,
+      messageCreatedAt: Number.isNaN(createdAt.getTime())
+        ? new Date()
+        : createdAt,
+      phone: msg.fromPhone,
+      replyRoute: t.replyRoute,
+      text,
+    });
+  } catch (err) {
+    ctx.log.warn({ err }, `${t.channelLabel}: sequência da IA falhou`);
+    return { kind: "normal" };
+  }
+
+  const silent: BotReply = {
+    customerName,
+    escalate: false,
+    jobId: null,
+    text: "",
+    via: "regra",
+  };
+  return {
+    kind: "deferred",
+    result: {
+      reply: silent,
+      sent: true,
+    },
+  };
+}
+
+async function composeAndFinalizeInbound(args: {
+  convState: { aiPausedAt: Date | null; aiReplyCount: number } | null;
+  ctx: BotReplyCtx;
+  handoffRetry: HandoffRetryState;
+  inboxRecord: { conversationId: string; messageId: string } | null;
+  isStop: boolean;
+  msg: InboundMessage;
+  t: InboundTransport;
+  withinLimit: boolean;
+}): Promise<InboundResult> {
+  const {
+    convState,
+    ctx,
+    handoffRetry,
+    inboxRecord,
+    isStop,
+    msg,
+    t,
+    withinLimit,
+  } = args;
+  const classified = await classifyMessageForAiSequence({
+    convState,
+    ctx,
+    handoffRetry,
+    inboxRecord,
+    isStop,
+    msg,
+    t,
+  });
+  if (classified.kind === "deferred") {
+    return classified.result;
+  }
+  const out =
+    classified.kind === "immediate"
+      ? classified.out
+      : await composeReply(ctx, msg, t.plainText, {
+          allowQuoteDecision: t.allowQuoteDecision,
+          inboxRecord: inboxRecord ?? undefined,
+          onAiStart: t.onAiStart,
+        });
+  if (isStop && !withinLimit) {
+    out.text = "";
+  }
+  let limitHandled = false;
+  let limitPausedAt: Date | undefined;
+  let aiRepliesForSummary = convState?.aiReplyCount ?? 0;
+  const isAiReply =
+    out.via !== "regra" && out.text.length > 0 && !isStop && !t.silentSend;
+  if (inboxRecord && isAiReply) {
+    const res = await applyConversationAiLimit(
+      ctx,
+      msg,
+      out,
+      inboxRecord.conversationId,
+      aiRepliesForSummary
+    );
+    aiRepliesForSummary = res.aiReplies;
+    limitHandled = res.limitHandled;
+    limitPausedAt = res.limitPausedAt;
+  }
+  return finalizeInboundReply({
+    aiRepliesForSummary,
+    ctx,
+    handoffRetry,
+    inboxRecord,
+    limitHandled,
+    limitPausedAt,
+    msg,
+    out,
     t,
   });
 }
@@ -1719,8 +3505,19 @@ export async function handleInboundMessage(
   if (ctx.pontoOnly) {
     // O bot de clientes não responde nem regista neste modo, mas STOP/PARAR
     // continua a ser uma revogação legal de consentimento de contactos já
-    // existentes — nunca pode ser engolido pela mudança de modo.
-    await revokeConsentForStop(ctx.prisma, msg.fromPhone, msg.text);
+    // existentes — nunca pode ser engolido pela mudança de modo. A fila
+    // diferida cancela-se na mesma transação; a confirmação fica suprimida.
+    if (isStopText(msg.text ?? "")) {
+      try {
+        await revokeConsentAndCancelAiSequence(ctx, msg);
+      } catch (err) {
+        ctx.log.warn(
+          { err },
+          `${t.channelLabel}: revogação STOP em modo ponto falhou`
+        );
+        return stopCancellationRetryResult();
+      }
+    }
     return null;
   }
   const stop = await prepareStopRevocation(ctx, msg, t);
@@ -1782,40 +3579,14 @@ export async function handleInboundMessage(
   if (!(isStop || withinLimit)) {
     return null;
   }
-  const out = await composeReply(ctx, msg, t.plainText, {
-    allowQuoteDecision: t.allowQuoteDecision,
-    inboxRecord: inboxRecord ?? undefined,
-    onAiStart: t.onAiStart,
-  });
-  if (isStop && !withinLimit) {
-    out.text = "";
-  }
-  let limitHandled = false;
-  let limitPausedAt: Date | undefined;
-  let aiRepliesForSummary = convState?.aiReplyCount ?? 0;
-  const isAiReply =
-    out.via !== "regra" && out.text.length > 0 && !isStop && !t.silentSend;
-  if (inboxRecord && isAiReply) {
-    const res = await applyConversationAiLimit(
-      ctx,
-      msg,
-      out,
-      inboxRecord.conversationId,
-      aiRepliesForSummary
-    );
-    aiRepliesForSummary = res.aiReplies;
-    limitHandled = res.limitHandled;
-    limitPausedAt = res.limitPausedAt;
-  }
-  return finalizeInboundReply({
-    aiRepliesForSummary,
+  return composeAndFinalizeInbound({
+    convState,
     ctx,
     handoffRetry,
     inboxRecord,
-    limitHandled,
-    limitPausedAt,
+    isStop,
     msg,
-    out,
     t,
+    withinLimit,
   });
 }

@@ -33,9 +33,13 @@ function mockPrisma(
       updateMany: vi.fn(),
       ...((overrides as Record<string, unknown>).jobQuote || {}),
     },
+    $executeRaw: vi.fn(async () => 1),
     $transaction: vi.fn((callback: (client: typeof mock) => Promise<unknown>) =>
       callback(mock)
     ),
+    botAiReplySequence: {
+      findUnique: vi.fn(),
+    },
     ...overrides,
   };
   return mock as unknown as PrismaClient;
@@ -422,6 +426,102 @@ describe("respondToQuote", () => {
 
     expect(result).toEqual({ error: "QUOTE_SUPERSEDED", jobExists: true });
     expect(prisma.jobQuote.updateMany).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["status", { claimToken: "claim-1", generation: 1, status: "DONE" }],
+    [
+      "claim token",
+      { claimToken: "other-claim", generation: 1, status: "PROCESSING" },
+    ],
+    [
+      "generation",
+      { claimToken: "claim-1", generation: 2, status: "PROCESSING" },
+    ],
+  ])("does not record a deferred decision when the sequence %s mismatches", async (_label, sequenceState) => {
+    (prisma.job.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue(
+      baseJob
+    );
+    (prisma.jobQuote.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue(
+      sentQuote
+    );
+    (
+      prisma.botAiReplySequence.findUnique as ReturnType<typeof vi.fn>
+    ).mockResolvedValue(sequenceState);
+
+    const result = await respondToQuote(
+      prisma,
+      {
+        code: "JOB-2026-0001",
+        decision: "approve",
+        phone4: "5678",
+        quoteId: "quote-1",
+        sequenceAuthority: {
+          cancelVersion: 0,
+          claimToken: "claim-1",
+          generation: 1,
+          sequenceId: "seq-1",
+        },
+      },
+      notifyCtx
+    );
+
+    expect(result).toEqual({ jobExists: true, sequenceAuthorityLost: true });
+    expect(prisma.$executeRaw).toHaveBeenCalled();
+    expect(prisma.jobQuote.updateMany).not.toHaveBeenCalled();
+    expect(mockCreateAuditLog).not.toHaveBeenCalled();
+    expect(mockNotify).not.toHaveBeenCalled();
+  });
+
+  it("records a deferred decision while the sequence still owns the claim", async () => {
+    (prisma.job.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue(
+      baseJob
+    );
+    const findFirst = prisma.jobQuote.findFirst as ReturnType<typeof vi.fn>;
+    findFirst
+      .mockResolvedValueOnce(sentQuote)
+      .mockResolvedValueOnce({ ...sentQuote, status: "APPROVED" });
+    (
+      prisma.botAiReplySequence.findUnique as ReturnType<typeof vi.fn>
+    ).mockResolvedValue({
+      claimToken: "claim-1",
+      generation: 1,
+      status: "PROCESSING",
+    });
+    (prisma.jobQuote.updateMany as ReturnType<typeof vi.fn>).mockResolvedValue({
+      count: 1,
+    });
+
+    const result = await respondToQuote(
+      prisma,
+      {
+        code: "JOB-2026-0001",
+        decision: "approve",
+        phone4: "5678",
+        quoteId: "quote-1",
+        sequenceAuthority: {
+          cancelVersion: 0,
+          claimToken: "claim-1",
+          generation: 1,
+          sequenceId: "seq-1",
+        },
+      },
+      notifyCtx
+    );
+
+    expect(result.sequenceAuthorityLost).toBeUndefined();
+    expect(result.quote?.status).toBe("APPROVED");
+    expect(prisma.jobQuote.updateMany).toHaveBeenCalled();
+    expect(mockCreateAuditLog).toHaveBeenCalledWith(
+      prisma,
+      expect.objectContaining({
+        metadata: expect.objectContaining({
+          botAiSequenceCancelVersion: 0,
+          botAiSequenceGeneration: 1,
+          botAiSequenceId: "seq-1",
+        }),
+      })
+    );
   });
 
   it("reports ALREADY_RESPONDED when a concurrent response wins the race", async () => {

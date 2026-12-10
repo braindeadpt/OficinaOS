@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   askBotAi: vi.fn(),
+  cancelBotAiSequenceInTransaction: vi.fn(async () => undefined),
+  probeBotRules: vi.fn(async () => "failure" as const),
   createManyAndReturnInAppNotifications: vi.fn(
     async (): Promise<unknown[]> => []
   ),
@@ -29,7 +31,14 @@ const mocks = vi.hoisted(() => ({
   ),
 }));
 
-vi.mock("../bot-ai.js", () => ({ askBotAi: mocks.askBotAi }));
+vi.mock("../bot-ai.js", () => ({
+  askBotAi: mocks.askBotAi,
+  probeBotRules: mocks.probeBotRules,
+}));
+vi.mock("../bot-ai-sequences.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../bot-ai-sequences.js")>()),
+  cancelBotAiSequenceInTransaction: mocks.cancelBotAiSequenceInTransaction,
+}));
 vi.mock("../../repositories/notification.repository.js", () => ({
   createManyAndReturnInAppNotifications:
     mocks.createManyAndReturnInAppNotifications,
@@ -110,6 +119,7 @@ function makeCtx(opts: {
   const prisma = {
     $executeRaw: vi.fn(async () => 1),
     $queryRaw: vi.fn(async () => opts.customers ?? []),
+    $transaction: vi.fn(async (fn) => fn(prisma)),
     auditLog: {
       findFirst: vi.fn(
         async (): Promise<Record<string, unknown> | null> => null
@@ -258,6 +268,43 @@ describe("composeReply — transporte WP0.4 (regras na Cloud)", () => {
       expect.anything()
     );
     expect(out.text).toBe("Orçamento aceite ✅");
+  });
+
+  it("quote_decision diferida passa a autoridade da sequência à gravação", async () => {
+    mocks.askBotAi.mockResolvedValueOnce({
+      action: {
+        decision: "approve",
+        jobCode: "REP-2024-000001-AAA",
+        kind: "quote_decision",
+        quoteId: "q1",
+      },
+      actionSuccessText: "Orçamento aceite ✅",
+      escalate: false,
+      jobId: "job-1",
+      reply: "",
+    });
+    const { ctx } = makeCtx({ ai: aiCfg, customers: [cust], jobs: [job()] });
+    const out = await composeReply(ctx, msg("sim"), false, {
+      sequenceAuthority: {
+        cancelVersion: 0,
+        claimToken: "claim-1",
+        generation: 3,
+        sequenceId: "seq-1",
+      },
+    });
+    expect(out.text).toBe("Orçamento aceite ✅");
+    expect(mocks.respondToQuote).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        sequenceAuthority: {
+          cancelVersion: 0,
+          claimToken: "claim-1",
+          generation: 3,
+          sequenceId: "seq-1",
+        },
+      }),
+      expect.anything()
+    );
   });
 
   it("quote_decision com quoteId fora do contexto não executa nada", async () => {
@@ -659,6 +706,22 @@ describe("composeReply — transporte WP0.4 (regras na Cloud)", () => {
     });
     await composeReply(ctx, msg("olá"));
     expect(mocks.askBotAi.mock.calls[0]?.[2].context.aiEnabled).toBe(false);
+  });
+
+  it("revalida a autorização antes da Cloud mesmo com a IA desligada", async () => {
+    const beforeAiCall = vi.fn(() =>
+      Promise.reject(new Error("pairing changed"))
+    );
+    const { ctx } = makeCtx({
+      ai: { ...aiCfg, enabled: false },
+      customers: [cust],
+      jobs: [job()],
+    });
+    await expect(
+      composeReply(ctx, msg("olá"), false, { beforeAiCall })
+    ).rejects.toThrow("pairing changed");
+    expect(beforeAiCall).toHaveBeenCalledOnce();
+    expect(mocks.askBotAi).not.toHaveBeenCalled();
   });
 
   it("plainText tira o negrito WhatsApp da resposta", async () => {

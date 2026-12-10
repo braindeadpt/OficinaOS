@@ -8,6 +8,7 @@ import { assertNotDemoMode } from "../lib/demo.js";
 import { getOrCreateShopSettings } from "../repositories/settings.repository.js";
 import type { DbClient } from "../repositories/types.js";
 import { isModuleEnabled } from "../utils/modules.js";
+import { botAiReplyAccountKey } from "./bot-ai-sequences.js";
 import { cloudFetch } from "./cloud.service.js";
 import {
   type EvolutionConfig,
@@ -64,6 +65,7 @@ export interface WhatsAppMetaError {
   subcode?: number;
 }
 
+export type BeforeSendHook = () => Promise<boolean>;
 export interface SendResult {
   error?: string;
   /** Id da mensagem aceite quando o provider o devolve (key.id da
@@ -72,7 +74,11 @@ export interface SendResult {
   messageId?: string;
   /** Diagnóstico estruturado devolvido pela Cloud numa rejeição Meta. */
   metaError?: WhatsAppMetaError;
+  /** Falha conhecida antes de qualquer submissão ao provider. */
+  preSendFailure?: boolean;
   success: boolean;
+  /** O relay/provider pode ter aceite a mensagem mas a resposta perdeu-se. */
+  uncertain?: boolean;
 }
 
 // Defesa em profundidade no envio: um channel resolvido antes do fim da
@@ -216,7 +222,6 @@ type LegacyLocalSender = (config: WhatsAppConfig) => Promise<SendResult>;
 const FALLBACK_SAFE_NETWORK_CODES = new Set([
   "EAI_AGAIN",
   "ECONNREFUSED",
-  "ECONNRESET",
   "ENOTFOUND",
 ]);
 
@@ -280,11 +285,14 @@ async function sendViaCloud(
     return null;
   });
   if (!res) {
+    const fallbackSafe = canFallbackAfterNetworkError(networkFailure);
     return {
       error: "a aguardar ligação à cloud",
-      ...(canFallbackAfterNetworkError(networkFailure)
+      ...(fallbackSafe
         ? { fallbackReason: "cloud_network_error" as const }
-        : {}),
+        : // Sem prova de falha antes da submissão, a Cloud pode já ter
+          // aceite o texto — nunca fallback nem retry como rejeição.
+          { uncertain: true }),
       success: false,
     };
   }
@@ -320,7 +328,9 @@ async function sendViaCloud(
 async function tryLegacyLocalFallback(
   prisma: DbClient,
   reason: CloudFallbackReason,
-  sendLocal: LegacyLocalSender
+  sendLocal: LegacyLocalSender,
+  beforeSend?: BeforeSendHook,
+  expectedAccount?: string
 ): Promise<SendResult | null> {
   let fresh: SettingsLike | null;
   try {
@@ -362,6 +372,20 @@ async function tryLegacyLocalFallback(
   if (!config) {
     return null;
   }
+  // O fallback lê a conta local no instante do envio. Uma resposta pinned a
+  // outra conta Meta falha fechada aqui em vez de sair pela substituta.
+  if (
+    expectedAccount !== undefined &&
+    botAiReplyAccountKey(config.phoneNumberId) !== expectedAccount
+  ) {
+    return null;
+  }
+  if (beforeSend && !(await beforeSend().catch(() => false))) {
+    // A primeira chamada Cloud já passou a fronteira de submissão. A recusa
+    // do fallback cancela só essa segunda chamada; o resultado da primeira
+    // continua a ser a única prova do desfecho do envio.
+    return null;
+  }
   try {
     await recordWhatsAppMigrationEvent(prisma, "LOCAL_FALLBACK", reason);
   } catch {
@@ -375,16 +399,26 @@ async function sendCloudWithLegacyFallback(
   prisma: DbClient,
   channel: Extract<WhatsAppChannel, { mode: "cloud" }>,
   body: Record<string, unknown>,
-  sendLocal: LegacyLocalSender
+  sendLocal: LegacyLocalSender,
+  beforeSend?: BeforeSendHook,
+  expectedAccount?: string
 ): Promise<SendResult> {
+  if (beforeSend && !(await beforeSend().catch(() => false))) {
+    return { error: "cancelado", preSendFailure: true, success: false };
+  }
   const cloudResult = await sendViaCloud(channel, body);
   const { fallbackReason, ...publicCloudResult } = cloudResult;
   if (cloudResult.success || !fallbackReason) {
     return publicCloudResult;
   }
   return (
-    (await tryLegacyLocalFallback(prisma, fallbackReason, sendLocal)) ??
-    publicCloudResult
+    (await tryLegacyLocalFallback(
+      prisma,
+      fallbackReason,
+      sendLocal,
+      beforeSend,
+      expectedAccount
+    )) ?? publicCloudResult
   );
 }
 
@@ -394,7 +428,9 @@ export async function sendWhatsAppText(
   to: string,
   message: string,
   countryCode: string | undefined,
-  settings: SettingsLike | null
+  settings: SettingsLike | null,
+  beforeSend?: BeforeSendHook,
+  expectedFallbackAccount?: string
 ): Promise<SendResult> {
   assertNotDemoMode();
   // Defesa em profundidade: a revogação entre o resolve e o envio não
@@ -403,17 +439,24 @@ export async function sendWhatsAppText(
   if (!isModuleEnabled(settings, "whatsapp-bot")) {
     return {
       error: "Módulo whatsapp-bot não está ativo (OficinaOS Pro)",
+      preSendFailure: true,
       success: false,
     };
   }
   const sunsetBlock = metaSunsetBlock(channel, settings);
   if (sunsetBlock) {
-    return sunsetBlock;
+    return { ...sunsetBlock, preSendFailure: true };
   }
   if (channel.mode === "local") {
+    if (beforeSend && !(await beforeSend().catch(() => false))) {
+      return { error: "cancelado", preSendFailure: true, success: false };
+    }
     return sendWhatsApp(channel.config, to, message, countryCode);
   }
   if (channel.mode === "evolution") {
+    if (beforeSend && !(await beforeSend().catch(() => false))) {
+      return { error: "cancelado", preSendFailure: true, success: false };
+    }
     return sendEvolutionText(
       channel.config,
       formatPhone(to, countryCode),
@@ -428,7 +471,9 @@ export async function sendWhatsAppText(
       text: message,
       to: formatPhone(to, countryCode),
     },
-    (config) => sendWhatsApp(config, to, message, countryCode)
+    (config) => sendWhatsApp(config, to, message, countryCode),
+    beforeSend,
+    expectedFallbackAccount
   );
 }
 

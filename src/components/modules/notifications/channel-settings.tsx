@@ -969,6 +969,7 @@ function BotCard() {
     fallback: "",
     info: "",
     maxReplies: "15",
+    replyDebounce: "8",
     typing: false,
   });
   const [saving, setSaving] = useState(false);
@@ -982,6 +983,7 @@ function BotCard() {
         fallback: shopSettings.botClosedFallbackText ?? "",
         info: shopSettings.botInfoText ?? "",
         maxReplies: String(shopSettings.botAiMaxRepliesPerConv ?? 15),
+        replyDebounce: String(shopSettings.botAiReplyDebounceSeconds ?? 8),
         typing: shopSettings.botWhatsAppTypingEnabled ?? false,
       });
       setLoaded(true);
@@ -999,11 +1001,16 @@ function BotCard() {
     const botAiMaxRepliesPerConv = Number.isFinite(parsedMax)
       ? Math.min(50, Math.max(3, parsedMax))
       : 15;
+    const parsedDebounce = Number.parseInt(form.replyDebounce, 10);
+    const botAiReplyDebounceSeconds = Number.isFinite(parsedDebounce)
+      ? Math.min(30, Math.max(0, parsedDebounce))
+      : 8;
     setSaving(true);
     try {
       await saveShopSettings({
         botAiEnabled: form.enabled,
         botAiMaxRepliesPerConv,
+        botAiReplyDebounceSeconds,
         botAvgRepairDaysAfterPart:
           form.avgDays.trim() === ""
             ? 1
@@ -1012,7 +1019,11 @@ function BotCard() {
         botInfoText: form.info || null,
         botWhatsAppTypingEnabled: form.typing,
       });
-      setForm((f) => ({ ...f, maxReplies: String(botAiMaxRepliesPerConv) }));
+      setForm((f) => ({
+        ...f,
+        maxReplies: String(botAiMaxRepliesPerConv),
+        replyDebounce: String(botAiReplyDebounceSeconds),
+      }));
     } finally {
       setSaving(false);
     }
@@ -1080,6 +1091,20 @@ function BotCard() {
               }
               type="number"
               value={form.maxReplies}
+            />
+          </Field>
+          <Field
+            hint={t("bot_reply_debounce_help")}
+            label={t("bot_reply_debounce_label")}
+          >
+            <Input
+              max={30}
+              min={0}
+              onChange={(e) =>
+                setForm((f) => ({ ...f, replyDebounce: e.target.value }))
+              }
+              type="number"
+              value={form.replyDebounce}
             />
           </Field>
           <Field

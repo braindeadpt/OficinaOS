@@ -75,6 +75,9 @@ const getSettings = getOrCreateShopSettings as unknown as ReturnType<
 >;
 
 const log = { error: vi.fn(), warn: vi.fn() } as never;
+const prismaStub = {
+  botInboundReceipt: { findUnique: vi.fn(async () => null) },
+};
 
 const EVO_ID_RE = /^evo-E/;
 
@@ -126,7 +129,12 @@ beforeEach(() => {
 describe("handleEvolutionInbound — §G.7", () => {
   it("ai-inbox sem whatsapp-bot: grava na inbox, NÃO responde", async () => {
     getSettings.mockResolvedValue(settingsWith(["ai-inbox"]));
-    await handleEvolutionInbound({} as never, log, undefined, envelope());
+    await handleEvolutionInbound(
+      prismaStub as never,
+      log,
+      undefined,
+      envelope()
+    );
     expect(mocks.recordInboundMessage).toHaveBeenCalledTimes(1);
     const call = (mocks.recordInboundMessage.mock.calls[0] as unknown[])[2] as {
       channel: string;
@@ -158,21 +166,36 @@ describe("handleEvolutionInbound — §G.7", () => {
 
   it("sem nenhum módulo: não grava nem responde", async () => {
     getSettings.mockResolvedValue(settingsWith([]));
-    await handleEvolutionInbound({} as never, log, undefined, envelope());
+    await handleEvolutionInbound(
+      prismaStub as never,
+      log,
+      undefined,
+      envelope()
+    );
     expect(mocks.recordInboundMessage).not.toHaveBeenCalled();
     expect(mocks.handleInboundMessage).not.toHaveBeenCalled();
   });
 
   it("com ambos os módulos: grava E o bot processa", async () => {
     getSettings.mockResolvedValue(settingsWith(["ai-inbox", "whatsapp-bot"]));
-    await handleEvolutionInbound({} as never, log, undefined, envelope());
+    await handleEvolutionInbound(
+      prismaStub as never,
+      log,
+      undefined,
+      envelope()
+    );
     expect(mocks.recordInboundMessage).toHaveBeenCalledTimes(1);
     expect(mocks.handleInboundMessage).toHaveBeenCalledTimes(1);
   });
 
   it("whatsapp-bot sem ai-inbox: bot processa sem gravar", async () => {
     getSettings.mockResolvedValue(settingsWith(["whatsapp-bot"]));
-    await handleEvolutionInbound({} as never, log, undefined, envelope());
+    await handleEvolutionInbound(
+      prismaStub as never,
+      log,
+      undefined,
+      envelope()
+    );
     expect(mocks.recordInboundMessage).not.toHaveBeenCalled();
     expect(mocks.handleInboundMessage).toHaveBeenCalledTimes(1);
   });
@@ -196,6 +219,7 @@ describe("sendViaEvolutionAntiBan — cancelamento pré-commit", () => {
       controller.abort();
       await expect(promise).resolves.toEqual({
         error: "cancelado",
+        preSendFailure: true,
         success: false,
       });
       expect(mocks.sendEvolutionText).not.toHaveBeenCalled();
@@ -224,6 +248,7 @@ describe("sendViaEvolutionAntiBan — cancelamento pré-commit", () => {
       await vi.advanceTimersByTimeAsync(10_000);
       await expect(promise).resolves.toEqual({
         error: "cancelado",
+        preSendFailure: true,
         success: false,
       });
       expect(mocks.sendEvolutionText).not.toHaveBeenCalled();

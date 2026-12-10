@@ -3806,6 +3806,8 @@
   "lan_https_manual_remove_failed": "Impossible de supprimer le certificat.",
   "customer_edit_address": "Adresse",
   "customer_edit_notes": "Remarques",
+  "bot_reply_debounce_label": "Attendez que le client ait fini d'écrire (secondes)",
+  "bot_reply_debounce_help": "L'IA attend ce nombre de secondes sans nouveau message, puis envoie une seule réponse pour toute la séquence (0–30 ; avec 0, elle répond immédiatement, comme avant).",
   "tradeSell": {
     "title": "Vendre sur Trade",
     "subtitle": "Créez un brouillon d’annonce dans OficinaOS Trade, sans données client.",

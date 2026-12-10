@@ -74,13 +74,27 @@ const SMS_ROW = {
 };
 
 function fakePrisma(row: Record<string, unknown> = SMS_ROW) {
-  return {
+  const prisma = {
     // O remetente dos testes é +351912345678 — o match real de
     // revokeConsentForPhone filtra por sufixo; devolver esta ficha
     // faz-a casar como na BD.
     $queryRaw: vi.fn(async () => [
       { id: "c1", name: "Ana", phone: "+351912345678" },
     ]),
+    $executeRaw: vi.fn(async () => 1),
+    $transaction: vi.fn(),
+    botAiReplySequence: {
+      create: vi.fn(async () => ({})),
+      deleteMany: vi.fn(async () => ({})),
+      findMany: vi.fn(async () => []),
+      updateMany: vi.fn(async () => ({ count: 0 })),
+    },
+    botAiReplySequenceMessage: {
+      deleteMany: vi.fn(async () => ({})),
+    },
+    botInboundReceipt: {
+      upsert: vi.fn(async () => ({})),
+    },
     customer: {
       update: vi.fn(async () => ({})),
     },
@@ -95,6 +109,10 @@ function fakePrisma(row: Record<string, unknown> = SMS_ROW) {
       ),
     },
   };
+  prisma.$transaction = vi.fn(
+    async (fn: (tx: typeof prisma) => unknown) => await fn(prisma)
+  );
+  return prisma;
 }
 
 function buildApp(
@@ -381,9 +399,9 @@ describe("POST /api/public/sms/inbound/:token", () => {
     });
   });
 
-  it("free mode: falha ao revogar PARAR fica registada sem quebrar o webhook", async () => {
-    // O webhook continua 200 (o gateway repetiria o POST), mas a falha da
-    // revogação legal não pode desaparecer em silêncio.
+  it("free mode: falha ao revogar PARAR falha o webhook para reentrega", async () => {
+    // A transação legal não confirma meio aplicada: o webhook falha e o
+    // gateway reentrega a mesma mensagem em vez de a perder silenciosamente.
     const row = { ...SMS_ROW, cloudEntitlements: [] };
     const prisma = fakePrisma(row);
     prisma.shopSettings.findUnique
@@ -399,12 +417,27 @@ describe("POST /api/public/sms/inbound/:token", () => {
       },
       url: "/api/public/sms/inbound/tok-abc",
     });
-    expect(res.statusCode).toBe(200);
-    expect(warn).toHaveBeenCalledWith(
+    expect(res.statusCode).toBe(500);
+    expect(warn).not.toHaveBeenCalledWith(
       { err: expect.any(Error) },
       "sms: revogação PARAR falhou"
     );
     expect(prisma.customer.update).not.toHaveBeenCalled();
+  });
+
+  it("Pro: PARAR com revogação incompleta falha o webhook para reentrega", async () => {
+    mocks.handleInboundSms.mockResolvedValueOnce(true);
+    const app = buildApp(fakePrisma());
+    const res = await app.inject({
+      method: "POST",
+      payload: {
+        ...inboundPayload,
+        payload: { ...inboundPayload.payload, message: "PARAR" },
+      },
+      url: "/api/public/sms/inbound/tok-abc",
+    });
+    expect(res.statusCode).toBe(500);
+    expect(mocks.handleInboundSms).toHaveBeenCalledTimes(1);
   });
 
   it("free mode: texto com «parar» embutido não revoga (exact-match)", async () => {

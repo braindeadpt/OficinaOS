@@ -1,7 +1,9 @@
+import type { Prisma } from "@generated/client";
 import {
-  COUNTRY_DIAL_CODES,
-  NATIONAL_NUMBER_LENGTHS,
-} from "@shared/constants/countries.js";
+  inboxConversationKey,
+  internationalPhoneDigits,
+  legacyInboxConversationKey,
+} from "@shared/utils/phone.js";
 import type { DbClient } from "../repositories/types.js";
 import { findCustomersByPhone } from "./bot-intents.js";
 
@@ -45,42 +47,8 @@ const CHANNEL_SUBJECT: Record<string, string> = {
   whatsapp: "WhatsApp",
 };
 
-/**
- * Dígitos no formato internacional (sem "+" nem "00"), com o indicativo
- * do país da loja quando o número chega local. Regra única partilhada
- * pela chave de conversa e pelo phone guardado — assim o reply staff
- * pode fazer prepend de "+" sem partir números locais.
- */
-export function internationalPhoneDigits(
-  phone: string,
-  countryCode = "PT"
-): string {
-  const trimmed = phone.trim();
-  let digits = trimmed.replace(/\D/g, "");
-  const international = trimmed.startsWith("+") || digits.startsWith("00");
-  if (digits.startsWith("00")) {
-    digits = digits.slice(2);
-  }
-  if (!international) {
-    const nationalLen = NATIONAL_NUMBER_LENGTHS[countryCode] ?? 15;
-    if (digits.length <= nationalLen) {
-      digits = `${COUNTRY_DIAL_CODES[countryCode] ?? COUNTRY_DIAL_CODES.PT}${digits}`;
-    }
-  }
-  return digits;
-}
-
-export function inboxConversationKey(
-  channel: string,
-  phone: string,
-  countryCode = "PT"
-): string {
-  // Canais entregam o remetente em formatos mistos ("912345678" local,
-  // "351912…", "+351912…", "00351…", JID Evolution): a key vai para o
-  // formato internacional com o indicativo do país da loja — formatos
-  // equivalentes do mesmo número físico convergem na mesma conversa.
-  return `${channel}:${internationalPhoneDigits(phone, countryCode)}`;
-}
+// A normalização telefónica vive em shared/utils/phone.js para ser
+// partilhada pela inbox e pela espera da IA sem dependências circulares.
 
 /** Indicativo do país da loja para a chave de conversa (uma query). */
 async function shopCountryCode(prisma: DbClient): Promise<string> {
@@ -135,6 +103,103 @@ function subjectFor(channel: string): string {
   return CHANNEL_SUBJECT[channel] ?? channel;
 }
 
+function laterDate(a: Date | null, b: Date | null): Date | null {
+  if (!a) {
+    return b;
+  }
+  if (!b) {
+    return a;
+  }
+  return a.getTime() >= b.getTime() ? a : b;
+}
+
+/** Funde uma conversa criada antes da normalização de trunk zeros na chave
+ *  canónica. As mensagens/rascunhos mudam de conversa dentro da mesma
+ *  transação do inbound; quando a chave canónica ainda não existia, o estado
+ *  operacional da conversa legada vem junto em vez de se perder. */
+async function mergeLegacyConversationKey(
+  tx: Prisma.TransactionClient,
+  args: {
+    canonicalExisted: boolean;
+    conversation: {
+      aiPausedAt: Date | null;
+      aiReplyCount: number;
+      aiReplyWindowStart: Date | null;
+      assignedToId: string | null;
+      customerId: string | null;
+      escalatedAt: Date | null;
+      handoffSummary: string | null;
+      id: string;
+      lastInboundAt: Date | null;
+      lastMessageAt: Date;
+      lastOutboundAt: Date | null;
+      status: string;
+    };
+    key: string;
+    legacyKey: string;
+  }
+): Promise<void> {
+  const { canonicalExisted, conversation, key, legacyKey } = args;
+  if (legacyKey === key) {
+    return;
+  }
+  const legacy = await tx.inboxConversation.findUnique({
+    where: { conversationKey: legacyKey },
+  });
+  if (!legacy || legacy.id === conversation.id) {
+    return;
+  }
+  await tx.businessMessage.updateMany({
+    data: { conversationId: conversation.id, conversationKey: key },
+    where: { conversationId: legacy.id },
+  });
+  await tx.inboxDraft.updateMany({
+    data: { conversationId: conversation.id },
+    where: { conversationId: legacy.id },
+  });
+  await tx.botAiReplySequence.updateMany({
+    data: { inboxConversationKey: key },
+    where: { inboxConversationKey: legacyKey },
+  });
+  await tx.inboxConversation.update({
+    data: {
+      customerId: conversation.customerId ?? legacy.customerId,
+      lastInboundAt: laterDate(
+        conversation.lastInboundAt,
+        legacy.lastInboundAt
+      ),
+      lastMessageAt:
+        conversation.lastMessageAt.getTime() >= legacy.lastMessageAt.getTime()
+          ? conversation.lastMessageAt
+          : legacy.lastMessageAt,
+      lastOutboundAt: laterDate(
+        conversation.lastOutboundAt,
+        legacy.lastOutboundAt
+      ),
+      unreadCount: { increment: legacy.unreadCount },
+      ...(canonicalExisted
+        ? {
+            assignedToId: conversation.assignedToId ?? legacy.assignedToId,
+            aiPausedAt: conversation.aiPausedAt ?? legacy.aiPausedAt,
+            escalatedAt: conversation.escalatedAt ?? legacy.escalatedAt,
+            handoffSummary:
+              conversation.handoffSummary ?? legacy.handoffSummary,
+          }
+        : {
+            aiPausedAt: legacy.aiPausedAt,
+            aiReplyCount: legacy.aiReplyCount,
+            aiReplyWindowStart: legacy.aiReplyWindowStart,
+            assignedToId: legacy.assignedToId,
+            escalatedAt: legacy.escalatedAt,
+            handoffSummary: legacy.handoffSummary,
+            status: legacy.status,
+          }),
+    },
+    where: { id: conversation.id },
+  });
+  await tx.inboxConversation.delete({ where: { id: legacy.id } });
+}
+
 /**
  * Grava uma mensagem inbound na conversa (canal+telefone). Idempotente:
  * externalId repetido devolve a mensagem existente sem duplicar nem
@@ -148,6 +213,11 @@ export async function recordInboundMessage(
   const at = opts.at ?? new Date();
   const countryCode = await shopCountryCode(prisma);
   const key = inboxConversationKey(opts.channel, opts.phone, countryCode);
+  const legacyKey = legacyInboxConversationKey(
+    opts.channel,
+    opts.phone,
+    countryCode
+  );
   // O phone guardado vai em dígitos internacionais (mesma regra da key)
   // — um número local como "912345678" gravado cru fazia o reply staff
   // enviar para "+912345678", entrega falhada.
@@ -179,6 +249,12 @@ export async function recordInboundMessage(
     opts.customerId ?? (await matchCustomer(prisma, opts.phone));
   try {
     const [conversation, message] = await prisma.$transaction(async (tx) => {
+      const canonicalExisted = Boolean(
+        await tx.inboxConversation.findUnique({
+          select: { id: true },
+          where: { conversationKey: key },
+        })
+      );
       const conv = await tx.inboxConversation.upsert({
         create: {
           channel: opts.channel,
@@ -196,6 +272,12 @@ export async function recordInboundMessage(
           unreadCount: { increment: 1 },
         },
         where: { conversationKey: key },
+      });
+      await mergeLegacyConversationKey(tx, {
+        canonicalExisted,
+        conversation: conv,
+        key,
+        legacyKey,
       });
       // Mensagens recuperadas da fila chegam fora de ordem: as datas da
       // conversa nunca recuam — um retry antigo escondia conversas do
@@ -888,6 +970,10 @@ export async function markConversationRead(
   ]);
 }
 
+export function redactHistoryLinks(text: string): string {
+  return text.replace(/https?:\/\/\S+|www\.\S+/gi, "[link]");
+}
+
 /**
  * Últimas mensagens da conversa para o contexto da IA (§G.4): o bot
  * deixa de transportar histórico na request e lê a conversa persistida.
@@ -897,8 +983,14 @@ export async function getConversationHistory(
   prisma: DbClient,
   conversationId: string,
   limit = 6,
-  excludeMessageId?: string
+  excludeMessageId?: string | string[]
 ): Promise<{ role: "assistant" | "user"; content: string }[]> {
+  let excludeIds: string[] = [];
+  if (Array.isArray(excludeMessageId)) {
+    excludeIds = excludeMessageId;
+  } else if (excludeMessageId) {
+    excludeIds = [excludeMessageId];
+  }
   const rows = await prisma.businessMessage.findMany({
     orderBy: { receivedAt: "desc" },
     select: { body: true, direction: true },
@@ -910,13 +1002,13 @@ export async function getConversationHistory(
       // decisão de orçamento do AT2b) ficam na inbox para a equipa mas
       // NUNCA saem para o fornecedor de IA como contexto.
       direction: { in: ["INBOUND", "OUTBOUND"] },
-      ...(excludeMessageId ? { id: { not: excludeMessageId } } : {}),
+      ...(excludeIds.length > 0 ? { id: { notIn: excludeIds } } : {}),
     },
   });
   return rows.reverse().map((r) => ({
     // URLs (links de assinatura, portal) nunca vão para o fornecedor de
     // IA — o histórico é contexto de conversa, não um arquivo de links.
-    content: r.body.replace(/https?:\/\/\S+|www\.\S+/gi, "[link]"),
+    content: redactHistoryLinks(r.body),
     role: (r.direction === "INBOUND" ? "user" : "assistant") as
       | "assistant"
       | "user",
@@ -939,6 +1031,20 @@ export async function cleanupBotInboundReceipts(
   const removed = await prisma.botInboundReceipt.deleteMany({
     where: { createdAt: { lt: cutoff } },
   });
+  // Nas sequências concluídas, o telefone, a chave e o eventual texto
+  // arquivado para reconciliação envelhecem com a retenção da inbox.
+  const removedSequences = await prisma.botAiReplySequence.deleteMany({
+    where: {
+      processedAt: { lt: cutoff },
+      status: { in: ["DONE", "FAILED", "UNCERTAIN"] },
+    },
+  });
+  if (removedSequences.count > 0) {
+    log.info(
+      { days, removed: removedSequences.count },
+      "bot: retenção de sequências da IA aplicada"
+    );
+  }
   if (removed.count > 0) {
     log.info(
       { days, removed: removed.count },

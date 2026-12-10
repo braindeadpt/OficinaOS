@@ -1,7 +1,7 @@
+import { inboxConversationKey } from "@shared/utils/phone.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   findConversationIdForOutboundFailure,
-  inboxConversationKey,
   markConversationRead,
   recordDeferredOutboundFailure,
   recordInboundMessage,
@@ -17,7 +17,8 @@ import {
 const log = { info: vi.fn(), warn: vi.fn() } as never;
 
 function fakePrisma(
-  customers: { id: string; name: string; phone: string }[] = []
+  customers: { id: string; name: string; phone: string }[] = [],
+  countryCode = "PT"
 ) {
   const conversations = new Map<string, Record<string, unknown>>();
   const messages: Record<string, unknown>[] = [];
@@ -25,7 +26,7 @@ function fakePrisma(
   let msgSeq = 0;
   const tx: Record<string, unknown> = {};
   tx.shopSettings = {
-    findUnique: vi.fn(async () => ({ countryCode: "PT" })),
+    findUnique: vi.fn(async () => ({ countryCode })),
   };
   tx.inboxConversation = {
     findUnique: vi.fn(
@@ -98,6 +99,13 @@ function fakePrisma(
         return Promise.resolve(conv);
       }
     ),
+    delete: vi.fn(({ where }: { where: { id: string } }) => {
+      const conv = [...conversations.values()].find((c) => c.id === where.id);
+      if (conv) {
+        conversations.delete(conv.conversationKey as string);
+      }
+      return Promise.resolve(conv ?? null);
+    }),
     updateMany: vi.fn(
       ({
         data,
@@ -246,6 +254,12 @@ function fakePrisma(
       }
     ),
   };
+  tx.inboxDraft = {
+    updateMany: vi.fn(async () => ({ count: 0 })),
+  };
+  tx.botAiReplySequence = {
+    updateMany: vi.fn(async () => ({ count: 0 })),
+  };
   tx.customer = { findMany: vi.fn(() => Promise.resolve([])) };
   tx.$queryRaw = vi.fn(() => Promise.resolve(customers));
   tx.$transaction = (arg: unknown) => {
@@ -347,6 +361,133 @@ describe("recordInboundMessage", () => {
       where: { conversationKey: "sms:351912345678" },
     });
     expect(convSms?.phone).toBe("351912345678");
+  });
+
+  it("funde a conversa legada GB com trunk zero na chave canónica", async () => {
+    const { conversations, messages, tx } = fakePrisma([], "GB");
+    const legacyKey = "sms:07911123456";
+    const canonicalKey = "sms:447911123456";
+    const legacyAt = new Date("2026-01-01T09:00:00.000Z");
+    conversations.set(legacyKey, {
+      aiPausedAt: new Date("2026-01-01T09:30:00.000Z"),
+      aiReplyCount: 2,
+      aiReplyWindowStart: legacyAt,
+      assignedToId: "user-1",
+      channel: "sms",
+      conversationKey: legacyKey,
+      customerId: "cust-1",
+      escalatedAt: legacyAt,
+      handoffSummary: "resumo legado",
+      id: "legacy-conv",
+      lastInboundAt: legacyAt,
+      lastMessageAt: legacyAt,
+      lastOutboundAt: null,
+      phone: "07911123456",
+      status: "OPEN",
+      unreadCount: 2,
+    });
+    messages.push({
+      channel: "sms",
+      conversationId: "legacy-conv",
+      conversationKey: legacyKey,
+      direction: "INBOUND",
+      externalId: "legacy-msg-external",
+      id: "legacy-msg",
+    });
+
+    const recorded = await recordInboundMessage(tx, log, {
+      channel: "sms",
+      externalId: "new-msg-external",
+      phone: "07911123456",
+      text: "nova mensagem",
+    });
+
+    expect(recorded?.created).toBe(true);
+    expect(conversations.has(legacyKey)).toBe(false);
+    const merged = conversations.get(canonicalKey);
+    expect(merged).toMatchObject({
+      aiReplyCount: 2,
+      assignedToId: "user-1",
+      customerId: "cust-1",
+      handoffSummary: "resumo legado",
+      phone: "447911123456",
+      unreadCount: 3,
+    });
+    expect(messages.find((m) => m.id === "legacy-msg")).toMatchObject({
+      conversationId: merged?.id,
+      conversationKey: canonicalKey,
+    });
+  });
+
+  it("com as duas chaves GB existentes move a legada sem a deixar separada", async () => {
+    const { conversations, messages, tx } = fakePrisma([], "GB");
+    const legacyKey = "sms:07911123456";
+    const canonicalKey = "sms:447911123456";
+    const at = new Date("2026-01-01T09:00:00.000Z");
+    conversations.set(canonicalKey, {
+      aiPausedAt: null,
+      aiReplyCount: 1,
+      aiReplyWindowStart: at,
+      assignedToId: "user-new",
+      channel: "sms",
+      conversationKey: canonicalKey,
+      customerId: "cust-new",
+      escalatedAt: null,
+      handoffSummary: null,
+      id: "canonical-conv",
+      lastInboundAt: at,
+      lastMessageAt: at,
+      lastOutboundAt: null,
+      phone: "447911123456",
+      status: "CLOSED",
+      unreadCount: 1,
+    });
+    conversations.set(legacyKey, {
+      aiPausedAt: new Date("2026-01-01T08:30:00.000Z"),
+      aiReplyCount: 4,
+      aiReplyWindowStart: at,
+      assignedToId: "user-old",
+      channel: "sms",
+      conversationKey: legacyKey,
+      customerId: "cust-old",
+      escalatedAt: at,
+      handoffSummary: "resumo antigo",
+      id: "legacy-conv",
+      lastInboundAt: at,
+      lastMessageAt: at,
+      lastOutboundAt: null,
+      phone: "07911123456",
+      status: "OPEN",
+      unreadCount: 2,
+    });
+    messages.push({
+      channel: "sms",
+      conversationId: "legacy-conv",
+      conversationKey: legacyKey,
+      direction: "INBOUND",
+      id: "legacy-msg",
+    });
+
+    await recordInboundMessage(tx, log, {
+      channel: "sms",
+      externalId: "new-msg-external",
+      phone: "+447911123456",
+      text: "nova mensagem",
+    });
+
+    expect(conversations.has(legacyKey)).toBe(false);
+    expect(conversations.get(canonicalKey)).toMatchObject({
+      aiPausedAt: expect.any(Date),
+      assignedToId: "user-new",
+      customerId: "cust-new",
+      escalatedAt: at,
+      handoffSummary: "resumo antigo",
+      status: "CLOSED",
+      unreadCount: 4,
+    });
+    expect(messages.find((m) => m.id === "legacy-msg")?.conversationId).toBe(
+      "canonical-conv"
+    );
   });
 
   it("dedup: externalId repetido não duplica nem soma não-lidas", async () => {
@@ -920,6 +1061,14 @@ describe("recordInboundMessage", () => {
     );
     expect(inboxConversationKey("sms", "351912345678")).not.toBe(
       inboxConversationKey("whatsapp", "351912345678")
+    );
+    // GB com trunk zero e equivalente internacional convergem no destino
+    // canonical E.164 usado pela resposta diferida.
+    expect(inboxConversationKey("sms", "07911123456", "GB")).toBe(
+      "sms:447911123456"
+    );
+    expect(inboxConversationKey("sms", "+447911123456", "GB")).toBe(
+      "sms:447911123456"
     );
   });
 });

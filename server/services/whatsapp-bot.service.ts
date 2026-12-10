@@ -4,13 +4,14 @@ import { resolveShopTimezone } from "../../shared/timezones";
 import { documentLocaleForCountry } from "../lib/document-locale.js";
 import { getOrCreateShopSettings } from "../repositories/settings.repository.js";
 import { isModuleEnabled } from "../utils/modules.js";
+import { botAiReplyAccountKey } from "./bot-ai-sequences.js";
 import {
   type BotReplyCtx,
   handleInboundMessage,
   type InboundMessage,
   InboxPersistError,
   isStopText,
-  revokeConsentForPhone,
+  revokeConsentAndCancelAiSequenceForPhone,
 } from "./bot-intents.js";
 import { cloudFetch } from "./cloud.service.js";
 import {
@@ -118,6 +119,7 @@ interface BotCtx extends BotReplyCtx {
     botAiEnabled?: boolean | null;
     botWhatsAppTypingEnabled?: boolean | null;
     whatsappApiTokenEncrypted?: string | null;
+    whatsappPhoneNumberId?: string | null;
   };
   token: string;
 }
@@ -382,11 +384,13 @@ async function pollWhatsAppInboundCycle(
   const ctx: BotCtx = {
     ai: {
       apiUrl,
+      cloudShopId: settings.cloudShopId,
       avgRepairDaysAfterPart: settings.botAvgRepairDaysAfterPart,
       botInfoText: settings.botInfoText,
-      channel: channel.mode === "evolution" ? "evolution" : "whatsapp",
+      channel: "whatsapp",
       enabled: settings.botAiEnabled,
       maxRepliesPerConv: settings.botAiMaxRepliesPerConv,
+      replyDebounceSeconds: settings.botAiReplyDebounceSeconds,
       module: "whatsapp-bot",
       modules,
       token,
@@ -396,7 +400,7 @@ async function pollWhatsAppInboundCycle(
     currency: settings.currency ?? "EUR",
     locale: documentLocaleForCountry(settings.countryCode),
     inbox: {
-      channel: channel.mode === "evolution" ? "evolution" : "whatsapp",
+      channel: "whatsapp",
       enabled: isModuleEnabled(settings, "ai-inbox"),
     },
     log,
@@ -548,7 +552,11 @@ async function drainStopOnly(
     inFlightIds.add(msg.id);
     processed.push(msg.id);
     try {
-      await revokeConsentForPhone(prisma, msg.fromPhone);
+      await revokeConsentAndCancelAiSequenceForPhone(prisma, {
+        channel: "whatsapp",
+        externalId: msg.id,
+        phone: msg.fromPhone,
+      });
       ackIds.push(msg.id);
     } catch (err) {
       // Sem escrita local não há ack — a revogação legal é repetida no ciclo seguinte.
@@ -605,6 +613,21 @@ async function drainInbound(
   }
 }
 
+/** A fila `/whatsapp/inbound` é sempre Meta oficial — mesmo quando a
+ *  resolução atual já aponta para Evolution. A resposta diferida fica
+ *  presa à conta Meta que recebeu a mensagem; sem phoneNumberId não há
+ *  identidade suficiente e o envio diferido falha fechado. */
+function metaInboundReplyRoute(ctx: BotCtx) {
+  const phoneNumberId =
+    ctx.channel.mode === "local"
+      ? ctx.channel.config.phoneNumberId
+      : ctx.settings.whatsappPhoneNumberId;
+  return {
+    account: phoneNumberId ? botAiReplyAccountKey(phoneNumberId) : "",
+    transport: "whatsapp_meta",
+  };
+}
+
 /** Monta o transporte da mensagem inbound — extraído para manter o
  *  processamento principal legível e dentro do limite de complexidade. */
 function inboundTransport(
@@ -633,6 +656,7 @@ function inboundTransport(
       transport: "whatsapp_meta",
     },
     requireInboxPersist: true,
+    replyRoute: metaInboundReplyRoute(ctx),
     // Fora da janela ou bot bloqueado: nunca envia — corre o pipeline
     // (PARAR/SIM/NÃO/escalada) com envio suprimido.
     send:

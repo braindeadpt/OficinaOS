@@ -1597,6 +1597,9 @@ model ShopSettings {
   botInfoText                 String?  @db.Text
   botAvgRepairDaysAfterPart   Int      @default(1)
   botAiMaxRepliesPerConv      Int      @default(15)
+  // Segundos sem mensagens novas antes de a IA responder a uma sequência;
+  // 0 desliga a espera (comportamento imediato anterior).
+  botAiReplyDebounceSeconds   Int      @default(8)
   botClosedFallbackText       String?  @db.Text
   // Indicador «a escrever…» no WhatsApp oficial enquanto a IA prepara a
   // resposta. Desligado por omissão; só a app pede à Cloud quando ligado.
@@ -2433,9 +2436,17 @@ model BotInboundReceipt {
   externalId         String
   replyDoneAt        DateTime? @db.Timestamptz
   replyStartedAt     DateTime? @db.Timestamptz
+  replySubmittedAt   DateTime? @db.Timestamptz
   replyFailedAt      DateTime? @db.Timestamptz
+  // Texto exato na fronteira de submissão: só é necessário se o resultado
+  // ficar incerto; é limpo quando a entrega ou a rejeição fica confirmada.
+  replyText          String?   @db.Text
+  sequenceCancelledAt DateTime? @db.Timestamptz
   handoffPendingAt   DateTime? @db.Timestamptz
   handoffCompletedAt DateTime? @db.Timestamptz
+  // Recuperações locais falhadas deste handoff. Fica no recibo para não
+  // ser reposto pelas tentativas normais de resposta da sequência.
+  handoffRetryCount  Int       @default(0)
   silentReply        Boolean   @default(false)
   jobId              String?
   jobCode            String?
@@ -2444,6 +2455,74 @@ model BotInboundReceipt {
 
   @@unique([channel, externalId])
   @@map("bot_inbound_receipts")
+}
+
+// Sequência de mensagens consecutivas do mesmo cliente aguardando uma
+// resposta única da IA. O estado fica na BD para sobreviver a reinícios;
+// o texto transitório é apagado quando a sequência termina.
+model BotAiReplySequence {
+  claimToken          String?
+  cancelVersion       Int       @default(0)
+  aiReplySlotClaimedAt        DateTime? @db.Timestamptz
+  pendingAiReplySlotClaimedAt DateTime? @db.Timestamptz
+  pendingAiReplySlotGeneration Int?
+  reservedGeneration  Int?
+  reservedReply       String?
+  replyTransport      String?
+  replyAccount        String?
+  // Fingerprint endpoint+shopId da pairing Cloud que classificou a
+  // sequência; o worker falha fechado se a pairing atual for outra.
+  aiCloudAccount      String?
+  uncertainReply      String?
+  uncertainReplyAt    DateTime? @db.Timestamptz
+  id                  String    @id @default(cuid())
+  channel             String
+  conversationKey     String    @unique
+  inboxConversationKey String?
+  phone               String
+  status              String    @default("PENDING")
+  generation          Int       @default(1)
+  attemptCount        Int       @default(0)
+  firstMessageAt      DateTime  @db.Timestamptz
+  lastMessageAt       DateTime  @db.Timestamptz
+  dueAt               DateTime  @db.Timestamptz
+  maxWaitUntil        DateTime  @db.Timestamptz
+  processingStartedAt DateTime? @db.Timestamptz
+  processedAt         DateTime? @db.Timestamptz
+  createdAt           DateTime  @default(now()) @db.Timestamptz
+  updatedAt           DateTime  @updatedAt @db.Timestamptz
+
+  messages BotAiReplySequenceMessage[]
+
+  @@index([inboxConversationKey])
+  @@index([status, dueAt])
+  @@map("bot_ai_reply_sequences")
+}
+
+model BotAiReplySequenceMessage {
+  id               String    @id @default(cuid())
+  sequenceId       String
+  sequence         BotAiReplySequence @relation(fields: [sequenceId], references: [id], onDelete: Cascade)
+  channel          String
+  externalId       String
+  inboxMessageId   String?
+  senderPhone      String?
+  sequenceGeneration Int?
+  submittedGeneration Int?
+  submittedExternalId String?
+  // Última rejeição definitiva do provider: a cobertura é reposta sem
+  // perder a prova de que esta mensagem não deve ir para o fecho terminal.
+  submissionRejectedAt DateTime? @db.Timestamptz
+  // Momento em que uma rejeição já consumiu a única recuperação extra da
+  // mensagem; impede que rejeições persistentes reciclem orçamentos.
+  submissionRecoveryAt DateTime? @db.Timestamptz
+  text             String    @db.Text
+  messageCreatedAt DateTime  @db.Timestamptz
+  createdAt        DateTime  @default(now()) @db.Timestamptz
+
+  @@unique([channel, externalId])
+  @@index([sequenceId, createdAt])
+  @@map("bot_ai_reply_sequence_messages")
 }
 
 model BusinessMessage {

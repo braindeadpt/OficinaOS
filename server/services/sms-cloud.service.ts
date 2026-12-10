@@ -7,6 +7,7 @@ import { documentLocaleForCountry } from "../lib/document-locale.js";
 import { getOrCreateShopSettings } from "../repositories/settings.repository.js";
 import type { DbClient } from "../repositories/types.js";
 import { isModuleEnabled } from "../utils/modules.js";
+import { botAiReplyAccountKey } from "./bot-ai-sequences.js";
 import {
   type BotReplyCtx,
   handleInboundMessage,
@@ -54,7 +55,18 @@ interface CloudSmsItem {
 
 export interface CloudCredentials {
   apiUrl: string;
+  shopId?: string | null;
   token: string;
+}
+
+/** Fingerprint da rota Cloud SMS da loja. Não usa o token — segredos não
+ *  viram identificadores persistidos, mesmo hashados. O shopId impede que
+ *  uma rotação de token ou outra loja no mesmo endpoint herde a conta. */
+export function smsCloudReplyAccount(
+  apiUrl: string,
+  shopId: string | null | undefined
+): string {
+  return botAiReplyAccountKey("sms_cloud", apiUrl, shopId ?? "");
 }
 
 /**
@@ -65,7 +77,7 @@ export interface CloudCredentials {
 export async function sendSmsViaCloud(
   creds: CloudCredentials,
   input: { dedupeId: string; jobCode?: string; text: string; to: string }
-): Promise<{ error?: string; success: boolean }> {
+): Promise<{ error?: string; success: boolean; uncertain?: boolean }> {
   const res = await cloudFetch(creds.apiUrl, "/sms/send", {
     body: {
       dedupeId: input.dedupeId,
@@ -75,13 +87,23 @@ export async function sendSmsViaCloud(
     },
     method: "POST",
     token: creds.token,
+  }).catch((error: unknown) => {
+    // Timeout/reset depois do pedido sair é indistinguível de aceitação —
+    // o dedupeId protege a reentrega manual, não um reenvio com outra key.
+    return { error, ok: false, status: 0, body: null };
   });
   if (!res.ok) {
     const code =
       typeof res.body === "object" && res.body !== null
         ? (res.body as { code?: string }).code
         : undefined;
-    return { error: code ?? `HTTP_${res.status}`, success: false };
+    const error =
+      code ?? (res.status === 0 ? "CLOUD_UNREACHABLE" : `HTTP_${res.status}`);
+    return {
+      error,
+      success: false,
+      ...(isDefinitiveCloudError(error) ? {} : { uncertain: true }),
+    };
   }
   return { success: true };
 }
@@ -118,6 +140,7 @@ export async function syncSmsInbound(
   prisma: PrismaClient,
   apiUrl: string,
   token: string,
+  shopId: string | null | undefined,
   log: FastifyBaseLogger,
   notifyCtx: NotifyContext | undefined,
   modules: string[] = []
@@ -127,7 +150,15 @@ export async function syncSmsInbound(
   }
   smsCycleRunning = true;
   try {
-    await syncSmsInboundCycle(prisma, apiUrl, token, log, notifyCtx, modules);
+    await syncSmsInboundCycle(
+      prisma,
+      apiUrl,
+      token,
+      shopId,
+      log,
+      notifyCtx,
+      modules
+    );
   } finally {
     smsCycleRunning = false;
   }
@@ -137,6 +168,7 @@ async function syncSmsInboundCycle(
   prisma: PrismaClient,
   apiUrl: string,
   token: string,
+  shopId: string | null | undefined,
   log: FastifyBaseLogger,
   notifyCtx: NotifyContext | undefined,
   modules: string[] = []
@@ -153,14 +185,27 @@ async function syncSmsInboundCycle(
   }
 
   const settings = await getOrCreateShopSettings(prisma);
+  // A batch foi lida com as credenciais da loja capturadas antes do fetch.
+  // Se o pairing mudou entretanto para outra loja/endpoint, estes itens não
+  // podem ser processados nem confirmados com a identidade nova; uma rotação
+  // de token da MESMA loja continua válida e por isso não entra na comparação.
+  if (
+    !shopId ||
+    settings.cloudShopId !== shopId ||
+    settings.cloudApiUrl !== apiUrl
+  ) {
+    return;
+  }
   const ctx: BotReplyCtx = {
     ai: {
       apiUrl,
+      cloudShopId: shopId,
       avgRepairDaysAfterPart: settings.botAvgRepairDaysAfterPart,
       botInfoText: settings.botInfoText,
       channel: "sms",
       enabled: settings.botAiEnabled,
       maxRepliesPerConv: settings.botAiMaxRepliesPerConv,
+      replyDebounceSeconds: settings.botAiReplyDebounceSeconds,
       module: "sms",
       modules,
       token,
@@ -198,7 +243,7 @@ async function syncSmsInboundCycle(
       }
       continue;
     }
-    if (await processReceived(ctx, { apiUrl, token }, item)) {
+    if (await processReceived(ctx, { apiUrl, shopId, token }, item)) {
       ackIds.push(item.id);
     }
   }
@@ -240,6 +285,10 @@ async function processReceived(
       // POR_VALIDAR (sem localização); user.pontoSmsAllowed é o gate.
       ponto: { transport: "sms" },
       plainText: true,
+      replyRoute: {
+        account: smsCloudReplyAccount(c.apiUrl, c.shopId),
+        transport: "sms_cloud",
+      },
       send: async (text) => {
         const r = await sendSmsViaCloud(c, {
           dedupeId: `bot-${item.id}`,

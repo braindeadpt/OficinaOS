@@ -32,10 +32,17 @@ vi.mock("../../repositories/settings.repository.js", () => ({
 }));
 
 const updateManySettings = vi.fn();
+const findUniqueSettings = vi.fn();
+const createMigrationEvent = vi.fn(async () => ({}));
 const prisma = {
-  shopSettings: { updateMany: updateManySettings },
+  shopSettings: {
+    findUnique: findUniqueSettings,
+    updateMany: updateManySettings,
+  },
+  whatsAppMigrationEvent: { create: createMigrationEvent },
 } as never;
 
+import { botAiReplyAccountKey } from "../bot-ai-sequences.js";
 import {
   maskPhone,
   pushCredentialsToCloud,
@@ -185,6 +192,21 @@ describe("sendWhatsAppText", () => {
     });
   });
 
+  it("marca timeout do relay Meta como entrega incerta", async () => {
+    const abort = new Error("timeout");
+    abort.name = "AbortError";
+    mocks.cloudFetch.mockRejectedValue(abort);
+    const res = await sendWhatsAppText(
+      prisma,
+      channel,
+      "+351912345678",
+      "olá",
+      "PT",
+      { ...entitled, whatsappApiTokenEncrypted: null }
+    );
+    expect(res).toMatchObject({ success: false, uncertain: true });
+  });
+
   it("keeps the local token after a successful cloud send — it remains the audited transition fallback", async () => {
     mocks.cloudFetch.mockResolvedValue({
       body: { ok: true },
@@ -229,6 +251,7 @@ describe("sendWhatsAppText", () => {
     expect(res).toEqual({
       error: "a aguardar ligação à cloud",
       success: false,
+      uncertain: true,
     });
   });
 
@@ -249,6 +272,186 @@ describe("sendWhatsAppText", () => {
     expect(res.success).toBe(false);
     expect(res.error).toContain("whatsapp-bot");
     expect(mocks.cloudFetch).not.toHaveBeenCalled();
+  });
+
+  it("rechecks beforeSend immediately before the legacy local fallback", async () => {
+    const config = { apiToken: "meta", businessId: "b", phoneNumberId: "p" };
+    mocks.cloudFetch.mockResolvedValue({ body: null, ok: false, status: 503 });
+    mocks.decryptWhatsAppConfig.mockReturnValue(config);
+    findUniqueSettings.mockResolvedValue({
+      ...entitled,
+      whatsappApiTokenEncrypted: "enc:meta",
+      whatsappCredentialsAtCloud: true,
+      whatsappEnabled: true,
+      whatsappLocalDeprecationStartedAt: new Date(),
+      whatsappTransport: "cloud",
+    });
+    let calls = 0;
+    const res = await sendWhatsAppText(
+      prisma,
+      channel,
+      "+351912345678",
+      "olá",
+      "PT",
+      entitled,
+      async () => ++calls === 1
+    );
+    expect(res).toMatchObject({ error: "Cloud devolveu 503", success: false });
+    expect(res.preSendFailure).toBeUndefined();
+    expect(calls).toBe(2);
+    expect(mocks.cloudFetch).toHaveBeenCalledTimes(1);
+    expect(mocks.sendWhatsApp).not.toHaveBeenCalled();
+  });
+
+  it("uses the legacy local fallback while beforeSend remains valid", async () => {
+    const config = { apiToken: "meta", businessId: "b", phoneNumberId: "p" };
+    mocks.cloudFetch.mockResolvedValue({ body: null, ok: false, status: 503 });
+    mocks.decryptWhatsAppConfig.mockReturnValue(config);
+    mocks.sendWhatsApp.mockResolvedValue({ success: true });
+    findUniqueSettings.mockResolvedValue({
+      ...entitled,
+      whatsappApiTokenEncrypted: "enc:meta",
+      whatsappCredentialsAtCloud: true,
+      whatsappEnabled: true,
+      whatsappLocalDeprecationStartedAt: new Date(),
+      whatsappTransport: "cloud",
+    });
+    const beforeSend = vi.fn(async () => true);
+    const res = await sendWhatsAppText(
+      prisma,
+      channel,
+      "+351912345678",
+      "olá",
+      "PT",
+      entitled,
+      beforeSend
+    );
+    expect(res.success).toBe(true);
+    expect(beforeSend).toHaveBeenCalledTimes(2);
+    expect(mocks.sendWhatsApp).toHaveBeenCalledWith(
+      config,
+      "+351912345678",
+      "olá",
+      "PT"
+    );
+  });
+
+  it("mantém o fallback local na mesma conta Meta pinned", async () => {
+    const config = { apiToken: "meta", businessId: "b", phoneNumberId: "p" };
+    mocks.cloudFetch.mockResolvedValue({ body: null, ok: false, status: 503 });
+    mocks.decryptWhatsAppConfig.mockReturnValue(config);
+    mocks.sendWhatsApp.mockResolvedValue({ success: true });
+    findUniqueSettings.mockResolvedValue({
+      ...entitled,
+      whatsappApiTokenEncrypted: "enc:meta",
+      whatsappCredentialsAtCloud: true,
+      whatsappEnabled: true,
+      whatsappLocalDeprecationStartedAt: new Date(),
+      whatsappTransport: "cloud",
+    });
+    const res = await sendWhatsAppText(
+      prisma,
+      channel,
+      "+351912345678",
+      "olá",
+      "PT",
+      entitled,
+      async () => true,
+      botAiReplyAccountKey("p")
+    );
+    expect(res.success).toBe(true);
+    expect(mocks.sendWhatsApp).toHaveBeenCalledWith(
+      config,
+      "+351912345678",
+      "olá",
+      "PT"
+    );
+  });
+
+  it("recusa o fallback local quando a conta Meta foi substituída", async () => {
+    const config = {
+      apiToken: "meta",
+      businessId: "b",
+      phoneNumberId: "p-new",
+    };
+    mocks.cloudFetch.mockResolvedValue({ body: null, ok: false, status: 503 });
+    mocks.decryptWhatsAppConfig.mockReturnValue(config);
+    findUniqueSettings.mockResolvedValue({
+      ...entitled,
+      whatsappApiTokenEncrypted: "enc:meta",
+      whatsappCredentialsAtCloud: true,
+      whatsappEnabled: true,
+      whatsappLocalDeprecationStartedAt: new Date(),
+      whatsappTransport: "cloud",
+    });
+    const res = await sendWhatsAppText(
+      prisma,
+      channel,
+      "+351912345678",
+      "olá",
+      "PT",
+      entitled,
+      async () => true,
+      botAiReplyAccountKey("p-original")
+    );
+    expect(res.success).toBe(false);
+    expect(mocks.sendWhatsApp).not.toHaveBeenCalled();
+  });
+
+  it("não faz fallback depois de um reset ambíguo do relay", async () => {
+    const reset = Object.assign(new Error("socket reset"), {
+      code: "ECONNRESET",
+    });
+    mocks.cloudFetch.mockRejectedValue(reset);
+    const res = await sendWhatsAppText(
+      prisma,
+      channel,
+      "+351912345678",
+      "olá",
+      "PT",
+      entitled
+    );
+    expect(res).toMatchObject({
+      error: "a aguardar ligação à cloud",
+      success: false,
+      uncertain: true,
+    });
+    expect(mocks.sendWhatsApp).not.toHaveBeenCalled();
+    expect(createMigrationEvent).not.toHaveBeenCalled();
+  });
+
+  it("mantém fallback local para recusa de ligação antes da submissão", async () => {
+    const refused = Object.assign(new Error("connect refused"), {
+      code: "ECONNREFUSED",
+    });
+    const config = { apiToken: "meta", businessId: "b", phoneNumberId: "p" };
+    mocks.cloudFetch.mockRejectedValue(refused);
+    mocks.decryptWhatsAppConfig.mockReturnValue(config);
+    mocks.sendWhatsApp.mockResolvedValue({ success: true });
+    findUniqueSettings.mockResolvedValue({
+      ...entitled,
+      whatsappApiTokenEncrypted: "enc:meta",
+      whatsappCredentialsAtCloud: true,
+      whatsappEnabled: true,
+      whatsappLocalDeprecationStartedAt: new Date(),
+      whatsappTransport: "cloud",
+    });
+    const res = await sendWhatsAppText(
+      prisma,
+      channel,
+      "+351912345678",
+      "olá",
+      "PT",
+      entitled,
+      async () => true
+    );
+    expect(res.success).toBe(true);
+    expect(mocks.sendWhatsApp).toHaveBeenCalledWith(
+      config,
+      "+351912345678",
+      "olá",
+      "PT"
+    );
   });
 
   it("normalizes entitlement refusal", async () => {

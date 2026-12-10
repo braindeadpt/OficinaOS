@@ -77,7 +77,12 @@ export async function sendEvolutionText(
     cloudEntitlements?: unknown;
     cloudSyncedAt?: Date | null;
   } | null
-): Promise<{ error?: string; messageId?: string; success: boolean }> {
+): Promise<{
+  error?: string;
+  messageId?: string;
+  success: boolean;
+  uncertain?: boolean;
+}> {
   // Demo bloqueia qualquer saída antes de se olhar para o entitlement.
   assertNotDemoMode();
   // Defesa em profundidade: o resolve já gateia o canal, mas uma
@@ -99,7 +104,14 @@ export async function sendEvolutionText(
     }
   );
   if (!res) {
-    return { error: "Evolution API inacessível", success: false };
+    // Sem resposta HTTP não há como saber se a Evolution aceitou o texto
+    // antes do timeout/reset. O caller tem de tratar isto separado de uma
+    // rejeição confirmada: repetir cegamente pode duplicar a mensagem.
+    return {
+      error: "Evolution API inacessível",
+      success: false,
+      uncertain: true,
+    };
   }
   if (!res.ok) {
     const msg =

@@ -5,6 +5,7 @@ import { decryptSecret } from "../lib/crypto.js";
 import { documentLocaleForCountry } from "../lib/document-locale.js";
 import { getOrCreateShopSettings } from "../repositories/settings.repository.js";
 import { isModuleEnabled } from "../utils/modules.js";
+import { botAiReplyAccountKey } from "./bot-ai-sequences.js";
 import {
   type BotReplyCtx,
   escalateToStaff,
@@ -12,7 +13,6 @@ import {
   handleInboundMessage,
   type InboundMessage,
   isStopText,
-  revokeConsentForPhone,
   revokeConsentForStop,
 } from "./bot-intents.js";
 import {
@@ -28,6 +28,7 @@ import {
 import type { NotifyContext } from "./job.service.js";
 import { tryHandlePontoStaff } from "./ponto/handler.js";
 import { rateOk } from "./rate-limit.js";
+import type { BeforeSendHook } from "./whatsapp-channel.js";
 
 /**
  * §5.7 — bot WhatsApp sobre Evolution API (transporte não-oficial).
@@ -198,7 +199,10 @@ function parseUpserts(envelope: EvolutionEnvelope): ParsedInbound[] {
     seenMessageIds.add(id);
     out.push({
       data,
-      fromPhone: jid.replace(NON_DIGIT_RE, ""),
+      // A Evolution entrega sempre dígitos internacionais de JID, sem "+".
+      // O "+" é só a marca explícita para a normalização não os tratar como
+      // número nacional quando o countryCode tem capitalização/valor legado.
+      fromPhone: `+${jid.replace(NON_DIGIT_RE, "")}`,
       id,
       ...messageFields(data),
     });
@@ -223,12 +227,27 @@ function dailyCapExceeded(cap: number): boolean {
 async function suspendBot(
   prisma: PrismaClient,
   ctx: BotReplyCtx,
-  msg: InboundMessage
-): Promise<void> {
-  await prisma.shopSettings.update({
+  msg: InboundMessage,
+  config: EvolutionConfig
+): Promise<boolean> {
+  // Escrita condicional na mesma conta que devolveu `close`: se o operador
+  // trocou de instância/endpoint entretanto, count=0 e não se suspende nem
+  // se alerta a conta substituta. O null cobre a instância default legada.
+  const instanceWhere =
+    config.instance === "oficinaos"
+      ? [{ evolutionInstance: "oficinaos" }, { evolutionInstance: null }]
+      : [{ evolutionInstance: config.instance }];
+  const suspended = await prisma.shopSettings.updateMany({
     data: { whatsappBotSuspendedAt: new Date() },
-    where: { id: "default" },
+    where: {
+      id: "default",
+      evolutionUrl: config.baseUrl,
+      OR: instanceWhere,
+    },
   });
+  if (suspended.count !== 1) {
+    return false;
+  }
   ctx.log.warn(
     "evolution-bot: sessão fechada — bot suspenso até re-aceite do termo"
   );
@@ -238,6 +257,58 @@ async function suspendBot(
     msg,
     null,
     null
+  );
+  return true;
+}
+
+/** Confirma uma falha de sessão Evolution e aplica a mesma suspensão do
+ *  envio imediato. O ctx mínimo é suficiente porque a escalada só usa
+ *  prisma/log e trata o websocket como opcional. */
+export async function suspendEvolutionBotIfSessionClosed(args: {
+  config: EvolutionConfig;
+  log: FastifyBaseLogger;
+  notifyCtx?: NotifyContext;
+  phone: string;
+  prisma: PrismaClient;
+  text: string;
+}): Promise<boolean> {
+  const { config, log, notifyCtx, phone, prisma, text } = args;
+  const state = await getEvolutionState(
+    config.baseUrl,
+    config.apiKey,
+    config.instance
+  ).catch(() => "unreachable" as const);
+  if (!SESSION_STATES.has(state)) {
+    return false;
+  }
+  // A config usada no envio é um snapshot. Se o operador trocou para outra
+  // instância/conta entretanto, o `close` da antiga não pode suspender a
+  // substituta — só se a conta ativa ainda for a mesma é que a suspensão
+  // (e o alerta ao staff) se aplicam.
+  const currentSettings = await getOrCreateShopSettings(prisma).catch(
+    () => null
+  );
+  const activeConfig = currentSettings
+    ? evolutionConfigOf(currentSettings)
+    : null;
+  if (
+    !activeConfig ||
+    evolutionReplyAccount(activeConfig) !== evolutionReplyAccount(config)
+  ) {
+    return false;
+  }
+  const msg = {
+    createdAt: new Date().toISOString(),
+    fromPhone: phone,
+    id: `evolution-session:${Date.now()}`,
+    messageType: "text",
+    text,
+  } satisfies InboundMessage;
+  return await suspendBot(
+    prisma,
+    { log, notifyCtx, prisma } as BotReplyCtx,
+    msg,
+    config
   );
 }
 
@@ -285,6 +356,11 @@ export function evolutionConfigFor(settings: Settings): EvolutionConfig | null {
   return evolutionConfigOf(settings);
 }
 
+/** Identidade da instância WhatsApp que recebeu o inbound — sem segredos. */
+export function evolutionReplyAccount(config: EvolutionConfig): string {
+  return botAiReplyAccountKey(config.baseUrl, config.instance);
+}
+
 /** Sleep do atraso humano — a única parte pré-commit cancelável do envio. */
 function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
   if (!signal) {
@@ -310,8 +386,9 @@ function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
 
 /**
  * Envio staff via Evolution com as MESMAS proteções anti-ban do bot
- * (§G.5): partilha o limiter horário e o teto diário da instância, faz
- * presença "a escrever…" + atraso humano e só depois o texto.
+ * (§G.5): limiter horário por remetente e teto diário da instância, presença
+ * "a escrever…" + atraso humano e só depois o texto. Respostas automáticas
+ * diferidas usam um balde horário próprio para não bloquearem o staff.
  */
 export async function sendViaEvolutionAntiBan(
   prisma: PrismaClient,
@@ -320,16 +397,38 @@ export async function sendViaEvolutionAntiBan(
   phone: string,
   text: string,
   cap: number,
-  signal?: AbortSignal
-): Promise<{ error?: string; success: boolean }> {
+  signal?: AbortSignal,
+  beforeSend?: BeforeSendHook,
+  rateLimitBucket = "staff",
+  beforePresence?: BeforeSendHook
+): Promise<{
+  error?: string;
+  preSendFailure?: boolean;
+  success: boolean;
+  uncertain?: boolean;
+}> {
   if (signal?.aborted) {
-    return { error: "cancelado", success: false };
+    return { error: "cancelado", preSendFailure: true, success: false };
   }
   if (dailyCapExceeded(cap)) {
-    return { error: "teto_diario_evolution", success: false };
+    return {
+      error: "teto_diario_evolution",
+      preSendFailure: true,
+      success: false,
+    };
   }
-  if (!rateOk(`staff:${phone}`, RATE_LIMIT_PER_HOUR)) {
-    return { error: "limite_horario_evolution", success: false };
+  if (!rateOk(phone, RATE_LIMIT_PER_HOUR, rateLimitBucket)) {
+    return {
+      error: "limite_horario_evolution",
+      preSendFailure: true,
+      success: false,
+    };
+  }
+  // Respostas diferidas validam a posse/STOP antes da presença sem marcar a
+  // fronteira de submissão — um cancelamento durante a espera da sequência
+  // não pode mostrar "a escrever…" nem chegar a enviar o texto.
+  if (beforePresence && !(await beforePresence().catch(() => false))) {
+    return { error: "cancelado", preSendFailure: true, success: false };
   }
   dayCount += 1;
   const delay = REPLY_DELAY_MIN_MS + Math.random() * REPLY_DELAY_SPREAD_MS;
@@ -338,23 +437,32 @@ export async function sendViaEvolutionAntiBan(
     await abortableSleep(delay, signal);
   } catch {
     dayCount -= 1;
-    return { error: "cancelado", success: false };
+    return { error: "cancelado", preSendFailure: true, success: false };
   }
   if (signal?.aborted) {
     dayCount -= 1;
-    return { error: "cancelado", success: false };
+    return { error: "cancelado", preSendFailure: true, success: false };
   }
   const settings = await getOrCreateShopSettings(prisma);
   // O prazo pode expirar durante a leitura — a Evolution ainda não tem o texto.
   if (signal?.aborted) {
     dayCount -= 1;
-    return { error: "cancelado", success: false };
+    return { error: "cancelado", preSendFailure: true, success: false };
+  }
+  if (beforeSend && !(await beforeSend().catch(() => false))) {
+    dayCount -= 1;
+    return { error: "cancelado", preSendFailure: true, success: false };
   }
   const res = await sendEvolutionText(config, phone, text, settings);
   if (!res.success) {
-    dayCount -= 1;
+    // A tentativa já consumiu o padrão anti-ban (presença + atraso + POST);
+    // falhar o transporte não devolve a vaga diária.
     log.warn({ err: res.error }, "evolution staff send failed");
-    return { error: res.error, success: false };
+    return {
+      error: res.error,
+      success: false,
+      ...(res.uncertain ? { uncertain: true } : {}),
+    };
   }
   return { success: true };
 }
@@ -374,11 +482,13 @@ function buildCtx(
       cloudToken && settings.cloudApiUrl
         ? {
             apiUrl: settings.cloudApiUrl,
+            cloudShopId: settings.cloudShopId,
             avgRepairDaysAfterPart: settings.botAvgRepairDaysAfterPart,
             botInfoText: settings.botInfoText,
             channel: "evolution",
             enabled: settings.botAiEnabled,
             maxRepliesPerConv: settings.botAiMaxRepliesPerConv,
+            replyDebounceSeconds: settings.botAiReplyDebounceSeconds,
             module: "whatsapp-bot",
             modules,
             token: cloudToken,
@@ -427,15 +537,19 @@ function makeSend(
         "evolution-bot reply failed"
       );
       // Erro de sessão/bloqueio: confirma o estado e suspende o bot.
-      const state = await getEvolutionState(
-        config.baseUrl,
-        config.apiKey,
-        config.instance
-      ).catch(() => "unreachable" as const);
-      if (SESSION_STATES.has(state)) {
-        await suspendBot(prisma, ctx, msg).catch((err) =>
-          log.warn({ err }, "evolution-bot suspend failed")
-        );
+      const suspended = await suspendEvolutionBotIfSessionClosed({
+        config,
+        log,
+        notifyCtx: ctx.notifyCtx,
+        phone: msg.fromPhone,
+        prisma,
+        text: msg.text ?? "",
+      }).catch((err) => {
+        log.warn({ err }, "evolution-bot suspend failed");
+        return false;
+      });
+      if (!suspended) {
+        // Falha transitória ou instância incontactável: nada a suspender.
       }
     }
     return res.success;
@@ -452,7 +566,7 @@ export async function handleEvolutionInbound(
   log: FastifyBaseLogger,
   notifyCtx: NotifyContext | undefined,
   envelope: EvolutionEnvelope
-): Promise<void> {
+): Promise<boolean> {
   const settings = await getOrCreateShopSettings(prisma);
   // §G.7 — com "ai-inbox" o inbound grava-se na caixa de entrada mesmo
   // sem "whatsapp-bot" (ou com o bot suspenso/termo por aceitar): a
@@ -465,7 +579,7 @@ export async function handleEvolutionInbound(
   const botOpen = botGateOpen(settings);
   const config = botOpen ? evolutionConfigOf(settings) : null;
   if (botOpen && !config) {
-    return;
+    return false;
   }
   // O livro de ponto é módulo próprio: corre mesmo com o bot de
   // clientes suspenso/fechado — precisa só das credenciais Evolution
@@ -475,20 +589,34 @@ export async function handleEvolutionInbound(
     ? buildCtx(prisma, settings, log, notifyCtx, entitlementsOf(settings))
     : null;
   const cap = settings.whatsappBotDailyCap ?? DEFAULT_DAILY_CAP;
+  let retryNeeded = false;
   for (const parsed of parseUpserts(envelope)) {
-    await processParsed(
-      prisma,
-      log,
-      ctx,
-      config,
-      parsed,
-      inboxEnabled,
-      botOpen,
-      cap,
-      settings,
-      evoConfig
-    );
+    let messageRetryNeeded = false;
+    try {
+      messageRetryNeeded = await processParsed(
+        prisma,
+        log,
+        ctx,
+        config,
+        parsed,
+        inboxEnabled,
+        botOpen,
+        cap,
+        settings,
+        evoConfig
+      );
+    } catch (err) {
+      log.warn({ err }, "evolution inbound processing failed");
+      messageRetryNeeded = true;
+    }
+    if (messageRetryNeeded) {
+      // O 5xx faz a Evolution reentregar o envelope; sem retirar este id
+      // do dedupe a reentrega era ignorada antes de repetir o cancelamento.
+      seenMessageIds.delete(parsed.id);
+    }
+    retryNeeded = messageRetryNeeded || retryNeeded;
   }
+  return retryNeeded;
 }
 
 /** Envio do livro de ponto — mesmas proteções anti-ban do bot
@@ -597,7 +725,7 @@ async function processParsed(
   cap: number,
   settings: Settings,
   evoConfig: EvolutionConfig | null
-): Promise<void> {
+): Promise<boolean> {
   const msg: InboundMessage = {
     createdAt: parsed.data.messageTimestamp
       ? new Date(parsed.data.messageTimestamp * 1000).toISOString()
@@ -630,11 +758,12 @@ async function processParsed(
       // PARAR/STOP — a revogação de consentimento é legal e corre na
       // mesma (§E.9/G.7), senão os avisos continuavam autorizados.
       if (parsed.text && isStopText(parsed.text)) {
-        await revokeConsentForPhone(prisma, parsed.fromPhone).catch(
-          () => undefined
-        );
+        await revokeConsentForStop(prisma, parsed.fromPhone, parsed.text, {
+          channel: "evolution",
+          externalId: msg.id,
+        });
       }
-      return;
+      return false;
     }
   }
 
@@ -642,8 +771,11 @@ async function processParsed(
     // Mensagens que não foram reclamadas pelo ponto são de clientes: no
     // modo standalone não há bot nem registo de clientes. STOP ainda
     // revoga consentimento legado, sem resposta.
-    await revokeConsentForStop(prisma, parsed.fromPhone, parsed.text);
-    return;
+    await revokeConsentForStop(prisma, parsed.fromPhone, parsed.text, {
+      channel: "evolution",
+      externalId: msg.id,
+    });
+    return false;
   }
   if (inboxEnabled) {
     await recordInboundMessage(prisma, log, {
@@ -657,10 +789,13 @@ async function processParsed(
   if (!botOpen) {
     // Modo só-inbox: nada de respostas — mas PARAR/STOP é legal e
     // revoga consentimento mesmo sem o módulo do bot.
-    await revokeConsentForStop(prisma, parsed.fromPhone, parsed.text);
-    return;
+    await revokeConsentForStop(prisma, parsed.fromPhone, parsed.text, {
+      channel: "evolution",
+      externalId: msg.id,
+    });
+    return false;
   }
-  await processOne(
+  return processOne(
     prisma,
     ctx as BotReplyCtx,
     config as EvolutionConfig,
@@ -671,6 +806,63 @@ async function processParsed(
   );
 }
 
+/** Recuperação de recibo/handoff numa reentrega: true/false é o resultado
+ *  final; null significa que não há recuperação aceite/incerta pendente. */
+async function recoverEvolutionReceiptIfPending(
+  prisma: PrismaClient,
+  ctx: BotReplyCtx,
+  config: EvolutionConfig,
+  msg: InboundMessage
+): Promise<boolean | null> {
+  let priorReceipt: {
+    handoffPendingAt: Date | null;
+    replyDoneAt: Date | null;
+    replyStartedAt: Date | null;
+  } | null;
+  try {
+    priorReceipt = await prisma.botInboundReceipt.findUnique({
+      select: {
+        handoffPendingAt: true,
+        replyDoneAt: true,
+        replyStartedAt: true,
+      },
+      where: {
+        channel_externalId: {
+          channel: ctx.ai?.channel ?? "evolution",
+          externalId: msg.id,
+        },
+      },
+    });
+  } catch (err) {
+    // Falha de leitura não é ausência de recibo: sem saber se há handoff ou
+    // submissão por reparar, o envelope tem de ser reentregue em vez de
+    // receber 200 e perder a recuperação.
+    ctx.log.warn({ err }, "evolution-bot receipt recovery lookup failed");
+    return true;
+  }
+  const pending = Boolean(
+    priorReceipt &&
+      (priorReceipt.handoffPendingAt != null ||
+        (priorReceipt.replyStartedAt != null &&
+          priorReceipt.replyDoneAt == null))
+  );
+  if (!pending) {
+    return null;
+  }
+  const out = await handleInboundMessage(ctx, msg, {
+    channelLabel: "WhatsApp",
+    rateLimitPerHour: RATE_LIMIT_PER_HOUR,
+    replyRoute: {
+      account: evolutionReplyAccount(config),
+      transport: "evolution",
+    },
+    // O estado do recibo suprime um novo envio; este callback é só a
+    // garantia fail-closed se esse estado estiver corrompido.
+    send: () => Promise.resolve(false),
+  });
+  return Boolean(out?.receiptIncomplete || out?.handoffIncomplete);
+}
+
 async function processOne(
   prisma: PrismaClient,
   ctx: BotReplyCtx,
@@ -679,7 +871,7 @@ async function processOne(
   parsed: ParsedInbound,
   cap: number,
   log: FastifyBaseLogger
-): Promise<void> {
+): Promise<boolean> {
   // Não-texto escala ao staff sem resposta automática; número que não é
   // cliente igual — as duas regras são linha dura do plano anti-ban. O
   // matching é o mesmo do pipeline partilhado (dígitos normalizados +
@@ -698,7 +890,16 @@ async function processOne(
         log.warn({ err }, "evolution-bot escalate failed")
       );
     }
-    return;
+    return false;
+  }
+  const recovery = await recoverEvolutionReceiptIfPending(
+    prisma,
+    ctx,
+    config,
+    msg
+  );
+  if (recovery !== null) {
+    return recovery;
   }
   if (dailyCapExceeded(cap)) {
     if (!dayCapNotified) {
@@ -715,15 +916,19 @@ async function processOne(
     // PARAR/STOP é legal: a revogação corre mesmo acima do teto — só o
     // envio da confirmação fica suprimido (anti-ban).
     if (!(parsed.text && isStopText(parsed.text))) {
-      return;
+      return false;
     }
-    await handleInboundMessage(ctx, msg, {
+    const out = await handleInboundMessage(ctx, msg, {
       channelLabel: "WhatsApp",
       rateLimitPerHour: RATE_LIMIT_PER_HOUR,
+      replyRoute: {
+        account: evolutionReplyAccount(config),
+        transport: "evolution",
+      },
       send: () => Promise.resolve(true),
       silentSend: true,
     });
-    return;
+    return Boolean(out?.receiptIncomplete || out?.handoffIncomplete);
   }
 
   // Reserva o slot diário ANTES da resposta (inclui o atraso "a
@@ -733,6 +938,10 @@ async function processOne(
   const out = await handleInboundMessage(ctx, msg, {
     channelLabel: "WhatsApp",
     rateLimitPerHour: RATE_LIMIT_PER_HOUR,
+    replyRoute: {
+      account: evolutionReplyAccount(config),
+      transport: "evolution",
+    },
     send: makeSend(prisma, ctx, config, msg, log),
   });
   // Descartada pelo limite horário ou processada sem resposta ao
@@ -741,5 +950,10 @@ async function processOne(
   // não esgotar o teto dos outros.
   if (out === null || out.reply.text.length === 0) {
     dayCount -= 1;
+  } else if (out.preSendFailure === true) {
+    // O envio nunca chegou ao transporte quando a gravação local falhou
+    // antes da submissão: a reserva diária não foi usada e volta atrás.
+    dayCount -= 1;
   }
+  return Boolean(out?.receiptIncomplete || out?.handoffIncomplete);
 }

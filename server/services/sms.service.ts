@@ -8,11 +8,11 @@ import { assertNotDemoMode } from "../lib/demo.js";
 import { documentLocaleForCountry } from "../lib/document-locale.js";
 import { getOrCreateShopSettings } from "../repositories/settings.repository.js";
 import { isModuleEnabled } from "../utils/modules.js";
+import { botAiReplyAccountKey } from "./bot-ai-sequences.js";
 import {
   type BotReplyCtx,
   handleInboundMessage,
   isStopText,
-  revokeConsentForPhone,
   revokeConsentForStop,
 } from "./bot-intents.js";
 import { recordInboundMessage } from "./inbox.service.js";
@@ -40,7 +40,17 @@ export interface SmsConfig {
 
 export interface SendResult {
   error?: string;
+  /** Falha conhecida antes de qualquer submissão ao provider — nunca pode
+   *  apagar a prova de submissão de outra tentativa. */
+  preSendFailure?: boolean;
   success: boolean;
+  /** O transporte pode ter aceite a mensagem mas a confirmação perdeu-se. */
+  uncertain?: boolean;
+}
+
+/** Identidade da conta gateway que recebeu o inbound — sem segredos. */
+export function smsLanReplyAccount(config: SmsConfig): string {
+  return botAiReplyAccountKey(config.url, config.user);
 }
 
 function authHeader(config: SmsConfig): string {
@@ -93,8 +103,9 @@ export async function sendSms(
     textMessage: { text },
   };
 
+  let response: Response;
   try {
-    const response = await fetch(url, {
+    response = await fetch(url, {
       body: JSON.stringify(payload),
       headers: {
         Authorization: authHeader(config),
@@ -103,21 +114,31 @@ export async function sendSms(
       method: "POST",
       signal: AbortSignal.timeout(15_000),
     });
-
-    if (response.ok) {
-      return { success: true };
-    }
-    const body = await response.text();
-    return {
-      success: false,
-      error: `SMS gateway ${response.status}: ${body.slice(0, 200)}`,
-    };
   } catch (err) {
+    // Sem resposta não há prova de rejeição: o gateway pode ter aceite o
+    // SMS e a confirmação ter-se perdido (timeout/reset).
     return {
       success: false,
+      uncertain: true,
       error: err instanceof Error ? err.message : "Unknown error",
     };
   }
+
+  if (response.ok) {
+    return { success: true };
+  }
+  let body = "";
+  try {
+    body = await response.text();
+  } catch {
+    // O status HTTP já é uma rejeição confirmada; falhar só a leitura do
+    // corpo não pode reclassificá-la como entrega incerta.
+    body = "";
+  }
+  return {
+    success: false,
+    error: `SMS gateway ${response.status}: ${body.slice(0, 200)}`,
+  };
 }
 
 /** Liveness probe do gateway — GET /health existe no modo Local Server. */
@@ -144,6 +165,33 @@ export function generateSmsWebhookToken(): string {
   return randomBytes(24).toString("hex");
 }
 
+/** "ai-inbox" sem o módulo SMS: grava inbound e aplica STOP legal, sem responder. */
+async function handleInboxOnlySms(
+  prisma: PrismaClient,
+  log: FastifyBaseLogger,
+  settings: Awaited<ReturnType<typeof getOrCreateShopSettings>>,
+  fromPhone: string,
+  text: string
+): Promise<boolean> {
+  if (settings.shopMode === "ponto_only") {
+    await revokeConsentForStop(prisma, fromPhone, text, {
+      channel: "sms",
+    });
+    return false;
+  }
+  await recordInboundMessage(prisma, log, {
+    channel: "sms",
+    phone: fromPhone,
+    text,
+  }).catch((err) => log.warn({ err }, "sms: inbox record falhou"));
+  if (isStopText(text)) {
+    await revokeConsentForStop(prisma, fromPhone, text, {
+      channel: "sms",
+    });
+  }
+  return false;
+}
+
 /**
  * Processa um SMS recebido no gateway LAN: compõe a resposta via intents
  * partilhados (regras determinísticas; IA só quando o módulo "sms" está
@@ -156,7 +204,7 @@ export async function handleInboundSms(
   notifyCtx: NotifyContext | undefined,
   fromPhone: string,
   text: string
-): Promise<void> {
+): Promise<boolean> {
   const settings = await getOrCreateShopSettings(prisma);
   // Defesa em profundidade: a rota já gateia, mas uma resposta do bot
   // é um envio — grátis não envia nada (decisão 2026-11-23). "ai-inbox"
@@ -168,7 +216,7 @@ export async function handleInboundSms(
         isModuleEnabled(settings, "ai-inbox"))
     )
   ) {
-    return;
+    return false;
   }
   const modules = Array.isArray(settings.cloudEntitlements)
     ? (settings.cloudEntitlements as string[]).filter(
@@ -180,19 +228,7 @@ export async function handleInboundSms(
   // grava-se na caixa de entrada — o bot não responde. PARAR/STOP é a
   // exceção legal: revoga consentimento mesmo sem módulo.
   if (inboxEnabled && !isModuleEnabled(settings, "sms")) {
-    if (settings.shopMode === "ponto_only") {
-      await revokeConsentForStop(prisma, fromPhone, text);
-      return;
-    }
-    await recordInboundMessage(prisma, log, {
-      channel: "sms",
-      phone: fromPhone,
-      text,
-    }).catch((err) => log.warn({ err }, "sms: inbox record falhou"));
-    if (isStopText(text)) {
-      await revokeConsentForPhone(prisma, fromPhone).catch(() => undefined);
-    }
-    return;
+    return handleInboxOnlySms(prisma, log, settings, fromPhone, text);
   }
   const config = decryptSmsConfig({
     gatewayPasswordEncrypted: settings.smsGatewayPasswordEncrypted,
@@ -200,7 +236,7 @@ export async function handleInboundSms(
     gatewayUser: settings.smsGatewayUser,
   });
   if (!config) {
-    return;
+    return false;
   }
 
   const cloudToken = settings.cloudShopTokenEncrypted
@@ -212,11 +248,13 @@ export async function handleInboundSms(
       cloudToken && settings.cloudApiUrl
         ? {
             apiUrl: settings.cloudApiUrl,
+            cloudShopId: settings.cloudShopId,
             avgRepairDaysAfterPart: settings.botAvgRepairDaysAfterPart,
             botInfoText: settings.botInfoText,
             channel: "sms",
             enabled: settings.botAiEnabled,
             maxRepliesPerConv: settings.botAiMaxRepliesPerConv,
+            replyDebounceSeconds: settings.botAiReplyDebounceSeconds,
             module: "sms",
             modules,
             token: cloudToken,
@@ -244,6 +282,18 @@ export async function handleInboundSms(
     text,
   };
 
+  const sendSmsReply = async (replyText: string) => {
+    const res = await sendSms(
+      config,
+      fromPhone,
+      toSmsText(replyText),
+      settings.countryCode ?? undefined
+    );
+    if (!res.success) {
+      log.warn({ err: res.error, to: fromPhone }, "sms-bot reply failed");
+    }
+    return res;
+  };
   try {
     const out = await handleInboundMessage(ctx, msg, {
       channelLabel: "SMS",
@@ -251,18 +301,14 @@ export async function handleInboundSms(
       // POR_VALIDAR (sem localização); user.pontoSmsAllowed é o gate.
       ponto: { transport: "sms" },
       plainText: true,
-      send: async (replyText) => {
-        const res = await sendSms(
-          config,
-          fromPhone,
-          toSmsText(replyText),
-          settings.countryCode ?? undefined
-        );
-        if (!res.success) {
-          log.warn({ err: res.error, to: fromPhone }, "sms-bot reply failed");
-        }
-        return res.success;
+      replyRoute: {
+        account: smsLanReplyAccount(config),
+        transport: "sms_lan",
       },
+      send: async (replyText) => (await sendSmsReply(replyText)).success,
+      // O SMS não expõe id de provider, mas devolve a incerteza de rede —
+      // sem este canal a resposta imediata era repetida como rejeição certa.
+      sendWithId: (replyText) => sendSmsReply(replyText),
     });
     if (out && !out.sent) {
       log.warn(
@@ -275,7 +321,15 @@ export async function handleInboundSms(
         "sms-bot inbound incomplete"
       );
     }
+    // PARAR/STOP é legal: uma revogação/cancelamento que não ficou
+    // transaccionado não pode ser confirmado ao gateway — a rota devolve
+    // erro para o sms-gate reentregar até a transação ser atómica.
+    return Boolean(
+      isStopText(text) &&
+        (out?.receiptIncomplete === true || out?.handoffIncomplete === true)
+    );
   } catch (err) {
     log.warn({ err, fromPhone }, "sms-bot inbound failed");
+    return isStopText(text);
   }
 }

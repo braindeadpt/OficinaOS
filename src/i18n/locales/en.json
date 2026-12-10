@@ -3806,6 +3806,8 @@
   "lan_https_manual_remove_failed": "Could not remove the certificate.",
   "customer_edit_address": "Address",
   "customer_edit_notes": "Notes",
+  "bot_reply_debounce_label": "Wait for the customer to finish writing (seconds)",
+  "bot_reply_debounce_help": "The AI waits this many seconds without new messages and then sends one reply for the whole sequence (0–30; with 0, it replies immediately, as before).",
   "tradeSell": {
     "title": "Sell on Trade",
     "subtitle": "Create a privacy-safe draft listing in OficinaOS Trade.",

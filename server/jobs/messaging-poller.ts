@@ -56,6 +56,7 @@ export function startMessagingPoller(app: FastifyInstance): () => void {
           app.prisma,
           settings.cloudApiUrl,
           token,
+          settings.cloudShopId,
           app.log,
           notifyCtx,
           modules

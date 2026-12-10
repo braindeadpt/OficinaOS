@@ -8,9 +8,13 @@ import { getOrCreateShopSettings } from "../repositories/settings.repository.js"
 import type { DbClient } from "../repositories/types.js";
 import { isModuleEnabled } from "../utils/modules.js";
 import { createAuditLog } from "./audit.service.js";
+import type { BotAiReplyRoute } from "./bot-ai-sequences.js";
+import { botAiReplyAccountKey } from "./bot-ai-sequences.js";
 import {
   evolutionConfigFor,
+  evolutionReplyAccount,
   sendViaEvolutionAntiBan,
+  suspendEvolutionBotIfSessionClosed,
 } from "./evolution-bot.service.js";
 import {
   INBOX_CHANNEL_SMS,
@@ -22,12 +26,15 @@ import {
   decryptSmsConfig,
   type SendResult as SmsSendResult,
   sendSms,
+  smsLanReplyAccount,
 } from "./sms.service.js";
 import {
   isDefinitiveCloudError,
   sendSmsViaCloud,
+  smsCloudReplyAccount,
 } from "./sms-cloud.service.js";
 import {
+  type BeforeSendHook,
   resolveWhatsAppChannel,
   sendWhatsAppText,
 } from "./whatsapp-channel.js";
@@ -704,22 +711,103 @@ async function rascunharResposta(
 
 // ─── enviar_rascunho ─────────────────────────────────────────────────
 
+async function sendPinnedSmsForConversation(args: {
+  beforeSend?: BeforeSendHook;
+  draftId: string;
+  local: ReturnType<typeof decryptSmsConfig>;
+  replyRoute: BotAiReplyRoute;
+  settings: Awaited<ReturnType<typeof getOrCreateShopSettings>>;
+  text: string;
+  to: string;
+}): Promise<SmsSendResult> {
+  const { beforeSend, draftId, local, replyRoute, settings, text, to } = args;
+  if (replyRoute.transport === "sms_cloud") {
+    const cloudApiUrl = settings.cloudApiUrl;
+    const cloudToken = settings.cloudShopTokenEncrypted
+      ? decryptSecret(settings.cloudShopTokenEncrypted)
+      : null;
+    const cloudShopId = settings.cloudShopId;
+    const wrongAccount =
+      !(replyRoute.account && cloudApiUrl && cloudToken && cloudShopId) ||
+      smsCloudReplyAccount(cloudApiUrl, cloudShopId) !== replyRoute.account;
+    if (wrongAccount) {
+      return {
+        error: "conta SMS Cloud de origem indisponível",
+        preSendFailure: true,
+        success: false,
+      };
+    }
+    if (beforeSend && !(await beforeSend().catch(() => false))) {
+      return { error: "cancelado", preSendFailure: true, success: false };
+    }
+    // Sem fallback LAN numa resposta pinned: o cliente tem de receber pelo
+    // mesmo transporte por onde escreveu, mesmo que a Cloud falhe.
+    return sendSmsViaCloud(
+      { apiUrl: cloudApiUrl, token: cloudToken },
+      { dedupeId: `draft:${draftId}`, text, to }
+    );
+  }
+  // Um SMS inbound só pode ter chegado pelo gateway LAN. A resposta
+  // diferida nunca troca para a conta Cloud nem para outro aparelho.
+  const wrongAccount =
+    replyRoute.transport !== "sms_lan" ||
+    !replyRoute.account ||
+    !local ||
+    smsLanReplyAccount(local) !== replyRoute.account;
+  if (wrongAccount) {
+    return {
+      error: "conta SMS de origem indisponível",
+      preSendFailure: true,
+      success: false,
+    };
+  }
+  if (beforeSend && !(await beforeSend().catch(() => false))) {
+    return { error: "cancelado", preSendFailure: true, success: false };
+  }
+  return sendSms(local, to, text, settings.countryCode ?? undefined);
+}
+
 /** Envia por SMS o transporte configurado (Cloud Pro → gateway LAN). */
 async function sendSmsForConversation(
   settings: Awaited<ReturnType<typeof getOrCreateShopSettings>>,
   to: string,
   text: string,
-  draftId: string
+  draftId: string,
+  beforeSend?: BeforeSendHook,
+  replyRoute?: BotAiReplyRoute
 ): Promise<SmsSendResult> {
   // SEC #164 — o gateway LAN também é Pro: com o módulo sms revogado a
   // resposta da caixa de entrada não sai por transporte nenhum.
   if (!isModuleEnabled(settings, "sms")) {
-    return { error: "SMS indisponível: módulo sms inativo", success: false };
+    return {
+      error: "SMS indisponível: módulo sms inativo",
+      preSendFailure: true,
+      success: false,
+    };
+  }
+  const local = decryptSmsConfig({
+    gatewayPasswordEncrypted: settings.smsGatewayPasswordEncrypted,
+    gatewayUrl: settings.smsGatewayUrl,
+    gatewayUser: settings.smsGatewayUser,
+  });
+  if (replyRoute) {
+    return sendPinnedSmsForConversation({
+      beforeSend,
+      draftId,
+      local,
+      replyRoute,
+      settings,
+      text,
+      to,
+    });
   }
   const cloudToken = settings.cloudShopTokenEncrypted
     ? decryptSecret(settings.cloudShopTokenEncrypted)
     : null;
   if (isModuleEnabled(settings, "sms") && settings.cloudApiUrl && cloudToken) {
+    if (beforeSend && !(await beforeSend().catch(() => false))) {
+      return { error: "cancelado", success: false };
+    }
     const res = await sendSmsViaCloud(
       { apiUrl: settings.cloudApiUrl, token: cloudToken },
       { dedupeId: `draft:${draftId}`, text, to }
@@ -730,16 +818,18 @@ async function sendSmsForConversation(
     // Só erro definitivo cai para o gateway LAN — erro de rede/5xx pode
     // significar envio aceite cuja confirmação se perdeu (outbox §E).
     if (!isDefinitiveCloudError(res.error)) {
-      return { error: res.error, success: false };
+      return {
+        error: res.error,
+        success: false,
+        ...(res.uncertain ? { uncertain: true } : {}),
+      };
     }
   }
-  const local = decryptSmsConfig({
-    gatewayPasswordEncrypted: settings.smsGatewayPasswordEncrypted,
-    gatewayUrl: settings.smsGatewayUrl,
-    gatewayUser: settings.smsGatewayUser,
-  });
   if (!local) {
     return { error: "SMS não configurado", success: false };
+  }
+  if (beforeSend && !(await beforeSend().catch(() => false))) {
+    return { error: "cancelado", success: false };
   }
   return sendSms(local, to, text, settings.countryCode ?? undefined);
 }
@@ -984,8 +1074,128 @@ export async function sendApprovedDraft(
   return ok({ enviado: true, rascunho_id: draftId });
 }
 
+function pinnedMetaAccountMatches(
+  settings: Awaited<ReturnType<typeof getOrCreateShopSettings>>,
+  resolved: NonNullable<ReturnType<typeof resolveWhatsAppChannel>>,
+  replyRoute: BotAiReplyRoute
+): boolean {
+  if (resolved.mode === "evolution" || !replyRoute.account) {
+    return false;
+  }
+  const phoneNumberId =
+    resolved.mode === "local"
+      ? resolved.config.phoneNumberId
+      : settings.whatsappPhoneNumberId;
+  return Boolean(
+    phoneNumberId && botAiReplyAccountKey(phoneNumberId) === replyRoute.account
+  );
+}
+
+/** Valida/envia a rota WhatsApp pinned no inbound. Null significa Meta
+ *  oficial válida — o envio segue o caminho comum da janela de 24h. */
+async function pinnedWhatsAppRouteResult(args: {
+  beforePresence?: BeforeSendHook;
+  beforeSend?: BeforeSendHook;
+  draftId: string;
+  log: FastifyBaseLogger;
+  phone: string;
+  prisma: PrismaClient;
+  replyRoute: BotAiReplyRoute;
+  resolved: NonNullable<ReturnType<typeof resolveWhatsAppChannel>>;
+  settings: Awaited<ReturnType<typeof getOrCreateShopSettings>>;
+  signal?: AbortSignal;
+  text: string;
+}): Promise<{
+  error?: string;
+  preSendFailure?: boolean;
+  success: boolean;
+  uncertain?: boolean;
+} | null> {
+  const {
+    beforePresence,
+    beforeSend,
+    draftId,
+    log,
+    phone,
+    prisma,
+    replyRoute,
+    resolved,
+    settings,
+    signal,
+    text,
+  } = args;
+  if (replyRoute.transport === "evolution") {
+    const config = evolutionConfigFor(settings);
+    const wrongAccount =
+      resolved.mode !== "evolution" ||
+      !config ||
+      !replyRoute.account ||
+      evolutionReplyAccount(config) !== replyRoute.account;
+    if (wrongAccount) {
+      return Promise.resolve({
+        error: "conta Evolution de origem indisponível",
+        preSendFailure: true,
+        success: false,
+      });
+    }
+    const actor = draftId.startsWith("bot-ai-") ? "bot" : "staff";
+    const result = await sendViaEvolutionAntiBan(
+      prisma,
+      log,
+      config,
+      phone,
+      text,
+      settings.whatsappBotDailyCap ?? 200,
+      signal,
+      beforeSend,
+      actor,
+      beforePresence
+    );
+    if (actor === "bot" && !result.success) {
+      await suspendEvolutionBotIfSessionClosed({
+        config,
+        log,
+        phone,
+        prisma,
+        text,
+      }).catch((err) =>
+        log.warn({ err }, "evolution-bot deferred suspend failed")
+      );
+    }
+    return result;
+  }
+  if (replyRoute.transport !== "whatsapp_meta") {
+    return Promise.resolve({
+      error: "transporte de origem desconhecido",
+      preSendFailure: true,
+      success: false,
+    });
+  }
+  if (resolved.mode === "evolution") {
+    return Promise.resolve({
+      error: "canal Meta de origem indisponível",
+      preSendFailure: true,
+      success: false,
+    });
+  }
+  if (!pinnedMetaAccountMatches(settings, resolved, replyRoute)) {
+    return Promise.resolve({
+      error: "conta Meta de origem indisponível",
+      preSendFailure: true,
+      success: false,
+    });
+  }
+  return Promise.resolve(null);
+}
+
+function preSendFailureResult(result: { preSendFailure?: boolean }): {
+  preSendFailure?: boolean;
+} {
+  return result.preSendFailure === true ? { preSendFailure: true } : {};
+}
+
 /** Escolhe o transporte da conversa com as regras do canal (§G.5). */
-async function sendConversationText(
+export async function sendConversationText(
   prisma: PrismaClient,
   log: FastifyBaseLogger,
   settings: Awaited<ReturnType<typeof getOrCreateShopSettings>>,
@@ -994,7 +1204,10 @@ async function sendConversationText(
   lastInboundAt: Date | null,
   text: string,
   draftId: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  beforeSend?: BeforeSendHook,
+  replyRoute?: BotAiReplyRoute,
+  beforePresence?: BeforeSendHook
 ): Promise<{
   error?: string;
   messageId?: string;
@@ -1005,24 +1218,54 @@ async function sendConversationText(
     retryable?: boolean;
     subcode?: number;
   };
+  preSendFailure?: boolean;
   success: boolean;
+  uncertain?: boolean;
 }> {
   if (channel === INBOX_CHANNEL_SMS) {
     return sendSmsForConversation(
       settings,
       `+${phone.replace(LEADING_PLUS_RE, "")}`,
       text,
-      draftId
+      draftId,
+      beforeSend,
+      replyRoute
     );
   }
   const resolved = resolveWhatsAppChannel(settings);
   if (!resolved) {
-    return { error: "WhatsApp não configurado", success: false };
+    return {
+      error: "WhatsApp não configurado",
+      preSendFailure: true,
+      success: false,
+    };
+  }
+  if (replyRoute) {
+    const pinned = await pinnedWhatsAppRouteResult({
+      beforePresence,
+      beforeSend,
+      draftId,
+      log,
+      phone,
+      prisma,
+      replyRoute,
+      resolved,
+      settings,
+      signal,
+      text,
+    });
+    if (pinned) {
+      return pinned;
+    }
   }
   if (resolved.mode === "evolution") {
     const config = evolutionConfigFor(settings);
     if (!config) {
-      return { error: "Evolution não configurada", success: false };
+      return {
+        error: "Evolution não configurada",
+        preSendFailure: true,
+        success: false,
+      };
     }
     // Anti-ban Evolution: presença + atraso + limites partilhados do bot.
     return sendViaEvolutionAntiBan(
@@ -1032,7 +1275,10 @@ async function sendConversationText(
       phone,
       text,
       settings.whatsappBotDailyCap ?? 200,
-      signal
+      signal,
+      beforeSend,
+      draftId.startsWith("bot-ai-sequence:") ? "bot" : "staff",
+      beforePresence
     );
   }
   // Meta oficial: texto livre só dentro da janela de 24h — fora dela o
@@ -1043,6 +1289,7 @@ async function sendConversationText(
     return {
       error:
         "fora da janela de 24h da Meta — só templates podem reabrir a conversa",
+      preSendFailure: true,
       success: false,
     };
   }
@@ -1052,13 +1299,17 @@ async function sendConversationText(
     phone,
     text,
     settings.countryCode ?? undefined,
-    settings
+    settings,
+    beforeSend,
+    replyRoute?.transport === "whatsapp_meta" ? replyRoute.account : undefined
   );
   return {
     error: res.error,
     ...(res.messageId ? { messageId: res.messageId } : {}),
     ...(res.metaError ? { metaError: res.metaError } : {}),
     success: res.success,
+    ...preSendFailureResult(res),
+    ...("uncertain" in res && res.uncertain ? { uncertain: true } : {}),
   };
 }
 

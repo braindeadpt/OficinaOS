@@ -99,6 +99,10 @@ describe("pollWhatsAppInbound — fila Meta com transporte Evolution", () => {
     expect(mocks.handleInboundMessage).toHaveBeenCalledTimes(1);
     const call = mocks.handleInboundMessage.mock.calls[0];
     expect(call?.[1]).toMatchObject({ id: "m-stop" });
+    expect(call?.[0]).toMatchObject({
+      ai: { channel: "whatsapp" },
+      inbox: { channel: "whatsapp" },
+    });
     expect(await call?.[2]?.send("x")).toBe(true); // send suprimido
     expect(call?.[2]?.allowQuoteDecision).toBe(false);
     expect(mocks.sendWhatsAppText).not.toHaveBeenCalled();
@@ -127,10 +131,30 @@ describe("pollWhatsAppInbound — fila Meta com transporte Evolution", () => {
       real.handleInboundMessage as never
     );
     const customerUpdate = vi.fn(async () => ({}));
-    const prismaReal = {
+    const tx = {
+      $executeRaw: vi.fn(),
       $queryRaw: vi.fn(async () => [
         { id: "c1", name: "Ana", phone: "900000001" },
       ]),
+      botAiReplySequence: {
+        create: vi.fn(async () => ({ id: "seq" })),
+        findMany: vi.fn(async () => []),
+        update: vi.fn(),
+        updateMany: vi.fn(async () => ({ count: 0 })),
+      },
+      botAiReplySequenceMessage: { deleteMany: vi.fn() },
+      botInboundReceipt: {
+        findUnique: vi.fn(async () => null),
+        upsert: vi.fn(async () => ({})),
+      },
+      customer: { update: customerUpdate },
+      shopSettings: {
+        findUnique: vi.fn(async () => ({ countryCode: "PT" })),
+      },
+    };
+    const prismaReal = {
+      $transaction: vi.fn(async (fn) => fn(tx)),
+      $queryRaw: tx.$queryRaw,
       botInboundReceipt: {
         findUnique: vi.fn(async () => null),
         upsert: vi.fn(async (args: { create: Record<string, unknown> }) => ({
@@ -185,7 +209,7 @@ describe("pollWhatsAppInbound — fila Meta com transporte Evolution", () => {
     mocks.cloudFetch.mockResolvedValueOnce({
       body: {
         messages: [
-          { fromPhone: "351900000001", id: "m-stop", text: "stop" },
+          { fromPhone: "351900000001", id: "m-stop-suspended", text: "stop" },
           { fromPhone: "351900000002", id: "m-sim", text: "SIM" },
         ],
       },
@@ -194,7 +218,7 @@ describe("pollWhatsAppInbound — fila Meta com transporte Evolution", () => {
     await pollWhatsAppInbound(prisma, "https://cloud", "tok", log, undefined);
     expect(mocks.handleInboundMessage).toHaveBeenCalledTimes(1);
     expect(mocks.handleInboundMessage.mock.calls[0]?.[1]).toMatchObject({
-      id: "m-stop",
+      id: "m-stop-suspended",
     });
   });
 
@@ -442,21 +466,29 @@ describe("pollWhatsAppInbound — sunset sem canal nem ai-inbox", () => {
     });
     mocks.resolveWhatsAppChannel.mockReturnValue(null);
     const customerUpdate = vi.fn(async () => ({}));
-    const prismaReal = {
+    const sequenceCreate = vi.fn(async () => ({ id: "seq" }));
+    const tx = {
+      $executeRaw: vi.fn(async () => 1),
       $queryRaw: vi.fn(async () => [
         { id: "c1", name: "Ana", phone: "900000001" },
       ]),
+      botAiReplySequence: {
+        create: sequenceCreate,
+        findMany: vi.fn(async () => []),
+        updateMany: vi.fn(async () => ({ count: 0 })),
+      },
+      botAiReplySequenceMessage: { deleteMany: vi.fn(async () => ({})) },
       botInboundReceipt: {
         findUnique: vi.fn(async () => null),
-        upsert: vi.fn(async (args: { create: Record<string, unknown> }) => ({
-          id: "receipt-1",
-          ...args.create,
-        })),
+        upsert: vi.fn(async () => ({})),
       },
       customer: { update: customerUpdate },
       shopSettings: {
         findUnique: vi.fn(async () => ({ countryCode: "PT" })),
       },
+    };
+    const prismaReal = {
+      $transaction: vi.fn(async (fn) => fn(tx)),
     } as never;
     mocks.cloudFetch
       .mockResolvedValueOnce({
@@ -482,6 +514,7 @@ describe("pollWhatsAppInbound — sunset sem canal nem ai-inbox", () => {
       data: { whatsappConsent: false, whatsappConsentAt: null },
       where: { id: "c1" },
     });
+    expect(sequenceCreate).toHaveBeenCalledTimes(3);
     expect(mocks.handleInboundMessage).not.toHaveBeenCalled();
     expect(mocks.cloudFetch).toHaveBeenLastCalledWith(
       "https://cloud",
