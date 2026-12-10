@@ -481,10 +481,25 @@ jobs:
             -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/LOG=`"$env:RUNNER_TEMP\inno-1027.log`"" -PassThru
           if (-not $p.WaitForExit(600000)) { throw "setup v1.0.27 expirou" }
           if ($p.ExitCode -ne 0) {
-            echo "setup v1.0.27 saiu com $($p.ExitCode) - race conhecida no Start-Service do instalador antigo; re-corro setup-service.ps1 (idempotente)"
-            Start-Sleep -Seconds 10
+            echo "setup v1.0.27 saiu com $($p.ExitCode) - diagnostico + retry"
+            Get-Process postgres -ErrorAction SilentlyContinue | Select-Object Id, ProcessName, StartTime | Format-Table
+            netstat -ano | findstr ":5433"
+            $pgData = 'C:\ProgramData\OficinaOS\data'
+            if (Test-Path "$pgData\postmaster.pid") { Get-Content "$pgData\postmaster.pid" -TotalCount 3 }
+            sc.exe qc OficinaOS-DB
+            # zombie do pg_ctl stop: postgres vivo segura a porta / o pid
+            Get-Process postgres -ErrorAction SilentlyContinue | Stop-Process -Force
+            Remove-Item "$pgData\postmaster.pid" -Force -ErrorAction SilentlyContinue
+            Start-Sleep -Seconds 5
             & powershell.exe -NoProfile -ExecutionPolicy Bypass -File 'C:\Program Files\OficinaOS\tools\setup-service.ps1'
-            if ($LASTEXITCODE -ne 0) { throw "setup-service.ps1 v1.0.27 falhou também no retry ($LASTEXITCODE)" }
+            if ($LASTEXITCODE -ne 0) {
+              # captura o erro real do postgres em primeiro plano
+              & 'C:\Program Files\OficinaOS\pgsql\bin\pg_ctl.exe' -D $pgData -l "$env:RUNNER_TEMP\pg-ctl-manual.log" start
+              Get-Content "$env:RUNNER_TEMP\pg-ctl-manual.log" -ErrorAction SilentlyContinue | Select-Object -Last 25
+              Get-EventLog -LogName Application -Newest 20 -EntryType Error -ErrorAction SilentlyContinue |
+                Where-Object { $_.Source -match 'postgres|OficinaOS|PostgreSQL' } | Format-List | Out-String -Width 200
+              throw "setup-service.ps1 v1.0.27 falhou também no retry ($LASTEXITCODE)"
+            }
           }
           $health = $null
           $deadline = (Get-Date).AddSeconds(120)
