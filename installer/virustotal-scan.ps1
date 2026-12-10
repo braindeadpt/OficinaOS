@@ -58,26 +58,35 @@ function Invoke-VtGet {
 }
 
 function Invoke-VtUpload {
-    param([string]$Uri, [string]$Path)
+    # Upload via curl.exe (in-box no Windows 10+ e nos runners): streaming real
+    # do disco, multipart no formato exato que o handler App Engine da VT espera
+    # e Content-Length correto. O HttpClient do .NET Framework serializa o
+    # multipart de forma incompatível com o endpoint de ficheiros grandes —
+    # era a causa do HTTP 400 no envio do instalador (~296 MB).
+    param([string]$Uri, [string]$Path, [int]$TimeoutMinutes = 20)
     Wait-VirusTotalTurn -SpacingSeconds $RequestSpacingSeconds
-    $response = $null
-    $multipart = $null
-    $stream = $null
+    $outFile = Join-Path $env:TEMP ("vt-upload-" + [Guid]::NewGuid().ToString("N") + ".json")
     try {
-        $stream = [System.IO.File]::OpenRead((Resolve-Path $Path).Path)
-        $fileContent = [System.Net.Http.StreamContent]::new($stream)
-        $fileContent.Headers.ContentType = [System.Net.Http.Headers.MediaTypeHeaderValue]::Parse("application/octet-stream")
-        $multipart = [System.Net.Http.MultipartFormDataContent]::new()
-        $multipart.Add($fileContent, "file", [System.IO.Path]::GetFileName($Path))
-        $response = $client.PostAsync($Uri, $multipart).GetAwaiter().GetResult()
-        $body = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
-        return @{ StatusCode = [int]$response.StatusCode; Body = $body; Error = $null }
+        $curlArgs = @(
+            "-sS", "--fail-with-body",
+            "--max-time", ([string]($TimeoutMinutes * 60)),
+            "-o", $outFile,
+            "-w", "%{http_code}",
+            "--header", "x-apikey: $apiKey",
+            "--header", "accept: application/json",
+            "--form", "file=@`"" + (Resolve-Path $Path).Path + "`"",
+            $Uri
+        )
+        $code = & curl.exe @curlArgs 2>$null
+        $body = ""
+        if (Test-Path $outFile) { $body = [System.IO.File]::ReadAllText($outFile) }
+        $statusCode = 0
+        [void][int]::TryParse([string]$code, [ref]$statusCode)
+        return @{ StatusCode = $statusCode; Body = $body; Error = $null }
     } catch {
         return @{ StatusCode = 0; Body = ""; Error = $_.Exception.Message }
     } finally {
-        if ($response) { $response.Dispose() }
-        if ($multipart) { $multipart.Dispose() }
-        if ($stream) { $stream.Dispose() }
+        Remove-Item $outFile -Force -ErrorAction SilentlyContinue
     }
 }
 
@@ -194,34 +203,52 @@ function Test-VtFile {
         return $result
     }
 
-    $uploadUri = "https://www.virustotal.com/api/v3/files"
-    if ($item.Length -gt 32MB) {
-        $urlResp = Invoke-VtGet "https://www.virustotal.com/api/v3/files/upload_url"
-        if ($urlResp.StatusCode -ne 200) {
-            $result.State = "Erro API"
-            $result.Note = "upload_url: HTTP $($urlResp.StatusCode)"
-            return $result
+    # Cada upload_url é de uso único — em cada tentativa (incluindo retries)
+    # pede-se um URL novo. O corpo da resposta é incluído na nota de erro
+    # (truncado) porque a VT devolve a causa exata no JSON/texto.
+    $large = $item.Length -gt 32MB
+    $maxAttempts = 2
+    $upload = $null
+    $detail = ""
+    for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+        $uploadUri = "https://www.virustotal.com/api/v3/files"
+        if ($large) {
+            $urlResp = Invoke-VtGet "https://www.virustotal.com/api/v3/files/upload_url"
+            if ($urlResp.StatusCode -ne 200) {
+                $result.State = "Erro API"
+                $result.Note = "upload_url: HTTP $($urlResp.StatusCode)"
+                return $result
+            }
+            $urlJson = ConvertFrom-VtJson $urlResp.Body
+            if ($urlJson -eq $null -or [string]::IsNullOrWhiteSpace([string]$urlJson.data)) {
+                $result.State = "Erro API"
+                $result.Note = "upload_url: resposta inválida"
+                return $result
+            }
+            $uploadUri = [string]$urlJson.data
+            $parsedUploadUri = $null
+            if (-not [Uri]::TryCreate($uploadUri, [UriKind]::Absolute, [ref]$parsedUploadUri) -or
+                $parsedUploadUri.Scheme -ne [Uri]::UriSchemeHttps) {
+                $result.State = "Erro API"
+                $result.Note = "upload_url: esperado um URL HTTPS absoluto"
+                return $result
+            }
         }
-        $urlJson = ConvertFrom-VtJson $urlResp.Body
-        if ($urlJson -eq $null -or [string]::IsNullOrWhiteSpace([string]$urlJson.data)) {
-            $result.State = "Erro API"
-            $result.Note = "upload_url: resposta inválida"
-            return $result
-        }
-        $uploadUri = [string]$urlJson.data
-        $parsedUploadUri = $null
-        if (-not [Uri]::TryCreate($uploadUri, [UriKind]::Absolute, [ref]$parsedUploadUri) -or
-            $parsedUploadUri.Scheme -ne [Uri]::UriSchemeHttps) {
-            $result.State = "Erro API"
-            $result.Note = "upload_url: esperado um URL HTTPS absoluto"
-            return $result
-        }
-    }
 
-    Write-Host "[VT] a enviar $display ($sizeMb MB) para análise..."
-    $upload = Invoke-VtUpload -Uri $uploadUri -Path $item.FullName
-    if ($upload.StatusCode -lt 200 -or $upload.StatusCode -ge 300) {
+        Write-Host "[VT] a enviar $display ($sizeMb MB) para análise (tentativa $attempt de $maxAttempts)..."
+        $upload = Invoke-VtUpload -Uri $uploadUri -Path $item.FullName
+        if ($upload.StatusCode -ge 200 -and $upload.StatusCode -lt 300) { break }
         $detail = if ($upload.Error) { $upload.Error } else { "HTTP $($upload.StatusCode)" }
+        $bodySnippet = ""
+        if (-not [string]::IsNullOrWhiteSpace($upload.Body)) {
+            $bodySnippet = $upload.Body -replace "`r?`n", " "
+            if ($bodySnippet.Length -gt 240) { $bodySnippet = $bodySnippet.Substring(0, 240) + "…" }
+            $detail = "$detail — $bodySnippet"
+        }
+        Write-Host "[VT] tentativa $attempt falhou: $detail"
+        if (-not $large) { break }  # ficheiros pequenos: um 4xx do endpoint /files não melhora com retry
+    }
+    if ($upload -eq $null -or $upload.StatusCode -lt 200 -or $upload.StatusCode -ge 300) {
         $result.State = "Erro API"
         $result.Note = "upload: $detail"
         return $result
