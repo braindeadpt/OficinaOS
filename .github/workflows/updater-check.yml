@@ -13,10 +13,7 @@ on:
       - scripts/harden-lan-https.ps1
       - scripts/lan-https-windows-security.test.ps1
       - server/services/windows-lan-security.ts
-      - installer/setup-service.ps1
-      - installer/oficinaos.iss
-      - installer/tray/OficinaOSTray.cs
-      - installer/build-windows.ps1
+      - installer/**
       - .github/workflows/release.yml
       - .github/workflows/updater-check.yml
   workflow_dispatch:
@@ -98,3 +95,120 @@ jobs:
           } finally {
             Get-Process OficinaOSTray -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
           }
+
+  silent-install:
+    name: Silent install in clean VM (Windows PowerShell 5.1)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Assemble installer with real payload from latest release
+        # O payload (app/bun/pgsql) vem do zip portable da ultima release —
+        # rebuildar aqui custava ~15min e o que esta sob teste neste job sao
+        # os ficheiros installer/ do PR. O passo replica a montagem do job
+        # "setup" da release.yml, incluindo as DLLs VC++ app-local.
+        shell: powershell
+        run: |
+          Invoke-WebRequest -UseBasicParsing "https://github.com/${{ github.repository }}/releases/latest/download/oficinaos-portable.zip" `
+            -OutFile "$env:RUNNER_TEMP\portable.zip"
+          Expand-Archive "$env:RUNNER_TEMP\portable.zip" "$env:RUNNER_TEMP\portable"
+          $payload = "$env:RUNNER_TEMP\portable\oficinaos-portable"
+          $s = "installer\stage-silent"
+          New-Item -ItemType Directory -Force "$s\app", "$s\bun", "$s\pgsql", "$s\tools" | Out-Null
+          foreach ($d in @('app','bun','pgsql')) {
+            robocopy (Join-Path $payload $d) (Join-Path $s $d) /E /NFL /NDL /NJH /NJS /NP | Out-Null
+            if ($LASTEXITCODE -ge 8) { throw "robocopy $d falhou: $LASTEXITCODE" }
+          }
+          foreach ($dll in @('vcruntime140.dll','vcruntime140_1.dll','msvcp140.dll')) {
+            $src = Join-Path "$env:SystemRoot\System32" $dll
+            if (-not (Test-Path $src)) { throw "VC++ runtime em falta no runner: $dll" }
+            Copy-Item $src (Join-Path "$s\pgsql\bin" $dll)
+          }
+          Copy-Item installer\setup-service.ps1, installer\backup.ps1, installer\recover-access.ps1, installer\WinSW.NET4.xml "$s\tools\"
+          Invoke-WebRequest -UseBasicParsing "https://github.com/winsw/winsw/releases/download/v2.12.0/WinSW.NET4.exe" `
+            -OutFile "$s\tools\WinSW.NET4.exe"
+          $global:LASTEXITCODE = 0
+
+      - name: Install Inno Setup 6 + compile installer
+        shell: powershell
+        run: |
+          choco install innosetup --no-progress -y
+          .\installer\build-windows.ps1 -Version "v1.2.3-ci" -SourceDir "stage-silent"
+
+      - name: Run silent install (VERYSILENT, like winget validation)
+        # Replica o teste da Microsoft no winget: instalador direto, silencioso,
+        # conduzido por Windows PowerShell 5.1 (shell: powershell, nao pwsh).
+        shell: powershell
+        run: |
+          $innoLog = "$env:RUNNER_TEMP\silent-inno.log"
+          $installArgs = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/LOG=`"$innoLog`"")
+          $proc = Start-Process -FilePath (Resolve-Path "dist\OficinaOS-Setup.exe").Path `
+            -ArgumentList $installArgs -PassThru
+          if (-not $proc.WaitForExit(600000)) {
+            $code = 'timeout'
+          } else {
+            $code = $proc.ExitCode
+          }
+          [ordered]@{ exitCode = $code; finishedAt = (Get-Date).ToString('o') } |
+            ConvertTo-Json | Set-Content "$env:RUNNER_TEMP\install-result.json"
+
+      - name: Verify .env, database, services and health
+        shell: powershell
+        run: |
+          $v = [ordered]@{}
+          $envFile = 'C:\Program Files\OficinaOS\app\.env'
+          $v.envExists = Test-Path $envFile
+          $v.envHasDatabaseUrl = $v.envExists -and [bool]([IO.File]::ReadAllText($envFile) -match 'DATABASE_URL=postgresql')
+          $v.pgVersionExists = Test-Path 'C:\ProgramData\OficinaOS\data\PG_VERSION'
+          $v.services = [ordered]@{}
+          foreach ($name in @('OficinaOS','OficinaOS-DB')) {
+            $svc = Get-Service -Name $name -ErrorAction SilentlyContinue
+            $v.services[$name] = if ($svc) { $svc.Status.ToString() } else { 'missing' }
+          }
+          $v.health = $null
+          $deadline = (Get-Date).AddSeconds(30)
+          while ((Get-Date) -lt $deadline -and $v.health -ne 200) {
+            try {
+              $v.health = (Invoke-WebRequest -UseBasicParsing http://localhost:4000/health -TimeoutSec 10).StatusCode
+            } catch {
+              Start-Sleep -Seconds 2
+            }
+          }
+          $v | ConvertTo-Json -Depth 3 | Set-Content "$env:RUNNER_TEMP\verification.json"
+
+      - name: Collect diagnostics
+        if: always()
+        shell: powershell
+        run: |
+          $out = "$env:RUNNER_TEMP\diag"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          foreach ($f in @("$env:RUNNER_TEMP\install-result.json","$env:RUNNER_TEMP\verification.json","$env:RUNNER_TEMP\silent-inno.log")) {
+            if (Test-Path $f) { Copy-Item $f $out }
+          }
+          if (Test-Path 'C:\ProgramData\OficinaOS\logs') {
+            Copy-Item 'C:\ProgramData\OficinaOS\logs' (Join-Path $out 'oficinaos-logs') -Recurse -Force
+          }
+
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: silent-install-diagnostics
+          path: ${{ runner.temp }}/diag
+          retention-days: 14
+
+      - name: Assert silent installation succeeded
+        shell: powershell
+        run: |
+          $r = Get-Content "$env:RUNNER_TEMP\install-result.json" -Raw | ConvertFrom-Json
+          if ($r.exitCode -ne 0) { throw "instalador saiu com $($r.exitCode) (esperado 0)" }
+          $v = Get-Content "$env:RUNNER_TEMP\verification.json" -Raw | ConvertFrom-Json
+          if (-not $v.envExists) { throw "app\.env nao foi criado" }
+          if (-not $v.envHasDatabaseUrl) { throw "app\.env sem DATABASE_URL postgres" }
+          if (-not $v.pgVersionExists) { throw "base de dados nao preparada (PG_VERSION em falta)" }
+          foreach ($name in @('OficinaOS','OficinaOS-DB')) {
+            if ($v.services.$name -ne 'Running') { throw "servico $name esta $($v.services.$name), esperado Running" }
+          }
+          if ($v.health -ne 200) { throw "health da app nao respondeu 200 (ultimo: $($v.health))" }
+          Write-Output "Instalacao silenciosa validada: exit 0, .env, BD, servicos Running, health 200."
