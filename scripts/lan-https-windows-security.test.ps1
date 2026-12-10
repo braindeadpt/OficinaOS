@@ -117,7 +117,8 @@ try {
   $keyPath = Join-Path $aclRoot 'manual-key.pem'
   & icacls.exe $aclRoot /grant '*S-1-5-32-545:(OI)(CI)R' | Out-Null
   if ($LASTEXITCODE -ne 0) { throw 'Nao foi possivel preparar a ACL do diretorio' }
-  & icacls.exe $keyPath /grant '*S-1-5-32-545:R' '*S-1-5-11:R' /deny '*S-1-5-32-544:X' | Out-Null
+  # X e um direito avancado do icacls e precisa de parentesis.
+  & icacls.exe $keyPath /grant '*S-1-5-32-545:R' '*S-1-5-11:R' /deny '*S-1-5-32-544:(X)' | Out-Null
   if ($LASTEXITCODE -ne 0) { throw 'Nao foi possivel preparar a ACL da chave' }
 
   $rc = Invoke-ScriptFile $aclScript @('-Path', $aclRoot)
