@@ -2916,6 +2916,8 @@
     "pending_open_job": "Abrir reparación",
     "vendus_api_key_placeholder": "Clave API de Vendus",
     "vendus_key_required": "Pegue primero la clave API de Vendus.",
+    "vendus_choose_mode": "Elija el modo",
+    "vendus_mode_required": "Elija el modo de Vendus explícitamente: el modo de la conexión nunca se asume.",
     "vendus_lookup": "encontrar registros",
     "vendus_lookup_failed": "No se pudo validar la clave ni cargar los registros de Vendus.",
     "vendus_connected_hint": "Para cambiar el registro o el método de pago, pegue la clave API nuevamente.",

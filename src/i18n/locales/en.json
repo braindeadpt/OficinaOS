@@ -2916,6 +2916,8 @@
     "pending_open_job": "Open repair",
     "vendus_api_key_placeholder": "Vendus API key",
     "vendus_key_required": "Paste the Vendus API key first.",
+    "vendus_choose_mode": "Choose the mode",
+    "vendus_mode_required": "Choose the Vendus mode explicitly — the connection mode is never assumed.",
     "vendus_lookup": "Find registers",
     "vendus_lookup_failed": "Could not validate the key or load the Vendus registers.",
     "vendus_connected_hint": "To change the register or payment method, paste the API key again.",

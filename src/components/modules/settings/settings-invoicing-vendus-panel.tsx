@@ -21,16 +21,17 @@ interface SettingsInvoicingVendusPanelProps {
   connected: boolean;
   error: string | null;
   isDemo: boolean;
-  mode: "normal" | "tests";
+  mode: "" | "normal" | "tests";
   onApiKeyChange: (value: string) => void;
   onDirty: () => void;
   onLookup: () => void;
-  onModeChange: (value: "normal" | "tests") => void;
+  onModeChange: (value: "" | "normal" | "tests") => void;
   onPaymentMethodChange: (value: string) => void;
   onRegisterChange: (value: string) => void;
   options: VendusOptions | null;
   paymentMethodId: string;
   registerId: string;
+  saving: boolean;
 }
 
 export default function SettingsInvoicingVendusPanel({
@@ -50,6 +51,7 @@ export default function SettingsInvoicingVendusPanel({
   options,
   paymentMethodId,
   registerId,
+  saving,
 }: SettingsInvoicingVendusPanelProps) {
   const { t } = useTranslation();
   const apiRegisters =
@@ -66,7 +68,7 @@ export default function SettingsInvoicingVendusPanel({
       >
         <Input
           autoComplete="off"
-          disabled={isDemo}
+          disabled={isDemo || saving}
           onChange={(e) => onApiKeyChange(e.target.value)}
           placeholder={
             connected
@@ -102,7 +104,7 @@ export default function SettingsInvoicingVendusPanel({
         <>
           <Field label={t("invoicing.vendus_register")}>
             <Select
-              disabled={isDemo}
+              disabled={isDemo || saving}
               onChange={(e) => {
                 onRegisterChange(e.target.value);
                 onDirty();
@@ -119,7 +121,7 @@ export default function SettingsInvoicingVendusPanel({
           </Field>
           <Field label={t("invoicing.vendus_payment_method")}>
             <Select
-              disabled={isDemo}
+              disabled={isDemo || saving}
               onChange={(e) => {
                 onPaymentMethodChange(e.target.value);
                 onDirty();
@@ -138,13 +140,14 @@ export default function SettingsInvoicingVendusPanel({
           </Field>
           <Field label={t("invoicing.vendus_mode")}>
             <Select
-              disabled={isDemo}
+              disabled={isDemo || saving}
               onChange={(e) => {
-                onModeChange(e.target.value as "normal" | "tests");
+                onModeChange(e.target.value as "" | "normal" | "tests");
                 onDirty();
               }}
               value={mode}
             >
+              <option value="">{t("invoicing.vendus_choose_mode")}</option>
               <option value="normal">
                 {t("invoicing.vendus_mode_normal")}
               </option>

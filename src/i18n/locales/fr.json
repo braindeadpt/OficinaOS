@@ -2916,6 +2916,8 @@
     "pending_open_job": "Ouvrir la réparation",
     "vendus_api_key_placeholder": "Clé API Vendus",
     "vendus_key_required": "Collez d'abord la clé API Vendus.",
+    "vendus_choose_mode": "Choisissez le mode",
+    "vendus_mode_required": "Choisissez explicitement le mode Vendus — le mode de la connexion n’est jamais présumé.",
     "vendus_lookup": "Trouver des registres",
     "vendus_lookup_failed": "Impossible de valider la clé ou de charger les registres Vendus.",
     "vendus_connected_hint": "Pour modifier le registre ou le mode de paiement, collez à nouveau la clé API.",

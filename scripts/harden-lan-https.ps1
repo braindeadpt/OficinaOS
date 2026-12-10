@@ -42,10 +42,18 @@ function Set-LanHttpsAcl([string]$Target, [string]$Inheritance) {
     # Retira ACEs explicitos antigos, incluindo negacoes aos SIDs permitidos.
     $acl = Get-Acl -LiteralPath $Target
     $rules = $acl.GetAccessRules($true, $false, [System.Security.Principal.SecurityIdentifier])
-    foreach ($group in ($rules | Group-Object { $_.IdentityReference.Value })) {
+    $groups = $rules | Group-Object { $_.IdentityReference.Value }
+    # Dois passes para nunca alargar o acesso em estados intermedios: primeiro
+    # caem todos os grants fora da lista permitida (operacao apenas restritiva)
+    # e so depois os denies — nessa altura um deny removido ja nao pode expor
+    # um grant alheio, porque nenhum grant fora da lista sobreviveu ao primeiro passe.
+    foreach ($group in $groups) {
         if ($group.Name -notin $allowedSids) {
-            Invoke-LanHttpsIcacls $Target @("/remove", "*$($group.Name)")
-        } elseif ($group.Group.AccessControlType -contains [System.Security.AccessControl.AccessControlType]::Deny) {
+            Invoke-LanHttpsIcacls $Target @("/remove:g", "*$($group.Name)")
+        }
+    }
+    foreach ($group in $groups) {
+        if ($group.Group.AccessControlType -contains [System.Security.AccessControl.AccessControlType]::Deny) {
             Invoke-LanHttpsIcacls $Target @("/remove:d", "*$($group.Name)")
         }
     }

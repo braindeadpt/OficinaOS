@@ -541,7 +541,7 @@ export default function SettingsInvoicingSection({
   );
   const [vendusRegisterId, setVendusRegisterId] = useState("");
   const [vendusPaymentMethodId, setVendusPaymentMethodId] = useState("");
-  const [vendusMode, setVendusMode] = useState<"normal" | "tests">("normal");
+  const [vendusMode, setVendusMode] = useState<"" | "normal" | "tests">("");
 
   const moloniErrorMessage = useCallback(
     (err: unknown, fallback: string) => {
@@ -788,22 +788,55 @@ export default function SettingsInvoicingSection({
         status.status === "needs_company" ||
         status.status === "needs_reauth");
     setProvider(next);
+    setApiKey("");
+    setApiKeyError(null);
     setVendusError(null);
     setVendusOptions(null);
     setVendusRegisterId("");
     setVendusPaymentMethodId("");
+    setVendusMode("");
     setVendusDirty(false);
     vendusLookupGeneration.current += 1;
     setPendingSwitchProvider(connectedLike ? next : null);
   }
 
+  // Alterações à configuração Vendus sem a chave não chegam à Cloud: sem
+  // este bloqueio o toast de sucesso reportava uma gravação que omitiu
+  // exatamente os campos que o utilizador editou. E o modo nunca é assumido:
+  // uma ligação em testes não pode virar produção por omissão silenciosa ao
+  // substituir apenas a chave.
+  function vendusSaveBlockReason(): string | null {
+    if (provider !== "vendus") {
+      return null;
+    }
+    if (vendusDirty && !apiKey.trim()) {
+      return "invoicing.vendus_key_required";
+    }
+    if (apiKey.trim() && !vendusMode) {
+      return "invoicing.vendus_mode_required";
+    }
+    return null;
+  }
+
+  function vendusCredentialPayload() {
+    if (!(provider === "vendus" && apiKey.trim())) {
+      return {};
+    }
+    return {
+      apiKey: apiKey.trim(),
+      vendusMode,
+      vendusPaymentMethodId,
+      vendusRegisterId,
+    };
+  }
+
   async function handleSave() {
-    // Alterações à configuração Vendus sem a chave não chegam à Cloud: sem
-    // este bloqueio o toast de sucesso reportava uma gravação que omitiu
-    // exatamente os campos que o utilizador editou.
-    if (provider === "vendus" && vendusDirty && !apiKey.trim()) {
-      setApiKeyError(t("invoicing.vendus_key_required"));
-      onToast(t("invoicing.vendus_key_required"), "error");
+    const vendusBlock = vendusSaveBlockReason();
+    if (vendusBlock) {
+      if (vendusBlock === "invoicing.vendus_key_required") {
+        setApiKeyError(t(vendusBlock));
+      }
+      onToast(t(vendusBlock), "error");
       return;
     }
     setBusy(true);
@@ -821,14 +854,7 @@ export default function SettingsInvoicingSection({
         (apiKey.trim() || account.trim() !== (status?.account ?? ""))
           ? { account: account.trim(), apiKey: apiKey.trim() }
           : {}),
-        ...(provider === "vendus" && apiKey.trim()
-          ? {
-              apiKey: apiKey.trim(),
-              vendusMode,
-              vendusPaymentMethodId,
-              vendusRegisterId,
-            }
-          : {}),
+        ...vendusCredentialPayload(),
       });
       await refresh();
       setVendusDirty(false);
@@ -1096,6 +1122,7 @@ export default function SettingsInvoicingSection({
           options={vendusOptions}
           paymentMethodId={vendusPaymentMethodId}
           registerId={vendusRegisterId}
+          saving={busy}
         />
       )}
 
