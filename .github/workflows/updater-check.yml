@@ -311,3 +311,208 @@ jobs:
           }
           if ($u.health -ne 200) { throw "apos upgrade: health nao respondeu 200 (ultimo: $($u.health))" }
           Write-Output "Upgrade validado: backups e chave TLS pre-existentes legiveis pela conta de servico, servicos Running, health 200."
+
+  # ─── Validação descartável da v1.0.28 (branch devin/v1028-e2e-validation) ───
+  # Estes jobs só existem neste branch — nunca vão para main. Correm o caminho
+  # de upgrade real do Windows: v1.0.26 → v1.0.28 e v1.0.26 → v1.0.27 → v1.0.28.
+
+  v1028-installer-build:
+    name: v1.0.28 — build do instalador (payload da última release)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Assemble installer with real payload from latest release
+        shell: powershell
+        run: |
+          curl.exe -sSfL "https://github.com/${{ github.repository }}/releases/latest/download/oficinaos-portable.zip" `
+            -o "installer\portable.zip"
+          if ($LASTEXITCODE -ne 0) { throw "download do portable zip falhou: $LASTEXITCODE" }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [IO.Compression.ZipFile]::ExtractToDirectory("$PWD\installer\portable.zip", "$PWD\installer\portable-x")
+          Remove-Item "installer\portable.zip" -Force
+          $payload = "installer\portable-x\oficinaos-portable"
+          $s = "installer\stage-silent"
+          New-Item -ItemType Directory -Force "$s\tools" | Out-Null
+          foreach ($d in @('app','bun','pgsql')) {
+            Move-Item (Join-Path $payload $d) (Join-Path $s $d)
+          }
+          Remove-Item "installer\portable-x" -Recurse -Force
+          foreach ($dll in @('vcruntime140.dll','vcruntime140_1.dll','msvcp140.dll')) {
+            $src = Join-Path "$env:SystemRoot\System32" $dll
+            if (-not (Test-Path $src)) { throw "VC++ runtime em falta no runner: $dll" }
+            Copy-Item $src (Join-Path "$s\pgsql\bin" $dll)
+          }
+          Copy-Item installer\setup-service.ps1, installer\backup.ps1, installer\recover-access.ps1, installer\WinSW.NET4.xml "$s\tools\"
+          Invoke-WebRequest -UseBasicParsing "https://github.com/winsw/winsw/releases/download/v2.12.0/WinSW.NET4.exe" `
+            -OutFile "$s\tools\WinSW.NET4.exe"
+          $global:LASTEXITCODE = 0
+
+      - name: Install Inno Setup 6 + compile installer
+        shell: powershell
+        run: |
+          choco install innosetup --no-progress -y
+          .\installer\build-windows.ps1 -Version "v1.0.28" -SourceDir "stage-silent"
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: v1028-setup-exe
+          path: dist/OficinaOS-Setup.exe
+          retention-days: 7
+
+  v1028-windows-upgrade:
+    name: v1.0.28 — upgrade Windows (${{ matrix.chain }})
+    needs: v1028-installer-build
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        chain: [direct-26, chain-26-27]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Download new installer artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: v1028-setup-exe
+          path: dist
+
+      - name: Download v1.0.26 (and v1.0.27) released installers
+        shell: powershell
+        run: |
+          curl.exe -sSfL "https://github.com/${{ github.repository }}/releases/download/v1.0.26/OficinaOS-Setup.exe" -o "$env:RUNNER_TEMP\setup-1026.exe"
+          if ($LASTEXITCODE -ne 0) { throw "download v1.0.26 falhou" }
+          if ("${{ matrix.chain }}" -eq "chain-26-27") {
+            curl.exe -sSfL "https://github.com/${{ github.repository }}/releases/download/v1.0.27/OficinaOS-Setup.exe" -o "$env:RUNNER_TEMP\setup-1027.exe"
+            if ($LASTEXITCODE -ne 0) { throw "download v1.0.27 falhou" }
+          }
+
+      - name: Install v1.0.26 (silent)
+        shell: powershell
+        run: |
+          $p = Start-Process -FilePath "$env:RUNNER_TEMP\setup-1026.exe" `
+            -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/LOG=`"$env:RUNNER_TEMP\inno-1026.log`"" -PassThru
+          if (-not $p.WaitForExit(600000)) { throw "setup v1.0.26 expirou" }
+          if ($p.ExitCode -ne 0) { throw "setup v1.0.26 saiu com $($p.ExitCode)" }
+          echo "v1.0.26 instalada (exit 0)"
+
+      - name: Verify v1.0.26 baseline health
+        shell: powershell
+        run: |
+          $health = $null
+          $deadline = (Get-Date).AddSeconds(120)
+          while ((Get-Date) -lt $deadline -and $health -ne 200) {
+            try { $health = (Invoke-WebRequest -UseBasicParsing http://localhost:4000/health -TimeoutSec 10).StatusCode }
+            catch { Start-Sleep -Seconds 3 }
+          }
+          if ($health -ne 200) { throw "v1.0.26 sem health 200 (ultimo: $health)" }
+          echo "baseline v1.0.26 saudável"
+
+      - name: Seed fictitious data on v1.0.26
+        shell: powershell
+        run: bun e2e-v1028/seed-data.ts
+
+      - name: Real backup before upgrade
+        shell: powershell
+        run: |
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File 'C:\Program Files\OficinaOS\tools\backup.ps1'
+          echo "backup.ps1 rc=$LASTEXITCODE"
+          $dumps = Get-ChildItem 'C:\ProgramData\OficinaOS\backups' -ErrorAction SilentlyContinue
+          if (-not $dumps) { throw "nenhuma cópia de segurança produzida antes do upgrade" }
+          echo "dumps presentes: $($dumps.Name -join ', ')"
+
+      - name: Upgrade v1.0.26 → v1.0.27 (chain only)
+        if: matrix.chain == 'chain-26-27'
+        shell: powershell
+        run: |
+          $p = Start-Process -FilePath "$env:RUNNER_TEMP\setup-1027.exe" `
+            -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/LOG=`"$env:RUNNER_TEMP\inno-1027.log`"" -PassThru
+          if (-not $p.WaitForExit(600000)) { throw "setup v1.0.27 expirou" }
+          if ($p.ExitCode -ne 0) { throw "setup v1.0.27 (upgrade) saiu com $($p.ExitCode)" }
+          $health = $null
+          $deadline = (Get-Date).AddSeconds(120)
+          while ((Get-Date) -lt $deadline -and $health -ne 200) {
+            try { $health = (Invoke-WebRequest -UseBasicParsing http://localhost:4000/health -TimeoutSec 10).StatusCode }
+            catch { Start-Sleep -Seconds 3 }
+          }
+          if ($health -ne 200) { throw "v1.0.27 (upgrade) sem health 200" }
+          echo "upgrade v1.0.26 → v1.0.27 concluído e saudável"
+
+      - name: Upgrade to v1.0.28 installer (silent)
+        shell: powershell
+        run: |
+          $p = Start-Process -FilePath (Resolve-Path "dist\OficinaOS-Setup.exe").Path `
+            -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/LOG=`"$env:RUNNER_TEMP\inno-1028.log`"" -PassThru
+          if (-not $p.WaitForExit(600000)) { throw "setup v1.0.28 expirou" }
+          echo "setup v1.0.28 exit=$($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { throw "setup v1.0.28 (upgrade) saiu com $($p.ExitCode)" }
+
+      - name: Verify post-upgrade state
+        shell: powershell
+        run: |
+          foreach ($name in @('OficinaOS','OficinaOS-DB')) {
+            $svc = Get-Service -Name $name -ErrorAction SilentlyContinue
+            if (-not $svc -or $svc.Status -ne 'Running') { throw "serviço $name não está Running depois do upgrade" }
+          }
+          echo "serviços Running"
+          $health = $null
+          $deadline = (Get-Date).AddSeconds(120)
+          while ((Get-Date) -lt $deadline -and $health -ne 200) {
+            try { $health = (Invoke-WebRequest -UseBasicParsing http://localhost:4000/health -TimeoutSec 10).StatusCode }
+            catch { Start-Sleep -Seconds 3 }
+          }
+          if ($health -ne 200) { throw "v1.0.28 (upgrade) sem health 200" }
+          echo "health 200 depois do upgrade"
+          $dumps = Get-ChildItem 'C:\ProgramData\OficinaOS\backups' -ErrorAction SilentlyContinue
+          if (-not $dumps) { throw "cópias de segurança desapareceram no upgrade" }
+          echo "cópia de segurança anterior continua presente: $($dumps.Name -join ', ')"
+
+      - name: Verify data survived the upgrade (API)
+        shell: powershell
+        run: bun e2e-v1028/verify-data.ts
+
+      - name: Verify backup readable as SYSTEM after upgrade
+        shell: powershell
+        run: |
+          $dump = Get-ChildItem 'C:\ProgramData\OficinaOS\backups' | Select-Object -First 1
+          $reader = "$env:RUNNER_TEMP\dump-read.cmd"
+          $lines = @(
+            ('type "' + $dump.FullName + '" > "' + $env:RUNNER_TEMP + '\dump-read.txt" 2>&1'),
+            ('echo done> "' + $env:RUNNER_TEMP + '\dump-read.done"')
+          )
+          [System.IO.File]::WriteAllLines($reader, $lines)
+          schtasks /create /tn "oficinaos-dump-read" /sc once /st 00:00 /ru SYSTEM /tr "`"$reader`"" /f | Out-Null
+          schtasks /run /tn "oficinaos-dump-read" | Out-Null
+          $wait = (Get-Date).AddSeconds(30)
+          while ((Get-Date) -lt $wait -and -not (Test-Path "$env:RUNNER_TEMP\dump-read.done")) { Start-Sleep -Seconds 2 }
+          schtasks /delete /tn "oficinaos-dump-read" /f | Out-Null
+          $content = if (Test-Path "$env:RUNNER_TEMP\dump-read.txt") { [IO.File]::ReadAllText("$env:RUNNER_TEMP\dump-read.txt") } else { '' }
+          if ($content -match 'Access is denied' -or $content -match 'Acesso negado' -or $content.Length -eq 0) {
+            throw "cópia de segurança ilegível pela conta de serviço depois do upgrade"
+          }
+          echo "cópia de segurança legível como SYSTEM depois do upgrade"
+
+      - name: Collect diagnostics
+        if: always()
+        shell: powershell
+        run: |
+          $out = "$env:RUNNER_TEMP\diag-upgrade"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          foreach ($f in @("$env:RUNNER_TEMP\inno-1026.log","$env:RUNNER_TEMP\inno-1027.log","$env:RUNNER_TEMP\inno-1028.log")) {
+            if (Test-Path $f) { Copy-Item $f $out }
+          }
+          if (Test-Path 'C:\ProgramData\OficinaOS\logs') {
+            Copy-Item 'C:\ProgramData\OficinaOS\logs' (Join-Path $out 'oficinaos-logs') -Recurse -Force
+          }
+
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: v1028-upgrade-diag-${{ matrix.chain }}
+          path: ${{ runner.temp }}/diag-upgrade
+          retention-days: 14
