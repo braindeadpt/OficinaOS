@@ -196,6 +196,15 @@ jobs:
           if (Test-Path 'C:\ProgramData\OficinaOS\logs') {
             Copy-Item 'C:\ProgramData\OficinaOS\logs' (Join-Path $out 'oficinaos-logs') -Recurse -Force
           }
+          # Quem corre isto e como ficou a ACL do cluster — decide os modos de
+          # falha de permissoes sem adivinhar tokens.
+          whoami.exe /all | Out-File (Join-Path $out 'whoami.txt') -Encoding utf8
+          if (Test-Path 'C:\ProgramData\OficinaOS\data') {
+            icacls 'C:\ProgramData\OficinaOS\data' | Out-File (Join-Path $out 'icacls-data.txt') -Encoding utf8
+          }
+          foreach ($name in @('OficinaOS','OficinaOS-DB')) {
+            sc.exe qc $name | Out-File (Join-Path $out "sc-qc-$name.txt") -Encoding utf8
+          }
 
       - name: Upload diagnostics
         if: always()

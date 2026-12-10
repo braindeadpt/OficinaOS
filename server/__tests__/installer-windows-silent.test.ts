@@ -57,6 +57,14 @@ describe("instalador Windows silencioso", () => {
     // depois de o cluster existir, senão herda a leitura a Users do ProgramData.
     const lockdown = setup.indexOf("icacls.exe $pgData /inheritance:r");
     expect(lockdown).toBeGreaterThan(configure);
-    expect(lockdown).toBeLessThan(setup.indexOf(" register -N $svcDb"));
+    // E depois do último write do próprio script — a migração trust reescreve
+    // o pg_hba.conf já com o serviço a correr. Na VM de CI o lockdown aplicado
+    // antes destes writes matou o Add-Content com "Access denied" (exit 1).
+    expect(lockdown).toBeGreaterThan(setup.indexOf("WriteAllLines($hba"));
+    // Um único lockdown: um segundo icacls mais cedo no script fecha a pasta
+    // antes dos writes acima e reproduz o mesmo erro.
+    expect(setup.match(/icacls\.exe \$pgData \/inheritance:r/g)).toHaveLength(
+      1
+    );
   });
 });

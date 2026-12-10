@@ -209,13 +209,6 @@ if (-not (Test-Path "$pgData\PG_VERSION")) {
     Add-Content "$pgData\postgresql.conf" "`nlisten_addresses = '127.0.0.1'`nport = 5433"
 }
 
-# Numa instalacao nova, fechar o cluster so depois de o initdb e a escrita
-# da configuracao terminarem: o initdb larga o grupo Administrators, e os
-# ficheiros ja fechados podem recusar a escrita pelo instalador. Manter o
-# lockdown tambem nos upgrades, antes de arrancar o servico.
-& icacls.exe $pgData /inheritance:r /grant "Administrators:(OI)(CI)F" `
-    "SYSTEM:(OI)(CI)F" "NETWORK SERVICE:(OI)(CI)F" /t /c | Out-Null
-
 & "$pgBin\pg_ctl.exe" register -N $svcDb -D $pgData -S auto | Out-Null
 Start-Service -Name $svcDb
 
@@ -237,6 +230,18 @@ if ((Test-Path $hba) -and
     [IO.File]::WriteAllLines($hba, $lines)
     & "$pgBin\pg_ctl.exe" -D $pgData reload | Out-Null
 }
+
+# Lockdown do cluster aqui, no fim de tudo o que mexe em ficheiros do pgData.
+# Nunca antes do initdb: o initdb/postgres larga o grupo Administrators do
+# token no arranque (design do PostgreSQL no Windows) e nao entra numa pasta
+# pre-criada fechada a administradores — era o "could not access directory:
+# Permission denied". E nunca antes dos writes do proprio script (postgresql
+# .conf, pg_hba, reload): na VM de CI o Add-Content morreu com Access denied
+# depois do lockdown, apesar do grant a Administrators. Como no Windows o
+# initdb nao revoga permissoes, fecha-se aqui — o servico corre como SYSTEM
+# ou NETWORK SERVICE e ambos ficam com acesso total.
+& icacls.exe $pgData /inheritance:r /grant "Administrators:(OI)(CI)F" `
+    "SYSTEM:(OI)(CI)F" "NETWORK SERVICE:(OI)(CI)F" /t /c | Out-Null
 
 # base de dados da app — cria so se ainda nao existir
 $dbExists = & "$pgBin\psql.exe" -h 127.0.0.1 -p 5433 -U postgres -tAc `
