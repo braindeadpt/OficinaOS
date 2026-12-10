@@ -240,8 +240,16 @@ if ((Test-Path $hba) -and
 # depois do lockdown, apesar do grant a Administrators. Como no Windows o
 # initdb nao revoga permissoes, fecha-se aqui — o servico corre como SYSTEM
 # ou NETWORK SERVICE e ambos ficam com acesso total.
-& icacls.exe $pgData /inheritance:r /grant "Administrators:(OI)(CI)F" `
-    "SYSTEM:(OI)(CI)F" "NETWORK SERVICE:(OI)(CI)F" /t /c | Out-Null
+# Nota: (OI)(CI) sao flags de propagacao de diretorio — aplicadas a ficheiros
+# pelo /t geram ACEs ineficazes (DACL vazia) e o postgres deixa de ler os seus
+# proprios ficheiros ("server closed the connection unexpectedly" na primeira
+# ligacao TCP). Reproduzido e confirmado localmente: diretorios levam (OI)(CI)F
+# para os ficheiros futuros herdarem; ficheiros existentes levam F simples.
+foreach ($item in (Get-ChildItem $pgData -Recurse -Force) + (Get-Item $pgData)) {
+    $inh = if ($item.PSIsContainer) { '(OI)(CI)' } else { '' }
+    & icacls.exe $item.FullName /inheritance:r /grant `
+        "*S-1-5-32-544:${inh}F" "*S-1-5-18:${inh}F" "*S-1-5-20:${inh}F" | Out-Null
+}
 
 # base de dados da app — cria so se ainda nao existir
 $dbExists = & "$pgBin\psql.exe" -h 127.0.0.1 -p 5433 -U postgres -tAc `
