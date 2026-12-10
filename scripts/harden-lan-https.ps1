@@ -95,11 +95,27 @@ function Protect-LanHttpsFile([string]$Target) {
     Set-LanHttpsAcl $Target ""
 }
 
-Protect-LanHttpsDirectory $Path
+# Cada item e tratado de forma independente: uma assercao falhada no
+# diretorio nao pode deixar uma chave existente com uma DACL permissiva por
+# limpar — o merge base continuava e removia esse grant. As falhas sao
+# agregadas e o hardening falha no fim com todas elas.
+$aclErrors = @()
+try {
+    Protect-LanHttpsDirectory $Path
+} catch {
+    $aclErrors += $_.Exception.Message
+}
 Get-ChildItem -LiteralPath $Path -Recurse -Force | ForEach-Object {
-    if ($_.PSIsContainer) {
-        Protect-LanHttpsDirectory $_.FullName
-    } else {
-        Protect-LanHttpsFile $_.FullName
+    try {
+        if ($_.PSIsContainer) {
+            Protect-LanHttpsDirectory $_.FullName
+        } else {
+            Protect-LanHttpsFile $_.FullName
+        }
+    } catch {
+        $aclErrors += $_.Exception.Message
     }
+}
+if ($aclErrors.Count -gt 0) {
+    throw ("hardening ACL falhou em {0} itens: {1}" -f $aclErrors.Count, ($aclErrors -join "; "))
 }

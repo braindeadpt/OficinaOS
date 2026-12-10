@@ -84,6 +84,17 @@ describe("scripts Windows do HTTPS LAN", () => {
     );
     expect(script).toContain("GetAccessRules($true, $true");
     expect(script).toContain("AreAccessRulesProtected");
+    // Limpeza independente por item: uma asserção falhada no diretório não
+    // pode deixar uma chave existente permissiva por limpar — as falhas são
+    // agregadas e o hardening falha só no fim, com todas elas.
+    expect(script).toContain("$aclErrors += $_.Exception.Message");
+    expect(script).toContain("hardening ACL falhou em {0} itens");
+    expect(script.indexOf("Protect-LanHttpsDirectory $Path")).toBeLessThan(
+      script.indexOf("Get-ChildItem -LiteralPath $Path -Recurse")
+    );
+    expect(
+      script.indexOf("Get-ChildItem -LiteralPath $Path -Recurse")
+    ).toBeLessThan(script.indexOf("$aclErrors.Count -gt 0"));
   });
 
   it("a escrita da chave e o ciclo TLS chamam as proteções Windows", () => {
