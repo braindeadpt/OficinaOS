@@ -498,9 +498,10 @@ jobs:
             # re-correr o setup-service sem o /inheritance:r (senao volta a
             # bricar os ficheiros reparados).
             $T = $env:RUNNER_TEMP
-            $ps1 = 'C:\Program Files\OficinaOS\tools\setup-service.ps1'
-            $patched = "$T\setup-service-1027-patched.ps1"
-            (Get-Content $ps1 -Raw) -replace '/inheritance:r\s*', '' |
+            # O ps1 resolve caminhos a partir do proprio dir — a copia patched
+            # tem de ficar em tools\ para $PSScriptRoot resolver corretamente.
+            $patched = 'C:\Program Files\OficinaOS\tools\setup-service-1027-patched.ps1'
+            (Get-Content 'C:\Program Files\OficinaOS\tools\setup-service.ps1' -Raw) -replace '/inheritance:r\s*', '' |
               Set-Content $patched -Encoding utf8
             $fix = "$T\fix-1027.cmd"
             [System.IO.File]::WriteAllLines($fix, @(
@@ -513,8 +514,7 @@ jobs:
               ('icacls "C:\ProgramData\OficinaOS" /reset /t /c /q >> "' + $T + '\diag.txt" 2>&1'),
               ('icacls "C:\ProgramData\OficinaOS\data" /grant "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" "NETWORK SERVICE:(OI)(CI)F" >> "' + $T + '\diag.txt" 2>&1'),
               'del "C:\ProgramData\OficinaOS\data\postmaster.pid" 2>nul',
-              ('powershell -NoProfile -ExecutionPolicy Bypass -File "' + $patched + '" >> "' + $T + '\diag.txt" 2>&1'),
-              ('echo setup_rc=%errorlevel%>> "' + $T + '\diag.txt"'),
+              ('powershell -NoProfile -ExecutionPolicy Bypass -File "' + $patched + '" >> "' + $T + '\diag.txt" 2>&1 && echo setup_rc=0 >> "' + $T + '\diag.txt" || echo setup_rc=1 >> "' + $T + '\diag.txt"'),
               ('echo done> "' + $T + '\fix-1027.done"')
             ))
             schtasks /create /tn "oficinaos-fix-1027" /sc once /st 00:00 /ru SYSTEM /tr "`"$fix`"" /f | Out-Null
