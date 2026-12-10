@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
+const newItemPgData = /New-Item[^\n]*\$pgData/;
+
 function repoFile(name: string): string {
   return readFileSync(new URL(`../../${name}`, import.meta.url), "utf8");
 }
@@ -37,5 +39,18 @@ describe("instalador Windows silencioso", () => {
       expect(release).toContain(`'${dll}'`);
     }
     expect(release).toContain(String.raw`Join-Path "$b\pgsql\bin" $dll`);
+  });
+
+  it("não pré-cria a pasta de dados antes do initdb e fecha-a depois", () => {
+    const setup = repoFile("installer/setup-service.ps1");
+    const antesInitdb = setup.slice(0, setup.indexOf("initdb.exe"));
+    // O initdb larga o grupo Administrators do token no arranque (design do
+    // PostgreSQL no Windows) — uma pasta pré-criada e fechada a Administrators
+    // deixa-o de fora: "could not access directory: Permission denied".
+    expect(antesInitdb).not.toMatch(newItemPgData);
+    // No Windows o initdb não revoga permissões — o lockdown tem de correr
+    // depois de o cluster existir, senão herda a leitura a Users do ProgramData.
+    const lockdown = setup.indexOf("icacls.exe $pgData /inheritance:r");
+    expect(lockdown).toBeGreaterThan(setup.indexOf("initdb.exe"));
   });
 });
