@@ -3126,7 +3126,7 @@
     "file_too_large": "El archivo es demasiado grande (máx. 10 MB)",
     "too_many_rows": "El archivo tiene demasiadas filas (máximo 20 000)",
     "xlsx_too_large": "El archivo Excel es demasiado grande",
-    "xls_unsupported": "El formato .xls no es compatible; primero guarde el archivo como .xlsx o .csv",
+    "xls_unsupported": "El formato antiguo .xls no es compatible. Abra el archivo en Excel o LibreOffice, use Guardar como para convertirlo a .xlsx o CSV y después suba el archivo convertido.",
     "embed_section": "Incrustar en su web",
     "embed_title": "Widget de solicitudes de reparación",
     "embed_desc": "Permita que los clientes soliciten reparaciones desde su propia web. Pegue este fragmento donde quiera que aparezca el formulario.",
@@ -3249,7 +3249,16 @@
     "mapping_back": "Volver a las columnas",
     "undo_changed_title": "Registros modificados después de la importación — se dejaron intactos",
     "undo_reason_customer_lineage_purged": "trazabilidad del cliente eliminada",
-    "undo_done_partial": "Lote deshecho: {{deleted}} eliminados, {{restored}} restaurados, {{partiallyRestored}} parcialmente restaurados, {{changed}} mantidos por haber sido modificados."
+    "undo_done_partial": "Lote deshecho: {{deleted}} eliminados, {{restored}} restaurados, {{partiallyRestored}} parcialmente restaurados, {{changed}} mantidos por haber sido modificados.",
+    "templates_title": "Plantillas de ejemplo",
+    "templates_desc": "Descargue una plantilla CSV o XLSX con encabezados en el idioma elegido y dos filas ficticias de ejemplo.",
+    "template_language": "Idioma de la plantilla",
+    "profiles_label": "Perfil de migración",
+    "profile_generic": "Excel/CSV genérico",
+    "profile_moloni_customers": "Moloni — clientes",
+    "profile_moloni_parts": "Moloni — artículos",
+    "profile_vendus_parts": "Vendus — artículos",
+    "template_download_failed": "No se pudo descargar la plantilla."
   },
   "tasks": {
     "title": "Tareas",

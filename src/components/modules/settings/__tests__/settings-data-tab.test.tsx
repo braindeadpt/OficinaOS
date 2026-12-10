@@ -69,6 +69,57 @@ describe("SettingsDataTab — aviso de transferência insegura", () => {
     expect(screen.getAllByRole("button", { name: "Excel" })).toHaveLength(3);
   });
 
+  it("oferece modelos e aplica o perfil documentado do Moloni", async () => {
+    const { container } = render(<SettingsDataTab />);
+
+    expect(screen.getByText("data_io.templates_title")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "XLSX" })).toBeInTheDocument();
+    const input = container.querySelector(
+      'input[type="file"]'
+    ) as HTMLInputElement;
+    expect(input.accept).toContain(".xls");
+
+    const file = new File(
+      ["Nome;Contribuinte;Telefone\nCliente Teste;123456789;912345678"],
+      "moloni-clientes.csv",
+      { type: "text/csv" }
+    );
+    fireEvent.change(input, { target: { files: [file] } });
+
+    const profileSelect = await screen.findByLabelText(
+      "data_io.profiles_label"
+    );
+    expect(
+      screen.getByText("data_io.profile_moloni_customers")
+    ).toBeInTheDocument();
+    fireEvent.change(profileSelect, {
+      target: { value: "moloni-customers" },
+    });
+
+    expect(screen.getByLabelText("data_io.import_field_taxId")).toHaveValue(
+      "contribuinte"
+    );
+    expect(screen.getByLabelText("data_io.import_field_name")).toHaveValue(
+      "nome"
+    );
+  });
+
+  it("aceita escolher um .xls e explica a conversão necessária", async () => {
+    const { container } = render(<SettingsDataTab />);
+    const input = container.querySelector(
+      'input[type="file"]'
+    ) as HTMLInputElement;
+    const file = new File(["a;b"], "antigo.xls", {
+      type: "application/vnd.ms-excel",
+    });
+
+    fireEvent.change(input, { target: { files: [file] } });
+
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledWith("data_io.xls_unsupported");
+    });
+  });
+
   it("omite colunas excluídas ao guardar um mapeamento", async () => {
     vi.mocked(api.post).mockResolvedValue({ data: {} } as never);
     const { container } = render(<SettingsDataTab />);

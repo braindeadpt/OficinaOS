@@ -32,6 +32,11 @@ import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import api, { getErrorMessage } from "@/lib/api";
 import {
+  IMPORT_PROFILE_LABEL_KEYS,
+  importProfilesFor,
+  resolveImportProfile,
+} from "@/lib/import-profiles";
+import {
   type ColumnMapping,
   type ImportedTable,
   ImportFileError,
@@ -42,6 +47,12 @@ import {
   suggestColumnMapping,
   type ValueMapping,
 } from "@/lib/import-table";
+import {
+  type ImportTemplateLanguage,
+  importTemplateCsv,
+  importTemplateFileName,
+  importTemplateXlsxValues,
+} from "@/lib/import-templates";
 import { useSettingsStore } from "@/stores/settings";
 import SettingsDuplicatesSection from "./settings-duplicates-section";
 
@@ -117,6 +128,22 @@ async function csvToXlsxBlob(
     })
   );
   return writeXlsxFile(rows, { sheet }).toBlob();
+}
+
+/** Templates are generated locally: no example data ever leaves the browser. */
+async function importTemplateXlsxBlob(
+  entity: ImportEntity,
+  language: ImportTemplateLanguage
+): Promise<Blob> {
+  const { default: writeXlsxFile } = await import("write-excel-file/browser");
+  const rows = importTemplateXlsxValues(entity, language).map((row) =>
+    row.map((value) =>
+      typeof value === "number"
+        ? { type: Number, value }
+        : { type: String, value }
+    )
+  );
+  return writeXlsxFile(rows, { sheet: entity.slice(0, 31) }).toBlob();
 }
 
 const TRAILING_SLASHES = /\/+$/;
@@ -254,6 +281,76 @@ function ExportCard({ entity }: { entity: ExportEntity }) {
             Excel
           </Button>
           <InsecureDownloadNote className="max-w-56" />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ImportTemplatesCard({ entity }: { entity: ImportEntity }) {
+  const { t } = useTranslation();
+  const [language, setLanguage] = useState<ImportTemplateLanguage>("pt");
+
+  const downloadTemplate = async (format: "csv" | "xlsx") => {
+    try {
+      const fileName = importTemplateFileName(entity, language, format);
+      if (format === "csv") {
+        downloadBlob(
+          fileName,
+          new Blob([importTemplateCsv(entity, language)], {
+            type: "text/csv; charset=utf-8",
+          })
+        );
+        return;
+      }
+      downloadBlob(fileName, await importTemplateXlsxBlob(entity, language));
+    } catch {
+      toast.error(t("data_io.template_download_failed"));
+    }
+  };
+
+  return (
+    <div className="mt-4 rounded-lg border border-outline-variant p-3">
+      <div className="flex flex-wrap items-end gap-3">
+        <div className="min-w-40 flex-1">
+          <p className="font-medium text-on-surface text-xs">
+            {t("data_io.templates_title")}
+          </p>
+          <p className="mt-1 text-on-surface-variant text-xs">
+            {t("data_io.templates_desc")}
+          </p>
+        </div>
+        <Select
+          aria-label={t("data_io.template_language")}
+          className="w-36"
+          onChange={(e) =>
+            setLanguage(e.target.value as ImportTemplateLanguage)
+          }
+          value={language}
+        >
+          <option value="pt">Português</option>
+          <option value="es">Español</option>
+          <option value="en">English</option>
+        </Select>
+        <div className="flex gap-2">
+          <Button
+            icon="download"
+            onClick={() => downloadTemplate("csv")}
+            size="sm"
+            type="button"
+            variant="secondary"
+          >
+            CSV
+          </Button>
+          <Button
+            icon="download"
+            onClick={() => downloadTemplate("xlsx")}
+            size="sm"
+            type="button"
+            variant="secondary"
+          >
+            XLSX
+          </Button>
         </div>
       </div>
     </div>
@@ -731,6 +828,22 @@ function ImportCard({
     );
   };
 
+  const applyProfile = (id: string) => {
+    const profile = importProfilesFor(entity).find((item) => item.id === id);
+    if (!profile) {
+      return;
+    }
+    setMappingDraft((current) =>
+      current
+        ? {
+            ...current,
+            columnMapping: resolveImportProfile(profile, current.table.columns),
+            valueMapping: {},
+          }
+        : current
+    );
+  };
+
   const handleConfirmedSummary = (
     summary: ImportSummary,
     confirmedPreview: PreviewState
@@ -897,6 +1010,8 @@ function ImportCard({
         {t("data_io.import_desc")}
       </p>
 
+      <ImportTemplatesCard entity={entity} />
+
       {usesCustomerDuplicates && (
         <div className="mt-4 grid gap-3 sm:grid-cols-2">
           <Field label={t("data_io.duplicate_policy")}>
@@ -968,6 +1083,24 @@ function ImportCard({
           <p className="mt-1 text-on-surface-variant text-xs">
             {t("data_io.mapping_desc")}
           </p>
+
+          <div className="mt-3 max-w-sm">
+            <Select
+              aria-label={t("data_io.profiles_label")}
+              disabled={busy}
+              onChange={(e) => applyProfile(e.target.value)}
+              value=""
+            >
+              <option disabled value="">
+                {t("data_io.profiles_label")}
+              </option>
+              {importProfilesFor(entity).map((profile) => (
+                <option key={profile.id} value={profile.id}>
+                  {t(IMPORT_PROFILE_LABEL_KEYS[profile.id])}
+                </option>
+              ))}
+            </Select>
+          </div>
 
           {savedMappings.length > 0 && (
             <div className="mt-3 max-w-sm">
@@ -1120,7 +1253,7 @@ function ImportCard({
       )}
 
       <Input
-        accept=".csv,.xlsx"
+        accept=".csv,.tsv,.xlsx,.xls"
         className="hidden"
         onChange={onFile}
         ref={fileRef}

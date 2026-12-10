@@ -566,6 +566,24 @@ export const IMPORT_HEADER_ALIASES: Record<string, Record<string, string>> = {
 
 export type ImportTarget = keyof typeof IMPORT_HEADER_ALIASES;
 
+/**
+ * Additional aliases required by the localized templates. They are only
+ * fallback suggestions: long-standing generic aliases keep the existing
+ * file-order precedence. Vendor-specific identity/name/price columns are
+ * mapped only when the owner explicitly chooses a migration profile.
+ */
+const FALLBACK_HEADER_ALIASES: Record<string, Record<string, string>> = {
+  parts: {
+    stock_mínimo: "reorderLevel",
+    activo: "active",
+  },
+  repairs: {
+    garantia_días: "warrantyDays",
+    garantía_días: "warrantyDays",
+    activo: "active",
+  },
+};
+
 const NUMERIC_FIELDS = new Set([
   "price",
   "stock",
@@ -594,15 +612,18 @@ export function suggestColumnMapping(
   target: ImportTarget,
   columns: ImportTableColumn[]
 ): ColumnMapping {
-  const aliases = IMPORT_HEADER_ALIASES[target];
   const mapping: ColumnMapping = {};
-  for (const column of columns) {
-    const canonical =
-      aliases[column.key] ?? aliases[normalizeHeader(column.label)];
-    if (canonical && !mapping[canonical]) {
-      mapping[canonical] = column.key;
+  const suggestWith = (aliases: Record<string, string>) => {
+    for (const column of columns) {
+      const canonical =
+        aliases[column.key] ?? aliases[normalizeHeader(column.label)];
+      if (canonical && !mapping[canonical]) {
+        mapping[canonical] = column.key;
+      }
     }
-  }
+  };
+  suggestWith(IMPORT_HEADER_ALIASES[target]);
+  suggestWith(FALLBACK_HEADER_ALIASES[target] ?? {});
   return mapping;
 }
 

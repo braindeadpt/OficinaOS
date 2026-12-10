@@ -8,6 +8,7 @@ import {
   parsePtNumber,
   readTableFile,
   remapChunkErrors,
+  suggestColumnMapping,
   xlsxUncompressedSize,
 } from "../import-table";
 
@@ -77,6 +78,47 @@ describe("parsePtNumber — Portuguese format", () => {
     ["€ 1.234,56", 1234.56],
   ])("accepts the € symbol in %j", (input, expected) => {
     expect(parsePtNumber(input)).toBe(expected);
+  });
+});
+
+describe("suggestColumnMapping", () => {
+  const column = (label: string, sourceIndex: number) => ({
+    key: label.trim().toLowerCase().replace(/\s+/g, "_"),
+    label,
+    sourceIndex,
+  });
+
+  it("keeps established columns ahead of template fallback aliases", () => {
+    const mapping = suggestColumnMapping("parts", [
+      column("Stock mínimo", 0),
+      column("Reorder level", 1),
+    ]);
+    expect(mapping.reorderLevel).toBe("reorder_level");
+  });
+
+  it("uses a template fallback alias when no established column matches", () => {
+    const mapping = suggestColumnMapping("parts", [
+      column("Stock mínimo", 0),
+      column("Nome", 1),
+    ]);
+    expect(mapping).toMatchObject({
+      name: "nome",
+      reorderLevel: "stock_mínimo",
+    });
+  });
+
+  it("does not auto-map vendor-specific catalogue columns", () => {
+    const mapping = suggestColumnMapping("parts", [
+      column("Reference", 0),
+      column("Designação", 1),
+      column("PVP", 2),
+    ]);
+    expect(mapping.externalRef).toBeUndefined();
+    expect(mapping.name).toBeUndefined();
+    expect(mapping.price).toBeUndefined();
+    expect(
+      suggestColumnMapping("parts", [column("External ref", 0)]).externalRef
+    ).toBe("external_ref");
   });
 });
 

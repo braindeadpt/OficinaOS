@@ -3126,7 +3126,7 @@
     "file_too_large": "Le fichier est trop volumineux (max. 10 Mo)",
     "too_many_rows": "Le fichier comporte trop de lignes (max. 20 000)",
     "xlsx_too_large": "Le fichier Excel est trop volumineux",
-    "xls_unsupported": "Le format .xls n'est pas pris en charge : enregistrez d'abord le fichier au format .xlsx ou .csv.",
+    "xls_unsupported": "L’ancien format .xls n’est pas pris en charge. Ouvrez le fichier dans Excel ou LibreOffice, utilisez Enregistrer sous pour le convertir en .xlsx ou CSV, puis téléversez le fichier converti.",
     "embed_section": "Intégrer à votre site",
     "embed_title": "Widget de demandes de réparation",
     "embed_desc": "Laissez vos clients demander des réparations depuis votre propre site. Collez cet extrait où vous voulez que le formulaire apparaisse.",
@@ -3249,7 +3249,16 @@
     "mapping_back": "Retour aux colonnes",
     "undo_changed_title": "Enregistrements modifiés après l’importation — laissés intacts",
     "undo_reason_customer_lineage_purged": "traçabilité du client effacée",
-    "undo_done_partial": "Lot annulé : {{deleted}} supprimés, {{restored}} restaurés, {{partiallyRestored}} partiellement restaurés, {{changed}} conservés car modifiés."
+    "undo_done_partial": "Lot annulé : {{deleted}} supprimés, {{restored}} restaurés, {{partiallyRestored}} partiellement restaurés, {{changed}} conservés car modifiés.",
+    "templates_title": "Modèles d’exemple",
+    "templates_desc": "Téléchargez un modèle CSV ou XLSX avec des en-têtes dans la langue choisie et deux lignes d’exemple fictives.",
+    "template_language": "Langue du modèle",
+    "profiles_label": "Profil de migration",
+    "profile_generic": "Excel/CSV générique",
+    "profile_moloni_customers": "Moloni — clients",
+    "profile_moloni_parts": "Moloni — articles",
+    "profile_vendus_parts": "Vendus — articles",
+    "template_download_failed": "Impossible de télécharger le modèle."
   },
   "tasks": {
     "title": "Tâches",

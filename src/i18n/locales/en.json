@@ -3126,7 +3126,7 @@
     "file_too_large": "The file is too large (max. 10 MB)",
     "too_many_rows": "The file has too many rows (max. 20 000)",
     "xlsx_too_large": "The Excel file is too large",
-    "xls_unsupported": "The .xls format is not supported — save the file as .xlsx or .csv first",
+    "xls_unsupported": "The old .xls format is not supported. Open the file in Excel or LibreOffice, use Save as to convert it to .xlsx or CSV, then upload the converted file.",
     "embed_section": "Embed on your website",
     "embed_title": "Repair request widget",
     "embed_desc": "Let customers request a repair from your own website. Paste this snippet where you want the form to appear.",
@@ -3249,7 +3249,16 @@
     "mapping_back": "Back to columns",
     "undo_changed_title": "Records changed after the import — left untouched",
     "undo_reason_customer_lineage_purged": "customer lineage erased",
-    "undo_done_partial": "Batch undone: {{deleted}} deleted, {{restored}} restored, {{partiallyRestored}} partially restored, {{changed}} left unchanged."
+    "undo_done_partial": "Batch undone: {{deleted}} deleted, {{restored}} restored, {{partiallyRestored}} partially restored, {{changed}} left unchanged.",
+    "templates_title": "Example templates",
+    "templates_desc": "Download a CSV or XLSX template with headers in the chosen language and two fictional example rows.",
+    "template_language": "Template language",
+    "profiles_label": "Migration profile",
+    "profile_generic": "Excel/CSV generic",
+    "profile_moloni_customers": "Moloni — customers",
+    "profile_moloni_parts": "Moloni — articles",
+    "profile_vendus_parts": "Vendus — articles",
+    "template_download_failed": "Could not download the template."
   },
   "tasks": {
     "title": "Tasks",
