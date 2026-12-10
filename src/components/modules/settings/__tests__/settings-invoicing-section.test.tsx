@@ -728,11 +728,14 @@ describe("SettingsInvoicingSection", () => {
     // A gravação falha mas a Cloud aplicou a transição para a conta nova:
     // a reconciliação da leitura tem de sincronizar o formulário com ela.
     account = "contaB";
-    fireEvent.click(screen.getByRole("button", { name: "save" }));
+    // O botão fica desativado enquanto os impostos carregam; um clique nessa
+    // janela não grava nada (como para um utilizador real) e a reconciliação
+    // nunca acontece. Espera pelo estado interativo, não por tempo real.
+    const saveButton = screen.getByRole("button", { name: "save" });
+    await waitFor(() => expect(saveButton).toBeEnabled());
+    fireEvent.click(saveButton);
 
-    // Sob a carga da suite completa o ciclo gravação→falha→reconciliação
-    // pode exceder o timeout por omissão das queries.
-    await screen.findByDisplayValue("contaB", undefined, { timeout: 5000 });
+    await screen.findByDisplayValue("contaB");
   });
 
   it("falha da lista durável mostra erro e permite retry", async () => {
