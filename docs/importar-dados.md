@@ -80,12 +80,15 @@ the owner confirms the preview.
    have been separately resolved. Immediately after undo, the current view
    lists the affected source rows; record that list because reloading the page
    or undoing another batch replaces it, and the batch list does not retain it.
-   A row still listed as changed may already have its stock reverted — for
-   example, when a later price edit blocks the price restore but not the stock
-   restore. Before excluding such a row, compare its stock with the intended
-   value and correct stock separately when they differ. A retained repair
-   without a job code or external reference can otherwise be imported as a
-   duplicate. Then fix the file and import again.
+   For each listed source row, check which entity remains. An open-repair row
+   can create both a customer and a job; if undo retains the customer but
+   deletes the unchanged job, reimport that row instead of excluding it, using
+   the appropriate duplicate policy for the customer that already exists.
+   Partial undo can restore imported fields independently. Before excluding a
+   row, compare every imported field on the retained entity — stock, price,
+   category and the rest — with the intended value and correct any difference
+   separately. A retained repair without a job code or external reference can
+   otherwise be imported as a duplicate. Then fix the file and import again.
 
 ## Templates and migration profiles
 
