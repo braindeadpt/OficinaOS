@@ -146,6 +146,18 @@ try {
   $rc = Invoke-ScriptFile $aclScript @('-Path', $aclRoot)
   Assert ($rc -eq 0) "B: harden repetido e idempotente (era $rc)"
 
+  # Re-injeta uma concessao de escrita de um principal externo como se tivesse
+  # sido introduzida depois da primeira protecao: a passagem seguinte tem de a
+  # remover e a verificacao final garante a lista exata.
+  & icacls.exe $aclRoot /grant '*S-1-5-32-545:(OI)(CI)W' | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw 'Nao foi possivel re-injetar a ACL de teste' }
+  & icacls.exe $keyPath /grant '*S-1-5-11:W' | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw 'Nao foi possivel re-injetar a ACL da chave' }
+  $rc = Invoke-ScriptFile $aclScript @('-Path', $aclRoot)
+  Assert ($rc -eq 0) "B: harden apos re-injecao sai 0 (era $rc)"
+  Assert-KeyAcl $aclRoot 'B: diretorio apos re-injecao' $true
+  Assert-KeyAcl $keyPath 'B: chave apos re-injecao' $true
+
   Write-Output 'C) ACL — caminho com caracteres wildcard'
   $wildcardRoot = Join-Path $env:TEMP ('oficinaos-[shop]-acl-' + [guid]::NewGuid().ToString('N'))
   [System.IO.Directory]::CreateDirectory($wildcardRoot) | Out-Null
