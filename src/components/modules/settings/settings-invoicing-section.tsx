@@ -133,11 +133,12 @@ function taxFormBlockState(input: {
   isDemo: boolean;
   regionalCount: number;
   status: InvoicingStatus["status"] | undefined;
+  hasAccount: boolean;
   taxExternalId: string;
   taxes: InvoicingTax[] | null;
   taxesLoadFailed: boolean;
 }) {
-  const connected = input.status === "connected";
+  const connected = input.status === "connected" && input.hasAccount;
   return {
     missing: connected && input.regionalCount > 0 && input.taxExternalId === "",
     loading:
@@ -444,12 +445,18 @@ function useVendusLookup({
       );
       onDirtyChange?.(true);
     } catch (err) {
+      if (generation !== vendusLookupGeneration.current) {
+        return;
+      }
       setVendusOptions(null);
       setVendusError(
         moloniErrorMessage(err, t("invoicing.vendus_lookup_failed"))
       );
     } finally {
-      setVendusBusy(false);
+      // Uma procura substituída nunca limpa o busy da procura corrente.
+      if (generation === vendusLookupGeneration.current) {
+        setVendusBusy(false);
+      }
     }
   }, [
     apiKey,
@@ -861,6 +868,9 @@ export default function SettingsInvoicingSection({
       onDirtyChange?.(false);
       onToast(t("invoicing.saved"), "success");
     } catch (err) {
+      // Uma gravação falhada pode ter aplicado a transição na Cloud —
+      // reconcilia o estado apresentado sem perder as edições do formulário.
+      refresh(false).catch(() => null);
       const fieldError = apiKeyErrorFrom(err);
       setApiKeyError(fieldError ? t(fieldError) : null);
       onToast(moloniErrorMessage(err, t("invoicing.save_failed")), "error");
@@ -973,6 +983,7 @@ export default function SettingsInvoicingSection({
     taxesLoadFailed,
   });
   const taxBlockState = taxFormBlockState({
+    hasAccount: Boolean(connectedAccount),
     isDemo,
     regionalCount: regionalTaxes.length,
     status: status?.status,

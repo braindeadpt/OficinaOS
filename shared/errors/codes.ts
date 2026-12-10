@@ -506,6 +506,13 @@ export const ERRORS = {
     status: 502,
     message: "errors.invoice_outcome_unknown",
   },
+  // Gravação de credenciais/configuração possivelmente aplicada na Cloud
+  // mas com resposta perdida ou falha local a seguir — o operador tem de
+  // reconciliar o estado efetivo antes de retomar emissões.
+  INVOICING_SAVE_OUTCOME_UNKNOWN: {
+    status: 502,
+    message: "errors.invoicing_save_outcome_unknown",
+  },
   ALREADY_INVOICED: {
     status: 409,
     message: "errors.already_invoiced",

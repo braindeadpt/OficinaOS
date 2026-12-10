@@ -643,6 +643,7 @@
     "invoicing_provider_failed": "Le fournisseur de facturation a rejeté ou échoué la demande : réessayez ou vérifiez les paramètres du compte.",
     "invoice_customer_sync_failed": "Impossible de synchroniser le client avec le service de facturation. Réessayez.",
     "invoice_outcome_unknown": "En attente — confirmation avec le service de facturation",
+    "invoicing_save_outcome_unknown": "La configuration a peut-être été appliquée dans le Cloud — rechargez les paramètres et confirmez l’état effectif avant d’émettre des documents.",
     "already_invoiced": "Un document fiscal a déjà été émis pour ce dossier",
     "password_change_required": "Vous devez changer votre mot de passe avant de continuer",
     "two_factor_enable_failed": "Impossible de démarrer la configuration à deux facteurs : vérifiez votre mot de passe",

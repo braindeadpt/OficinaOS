@@ -81,7 +81,7 @@ export default function SettingsInvoicingVendusPanel({
       </Field>
       <div className="flex flex-wrap items-center gap-2">
         <Button
-          disabled={isDemo || busy || !apiKey.trim()}
+          disabled={isDemo || busy || saving || !apiKey.trim()}
           loading={busy}
           onClick={onLookup}
           size="sm"

@@ -643,6 +643,7 @@
     "invoicing_provider_failed": "El proveedor de facturación rechazó o falló la solicitud. Vuelva a intentarlo o verifique la configuración de la cuenta.",
     "invoice_customer_sync_failed": "No se pudo sincronizar el cliente con el servicio de facturación. Inténtalo de nuevo.",
     "invoice_outcome_unknown": "Pendiente — confirmando con el servicio de facturación",
+    "invoicing_save_outcome_unknown": "La configuración puede haberse aplicado en la nube: recargue los ajustes y confirme el estado efectivo antes de emitir documentos.",
     "already_invoiced": "Ya se emitió un documento fiscal para este registro.",
     "password_change_required": "Debes cambiar tu contraseña antes de continuar.",
     "two_factor_enable_failed": "No se pudo iniciar la configuración de dos factores: verifique su contraseña",

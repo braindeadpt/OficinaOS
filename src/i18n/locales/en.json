@@ -643,6 +643,7 @@
     "invoicing_provider_failed": "The invoicing provider rejected or failed the request — try again or check the account settings",
     "invoice_customer_sync_failed": "Could not sync the customer with the invoicing service. Try again.",
     "invoice_outcome_unknown": "Pending — confirming with the invoicing service",
+    "invoicing_save_outcome_unknown": "The configuration may have been applied in the Cloud — reload the settings and confirm the effective state before issuing documents.",
     "already_invoiced": "A fiscal document was already issued for this record",
     "password_change_required": "You must change your password before continuing",
     "two_factor_enable_failed": "Could not start two-factor setup — check your password",

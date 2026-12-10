@@ -1266,18 +1266,51 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
           ),
         });
       }
-      const credentialsProvided = await saveNewInvoicingCredentials(
-        app.prisma,
-        parsed.data
-      );
-      if (parsed.data.enabled === true) {
-        await assertInvoicingConnected(app.prisma, credentialsProvided);
+      // Rejeições definitivas da Cloud (4xx de validação, bloqueios
+      // pré-commit) provam que nada foi aplicado. Falhas de rede/5xx ou uma
+      // falha local depois da escrita Cloud são ambíguas: a configuração pode
+      // ter ficado aplicada e o operador tem de reconciliar o estado efetivo
+      // antes de retomar emissões — daí o erro dedicado em vez do genérico.
+      const definitiveCredentialRejections = new Set([
+        "CLOUD_MODULE_REQUIRED",
+        "CLOUD_TOKEN_REJECTED",
+        "INVOICING_CAPABILITY_UNAVAILABLE",
+        "INVOICING_NEEDS_REAUTH",
+        "INVOICING_PENDING_ISSUANCE",
+        "MOLONI_NOT_CONFIGURED",
+        "RATE_LIMITED",
+        "VALIDATION_ERROR",
+      ]);
+      let credentialsProvided = false;
+      try {
+        credentialsProvided = await saveNewInvoicingCredentials(
+          app.prisma,
+          parsed.data
+        );
+      } catch (err) {
+        if (isAppError(err) && definitiveCredentialRejections.has(err.code)) {
+          throw err;
+        }
+        throw new AppError("INVOICING_SAVE_OUTCOME_UNKNOWN");
       }
-      const settingsInput = credentialsProvided
-        ? { ...parsed.data, taxExternalId: "", taxName: "" }
-        : parsed.data;
-      const updated = await upsertInvoicingSettings(app.prisma, settingsInput);
-      return reply.send({ ok: true, updated: Boolean(updated) });
+      try {
+        if (parsed.data.enabled === true) {
+          await assertInvoicingConnected(app.prisma, credentialsProvided);
+        }
+        const settingsInput = credentialsProvided
+          ? { ...parsed.data, taxExternalId: "", taxName: "" }
+          : parsed.data;
+        const updated = await upsertInvoicingSettings(
+          app.prisma,
+          settingsInput
+        );
+        return reply.send({ ok: true, updated: Boolean(updated) });
+      } catch (err) {
+        if (credentialsProvided) {
+          throw new AppError("INVOICING_SAVE_OUTCOME_UNKNOWN");
+        }
+        throw err;
+      }
     }
   );
 
