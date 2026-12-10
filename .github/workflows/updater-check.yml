@@ -391,6 +391,41 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "download v1.0.27 falhou" }
           }
 
+      - name: Pre-seed .env (workaround — bug no instalador v1.0.23–v1.0.27)
+        shell: powershell
+        run: |
+          # O setup-service.ps1 de v1.0.23–v1.0.27 usa RandomNumberGenerator]::new()
+          # (classe abstracta no .NET Framework) — rebenta no PS 5.1 ao gerar o
+          # .env. Lojas reais nunca viram isto porque vieram de v<=1.0.22 (que
+          # usava Get-Random) por upgrade — o .env ja existia. Emulamos isso:
+          # .env pre-existente => New-Secret nunca e chamado.
+          $appDir = 'C:\Program Files\OficinaOS\app'
+          New-Item -ItemType Directory -Force $appDir | Out-Null
+          $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+          $chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_'
+          $sec = { param($n) $b = [byte[]]::new($n); $rng.GetBytes($b); -join ($b | ForEach-Object { $chars[$_ % 64] }) }
+          $pgPass = & $sec 24
+          $lines = @(
+            'NODE_ENV=production',
+            'PORT=4000',
+            'HOST=0.0.0.0',
+            'LOG_LEVEL=info',
+            "DATABASE_URL=postgresql://postgres:$pgPass@127.0.0.1:5433/oficinaos",
+            'APP_URL=http://oficinaos.local:4000',
+            'EXTRA_TRUSTED_ORIGINS=http://localhost:4000,http://127.0.0.1:4000',
+            'MDNS_HOSTNAME=oficinaos',
+            "BETTER_AUTH_SECRET=$(& $sec 48)",
+            "AI_ENCRYPTION_KEY=$(& $sec 48)",
+            "COOKIE_SECRET=$(& $sec 48)",
+            "SETUP_TOKEN=$(& $sec 40)",
+            'UPLOAD_DIR=C:\ProgramData\OficinaOS\uploads',
+            'TZ=Europe/Lisbon'
+          )
+          [IO.File]::WriteAllText("$appDir\.env",
+            ($lines -join "`r`n") + "`r`n",
+            (New-Object System.Text.UTF8Encoding($false)))
+          echo ".env pre-semeado (emula loja real que veio de v<=1.0.22)"
+
       - name: Install v1.0.26 (silent)
         shell: powershell
         run: |
