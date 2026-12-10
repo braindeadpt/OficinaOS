@@ -167,6 +167,14 @@ jobs:
           $envFile = 'C:\Program Files\OficinaOS\app\.env'
           $v.envExists = Test-Path $envFile
           $v.envHasDatabaseUrl = $v.envExists -and [bool]([IO.File]::ReadAllText($envFile) -match 'DATABASE_URL=postgresql')
+          if ($v.envExists) {
+            $envAcl = Get-Acl $envFile
+            $v.envAclProtected = $envAcl.AreAccessRulesProtected
+            $v.envAclSids = @($envAcl.Access | ForEach-Object {
+              try { $_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value }
+              catch { 'unresolved' }
+            })
+          }
           $v.pgVersionExists = Test-Path 'C:\ProgramData\OficinaOS\data\PG_VERSION'
           $v.services = [ordered]@{}
           foreach ($name in @('OficinaOS','OficinaOS-DB')) {
@@ -184,13 +192,68 @@ jobs:
           }
           $v | ConvertTo-Json -Depth 3 | Set-Content "$env:RUNNER_TEMP\verification.json"
 
+      - name: Simulate upgrade with existing backups and TLS key
+        # Numa atualizacao o setup-service.ps1 re-corre com ficheiros reais ja
+        # nas pastas sensiveis — era ai que o padrao antigo (/inheritance:r +
+        # (OI)(CI) aplicado a ficheiros pelo /t) deixava dumps e a chave TLS
+        # com DACLs ineficazes, ilegiveis ate para a conta de servico.
+        shell: powershell
+        run: |
+          $bk = 'C:\ProgramData\OficinaOS\backups'
+          $lh = 'C:\ProgramData\OficinaOS\lan-https'
+          'canary-dump' | Set-Content (Join-Path $bk 'upgrade-canary.sql')
+          'canary-key' | Set-Content (Join-Path $lh 'upgrade-canary.key')
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File `
+            'C:\Program Files\OficinaOS\tools\setup-service.ps1'
+          [ordered]@{ exitCode = $LASTEXITCODE } | ConvertTo-Json |
+            Set-Content "$env:RUNNER_TEMP\upgrade-result.json"
+
+      - name: Verify upgrade kept files readable by the service account
+        shell: powershell
+        run: |
+          $u = [ordered]@{}
+          # Leitura real como SYSTEM (a conta dos dois servicos) via tarefa
+          # agendada — prova de acesso efetivo, nao apenas inspecao de ACL.
+          $reader = "$env:RUNNER_TEMP\canary-read.cmd"
+          $cmdLines = @(
+            ('type "C:\ProgramData\OficinaOS\backups\upgrade-canary.sql" > "' + $env:RUNNER_TEMP + '\canary-sql.txt" 2>&1'),
+            ('type "C:\ProgramData\OficinaOS\lan-https\upgrade-canary.key" > "' + $env:RUNNER_TEMP + '\canary-key.txt" 2>&1')
+          )
+          [System.IO.File]::WriteAllLines($reader, $cmdLines)
+          schtasks /create /tn "oficinaos-canary-read" /sc once /st 00:00 /ru SYSTEM /tr "`"$reader`"" /f | Out-Null
+          schtasks /run /tn "oficinaos-canary-read" | Out-Null
+          $readWait = (Get-Date).AddSeconds(30)
+          while ((Get-Date) -lt $readWait -and -not (Test-Path "$env:RUNNER_TEMP\canary-key.txt")) {
+            Start-Sleep -Seconds 2
+          }
+          schtasks /delete /tn "oficinaos-canary-read" /f | Out-Null
+          $u.canarySqlReadAsSystem = (Test-Path "$env:RUNNER_TEMP\canary-sql.txt") -and
+            ([bool]([IO.File]::ReadAllText("$env:RUNNER_TEMP\canary-sql.txt") -match 'canary-dump'))
+          $u.canaryKeyReadAsSystem = (Test-Path "$env:RUNNER_TEMP\canary-key.txt") -and
+            ([bool]([IO.File]::ReadAllText("$env:RUNNER_TEMP\canary-key.txt") -match 'canary-key'))
+          $u.services = [ordered]@{}
+          foreach ($name in @('OficinaOS','OficinaOS-DB')) {
+            $svc = Get-Service -Name $name -ErrorAction SilentlyContinue
+            $u.services[$name] = if ($svc) { $svc.Status.ToString() } else { 'missing' }
+          }
+          $u.health = $null
+          $deadline = (Get-Date).AddSeconds(30)
+          while ((Get-Date) -lt $deadline -and $u.health -ne 200) {
+            try {
+              $u.health = (Invoke-WebRequest -UseBasicParsing http://localhost:4000/health -TimeoutSec 10).StatusCode
+            } catch {
+              Start-Sleep -Seconds 2
+            }
+          }
+          $u | ConvertTo-Json -Depth 3 | Set-Content "$env:RUNNER_TEMP\upgrade-verification.json"
+
       - name: Collect diagnostics
         if: always()
         shell: powershell
         run: |
           $out = "$env:RUNNER_TEMP\diag"
           New-Item -ItemType Directory -Force $out | Out-Null
-          foreach ($f in @("$env:RUNNER_TEMP\install-result.json","$env:RUNNER_TEMP\verification.json","$env:RUNNER_TEMP\silent-inno.log")) {
+          foreach ($f in @("$env:RUNNER_TEMP\install-result.json","$env:RUNNER_TEMP\verification.json","$env:RUNNER_TEMP\silent-inno.log","$env:RUNNER_TEMP\upgrade-result.json","$env:RUNNER_TEMP\upgrade-verification.json","$env:RUNNER_TEMP\canary-sql.txt","$env:RUNNER_TEMP\canary-key.txt")) {
             if (Test-Path $f) { Copy-Item $f $out }
           }
           if (Test-Path 'C:\ProgramData\OficinaOS\logs') {
@@ -227,4 +290,21 @@ jobs:
             if ($v.services.$name -ne 'Running') { throw "servico $name esta $($v.services.$name), esperado Running" }
           }
           if ($v.health -ne 200) { throw "health da app nao respondeu 200 (ultimo: $($v.health))" }
-          Write-Output "Instalacao silenciosa validada: exit 0, .env, BD, servicos Running, health 200."
+          if (-not $v.envAclProtected) { throw "ACL do .env nao esta protegida (heranca ativa)" }
+            foreach ($sid in $v.envAclSids) {
+              if (@('S-1-5-32-544','S-1-5-18','S-1-5-20') -notcontains $sid) {
+                throw ".env com principal inesperado na ACL: $sid"
+              }
+            }
+          if ($v.envAclSids.Count -ne 3) { throw ".env devia ter exatamente 3 ACEs, tem $($v.envAclSids.Count)" }
+          Write-Output "Instalacao silenciosa validada: exit 0, .env protegido, BD, servicos Running, health 200."
+          $g = Get-Content "$env:RUNNER_TEMP\upgrade-result.json" -Raw | ConvertFrom-Json
+          if ($g.exitCode -ne 0) { throw "setup-service.ps1 (upgrade) saiu com $($g.exitCode)" }
+          $u = Get-Content "$env:RUNNER_TEMP\upgrade-verification.json" -Raw | ConvertFrom-Json
+          if (-not $u.canarySqlReadAsSystem) { throw "backup pre-existente ilegivel para a conta de servico apos upgrade" }
+          if (-not $u.canaryKeyReadAsSystem) { throw "chave TLS pre-existente ilegivel para a conta de servico apos upgrade" }
+          foreach ($name in @('OficinaOS','OficinaOS-DB')) {
+            if ($u.services.$name -ne 'Running') { throw "apos upgrade: servico $name esta $($u.services.$name)" }
+          }
+          if ($u.health -ne 200) { throw "apos upgrade: health nao respondeu 200 (ultimo: $($u.health))" }
+          Write-Output "Upgrade validado: backups e chave TLS pre-existentes legiveis pela conta de servico, servicos Running, health 200."
