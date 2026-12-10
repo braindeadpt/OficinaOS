@@ -486,10 +486,22 @@ jobs:
             netstat -ano | findstr ":5433"
             sc.exe qc OficinaOS-DB
             icacls 'C:\ProgramData\OficinaOS\data\postgresql.conf'
-            # O serviço DB corre como LocalSystem e o step do job não é elevado:
-            # só uma tarefa SYSTEM consegue mexer nas ACLs e arrancar o postgres.
-            # O pg_ctl manual captura o erro real do postgres (conf, porto, versão).
+            # Terceiro bug dos instaladores v1.0.23-v1.0.27 (reproduzido localmente):
+            # `icacls dir /inheritance:r /grant "X:(OI)(CI)F" /t` numa arvore com
+            # ficheiros existentes deixa CADA FICHEIRO com DACL vazia — ACEs com
+            # flags (OI)(CI) escritas num ficheiro sao inherit-only, ou seja nao
+            # dao acesso a ninguem. Pastas ficam corretas; todos os ficheiros do
+            # cluster ficam ilegiveis ate para SYSTEM. Bug so em upgrade (fresh
+            # install corre o icacls antes do initdb). A v1.0.28 ja corrige.
+            # Workaround para obter o baseline 1.0.27: repair como SYSTEM
+            # (takeown via SeTakeOwnershipPrivilege + /reset repoe heranca) e
+            # re-correr o setup-service sem o /inheritance:r (senao volta a
+            # bricar os ficheiros reparados).
             $T = $env:RUNNER_TEMP
+            $ps1 = 'C:\Program Files\OficinaOS\tools\setup-service.ps1'
+            $patched = "$T\setup-service-1027-patched.ps1"
+            (Get-Content $ps1 -Raw) -replace '/inheritance:r\s*', '' |
+              Set-Content $patched -Encoding utf8
             $fix = "$T\fix-1027.cmd"
             [System.IO.File]::WriteAllLines($fix, @(
               ('icacls "C:\ProgramData\OficinaOS\data" > "' + $T + '\acl-data.txt" /t 2>&1'),
@@ -497,9 +509,11 @@ jobs:
               ('echo pgctl_rc=%errorlevel%> "' + $T + '\diag.txt"'),
               ('type "' + $T + '\pg-manual.log" >> "' + $T + '\diag.txt" 2>&1'),
               '"C:\Program Files\OficinaOS\pgsql\bin\pg_ctl.exe" -D "C:\ProgramData\OficinaOS\data" stop -m fast',
-              ('icacls "C:\ProgramData\OficinaOS\data" /grant "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" "NETWORK SERVICE:(OI)(CI)F" /t /c /q >> "' + $T + '\diag.txt" 2>&1'),
+              ('takeown /f "C:\ProgramData\OficinaOS" /r /d y >> "' + $T + '\diag.txt" 2>&1'),
+              ('icacls "C:\ProgramData\OficinaOS" /reset /t /c /q >> "' + $T + '\diag.txt" 2>&1'),
+              ('icacls "C:\ProgramData\OficinaOS\data" /grant "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" "NETWORK SERVICE:(OI)(CI)F" >> "' + $T + '\diag.txt" 2>&1'),
               'del "C:\ProgramData\OficinaOS\data\postmaster.pid" 2>nul',
-              ('powershell -NoProfile -ExecutionPolicy Bypass -File "C:\Program Files\OficinaOS\tools\setup-service.ps1" >> "' + $T + '\diag.txt" 2>&1'),
+              ('powershell -NoProfile -ExecutionPolicy Bypass -File "' + $patched + '" >> "' + $T + '\diag.txt" 2>&1'),
               ('echo setup_rc=%errorlevel%>> "' + $T + '\diag.txt"'),
               ('echo done> "' + $T + '\fix-1027.done"')
             ))
