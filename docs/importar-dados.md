@@ -84,6 +84,10 @@ the owner confirms the preview.
    can create both a customer and a job; if undo retains the customer but
    deletes the unchanged job, reimport that row instead of excluding it, using
    the appropriate duplicate policy for the customer that already exists.
+   Reimport matches an existing customer by phone, tax ID or email. If the
+   retained customer's phone, tax ID or email changed, first set that field in
+   the source row to the customer's current value; otherwise the importer
+   creates a new customer.
    Partial undo can restore imported fields independently. Before excluding a
    row, compare every imported field on the retained entity — stock, price,
    category and the rest — with the intended value and correct any difference
