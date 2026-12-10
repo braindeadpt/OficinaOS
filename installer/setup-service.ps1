@@ -245,10 +245,19 @@ if ((Test-Path $hba) -and
 # proprios ficheiros ("server closed the connection unexpectedly" na primeira
 # ligacao TCP). Reproduzido e confirmado localmente: diretorios levam (OI)(CI)F
 # para os ficheiros futuros herdarem; ficheiros existentes levam F simples.
+$aclFailures = 0
 foreach ($item in (Get-ChildItem $pgData -Recurse -Force) + (Get-Item $pgData)) {
     $inh = if ($item.PSIsContainer) { '(OI)(CI)' } else { '' }
     & icacls.exe $item.FullName /inheritance:r /grant `
         "*S-1-5-32-544:${inh}F" "*S-1-5-18:${inh}F" "*S-1-5-20:${inh}F" | Out-Null
+    if ($LASTEXITCODE -ne 0) { $aclFailures++ }
+}
+# Lockdown verificado: sem esta contagem, uma falha do icacls passava em
+# silencio (foi o que escondeu o bug em producao) e o cluster ficava com a
+# leitura herdada a Users. Se falhar, o servico nao fica a correr exposto.
+if ($aclFailures -gt 0) {
+    Stop-Service $svcDb -Force -ErrorAction SilentlyContinue
+    Write-Error "lockdown do cluster falhou em $aclFailures itens — servico parado por seguranca"
 }
 
 # base de dados da app — cria so se ainda nao existir

@@ -88,5 +88,10 @@ describe("instalador Windows silencioso", () => {
       .split(lineSplit)
       .filter((l) => l.includes("$pgData") && l.includes("/t"));
     expect(pgDataLines).toHaveLength(0);
+    // Lockdown verificado: um icacls falho em silencio foi o que escondeu o
+    // bug em produção — falhas têm de contar e parar o servico exposto.
+    expect(setup).toContain("if ($LASTEXITCODE -ne 0) { $aclFailures++ }");
+    expect(setup).toContain("Stop-Service $svcDb -Force");
+    expect(setup.indexOf("$aclFailures -gt 0")).toBeGreaterThan(lockdown);
   });
 });
