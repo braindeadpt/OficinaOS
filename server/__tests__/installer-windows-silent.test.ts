@@ -76,6 +76,10 @@ describe("instalador Windows silencioso", () => {
     // herança a diretórios e direitos simples a ficheiros, com SIDs porque os
     // nomes são localizados (Administradores em pt-PT) e não resolvem no icacls.
     expect(setup).toContain("function Protect-TreeAcl");
+    // @() obrigatório: com exatamente um filho (um único dump em backups\,
+    // por exemplo) o Get-ChildItem devolve escalar e o + vira op_Addition —
+    // falhou assim na primeira simulação de upgrade na VM.
+    expect(setup).toContain("@(Get-ChildItem $Path -Recurse -Force)");
     expect(setup).toContain(
       "if ($item.PSIsContainer) { '(OI)(CI)' } else { '' }"
     );

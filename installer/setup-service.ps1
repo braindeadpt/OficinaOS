@@ -73,7 +73,10 @@ function Protect-TreeAcl {
         [switch]$Reset
     )
     $failures = 0
-    foreach ($item in (Get-ChildItem $Path -Recurse -Force) + (Get-Item -Force $Path)) {
+    # @() obrigatorio: com exatamente um filho o Get-ChildItem devolve escalar
+    # e o + passa a ser adicao de objetos (op_Addition) em vez de concatenacao
+    # de arrays — rebentava em backups\ com um unico dump, por exemplo.
+    foreach ($item in (@(Get-ChildItem $Path -Recurse -Force) + (Get-Item -Force $Path))) {
         $inh = if ($item.PSIsContainer) { '(OI)(CI)' } else { '' }
         $perms = foreach ($s in $Sids) { "*${s}:${inh}${Rights}" }
         $icaclsArgs = @()
