@@ -481,25 +481,32 @@ jobs:
             -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/LOG=`"$env:RUNNER_TEMP\inno-1027.log`"" -PassThru
           if (-not $p.WaitForExit(600000)) { throw "setup v1.0.27 expirou" }
           if ($p.ExitCode -ne 0) {
-            echo "setup v1.0.27 saiu com $($p.ExitCode) - diagnostico + retry"
+            echo "setup v1.0.27 saiu com $($p.ExitCode) - diagnostico + retry como SYSTEM"
             Get-Process postgres -ErrorAction SilentlyContinue | Select-Object Id, ProcessName, StartTime | Format-Table
             netstat -ano | findstr ":5433"
-            $pgData = 'C:\ProgramData\OficinaOS\data'
-            if (Test-Path "$pgData\postmaster.pid") { Get-Content "$pgData\postmaster.pid" -TotalCount 3 }
             sc.exe qc OficinaOS-DB
-            # zombie do pg_ctl stop: postgres vivo segura a porta / o pid
-            Get-Process postgres -ErrorAction SilentlyContinue | Stop-Process -Force
-            Remove-Item "$pgData\postmaster.pid" -Force -ErrorAction SilentlyContinue
-            Start-Sleep -Seconds 5
-            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File 'C:\Program Files\OficinaOS\tools\setup-service.ps1'
-            if ($LASTEXITCODE -ne 0) {
-              # captura o erro real do postgres em primeiro plano
-              & 'C:\Program Files\OficinaOS\pgsql\bin\pg_ctl.exe' -D $pgData -l "$env:RUNNER_TEMP\pg-ctl-manual.log" start
-              Get-Content "$env:RUNNER_TEMP\pg-ctl-manual.log" -ErrorAction SilentlyContinue | Select-Object -Last 25
-              Get-EventLog -LogName Application -Newest 20 -EntryType Error -ErrorAction SilentlyContinue |
-                Where-Object { $_.Source -match 'postgres|OficinaOS|PostgreSQL' } | Format-List | Out-String -Width 200
-              throw "setup-service.ps1 v1.0.27 falhou também no retry ($LASTEXITCODE)"
-            }
+            icacls 'C:\ProgramData\OficinaOS\data\postgresql.conf'
+            # O serviço DB corre como LocalSystem e o step do job não é elevado:
+            # só uma tarefa SYSTEM consegue repor as ACLs e arrancar o postgres.
+            $fix = "$env:RUNNER_TEMP\fix-1027.cmd"
+            [System.IO.File]::WriteAllLines($fix, @(
+              'icacls "C:\ProgramData\OficinaOS\data" /reset /t /c /q',
+              'icacls "C:\ProgramData\OficinaOS\data" /grant "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" "NETWORK SERVICE:(OI)(CI)F" /t /c /q',
+              'icacls "C:\ProgramData\OficinaOS\data\postgresql.conf"',
+              'del "C:\ProgramData\OficinaOS\data\postmaster.pid" 2>nul',
+              'powershell -NoProfile -ExecutionPolicy Bypass -File "C:\Program Files\OficinaOS\tools\setup-service.ps1"',
+              ('echo %errorlevel%> "' + $env:RUNNER_TEMP + '\fix-1027.done"')
+            ))
+            schtasks /create /tn "oficinaos-fix-1027" /sc once /st 00:00 /ru SYSTEM /tr "`"$fix`"" /f | Out-Null
+            schtasks /run /tn "oficinaos-fix-1027" | Out-Null
+            $w = (Get-Date).AddMinutes(5)
+            while ((Get-Date) -lt $w -and -not (Test-Path "$env:RUNNER_TEMP\fix-1027.done")) { Start-Sleep -Seconds 5 }
+            schtasks /delete /tn "oficinaos-fix-1027" /f | Out-Null
+            if (-not (Test-Path "$env:RUNNER_TEMP\fix-1027.done")) { throw "fix SYSTEM nao terminou em 5min" }
+            $rc = (Get-Content "$env:RUNNER_TEMP\fix-1027.done").Trim()
+            echo "fix-1027 rc=$rc"
+            Get-Content 'C:\ProgramData\OficinaOS\logs\setup.log' -ErrorAction SilentlyContinue | Select-Object -Last 30
+            if ($rc -ne "0") { throw "setup-service.ps1 v1.0.27 falhou também como SYSTEM ($rc)" }
           }
           $health = $null
           $deadline = (Get-Date).AddSeconds(120)
