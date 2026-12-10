@@ -40,7 +40,8 @@
 
 ### Loja e correções (grátis)
 
-- **Junção de clientes mais segura.** Juntar dois clientes passa a preservar a morada e as notas de ambos, e a junção é recusada se os dados tiverem sido alterados entretanto — é preciso rever a pré-visualização antes de confirmar, e nada se perde.
+- **Junção de clientes mais segura.** Juntar dois clientes mostra agora uma pré-visualização do que fica em cada campo — reveja-a antes de confirmar. Quando ambos os clientes têm morada, fica a do cliente que se mantém; e se as notas juntas passarem os 2000 caracteres, as do outro cliente podem ficar de fora. A junção é recusada se os dados tiverem sido alterados entretanto.
+- **Proteção reforçada da chave do certificado.** No Windows, a chave do certificado usada para ligações seguras à app fica restrita ao sistema e aos administradores, com verificação exata da ACL — qualquer permissão de outro principal é removida e a proteção falha em vez de reportar em falso.
 - **Atualizações mais resistentes.** A verificação de novas versões tolera melhor falhas de rede e limites de acesso, e a instalação exige sempre uma confirmação recente da loja.
 
 ## English
@@ -83,5 +84,6 @@
 
 ### Shop and fixes (free)
 
-- **Safer customer merge.** Merging two customers now preserves the address and notes of both, and the merge is refused if the data was changed in the meantime — the preview must be reviewed again before confirming, and nothing is lost.
+- **Safer customer merge.** Merging two customers now shows a preview of what is kept in each field — review it before confirming. When both customers have an address, the kept customer's address wins; and if the combined notes exceed 2,000 characters, the other customer's notes may be left out. The merge is refused if the data was changed in the meantime.
+- **Stronger certificate-key protection.** On Windows, the key of the certificate used for secure connections to the app is now restricted to the system and administrators, with exact ACL verification — any permission held by another principal is removed and protection fails rather than reporting falsely.
 - **More resilient updates.** Checking for new versions tolerates network failures and access limits better, and installation always requires a recent confirmation from the shop.

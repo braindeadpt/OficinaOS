@@ -57,6 +57,30 @@ function Set-LanHttpsAcl([string]$Target, [string]$Inheritance) {
             Invoke-LanHttpsIcacls $Target @("/remove:d", "*$($group.Name)")
         }
     }
+
+    Assert-LanHttpsAclExact $Target
+}
+
+# Verificacao final exata: a DACL tem de ficar apenas com ACEs de concessao
+# da lista permitida. Um principal fora da lista com escrita na DACL podia
+# reintroduzir um grant depois do snapshot de limpeza; se sobrar qualquer
+# ACE explicito ou herdado fora da lista — ou qualquer negacao — o hardening
+# falha em vez de reportar uma protecao que nao existe.
+function Assert-LanHttpsAclExact([string]$Target) {
+    $acl = Get-Acl -LiteralPath $Target
+    $rules = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]))
+    foreach ($rule in $rules) {
+        $sid = $rule.IdentityReference.Value
+        if ($sid -notin $allowedSids) {
+            throw "ACL de $Target contem um principal fora da lista permitida: $sid"
+        }
+        if ($rule.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow) {
+            throw "ACL de $Target contem uma negacao residual para $sid"
+        }
+    }
+    if ($acl.AreAccessRulesProtected -ne $true) {
+        throw "ACL de $Target nao ficou protegida de heranca"
+    }
 }
 
 function Protect-LanHttpsDirectory([string]$Target) {
@@ -71,11 +95,27 @@ function Protect-LanHttpsFile([string]$Target) {
     Set-LanHttpsAcl $Target ""
 }
 
-Protect-LanHttpsDirectory $Path
+# Cada item e tratado de forma independente: uma assercao falhada no
+# diretorio nao pode deixar uma chave existente com uma DACL permissiva por
+# limpar — o merge base continuava e removia esse grant. As falhas sao
+# agregadas e o hardening falha no fim com todas elas.
+$aclErrors = @()
+try {
+    Protect-LanHttpsDirectory $Path
+} catch {
+    $aclErrors += $_.Exception.Message
+}
 Get-ChildItem -LiteralPath $Path -Recurse -Force | ForEach-Object {
-    if ($_.PSIsContainer) {
-        Protect-LanHttpsDirectory $_.FullName
-    } else {
-        Protect-LanHttpsFile $_.FullName
+    try {
+        if ($_.PSIsContainer) {
+            Protect-LanHttpsDirectory $_.FullName
+        } else {
+            Protect-LanHttpsFile $_.FullName
+        }
+    } catch {
+        $aclErrors += $_.Exception.Message
     }
+}
+if ($aclErrors.Count -gt 0) {
+    throw ("hardening ACL falhou em {0} itens: {1}" -f $aclErrors.Count, ($aclErrors -join "; "))
 }
