@@ -476,6 +476,93 @@ describe("PUT /api/settings/invoicing — credenciais na Cloud", () => {
     expect(upsert).not.toHaveBeenCalled();
   });
 
+  it("envia credenciais Vendus uma vez para a Cloud e nunca as grava no Prisma", async () => {
+    const { prisma, upsert } = fakePrisma();
+    const app = buildApp(prisma);
+    const res = await app.inject({
+      method: "PUT",
+      payload: {
+        apiKey: "vendus-secret-key",
+        enabled: false,
+        provider: "vendus",
+        vendusMode: "tests",
+        vendusPaymentMethodId: "55",
+        vendusRegisterId: "11",
+      },
+      url: "/api/settings/invoicing",
+    });
+
+    expect(res.statusCode).toBe(200);
+    const calls = vi.mocked(fetch).mock.calls as [string, RequestInit][];
+    const credentialCall = calls.find(
+      ([url, init]) =>
+        url.endsWith("/shops/invoicing-credentials") && init.method === "POST"
+    );
+    expect(credentialCall).toBeDefined();
+    expect(JSON.parse(String(credentialCall?.[1].body))).toEqual({
+      apiKey: "vendus-secret-key",
+      mode: "tests",
+      paymentMethodId: "55",
+      provider: "vendus",
+      registerId: "11",
+    });
+    expect(upsert).toHaveBeenCalled();
+    const persisted = JSON.stringify(upsert.mock.calls);
+    expect(persisted).not.toContain("vendus-secret-key");
+    expect(persisted).not.toContain("vendusApiKeyEncrypted");
+  });
+
+  it("credenciais Vendus sem caixa/meio/modo são validação local", async () => {
+    const { prisma, upsert } = fakePrisma();
+    const app = buildApp(prisma);
+    const res = await app.inject({
+      method: "PUT",
+      payload: { apiKey: "vendus-secret-key", provider: "vendus" },
+      url: "/api/settings/invoicing",
+    });
+
+    expect(res.statusCode).toBe(400);
+    expect(res.json().details.errors.vendusConfiguration).toEqual([
+      "validations.required",
+    ]);
+    expect(upsert).not.toHaveBeenCalled();
+  });
+
+  it("caixa Vendus não API devolve erro no campo vendusRegisterId", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string | URL) => {
+        if (String(url).endsWith("/shops/invoicing-credentials")) {
+          return jsonResponsePromise(400, {
+            error: {
+              code: "INVALID_BODY",
+              message: "A caixa escolhida não é uma caixa API ativa do Vendus.",
+            },
+          });
+        }
+        return jsonResponsePromise(200, {});
+      })
+    );
+    const { prisma } = fakePrisma();
+    const app = buildApp(prisma);
+    const res = await app.inject({
+      method: "PUT",
+      payload: {
+        apiKey: "vendus-secret-key",
+        provider: "vendus",
+        vendusMode: "normal",
+        vendusPaymentMethodId: "55",
+        vendusRegisterId: "12",
+      },
+      url: "/api/settings/invoicing",
+    });
+
+    expect(res.statusCode).toBe(400);
+    expect(res.json().details.errors.vendusRegisterId).toEqual([
+      "validations.vendus_register_not_api",
+    ]);
+  });
+
   it("enabled:true exige ligação connected à Cloud", async () => {
     vi.stubGlobal(
       "fetch",
@@ -502,6 +589,263 @@ describe("PUT /api/settings/invoicing — credenciais na Cloud", () => {
     expect(res.statusCode).toBe(400);
     expect(res.json().code).toBe("INVOICING_NOT_CONFIGURED");
     expect(upsert).not.toHaveBeenCalled();
+  });
+});
+
+describe("POST /api/settings/invoicing/vendus/options", () => {
+  it("valida a chave na Cloud e devolve caixas/meios sem a persistir", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string | URL) => {
+        if (String(url).endsWith("/shops/invoicing-vendus-options")) {
+          return jsonResponsePromise(200, {
+            account: { id: "123", name: "Loja" },
+            paymentMethods: [{ id: "55", status: "on", title: "Numerário" }],
+            registers: [
+              { id: "11", mode: "normal", title: "API", type: "api" },
+            ],
+          });
+        }
+        return jsonResponsePromise(200, {});
+      })
+    );
+    const { prisma, upsert } = fakePrisma();
+    const app = buildApp(prisma);
+    const res = await app.inject({
+      method: "POST",
+      payload: { apiKey: "vendus-secret-key" },
+      url: "/api/settings/invoicing/vendus/options",
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json().registers).toHaveLength(1);
+    const calls = vi.mocked(fetch).mock.calls as [string, RequestInit][];
+    const optionsCall = calls.find(
+      ([url, init]) =>
+        url.endsWith("/shops/invoicing-vendus-options") &&
+        init.method === "POST"
+    );
+    expect(JSON.parse(String(optionsCall?.[1].body))).toEqual({
+      apiKey: "vendus-secret-key",
+    });
+    expect(upsert).not.toHaveBeenCalled();
+    expect(JSON.stringify(upsert.mock.calls)).not.toContain(
+      "vendus-secret-key"
+    );
+  });
+});
+
+it("falha da Cloud na procura não é reportada como chave rejeitada", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((url: string | URL) => {
+      if (String(url).endsWith("/shops/invoicing-vendus-options")) {
+        return jsonResponsePromise(500, {
+          error: { code: "VENDUS_UPSTREAM_FAILED" },
+        });
+      }
+      return jsonResponsePromise(200, {});
+    })
+  );
+  const { prisma } = fakePrisma();
+  const app = buildApp(prisma);
+  const res = await app.inject({
+    method: "POST",
+    payload: { apiKey: "vendus-secret-key" },
+    url: "/api/settings/invoicing/vendus/options",
+  });
+
+  expect(res.statusCode).not.toBe(400);
+  expect(res.json().code).toBe("CLOUD_REQUEST_FAILED");
+  expect(res.json().details?.errors?.apiKey).toBeUndefined();
+});
+
+it("rejeição explícita da chave continua a aparecer no campo apiKey", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((url: string | URL) => {
+      if (String(url).endsWith("/shops/invoicing-vendus-options")) {
+        return jsonResponsePromise(400, {
+          error: { code: "INVALID_CREDENTIALS" },
+        });
+      }
+      return jsonResponsePromise(200, {});
+    })
+  );
+  const { prisma } = fakePrisma();
+  const app = buildApp(prisma);
+  const res = await app.inject({
+    method: "POST",
+    payload: { apiKey: "vendus-secret-key" },
+    url: "/api/settings/invoicing/vendus/options",
+  });
+
+  expect(res.statusCode).toBe(400);
+  expect(res.json().code).toBe("VALIDATION_ERROR");
+  expect(res.json().details.errors.apiKey).toEqual([
+    "validations.invoicing_credentials_rejected",
+  ]);
+});
+
+describe("PUT /api/settings/invoicing — configuração Vendus explícita", () => {
+  it("configuração Vendus sem chave é recusada em vez de omitida com sucesso", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => jsonResponsePromise(200, {}))
+    );
+    const { prisma, upsert } = fakePrisma();
+    const app = buildApp(prisma);
+    const res = await app.inject({
+      method: "PUT",
+      payload: {
+        provider: "vendus",
+        vendusMode: "tests",
+        vendusPaymentMethodId: "55",
+        vendusRegisterId: "11",
+      },
+      url: "/api/settings/invoicing",
+    });
+
+    expect(res.statusCode).toBe(400);
+    expect(res.json().code).toBe("VALIDATION_ERROR");
+    expect(res.json().details.errors.apiKey).toEqual(["validations.required"]);
+    expect(upsert).not.toHaveBeenCalled();
+    const calls = vi.mocked(fetch).mock.calls as [string, RequestInit][];
+    expect(
+      calls.some(([url]) => url.endsWith("/shops/invoicing-credentials"))
+    ).toBe(false);
+  });
+  it("campos Vendus com outro serviço são recusados em vez de ignorados", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => jsonResponsePromise(200, {}))
+    );
+    const { prisma, upsert } = fakePrisma();
+    const app = buildApp(prisma);
+    const res = await app.inject({
+      method: "PUT",
+      payload: {
+        account: "loja-fix",
+        apiKey: "chave-invoicexpress",
+        provider: "invoicexpress",
+        vendusMode: "tests",
+      },
+      url: "/api/settings/invoicing",
+    });
+
+    expect(res.statusCode).toBe(400);
+    expect(res.json().code).toBe("VALIDATION_ERROR");
+    expect(upsert).not.toHaveBeenCalled();
+    const calls = vi.mocked(fetch).mock.calls as [string, RequestInit][];
+    expect(
+      calls.some(([url]) => url.endsWith("/shops/invoicing-credentials"))
+    ).toBe(false);
+  });
+});
+
+describe("PUT /api/settings/invoicing — loja não emparelhada", () => {
+  it("sem URL/token Cloud o erro é CLOUD_NOT_PAIRED e nunca outcome desconhecido", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => jsonResponsePromise(200, {}))
+    );
+    const { prisma } = fakePrisma({
+      cloudApiUrl: null,
+      cloudShopTokenEncrypted: null,
+    });
+    const app = buildApp(prisma);
+    const res = await app.inject({
+      method: "PUT",
+      payload: { account: "loja-fix", apiKey: "chave-qualquer" },
+      url: "/api/settings/invoicing",
+    });
+
+    expect(res.json().code).toBe("CLOUD_NOT_PAIRED");
+    expect(res.json().code).not.toBe("INVOICING_SAVE_OUTCOME_UNKNOWN");
+  });
+});
+
+describe("PUT /api/settings/invoicing — provider vendus com legacy", () => {
+  it("provider vendus com conta+chave legacy mas sem campos vendus não chega ao legacy", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => jsonResponsePromise(200, {}))
+    );
+    const { prisma } = fakePrisma();
+    const app = buildApp(prisma);
+    const res = await app.inject({
+      method: "PUT",
+      payload: {
+        account: "loja-fix",
+        apiKey: "chave-legacy-valida",
+        provider: "vendus",
+      },
+      url: "/api/settings/invoicing",
+    });
+
+    // Comportamento esperado: nunca a substituição InvoiceXpress.
+    const calls = vi.mocked(fetch).mock.calls as [string, RequestInit][];
+    const credCalls = calls.filter(([url]) =>
+      url.endsWith("/shops/invoicing-credentials")
+    );
+    for (const [, init] of credCalls) {
+      expect(String(init?.body)).not.toContain("chave-legacy-valida");
+    }
+    expect(res.statusCode).toBe(400);
+  });
+});
+
+describe("PUT /api/settings/invoicing — transições sobrepostas", () => {
+  it("a segunda gravação só entra na Cloud depois da primeira terminar", async () => {
+    const events: string[] = [];
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string | URL, init?: RequestInit) => {
+        if (String(url).endsWith("/shops/invoicing-credentials")) {
+          const key = String(JSON.parse(String(init?.body)).apiKey);
+          events.push(`start:${key}`);
+          if (key === "primeira-chave") {
+            await firstGate;
+          }
+          events.push(`end:${key}`);
+        }
+        return jsonResponsePromise(200, {});
+      })
+    );
+    const { prisma } = fakePrisma();
+    const app = buildApp(prisma);
+    const first = app.inject({
+      method: "PUT",
+      payload: { account: "conta", apiKey: "primeira-chave" },
+      url: "/api/settings/invoicing",
+    });
+    for (
+      let i = 0;
+      i < 100 && !events.includes("start:primeira-chave");
+      i += 1
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(events).toContain("start:primeira-chave");
+    const second = app.inject({
+      method: "PUT",
+      payload: { account: "conta", apiKey: "segunda-chave" },
+      url: "/api/settings/invoicing",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    // Com a primeira transição retida na Cloud, a segunda nem sequer começa.
+    expect(events).not.toContain("start:segunda-chave");
+    releaseFirst();
+    const [firstRes, secondRes] = await Promise.all([first, second]);
+    expect(firstRes.statusCode).toBe(200);
+    expect(secondRes.statusCode).toBe(200);
+    expect(events.indexOf("end:primeira-chave")).toBeLessThan(
+      events.indexOf("start:segunda-chave")
+    );
   });
 });
 

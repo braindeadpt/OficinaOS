@@ -20,42 +20,55 @@ $principals = @(
     [System.Security.Principal.SecurityIdentifier]"S-1-5-32-544"
 )
 
-$inherit = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor
-    [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
-$none = [System.Security.AccessControl.PropagationFlags]::None
-$noInherit = [System.Security.AccessControl.InheritanceFlags]::None
-$allow = [System.Security.AccessControl.AccessControlType]::Allow
-$full = [System.Security.AccessControl.FileSystemRights]::FullControl
+$allowedSids = $principals | ForEach-Object { $_.Value }
 
-function New-LanHttpsRule(
-    [System.Security.Principal.IdentityReference]$Identity,
-    [System.Security.AccessControl.InheritanceFlags]$InheritanceFlags
-) {
-    return [System.Security.AccessControl.FileSystemAccessRule]::new(
-        $Identity, $full, $InheritanceFlags, $none, $allow
-    )
+function Invoke-LanHttpsIcacls([string]$Target, [string[]]$Options) {
+    & icacls.exe $Target @Options | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw "icacls falhou ao proteger: $Target"
+    }
+}
+
+function Set-LanHttpsAcl([string]$Target, [string]$Inheritance) {
+    # icacls e idempotente tambem sem elevacao; Set-Acl voltava a exigir
+    # SeSecurityPrivilege quando reaplicado sobre uma DACL ja protegida.
+    $arguments = @("/inheritance:r", "/grant:r")
+    foreach ($sid in $allowedSids) {
+        $arguments += "*${sid}:$($Inheritance)F"
+    }
+    Invoke-LanHttpsIcacls $Target $arguments
+
+    # /grant:r so substitui ACEs de concessao dos SIDs indicados.
+    # Retira ACEs explicitos antigos, incluindo negacoes aos SIDs permitidos.
+    $acl = Get-Acl -LiteralPath $Target
+    $rules = $acl.GetAccessRules($true, $false, [System.Security.Principal.SecurityIdentifier])
+    $groups = $rules | Group-Object { $_.IdentityReference.Value }
+    # Dois passes para nunca alargar o acesso em estados intermedios: primeiro
+    # caem todos os grants fora da lista permitida (operacao apenas restritiva)
+    # e so depois os denies — nessa altura um deny removido ja nao pode expor
+    # um grant alheio, porque nenhum grant fora da lista sobreviveu ao primeiro passe.
+    foreach ($group in $groups) {
+        if ($group.Name -notin $allowedSids) {
+            Invoke-LanHttpsIcacls $Target @("/remove:g", "*$($group.Name)")
+        }
+    }
+    foreach ($group in $groups) {
+        if ($group.Group.AccessControlType -contains [System.Security.AccessControl.AccessControlType]::Deny) {
+            Invoke-LanHttpsIcacls $Target @("/remove:d", "*$($group.Name)")
+        }
+    }
 }
 
 function Protect-LanHttpsDirectory([string]$Target) {
     # ACL exata: protegida de heranca e sem copiar ACEs antigos. Sem inherit-only,
     # estes ACEs valem para o proprio diretorio e propagam-se a novos ficheiros.
-    $acl = [System.Security.AccessControl.DirectorySecurity]::new()
-    $acl.SetAccessRuleProtection($true, $false)
-    foreach ($principal in $principals) {
-        $acl.AddAccessRule((New-LanHttpsRule $principal $inherit))
-    }
-    Set-Acl -LiteralPath $Target -AclObject $acl
+    Set-LanHttpsAcl $Target "(OI)(CI)"
 }
 
 function Protect-LanHttpsFile([string]$Target) {
     # Ficheiros existentes precisam de ACEs diretos: as flags OI/CI do diretorio
     # protegem ficheiros futuros, mas nao substituem uma DACL permissiva ja gravada.
-    $acl = [System.Security.AccessControl.FileSecurity]::new()
-    $acl.SetAccessRuleProtection($true, $false)
-    foreach ($principal in $principals) {
-        $acl.AddAccessRule((New-LanHttpsRule $principal $noInherit))
-    }
-    Set-Acl -LiteralPath $Target -AclObject $acl
+    Set-LanHttpsAcl $Target ""
 }
 
 Protect-LanHttpsDirectory $Path

@@ -32,6 +32,18 @@ vi.mock("../services/windows-lan-security.js", () => ({
 
 const reconcileLanHttpsFirewallMock = vi.mocked(reconcileLanHttpsFirewall);
 
+// A reconciliação da firewall Windows corre PowerShell real quando o serviço
+// está instalado nesta máquina — é incidental ao comportamento TLS/WS que
+// estes testes verificam e torna-os dependentes do estado do hospedeiro. A
+// implementação da firewall continua coberta pelos testes estáticos dos
+// scripts Windows.
+vi.mock("../services/windows-lan-security.js", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("../services/windows-lan-security.js")
+  >()),
+  reconcileLanHttpsFirewall: vi.fn(async () => undefined),
+}));
+
 async function freePort(): Promise<number> {
   const server = net.createServer();
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));

@@ -2036,6 +2036,7 @@ async function issueDocument(
     log
   );
   const alreadyFinal =
+    provider.capabilities.finalOnCreate === true ||
     observedCreated.state === "final" ||
     observedCreated.state === "finalized" ||
     observedCreated.state === "settled";
@@ -3432,7 +3433,16 @@ async function discardStaleDraftIfLinesChanged(
       // Linhas, total ou desconto diferentes — o rascunho TEM de ser
       // descartado antes de emitir (um documento final nunca se apaga, mas
       // o rascunho sim). Se falhar, nada é emitido: dois documentos nunca
-      // coexistem.
+      // coexistem. Um serviço sem descarte seguro nunca recebe este endpoint:
+      // fica pendente para reconciliação manual em vez de arriscar uma segunda
+      // via fiscal.
+      if (preflightConfig.provider.capabilities.supportsDiscard === false) {
+        log.warn(
+          { docId: pending.externalId },
+          "stale recovered document cannot be discarded by this invoicing service — refusing emission"
+        );
+        throw new AppError("INVOICING_PROVIDER_FAILED", { ambiguous: true });
+      }
       await withInvoicingWriteGuard(
         () =>
           acquireInvoicingWriteAuthorization(

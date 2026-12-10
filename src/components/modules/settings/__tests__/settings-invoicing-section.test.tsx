@@ -706,6 +706,35 @@ describe("SettingsInvoicingSection", () => {
     );
   });
 
+  it("mudança de conta ligada após gravação ambígua sincroniza o formulário", async () => {
+    let account = "contaA";
+    mocks.get.mockImplementation((url: string) => {
+      if (url === "/settings/invoicing/taxes") {
+        return Promise.resolve({ data: { taxes: defaultTaxes() } });
+      }
+      return Promise.resolve({
+        data: {
+          ...invoicingStatusData(),
+          account,
+          taxExternalId: "101",
+          taxName: "IVA Normal",
+        },
+      });
+    });
+    mocks.put.mockRejectedValue(new Error("falha ambígua"));
+    render(<SettingsInvoicingSection onToast={vi.fn()} />);
+
+    await screen.findByDisplayValue("contaA");
+    // A gravação falha mas a Cloud aplicou a transição para a conta nova:
+    // a reconciliação da leitura tem de sincronizar o formulário com ela.
+    account = "contaB";
+    fireEvent.click(screen.getByRole("button", { name: "save" }));
+
+    // Sob a carga da suite completa o ciclo gravação→falha→reconciliação
+    // pode exceder o timeout por omissão das queries.
+    await screen.findByDisplayValue("contaB", undefined, { timeout: 5000 });
+  });
+
   it("falha da lista durável mostra erro e permite retry", async () => {
     let pendingReads = 0;
     mocks.get.mockImplementation((url: string) => {
@@ -802,5 +831,88 @@ describe("SettingsInvoicingSection", () => {
     expect(input).toHaveAccessibleDescription(
       "invoicing.tradein_auto_purge_hint"
     );
+  });
+
+  it("Vendus valida a chave na Cloud e envia caixa/meio/modo sem a persistir localmente", async () => {
+    mockStatus("disconnected", "vendus");
+    mocks.post.mockResolvedValue({
+      data: {
+        account: { id: "123", name: "Loja" },
+        paymentMethods: [
+          { id: "55", status: "on", title: "Numerário" },
+          { id: "56", status: "off", title: "Inativo" },
+        ],
+        registers: [
+          { id: "11", mode: "normal", title: "Caixa API", type: "api" },
+          { id: "12", mode: "normal", title: "Caixa Loja", type: "pos" },
+        ],
+      },
+    });
+    mocks.put.mockResolvedValue({ data: { ok: true } });
+    render(<SettingsInvoicingSection onToast={vi.fn()} />);
+
+    const providerSelect = await screen.findByLabelText("invoicing.provider");
+    expect(providerSelect).toHaveValue("vendus");
+    expect(screen.getByRole("option", { name: "Vendus" })).toBeEnabled();
+
+    fireEvent.change(screen.getByLabelText("invoicing.api_key"), {
+      target: { value: "vendus-secret-key" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "invoicing.vendus_lookup" })
+    );
+
+    await waitFor(() =>
+      expect(mocks.post).toHaveBeenCalledWith(
+        "/settings/invoicing/vendus/options",
+        { apiKey: "vendus-secret-key" }
+      )
+    );
+    const registerSelect = await screen.findByLabelText(
+      "invoicing.vendus_register"
+    );
+    expect(registerSelect).toHaveValue("11");
+    expect(screen.queryByRole("option", { name: "Caixa Loja" })).toBeNull();
+    const paymentSelect = screen.getByLabelText(
+      "invoicing.vendus_payment_method"
+    );
+    expect(paymentSelect).toHaveValue("55");
+    expect(screen.queryByRole("option", { name: "Inativo" })).toBeNull();
+
+    fireEvent.change(screen.getByLabelText("invoicing.vendus_mode"), {
+      target: { value: "tests" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "save" }));
+
+    await waitFor(() =>
+      expect(mocks.put).toHaveBeenCalledWith(
+        "/settings/invoicing",
+        expect.objectContaining({
+          apiKey: "vendus-secret-key",
+          provider: "vendus",
+          vendusMode: "tests",
+          vendusPaymentMethodId: "55",
+          vendusRegisterId: "11",
+        })
+      )
+    );
+  });
+
+  it("mostra erro claro quando o Vendus rejeita a chave na procura de caixas", async () => {
+    mockStatus("disconnected", "vendus");
+    mocks.post.mockRejectedValue(new Error("rejeitada"));
+    render(<SettingsInvoicingSection onToast={vi.fn()} />);
+
+    fireEvent.change(await screen.findByLabelText("invoicing.api_key"), {
+      target: { value: "chave-errada" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "invoicing.vendus_lookup" })
+    );
+
+    expect(await screen.findByText("rejeitada")).toBeInTheDocument();
+    expect(
+      screen.queryByLabelText("invoicing.vendus_register")
+    ).not.toBeInTheDocument();
   });
 });
