@@ -328,7 +328,7 @@ if ($inaccessible) {
     # codigo arbitrario como SYSTEM (CWE-377). O TEMP deste processo elevado
     # so e gravavel por este administrador.
     $repairDir = Join-Path $env:TEMP "oficinaos-acl-repair"
-    New-Item -ItemType Directory -Force -LiteralPath $repairDir | Out-Null
+    New-Item -ItemType Directory -Force -Path $repairDir | Out-Null
     $repairCmd = Join-Path $repairDir "repair-acl.cmd"
     $repairLog = Join-Path $logDir "repair-acl.log"
     $repairDone = Join-Path $repairDir "repair-acl.done"
