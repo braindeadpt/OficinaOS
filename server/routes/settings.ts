@@ -70,6 +70,7 @@ import {
   saveCloudVendusCredentials,
   startCloudMoloni,
 } from "../services/invoicing/cloud-credentials.service.js";
+import type { ProviderCapabilities } from "../services/invoicing/provider.js";
 import {
   getLanHttpsStatus,
   installManualLanHttpsCertificate,
@@ -257,16 +258,7 @@ async function pushWhatsAppCredentialsAfterSave(
 
 interface InvoicingConnectionState {
   account: string | null;
-  capabilities: {
-    customers: boolean;
-    modifiedSince: boolean;
-    nativeIdempotency: boolean;
-    sendEmail: boolean;
-    stock: boolean;
-    documentKinds?: ("FR" | "FS" | "FT")[];
-    finalOnCreate?: boolean;
-    supportsDiscard?: boolean;
-  } | null;
+  capabilities: ProviderCapabilities | null;
   provider: "invoicexpress" | "moloni" | "vendus";
   status:
     | "connected"

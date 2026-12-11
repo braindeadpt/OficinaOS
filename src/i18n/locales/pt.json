@@ -3881,5 +3881,30 @@
     "conditionLabel": "Estado",
     "accountShown": "Conta do Trade mostrada nesta janela",
     "inspectPhoto": "Abrir a imagem exata que será enviada"
+  },
+  "credit_note": {
+    "action": "Devolver / corrigir",
+    "confirm": "Emitir nota de crédito",
+    "dialog_subtitle": "Escolha o que devolver. O documento fiscal é calculado e emitido pelo serviço de faturação.",
+    "dialog_title": "Devolver / corrigir a fatura",
+    "empty": "Ainda não há notas de crédito.",
+    "estimated_net": "Valor estimado sem IVA",
+    "issue_failed": "Não foi possível emitir a nota de crédito.",
+    "issue_failed_effects": "A emissão fiscal falhou, mas o stock e o reembolso ficaram registados. Tente novamente a partir deste ecrã — nada é duplicado.",
+    "issued": "Nota de crédito {{number}} emitida",
+    "issuing": "A emitir…",
+    "issuing_unknown": "O resultado fiscal é incerto — o stock e o reembolso ficaram registados e o documento reconcilia automaticamente. Não repita a devolução.",
+    "line_quantities": "{{quantity}} no documento · {{credited}} já creditadas",
+    "load_failed": "Não foi possível ler as linhas do documento no serviço de faturação.",
+    "open_pdf": "Abrir PDF",
+    "pdf_failed": "Não foi possível abrir o PDF da nota de crédito.",
+    "quantity_label": "Quantidade a creditar",
+    "reason_label": "Motivo",
+    "reason_placeholder": "Ex.: artigo com defeito, preço errado",
+    "return_stock": "Devolver os artigos ao stock",
+    "section_title": "Notas de crédito",
+    "status_failed": "Emissão fiscal falhada — tentar novamente",
+    "status_issued": "Emitida",
+    "status_issuing": "A reconciliar"
   }
 }
