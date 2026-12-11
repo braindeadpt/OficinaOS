@@ -272,9 +272,11 @@ New-Item -ItemType Directory -Force -Path $lanHttpsDir | Out-Null
 # principal (o postgres corre como SYSTEM e cria-os como SYSTEM) —
 # verificado: "Access is denied" por item. A conta SYSTEM tem
 # SeTakeOwnershipPrivilege e SeRestorePrivilege sempre ativos — e a mesma
-# via da reparacao manual documentada no issue #373. /setowner +
-# /reset repoem a heranca do ProgramData; o lockdown a seguir volta a
-# aplicar as ACEs corretas por tipo de objeto.
+# via da reparacao manual documentada no issue #373. takeown.exe e
+# obrigatorio: ativa os privilegios internamente e torna o chamador dono —
+# o icacls /setowner NAO faz o mesmo ("Access is denied" ate como SYSTEM).
+# Depois do takeown, o /reset ja tem WRITE_DAC implicito de dono e repoe a
+# heranca do ProgramData; o lockdown a seguir aplica as ACEs corretas.
 # Tem de correr ANTES de qualquer icacls e de qualquer arranque da
 # base de dados (a migracao trust usa o cluster). Escopo estrito a $dataRoot —
 # nunca toca em nada fora da pasta de dados da app.
@@ -293,7 +295,7 @@ if ($inaccessible) {
     Remove-Item $repairLog, $repairDone -Force -ErrorAction SilentlyContinue
     Set-Content -Encoding ASCII -Path $repairCmd -Value @"
 @echo off
-icacls "$dataRoot" /setowner "*S-1-5-32-544" /t /c > "$repairLog" 2>&1
+(echo y&echo s&echo o&echo j) | takeown /f "$dataRoot" /r /d y > "$repairLog" 2>&1
 icacls "$dataRoot" /reset /t /c >> "$repairLog" 2>&1
 echo done>"$repairDone"
 "@
