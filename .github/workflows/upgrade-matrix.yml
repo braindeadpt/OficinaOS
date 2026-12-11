@@ -200,6 +200,8 @@ jobs:
           $dumps = Get-ChildItem 'C:\ProgramData\OficinaOS\backups' -ErrorAction SilentlyContinue
           if (-not $dumps) { throw "nenhuma copia de seguranca produzida antes do upgrade" }
           echo "dumps presentes: $($dumps.Name -join ', ')"
+          $dumps | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash)  $($_.Name)" } |
+            Set-Content "$env:RUNNER_TEMP\backup-hashes.txt"
 
       - name: Upgrade v1.0.26 → v1.0.27 (pernas com cadeia)
         if: matrix.chain != 'direct-26'
@@ -302,9 +304,15 @@ jobs:
           }
           if ($health -ne 200) { throw "upgrade sem health 200" }
           echo "health 200 depois do upgrade"
-          $dumps = Get-ChildItem 'C:\ProgramData\OficinaOS\backups' -ErrorAction SilentlyContinue
-          if (-not $dumps) { throw "copias de seguranca desapareceram no upgrade" }
-          echo "copia de seguranca anterior continua presente: $($dumps.Name -join ', ')"
+          $pre = @(Get-Content "$env:RUNNER_TEMP\backup-hashes.txt" -ErrorAction SilentlyContinue)
+          if (-not $pre) { throw "inventario de copias pre-upgrade em falta" }
+          foreach ($line in $pre) {
+            $h, $n = ($line -split '  ', 2)
+            $p = "C:\ProgramData\OficinaOS\backups\$n"
+            if (-not (Test-Path $p)) { throw "copia $n desapareceu no upgrade" }
+            if ((Get-FileHash $p -Algorithm SHA256).Hash -ne $h) { throw "copia $n foi substituida ou truncada no upgrade" }
+          }
+          echo "copias de seguranca intactas (hash SHA256 identico): $($pre.Count) ficheiro(s)"
 
       - name: Verify data survived the upgrade (API)
         shell: powershell
@@ -317,6 +325,7 @@ jobs:
           $reader = "$env:RUNNER_TEMP\dump-read.cmd"
           $lines = @(
             ('type "' + $dump.FullName + '" > "' + $env:RUNNER_TEMP + '\dump-read.txt" 2>&1'),
+            ('echo %ERRORLEVEL%> "' + $env:RUNNER_TEMP + '\dump-read.rc"'),
             ('echo done> "' + $env:RUNNER_TEMP + '\dump-read.done"')
           )
           [System.IO.File]::WriteAllLines($reader, $lines)
@@ -325,9 +334,10 @@ jobs:
           $wait = (Get-Date).AddSeconds(30)
           while ((Get-Date) -lt $wait -and -not (Test-Path "$env:RUNNER_TEMP\dump-read.done")) { Start-Sleep -Seconds 2 }
           schtasks /delete /tn "oficinaos-dump-read" /f | Out-Null
+          $rc = if (Test-Path "$env:RUNNER_TEMP\dump-read.rc") { (Get-Content "$env:RUNNER_TEMP\dump-read.rc" -Raw).Trim() } else { 'sem-rc' }
           $content = if (Test-Path "$env:RUNNER_TEMP\dump-read.txt") { [IO.File]::ReadAllText("$env:RUNNER_TEMP\dump-read.txt") } else { '' }
-          if ($content -match 'Access is denied' -or $content -match 'Acesso negado' -or $content.Length -eq 0) {
-            throw "copia de seguranca ilegivel pela conta de servico depois do upgrade"
+          if ($rc -ne '0' -or $content.Length -eq 0) {
+            throw "copia de seguranca ilegivel pela conta de servico depois do upgrade (rc=$rc): $content"
           }
           echo "copia de seguranca legivel como SYSTEM depois do upgrade"
 

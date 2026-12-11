@@ -55,13 +55,16 @@ export function assert(cond: boolean, message: string): asserts cond {
 export async function waitHealthy(timeoutMs = 180_000) {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new Error("Timeout à espera do /health");
     try {
-      const res = await fetch(`${BASE_URL}/health`);
+      const res = await fetch(`${BASE_URL}/health`, {
+        signal: AbortSignal.timeout(remaining),
+      });
       if (res.ok) return;
     } catch {
-      // ainda não arrancou
+      // ainda não arrancou, ou a resposta excedeu o tempo que restava
     }
-    if (Date.now() > deadline) throw new Error("Timeout à espera do /health");
     await new Promise((r) => setTimeout(r, 2000));
   }
 }
@@ -96,7 +99,7 @@ export async function ensureAdminSession() {
       : false;
 
   if (needsSetup) {
-    const password = "E2eOwner-passw0rd1";
+    const password = seedPassword ?? "E2eOwner-passw0rd1";
     await refreshCsrf();
     const setup = await request("POST", "/api/setup", {
       shopName: "Loja E2E Fictícia",
