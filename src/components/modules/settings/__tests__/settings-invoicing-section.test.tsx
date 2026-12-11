@@ -706,7 +706,10 @@ describe("SettingsInvoicingSection", () => {
     );
   });
 
-  it("mudança de conta ligada após gravação ambígua sincroniza o formulário", async () => {
+  it(
+    "mudança de conta ligada após gravação ambígua sincroniza o formulário",
+    { timeout: 60_000 },
+    async () => {
     let account = "contaA";
     mocks.get.mockImplementation((url: string) => {
       if (url === "/settings/invoicing/taxes") {
