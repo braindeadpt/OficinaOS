@@ -168,7 +168,9 @@ jobs:
           #   exes: postgres/initdb/pg_ctl (serviço), psql/createdb/dropdb
           #         (setup + update-apply), pg_dump/pg_restore (backup)
           #   lib:  plpgsql.dll (template1), dict_snowball.dll (initdb corre
-          #         share\snowball_create.sql — sem ele o initdb falha)
+          #         share\snowball_create.sql — sem ele o initdb falha),
+          #         *_and_*.dll (conversão de codificação — psql interativo
+          #         em consolas Windows, ex.: RESTORE.ps1)
           #   share: tudo menos locale/ (NLS, 22MB) e extension/ (só plpgsql)
           # Lista positiva de propósito: se um zip novo da EDB mudar nomes,
           # o Test-Path falha o build aqui — peso escondido não volta a entrar.
@@ -193,6 +195,13 @@ jobs:
             if (-not (Test-Path "$pgSrc\lib\$f")) { throw "allowlist pgsql: lib\$f não existe no zip da EDB — rever a lista" }
             Copy-Item "$pgSrc\lib\$f" "$b\pgsql\lib\"
           }
+          # Conversão de codificação (*_and_*.dll, ~2MB): sem elas o psql
+          # interativo numa consola Windows (client_encoding WIN1252/CP850,
+          # ex.: no RESTORE.ps1) falha com "conversion is not supported".
+          # euc2004_sjis2004.dll é o único conversor fora do padrão *_and_*.
+          if (-not (Test-Path "$pgSrc\lib\utf8_and_win.dll")) { throw "allowlist pgsql: lib\utf8_and_win.dll não existe no zip da EDB — rever a lista" }
+          Copy-Item "$pgSrc\lib\*_and_*.dll" "$b\pgsql\lib\"
+          if (Test-Path "$pgSrc\lib\euc2004_sjis2004.dll") { Copy-Item "$pgSrc\lib\euc2004_sjis2004.dll" "$b\pgsql\lib\" }
           robocopy "$pgSrc\share" "$b\pgsql\share" /E /XD locale extension /NFL /NDL /NJH /NJS /NP | Out-Null
           if ($LASTEXITCODE -ge 8) { throw "robocopy share falhou: $LASTEXITCODE" }
           foreach ($f in @('plpgsql.control', 'plpgsql--1.0.sql')) {
