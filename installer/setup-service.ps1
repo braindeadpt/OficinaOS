@@ -267,9 +267,11 @@ New-Item -ItemType Directory -Force -Path $lanHttpsDir | Out-Null
 # inherit-only — nao dao acesso a ninguem, nem ao postgres nem a este
 # processo). O icacls abaixo nao consegue escrever DACLs nesses ficheiros e a
 # instalacao abortava. Deteta itens ilegiveis APENAS dentro de $dataRoot e
-# repara: takeown (SeTakeOwnershipPrivilege funciona sem DACL) + /reset repoe
-# a heranca do ProgramData; o lockdown a seguir volta a aplicar as ACEs
-# corretas. Tem de correr ANTES de qualquer icacls e de qualquer arranque da
+# repara: icacls /setowner (SeTakeOwnershipPrivilege funciona sem DACL; o
+# takeown.exe podia pedir confirmacao localizada e pendurar num contexto
+# nao-interativo) + /reset repoe a heranca do ProgramData; o lockdown a
+# seguir volta a aplicar as ACEs corretas por tipo de objeto.
+# Tem de correr ANTES de qualquer icacls e de qualquer arranque da
 # base de dados (a migracao trust usa o cluster). Escopo estrito a $dataRoot —
 # nunca toca em nada fora da pasta de dados da app.
 $inaccessible = @()
@@ -281,7 +283,7 @@ if (Test-Path $dataRoot) {
 if ($inaccessible) {
     Write-Output "REPARACAO: $($inaccessible.Count) itens sem acesso em $dataRoot (upgrade de v1.0.23-v1.0.27):"
     foreach ($p in $inaccessible) { Write-Output "  $p" }
-    & takeown.exe /f $dataRoot /r /d y | Out-Null
+    & icacls.exe $dataRoot /setowner "*S-1-5-32-544" /t /c /q | Out-Null
     & icacls.exe $dataRoot /reset /t /c /q | Out-Null
     $stillInaccessible = @()
     foreach ($item in @(Get-ChildItem $dataRoot -Recurse -Force -ErrorAction SilentlyContinue)) {
