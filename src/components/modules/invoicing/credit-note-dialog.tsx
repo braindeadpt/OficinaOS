@@ -329,11 +329,7 @@ export default function CreditNoteDialog({
           <Button onClick={onClose} type="button" variant="ghost">
             {t("cancel")}
           </Button>
-          <Button
-            disabled={!canSubmit}
-            onClick={() => submit()}
-            type="button"
-          >
+          <Button disabled={!canSubmit} onClick={() => submit()} type="button">
             {busy ? t("credit_note.issuing") : t("credit_note.confirm")}
           </Button>
         </div>
