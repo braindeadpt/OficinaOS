@@ -67,6 +67,10 @@ function Invoke-VtUpload {
     Wait-VirusTotalTurn -SpacingSeconds $RequestSpacingSeconds
     $outFile = Join-Path $env:TEMP ("vt-upload-" + [Guid]::NewGuid().ToString("N") + ".json")
     try {
+        $vtResolvedPath = (Resolve-Path $Path).Path
+        # Um único argumento PowerShell expansível — concatenar dentro do array
+        # seria repartido pela precedência da vírgula em argumentos separados.
+        $vtFormArg = "file=@`"$vtResolvedPath`""
         $curlArgs = @(
             "-sS", "--fail-with-body",
             "--max-time", ([string]($TimeoutMinutes * 60)),
@@ -74,7 +78,7 @@ function Invoke-VtUpload {
             "-w", "%{http_code}",
             "--header", "x-apikey: $apiKey",
             "--header", "accept: application/json",
-            "--form", "file=@`"" + (Resolve-Path $Path).Path + "`"",
+            "--form", $vtFormArg,
             $Uri
         )
         $code = & curl.exe @curlArgs 2>$null
