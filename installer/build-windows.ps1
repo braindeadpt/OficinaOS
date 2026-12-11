@@ -257,12 +257,44 @@ using System.Reflection;
 [assembly: AssemblyInformationalVersion("$v")]
 "@ | Set-Content -Encoding utf8 $verFile
 
-    $csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-    & $csc /target:winexe /nologo `
-        /win32icon:"installer\OficinaOS.ico" `
-        /out:$trayOut `
-        /r:System.Windows.Forms.dll /r:System.Drawing.dll `
-        installer\tray\OficinaOSTray.cs $verFile
+    # O csc legado do .NET Framework (C# 5) gera MVID aleatório e timestamp real
+    # em cada build — hash diferente de cada vez, impossível acumular reputação
+    # nos antivírus. O csc Roslyn do Visual Studio compila com /deterministic:
+    # os mesmos fontes produzem sempre o mesmo binário, byte a byte.
+    $roslynCsc = $null
+    $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+    if (Test-Path $vswhere) {
+        $vsPath = & $vswhere -latest -products * -requires Microsoft.Component.MSBuild `
+            -property installationPath 2>$null | Select-Object -First 1
+        if ($vsPath) {
+            $candidate = Join-Path $vsPath "MSBuild\Current\Bin\Roslyn\csc.exe"
+            if (Test-Path $candidate) { $roslynCsc = $candidate }
+        }
+    }
+    if (-not $roslynCsc) {
+        foreach ($edition in @("Enterprise", "Professional", "Community", "BuildTools")) {
+            $candidate = "C:\Program Files\Microsoft Visual Studio\2022\$edition\MSBuild\Current\Bin\Roslyn\csc.exe"
+            if (Test-Path $candidate) { $roslynCsc = $candidate; break }
+        }
+    }
+    $manifest = "installer\tray\OficinaOSTray.exe.manifest"
+    if ($roslynCsc) {
+        Write-Host "A compilar o tray com Roslyn csc (deterministico): $roslynCsc"
+        & $roslynCsc /target:winexe /nologo /deterministic /optimize+ `
+            /win32icon:"installer\OficinaOS.ico" `
+            /win32manifest:$manifest `
+            /out:$trayOut `
+            /r:System.Windows.Forms.dll /r:System.Drawing.dll `
+            installer\tray\OficinaOSTray.cs $verFile
+    } else {
+        Write-Host "::warning::csc Roslyn nao encontrado - fallback para o csc legado (build nao deterministico, sem manifesto)."
+        $legacyCsc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+        & $legacyCsc /target:winexe /nologo `
+            /win32icon:"installer\OficinaOS.ico" `
+            /out:$trayOut `
+            /r:System.Windows.Forms.dll /r:System.Drawing.dll `
+            installer\tray\OficinaOSTray.cs $verFile
+    }
     if ($LASTEXITCODE -ne 0) { throw "csc falhou: $LASTEXITCODE" }
 } finally {
     Remove-Item $verFile -Force -ErrorAction SilentlyContinue

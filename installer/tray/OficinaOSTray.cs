@@ -1,6 +1,9 @@
 // OficinaOSTray — ícone na bandeja para gerir o serviço OficinaOS.
-// .NET Framework 4.x (compila com csc.exe, sem dependências):
-//   csc /target:winexe /win32icon:..\OficinaOS.ico /out:OficinaOSTray.exe
+// .NET Framework 4.x, compilado em modo determinístico pelo build-windows.ps1
+// com o csc Roslyn do Visual Studio (metadados de versão + manifesto embutido).
+// A compilação manual para testes:
+//   csc /target:winexe /deterministic /win32icon:..\OficinaOS.ico
+//       /win32manifest:OficinaOSTray.exe.manifest /out:OficinaOSTray.exe
 //       /r:System.Windows.Forms.dll /r:System.Drawing.dll OficinaOSTray.cs
 using System;
 using System.Diagnostics;
@@ -178,9 +181,13 @@ internal static class Program
 
     private static void RunElevated(string command)
     {
+        // Sem WindowStyle.Hidden: janelas de consola escondidas lançadas por um
+        // executável não assinado são um padrão clássico de malware e pesam nas
+        // deteções heurísticas. A janela visível é honesta — o utilizador pediu
+        // a ação e vê o UAC e a consola elevada durante segundos.
         var psi = new ProcessStartInfo("powershell.exe",
             "-NoProfile -Command " + command)
-        { UseShellExecute = true, Verb = "runas", WindowStyle = ProcessWindowStyle.Hidden };
+        { UseShellExecute = true, Verb = "runas" };
         try { Process.Start(psi); }
         catch { MessageBox.Show("Operação cancelada.", "OficinaOS"); }
     }
