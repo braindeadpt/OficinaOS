@@ -138,6 +138,8 @@ Fontes:
 
 Impacto no OficinaOS: `detectInstallMode()` atual decide “service” apenas com `sc.exe query OficinaOS`; num MSIX com os mesmos serviços continuaria a devolver “service” e deixaria o self-updater ativo. Seria necessário um mecanismo explícito de “edição Store/MSIX” antes desta deteção. Como o backend Bun não chama WinRT/appmodel diretamente, seria preciso um pequeno helper nativo ou uma variável/marcador introduzido pelo empacotamento, tratado como fonte secundária.
 
+Alternativa sem mexer na deteção: o updater também se desliga se o pacote não incluir `scripts/update-apply.ps1` e `scripts/update-launch.ps1` — `getUpdateState()` exige os dois ficheiros para `canSelfUpdate` (`server/services/update.service.ts`) e `startUpdate()` rejeita o pedido sem eles. Omitir os scripts do MSIX é, por si só, suficiente para desativar o self-updater; a deteção explícita continua a fazer sentido para a UX (mensagens corretas ao utilizador em vez de um "modo service" que não atualiza).
+
 ### Quando é que o Windows aplica a atualização?
 
 Não há um horário documentado controlável pelo pacote. A Store descarrega/instala em segundo plano conforme as definições de atualização automática do utilizador e as condições do sistema. A app pode usar APIs `Windows.Services.Store` para procurar, descarregar e pedir instalação “à conveniência do utilizador e da app”, incluindo download prévio e instalação posterior.
