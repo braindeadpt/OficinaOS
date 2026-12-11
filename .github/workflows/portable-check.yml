@@ -48,11 +48,14 @@ jobs:
           & $roslyn /target:winexe /nologo /deterministic /optimize+ /win32icon:installer\OficinaOS.ico /win32manifest:installer\tray\OficinaOSTray.exe.manifest /out:vt-test\OficinaOSTray-after.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll vt-test\after.cs vt-test\ver.cs
           if ($LASTEXITCODE -ne 0) { throw "csc roslyn falhou" }
 
-          # Determinismo: segunda compilação do AFTER tem de dar o mesmo hash.
-          & $roslyn /target:winexe /nologo /deterministic /optimize+ /win32icon:installer\OficinaOS.ico /win32manifest:installer\tray\OficinaOSTray.exe.manifest /out:vt-test\OficinaOSTray-after2.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll vt-test\after.cs vt-test\ver.cs
+          # Determinismo: segunda compilação com o MESMO nome de saída (o nome do
+          # ficheiro define o nome do assembly, embutido no binário) noutra pasta.
+          New-Item -ItemType Directory -Force -Path vt-test\rebuild | Out-Null
+          Copy-Item vt-test\after.cs,vt-test\ver.cs vt-test\rebuild\
+          & $roslyn /target:winexe /nologo /deterministic /optimize+ /win32icon:installer\OficinaOS.ico /win32manifest:installer\tray\OficinaOSTray.exe.manifest /out:vt-test\rebuild\OficinaOSTray-after.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll vt-test\rebuild\after.cs vt-test\rebuild\ver.cs
           if ($LASTEXITCODE -ne 0) { throw "csc roslyn (2a) falhou" }
           $h1 = (Get-FileHash vt-test\OficinaOSTray-after.exe).Hash
-          $h2 = (Get-FileHash vt-test\OficinaOSTray-after2.exe).Hash
+          $h2 = (Get-FileHash vt-test\rebuild\OficinaOSTray-after.exe).Hash
           Write-Host "AFTER hash build1: $h1"
           Write-Host "AFTER hash build2: $h2"
           if ($h1 -ne $h2) { throw "compilação NÃO determinística" }
@@ -127,8 +130,16 @@ jobs:
       - name: Criar ficheiro de teste de 300 MB e correr virustotal-scan.ps1
         shell: powershell
         run: |
+          # Ficheiro esparso de 300 MB com 1 MB aleatório no início — hash único,
+          # garante que a VT não tem relatório e o upload grande é mesmo exercido.
           fsutil file createnew big-test.bin 314572800 | Out-Host
-          Write-Host ("tamanho: " + (Get-Item big-test.bin).Length)
+          $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+          $rnd = New-Object byte[] 1MB
+          $rng.GetBytes($rnd)
+          $fs = [System.IO.File]::OpenWrite("big-test.bin")
+          $fs.Write($rnd, 0, $rnd.Length)
+          $fs.Close()
+          Write-Host ("tamanho: " + (Get-Item big-test.bin).Length + " sha: " + (Get-FileHash big-test.bin).Hash.Substring(0,16))
           New-Item -ItemType Directory -Force -Path empty-stage | Out-Null
           .\installer\virustotal-scan.ps1 -InstallerPath big-test.bin -StageDir empty-stage 2>&1 | Out-Host
 
