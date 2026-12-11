@@ -280,23 +280,69 @@ New-Item -ItemType Directory -Force -Path $lanHttpsDir | Out-Null
 # Tem de correr ANTES de qualquer icacls e de qualquer arranque da
 # base de dados (a migracao trust usa o cluster). Escopo estrito a $dataRoot —
 # nunca toca em nada fora da pasta de dados da app.
+# A enumeracao e manual e NAO segue reparse points: uma junction plantada em
+# uploads\ ou logs\ (pastas Users:M) apontava o probe — e a reparacao —
+# para fora da pasta de dados. Os links sao devolvidos em separado.
+function Get-DataTree([string]$Root) {
+    $items = @(); $links = @()
+    $queue = New-Object 'System.Collections.Generic.Queue[string]'
+    $queue.Enqueue($Root)
+    while ($queue.Count -gt 0) {
+        $dir = $queue.Dequeue()
+        foreach ($c in @(Get-ChildItem $dir -Force -ErrorAction SilentlyContinue)) {
+            if ($c.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                $links += $c.FullName
+            } else {
+                $items += $c
+                if ($c.PSIsContainer) { $queue.Enqueue($c.FullName) }
+            }
+        }
+    }
+    return @{ Items = $items; Links = $links }
+}
+
 $inaccessible = @()
+$tree = @{ Items = @(); Links = @() }
 if (Test-Path $dataRoot) {
-    foreach ($item in @(Get-ChildItem $dataRoot -Recurse -Force -ErrorAction SilentlyContinue)) {
+    $tree = Get-DataTree $dataRoot
+    foreach ($item in $tree.Items) {
         if (-not (Test-ItemAccessible $item)) { $inaccessible += $item.FullName }
     }
 }
 if ($inaccessible) {
     Write-Output "REPARACAO: $($inaccessible.Count) itens sem acesso em $dataRoot (upgrade de v1.0.23-v1.0.27):"
     foreach ($p in $inaccessible) { Write-Output "  $p" }
-    $repairCmd = Join-Path $logDir "repair-acl.cmd"
+    # Junctions/symlinks removidos ANTES do takeown/icacls recursivos — caso
+    # contrario a reparacao seguia-os e alterava ACLs fora de $dataRoot. So
+    # o link e apagado (o alvo fica intacto); a app nao cria links aqui, e as
+    # pastas bricadas nunca foram gravaveis por Users — nada legitimo se perde.
+    foreach ($l in $tree.Links) {
+        Write-Output "  reparse point removido: $l"
+        try {
+            if ((Get-Item $l -Force).PSIsContainer) { [IO.Directory]::Delete($l) }
+            else { [IO.File]::Delete($l) }
+        } catch { Write-Output "  falha ao remover $l — $_" }
+    }
+    # O .cmd corre como SYSTEM — nao pode ficar em $logDir (Users:M): um
+    # utilizador local substituia-o antes da tarefa correr e executava
+    # codigo arbitrario como SYSTEM (CWE-377). O TEMP deste processo elevado
+    # so e gravavel por este administrador.
+    $repairDir = Join-Path $env:TEMP "oficinaos-acl-repair"
+    New-Item -ItemType Directory -Force $repairDir | Out-Null
+    $repairCmd = Join-Path $repairDir "repair-acl.cmd"
     $repairLog = Join-Path $logDir "repair-acl.log"
-    $repairDone = Join-Path $logDir "repair-acl.done"
+    $repairDone = Join-Path $repairDir "repair-acl.done"
     Remove-Item $repairLog, $repairDone -Force -ErrorAction SilentlyContinue
+    # A DACL restritiva vai para a RAIZ antes do /reset: os filhos passam a
+    # herdar estas ACEs em vez das do ProgramData (que incluem Users:RX) —
+    # sem isto havia uma janela em que dumps, a chave TLS e o cluster ficavam
+    # legiveis por qualquer utilizador ate ao lockdown abaixo (CWE-732).
     Set-Content -Encoding ASCII -Path $repairCmd -Value @"
 @echo off
 (echo y&echo s&echo o&echo j) | takeown /f "$dataRoot" /r /d y > "$repairLog" 2>&1
+icacls "$dataRoot" /inheritance:r /grant "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-20:(OI)(CI)F" >> "$repairLog" 2>&1
 icacls "$dataRoot" /reset /t /c >> "$repairLog" 2>&1
+icacls "$dataRoot" /inheritance:r /grant "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-20:(OI)(CI)F" >> "$repairLog" 2>&1
 echo done>"$repairDone"
 "@
     $eap = $ErrorActionPreference
@@ -309,21 +355,30 @@ echo done>"$repairDone"
         while (-not (Test-Path $repairDone) -and (Get-Date) -lt $deadline) {
             Start-Sleep -Seconds 2
         }
+        if (-not (Test-Path $repairDone)) {
+            # schtasks /delete nao para o processo — /end termina a tarefa e
+            # os filhos (takeown/icacls) sao mortos antes da re-sondagem,
+            # senao uma segunda reparacao podia sobrepor-se a esta.
+            Write-Output "REPARACAO: prazo de 10 min excedido — processo terminado"
+            & schtasks.exe /end /tn 'OficinaOS-ACLRepair' 2>&1 | Out-Null
+            Get-Process takeown, icacls -ErrorAction SilentlyContinue |
+                Stop-Process -Force
+        }
         & schtasks.exe /delete /tn 'OficinaOS-ACLRepair' /f 2>&1 | Out-Null
     } finally {
         $ErrorActionPreference = $eap
     }
     if (Test-Path $repairLog) { Get-Content $repairLog | Write-Output }
-    Remove-Item $repairCmd, $repairDone -Force -ErrorAction SilentlyContinue
+    Remove-Item $repairDir -Recurse -Force -ErrorAction SilentlyContinue
     $stillInaccessible = @()
-    foreach ($item in @(Get-ChildItem $dataRoot -Recurse -Force -ErrorAction SilentlyContinue)) {
+    foreach ($item in (Get-DataTree $dataRoot).Items) {
         if (-not (Test-ItemAccessible $item)) { $stillInaccessible += $item.FullName }
     }
     if ($stillInaccessible) {
         & icacls.exe $stillInaccessible[0] 2>&1 | Write-Output
         Write-Error "reparacao de ACLs falhou — $($stillInaccessible.Count) itens ainda sem acesso (ex.: $($stillInaccessible[0]))"
     }
-    Write-Output "Reparacao concluida — heranca reposta; o lockdown abaixo aplica as permissoes corretas."
+    Write-Output "Reparacao concluida — ACLs restritivas aplicadas; o lockdown abaixo ajusta as permissoes finais."
 }
 
 # Em upgrades estas pastas ja tem ficheiros (dumps, chave TLS): o padrao
