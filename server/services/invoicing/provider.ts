@@ -1,6 +1,30 @@
 export type InvoicingProviderId = "invoicexpress" | "moloni" | "vendus";
 
-export type DocumentKind = "FR" | "FS" | "FT";
+export type DocumentKind = "FR" | "FS" | "FT" | "NC";
+
+/** Pedido de nota de crédito: só a seleção de linhas e o motivo — preços,
+ * impostos e isenções são sempre re-derivados do original no servidor. */
+export interface CreateCreditNoteInput {
+  idempotencyKey?: string;
+  lines: { lineIndex: number; quantity: number }[];
+  reason: string;
+  reference: string;
+}
+
+export interface CreditNoteSummary {
+  createdAt: string;
+  externalId: string | null;
+  issuanceId: string;
+  lines: { lineIndex: number; quantity: number }[];
+  number: string | null;
+  reference: string;
+  state: string;
+}
+
+export interface CreditNoteListResult {
+  creditedByLine: { lineIndex: number; quantity: number }[];
+  creditNotes: CreditNoteSummary[];
+}
 
 export interface ProviderCapabilities {
   customers: boolean;
@@ -161,6 +185,14 @@ export interface ProviderConnectionResult {
 
 export interface InvoicingProvider {
   readonly capabilities: ProviderCapabilities;
+
+  /** Nota de crédito sobre um documento emitido — opcional para adaptadores
+   * de teste; a Cloud recusa serviços sem a capacidade. */
+  createCreditNote?(
+    originalExternalId: string,
+    originalKind: DocumentKind,
+    input: CreateCreditNoteInput
+  ): Promise<{ document: ExternalDocument; issuanceId?: string }>;
   createCustomer(input: UpsertCustomerInput): Promise<ExternalCustomer>;
 
   createDocument(input: CreateInvoiceInput): Promise<ExternalDocument>;
@@ -188,6 +220,10 @@ export interface InvoicingProvider {
     externalId: string,
     kind: DocumentKind
   ): Promise<{ bytes?: Uint8Array; url?: string }>;
+  listCreditNotes?(
+    originalExternalId: string,
+    originalKind: DocumentKind
+  ): Promise<CreditNoteListResult>;
 
   listTaxes(): Promise<ExternalTax[]>;
   readonly provider: InvoicingProviderId;

@@ -280,6 +280,15 @@ async function callProvider<T>(call: () => Promise<T>): Promise<T> {
   }
 }
 
+/** Leitura de configuração para operações sobre documentos já emitidos
+ * (notas de crédito): a mesma carga da emissão, sem nada específico de
+ * criação. Exportada em nome próprio para o serviço de NCs. */
+export function loadCreditNoteProviderConfig(
+  prisma: PrismaClient
+): Promise<{ provider: InvoicingProvider }> {
+  return loadInvoicingConfig(prisma);
+}
+
 async function loadInvoicingConfig(
   prisma: PrismaClient,
   options: { preservePreCreateAmbiguity?: boolean } = {}
@@ -2717,7 +2726,12 @@ export async function verifyDocumentTypeForReconciliation(
  * com o PDF em anexo. Nunca chama o endpoint de email da Cloud nesse caso. */
 export async function sendDocumentEmail(
   prisma: PrismaClient,
-  input: { docType: "FS" | "FR"; docId: string; email: string; name: string }
+  input: {
+    docType: "FS" | "FR" | "NC";
+    docId: string;
+    email: string;
+    name: string;
+  }
 ): Promise<void> {
   const { provider } = await loadInvoicingConfig(prisma);
   const providerSendEmail = provider.sendDocumentByEmail;
@@ -2761,6 +2775,33 @@ export async function invoicingEmailAvailable(
 
 /** Pede o PDF ao fornecedor na hora. Links temporários de PDF são sensíveis:
  * nunca são gravados, registados em logs nem devolvidos ao cliente. */
+/** Lê o documento original no serviço de faturação — usado pelo diálogo de
+ * nota de crédito para apresentar linhas e quantidades atuais. */
+export async function fetchDocumentDetail(
+  prisma: PrismaClient,
+  docId: string,
+  kind: DocumentKind
+) {
+  const { provider } = await loadInvoicingConfig(prisma);
+  return callProvider(() => provider.getDocument(docId, kind));
+}
+
+/** Quantidades já creditadas por linha no documento original, segundo o
+ * serviço de faturação — inclui NCs emitidas fora desta app. */
+export async function fetchDocumentCreditNotes(
+  prisma: PrismaClient,
+  docId: string,
+  kind: DocumentKind
+) {
+  const { provider } = await loadInvoicingConfig(prisma);
+  if (!provider.listCreditNotes) {
+    throw new AppError("INVOICING_CAPABILITY_UNAVAILABLE");
+  }
+  return callProvider(
+    () => provider.listCreditNotes?.(docId, kind) ?? Promise.resolve(null)
+  );
+}
+
 export async function fetchDocumentPdf(
   prisma: PrismaClient,
   docId: string,

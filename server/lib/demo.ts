@@ -143,6 +143,9 @@ const TRADE_IN_SENSITIVE_ROUTE =
   /^\/api\/trade-ins\/(?:margins|[^/]+\/(?:documents|declaration\.pdf))/;
 // Fiscal documents go to InvoiceXpress (a real external provider).
 const INVOICE_ROUTE = /^\/api\/(jobs|sales)\/[^/]+\/invoice$/;
+// Credit notes are the same fiscal class: issuing one writes a real
+// document through the Cloud and moves stock/cash locally.
+const CREDIT_NOTE_ROUTE = /^\/api\/(jobs|sales)\/[^/]+\/credit-note$/;
 // Envio por email e PDF também chamam o provider real — bloqueados em
 // todos os métodos, mesmo o GET do PDF.
 const INVOICE_DOCS_ROUTE = /^\/api\/invoicing\/documents\//;
@@ -161,7 +164,9 @@ export function isDemoBlockedPath(method: string, pathname: string): boolean {
   }
   return (
     isMutationMethod(method) &&
-    (INVOICE_ROUTE.test(pathname) || INTAKE_AI_REPORT.test(pathname))
+    (INVOICE_ROUTE.test(pathname) ||
+      CREDIT_NOTE_ROUTE.test(pathname) ||
+      INTAKE_AI_REPORT.test(pathname))
   );
 }
 

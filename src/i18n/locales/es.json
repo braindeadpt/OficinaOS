@@ -3881,5 +3881,30 @@
     "conditionLabel": "Estado",
     "accountShown": "Cuenta de Trade mostrada en esta ventana",
     "inspectPhoto": "Abrir la imagen exacta que se enviará"
+  },
+  "credit_note": {
+    "action": "Devolver / corregir",
+    "confirm": "Emitir nota de crédito",
+    "dialog_subtitle": "Elige qué devolver. ",
+    "dialog_title": "Devolución / factura correcta",
+    "empty": "Aún no hay notas de crédito.",
+    "estimated_net": "Crédito neto estimado",
+    "issue_failed": "No se pudo emitir la nota de crédito.",
+    "issue_failed_effects": "La nota de crédito falló en el servicio de facturación, pero se registró el stock y el reembolso. ",
+    "issued": "Nota de crédito {{number}} emitida",
+    "issuing": "Emisor…",
+    "issuing_unknown": "El resultado fiscal es incierto: el stock y el reembolso se registraron y el documento se concilia automáticamente. ",
+    "line_quantities": "{{quantity}} vendido · {{credited}} ya acreditado",
+    "load_failed": "No se pudieron leer las líneas del documento del servicio de facturación.",
+    "open_pdf": "Abrir PDF",
+    "pdf_failed": "No se pudo abrir el PDF de la nota de crédito.",
+    "quantity_label": "Cantidad a acreditar",
+    "reason_label": "Razón",
+    "reason_placeholder": "P.ej. ",
+    "return_stock": "Devolver artículos al stock",
+    "section_title": "Notas de crédito",
+    "status_failed": "Problema fiscal fallido: vuelva a intentarlo",
+    "status_issued": "Emitido",
+    "status_issuing": "reconciliando"
   }
 }

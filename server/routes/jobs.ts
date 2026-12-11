@@ -2,6 +2,7 @@ import { LANGUAGES } from "@shared/constants/languages";
 import { Role } from "@shared/constants/roles";
 import { AppError, throwIfError } from "@shared/errors/app-error.js";
 import { loanerAgreementMatches } from "@shared/loaner-agreement-document.js";
+import { createCreditNoteSchema } from "@shared/schemas/credit-note.schema";
 import {
   addJobNoteSchema,
   addJobPartSchema,
@@ -19,6 +20,10 @@ import { sendQuoteSchema } from "@shared/schemas/quote.schema";
 import type { FastifyPluginAsync, FastifyRequest } from "fastify";
 import { resolveUrls } from "../config/env.js";
 import { requirePermission } from "../middlewares/rbac.js";
+import {
+  createCreditNoteForJob,
+  listCreditNotesForEntity,
+} from "../services/credit-note.service.js";
 import { issueInvoiceForJob } from "../services/invoicing.service.js";
 import {
   type AssignAccess,
@@ -686,6 +691,64 @@ export const jobRoutes: FastifyPluginAsync = async (app) => {
         userId: (req as { user?: { id?: string } }).user?.id,
       });
       return reply.status(201).send(issued);
+    }
+  );
+
+  // Notas de crédito sobre o documento emitido: a seleção de linhas e o
+  // motivo vêm do pedido, os valores fiscais derivam sempre do original no
+  // serviço de faturação. Os efeitos locais (stock e caixa) registam-se uma
+  // única vez na confirmação; a reconciliação fiscal segue pela referência.
+  app.post(
+    "/:id/credit-note",
+    {
+      schema: {
+        tags: ["jobs"],
+        summary: "Issue a credit note over the job's fiscal document",
+        params: {
+          type: "object",
+          properties: { id: { type: "string" } },
+          required: ["id"],
+        },
+      },
+      preHandler: [requirePermission({ payments: ["create"] })],
+    },
+    async (req, reply) => {
+      const { id } = req.params as { id: string };
+      const parsed = createCreditNoteSchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        throw new AppError("VALIDATION_ERROR");
+      }
+      const result = await createCreditNoteForJob(
+        app.prisma,
+        id,
+        parsed.data,
+        getUserId(req),
+        app.log
+      );
+      return reply.status(201).send(result.note);
+    }
+  );
+
+  app.get(
+    "/:id/credit-notes",
+    {
+      schema: {
+        tags: ["jobs"],
+        summary: "List credit notes linked to the job's fiscal document",
+        params: {
+          type: "object",
+          properties: { id: { type: "string" } },
+          required: ["id"],
+        },
+      },
+      preHandler: [requirePermission({ payments: ["view"] })],
+    },
+    async (req, reply) => {
+      const { id } = req.params as { id: string };
+      const result = await listCreditNotesForEntity(app.prisma, {
+        jobId: id,
+      } as never);
+      return reply.send(result);
     }
   );
 

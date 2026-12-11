@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { Can } from "@/components/modules/can";
+import CreditNotesSection from "@/components/modules/invoicing/credit-notes-section";
 import AddPaymentDialog from "@/components/modules/jobs/add-payment-dialog";
 import FaturarDialog from "@/components/modules/jobs/faturar-dialog";
 import { Icon } from "@/components/ui/icon";
@@ -438,6 +439,18 @@ export default function JobPaymentsSection({
           onClose={() => setShowFaturar(false)}
           open={showFaturar}
         />
+      )}
+
+      {invoiced && invoiceDocId && (
+        <Can perm={{ payments: ["view"] }}>
+          <CreditNotesSection
+            docId={invoiceDocId}
+            docType={invoiceDocType}
+            entityId={jobId}
+            entityKind="job"
+            onChanged={onChanged}
+          />
+        </Can>
       )}
 
       <AddPaymentDialog
