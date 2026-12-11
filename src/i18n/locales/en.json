@@ -3881,5 +3881,30 @@
     "conditionLabel": "Condition",
     "accountShown": "Trade account shown in this window",
     "inspectPhoto": "Open the exact image that will be sent"
+  },
+  "credit_note": {
+    "action": "Return / correct",
+    "confirm": "Issue credit note",
+    "dialog_subtitle": "Choose what to return. The fiscal document is calculated and issued by the invoicing service.",
+    "dialog_title": "Return / correct invoice",
+    "empty": "No credit notes yet.",
+    "estimated_net": "Estimated net credit",
+    "issue_failed": "Could not issue the credit note.",
+    "issue_failed_effects": "The credit note failed at the invoicing service, but the stock and refund were recorded. Retry from this screen — nothing is duplicated.",
+    "issued": "Credit note {{number}} issued",
+    "issuing": "Issuing…",
+    "issuing_unknown": "The fiscal outcome is uncertain — the stock and refund were recorded and the document reconciles automatically. Do not repeat the return.",
+    "line_quantities": "{{quantity}} sold · {{credited}} already credited",
+    "load_failed": "Could not read the document lines from the invoicing service.",
+    "open_pdf": "Open PDF",
+    "pdf_failed": "Could not open the credit note PDF.",
+    "quantity_label": "Quantity to credit",
+    "reason_label": "Reason",
+    "reason_placeholder": "E.g. defective item, wrong price",
+    "return_stock": "Return items to stock",
+    "section_title": "Credit notes",
+    "status_failed": "Fiscal issue failed — retry",
+    "status_issued": "Issued",
+    "status_issuing": "Reconciling"
   }
 }

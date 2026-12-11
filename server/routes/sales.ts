@@ -1,4 +1,5 @@
 import { AppError } from "@shared/errors/app-error.js";
+import { createCreditNoteSchema } from "@shared/schemas/credit-note.schema";
 import { issueInvoiceSchema } from "@shared/schemas/job.schema";
 import {
   createSaleSchema,
@@ -12,6 +13,10 @@ import {
 } from "../lib/document-locale.js";
 import { requirePermission } from "../middlewares/rbac.js";
 import { findShopSettingsUnique } from "../repositories/settings.repository.js";
+import {
+  createCreditNoteForSale,
+  listCreditNotesForEntity,
+} from "../services/credit-note.service.js";
 import {
   buildSaleReceiptEscPos,
   sendEscPos,
@@ -192,6 +197,64 @@ export const saleRoutes: FastifyPluginAsync = async (app) => {
         parsed.data
       );
       return reply.status(201).send(issued);
+    }
+  );
+
+  // Notas de crédito sobre o documento emitido: a seleção de linhas e o
+  // motivo vêm do pedido, os valores fiscais derivam sempre do original no
+  // serviço de faturação. Os efeitos locais (stock e caixa) registam-se uma
+  // única vez na confirmação; a reconciliação fiscal segue pela referência.
+  app.post(
+    "/:id/credit-note",
+    {
+      schema: {
+        tags: ["sales"],
+        summary: "Issue a credit note over the entity's fiscal document",
+        params: {
+          type: "object",
+          properties: { id: { type: "string" } },
+          required: ["id"],
+        },
+      },
+      preHandler: [requirePermission({ payments: ["create"] })],
+    },
+    async (req, reply) => {
+      const { id } = req.params as { id: string };
+      const parsed = createCreditNoteSchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        throw new AppError("VALIDATION_ERROR");
+      }
+      const result = await createCreditNoteForSale(
+        app.prisma,
+        id,
+        parsed.data,
+        getUserId(req),
+        app.log
+      );
+      return reply.status(201).send(result.note);
+    }
+  );
+
+  app.get(
+    "/:id/credit-notes",
+    {
+      schema: {
+        tags: ["sales"],
+        summary: "List credit notes linked to the entity's fiscal document",
+        params: {
+          type: "object",
+          properties: { id: { type: "string" } },
+          required: ["id"],
+        },
+      },
+      preHandler: [requirePermission({ payments: ["view"] })],
+    },
+    async (req, reply) => {
+      const { id } = req.params as { id: string };
+      const result = await listCreditNotesForEntity(app.prisma, {
+        saleId: id,
+      } as never);
+      return reply.send(result);
     }
   );
 

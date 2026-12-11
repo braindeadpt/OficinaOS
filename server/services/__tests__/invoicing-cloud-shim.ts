@@ -7,7 +7,10 @@ import type {
 
 const LEGACY_HOST = "https://loja-fix.app.invoicexpress.com";
 const LEGACY_KEY = "secret-api-key";
-const DOC_PATHS: Record<DocumentKind, string> = {
+// O shim simula o InvoiceXpress — o IX nunca serve NCs como documento
+// autónomo nestes caminhos, por isso o tipo é o restrito de emissão.
+type IxDocumentKind = Exclude<DocumentKind, "NC">;
+const DOC_PATHS: Record<IxDocumentKind, string> = {
   FR: "invoice_receipts",
   FS: "simplified_invoices",
   FT: "invoices",
@@ -33,7 +36,7 @@ type Operation =
 
 interface TranslatedRequest {
   body?: string;
-  kind?: DocumentKind;
+  kind?: IxDocumentKind;
   method: string;
   operation: Operation;
   url: string;
@@ -117,7 +120,7 @@ function translate(url: string, init?: RequestInit): TranslatedRequest | null {
     };
   }
   if (path === "/invoicing/documents" && method === "POST") {
-    const kind = (body.kind ?? "FS") as DocumentKind;
+    const kind = (body.kind ?? "FS") as IxDocumentKind;
     const customer = asObject(body.customer);
     const lines = Array.isArray(body.lines) ? body.lines : [];
     return {
@@ -168,7 +171,7 @@ function translate(url: string, init?: RequestInit): TranslatedRequest | null {
     };
   }
   if (path === "/invoicing/documents" && method === "GET") {
-    const kind = (query.get("kind") ?? "FS") as DocumentKind;
+    const kind = (query.get("kind") ?? "FS") as IxDocumentKind;
     return {
       kind,
       method: "GET",
@@ -178,7 +181,7 @@ function translate(url: string, init?: RequestInit): TranslatedRequest | null {
   }
   const documentMatch = path.match(DOCUMENT_PATH_RE);
   if (documentMatch) {
-    const kind = documentMatch[1] as DocumentKind;
+    const kind = documentMatch[1] as IxDocumentKind;
     const id = documentMatch[2];
     const action = documentMatch[3];
     const docPath = DOC_PATHS[kind];
@@ -237,7 +240,7 @@ function normalizeCustomer(raw: unknown): ExternalCustomer {
 
 function normalizeDocument(
   rawInput: unknown,
-  kind: DocumentKind
+  kind: IxDocumentKind
 ): ExternalDocument {
   const raw = asObject(rawInput) ?? {};
   const discount = asObject(raw.global_discount);
@@ -359,7 +362,7 @@ function response(status: number, body: object): Response {
   } as Response;
 }
 
-function documentFromBody(body: unknown, kind: DocumentKind): unknown {
+function documentFromBody(body: unknown, kind: IxDocumentKind): unknown {
   const row = asObject(body) ?? {};
   const singular = DOC_PATHS[kind].replace(TRAILING_S_RE, "");
   return row.document ?? row[singular] ?? row.invoice ?? row;

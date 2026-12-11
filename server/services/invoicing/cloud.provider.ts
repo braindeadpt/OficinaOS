@@ -1,7 +1,10 @@
 import { AppError, isAppError } from "@shared/errors/app-error.js";
 import { cloudFetch, cloudFetchBytes } from "../cloud.service.js";
 import type {
+  CreateCreditNoteInput,
   CreateInvoiceInput,
+  CreditNoteListResult,
+  CreditNoteSummary,
   DocumentKind,
   ExternalCustomer,
   ExternalDocument,
@@ -677,6 +680,54 @@ export class CloudInvoicingProvider implements InvoicingProvider {
       throw ambiguousProviderError(res.status, null);
     }
     return { bytes: res.bytes };
+  }
+
+  createCreditNote(
+    originalExternalId: string,
+    originalKind: DocumentKind,
+    input: CreateCreditNoteInput
+  ): Promise<{ document: ExternalDocument; issuanceId?: string }> {
+    return this.request(
+      `/invoicing/documents/${originalKind}/${encodeURIComponent(originalExternalId)}/credit-notes`,
+      {
+        body: {
+          ...input,
+          idempotencyKey: input.idempotencyKey ?? input.reference,
+        },
+        method: "POST",
+        timeoutMs: DOCUMENT_WRITE_TIMEOUT_MS,
+      },
+      (body) => {
+        const document = asObject(body)?.document;
+        if (!document) {
+          throw new Error("missing document");
+        }
+        const row = document as ExternalDocument & { issuanceId?: string };
+        return { document: row, issuanceId: row.issuanceId };
+      }
+    );
+  }
+
+  listCreditNotes(
+    originalExternalId: string,
+    originalKind: DocumentKind
+  ): Promise<CreditNoteListResult> {
+    return this.request(
+      `/invoicing/documents/${originalKind}/${encodeURIComponent(originalExternalId)}/credit-notes`,
+      {},
+      (body) => {
+        const root = asObject(body);
+        if (!(root && Array.isArray(root.creditNotes))) {
+          throw new Error("missing credit notes");
+        }
+        return {
+          creditNotes: root.creditNotes as CreditNoteSummary[],
+          creditedByLine: Array.isArray(root.creditedByLine)
+            ? (root.creditedByLine as { lineIndex: number; quantity: number }[])
+            : [],
+        };
+      }
+    );
   }
 
   async sendDocumentByEmail(
