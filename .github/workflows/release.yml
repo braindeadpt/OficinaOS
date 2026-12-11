@@ -129,6 +129,17 @@ jobs:
           Get-ChildItem "$b\app\node_modules\@prisma\client\runtime" -Filter 'query_compiler_*' -File |
             Where-Object { $_.Name -notlike 'query_compiler_fast_bg.postgresql.*' } |
             Remove-Item -Force
+          # O prisma CLI traz o query compiler WASM de 5 BDs em duas variantes
+          # (fast/small, ~20MB no total) — servem o studio e clientes de outras
+          # BDs; o migrate deploy usa só o schema engine. Validado com
+          # migrate deploy real contra Postgres 17.
+          Get-ChildItem "$b\app\node_modules\prisma\build" -Filter 'query_compiler_*' -File |
+            Where-Object { $_.Name -notlike 'query_compiler_*_bg.postgresql.*' } |
+            Remove-Item -Force
+          # Source maps são peso morto em produção — ~57MB em ~3800 ficheiros
+          # (o jspdf sozinho traz 23MB deles). Nada no runtime os carrega.
+          Get-ChildItem "$b\app\node_modules" -Recurse -Filter '*.map' -File |
+            Remove-Item -Force
           # Prova: o grafo de imports do servidor resolve no node_modules podado.
           Push-Location "$b\app"
           bun build server/index.ts --target bun --outdir "$env:RUNNER_TEMP\server-check"
@@ -149,7 +160,47 @@ jobs:
           # Cache de engines que o prisma CLI baixa ao correr — não vai no zip.
           Remove-Item "$b\app\node_modules\.cache" -Recurse -Force -ErrorAction SilentlyContinue
           Copy-Item bun-tmp\bun-windows-x64\bun.exe "$b\bun\"
-          Expand-Archive pg.zip "$b"
+          # PostgreSQL por ALLOWLIST — o zip da EDB traz o pgAdmin 4 (673MB de
+          # 889MB!), StackBuilder, doc/, include/, libs estáticas e símbolos que
+          # a app nunca usa. A extração seletiva já salta essas pastas; dentro
+          # de bin/lib/share copia-se só o que os scripts chamam, validado
+          # funcionalmente (initdb + scram + dump + restore, ver o PR):
+          #   exes: postgres/initdb/pg_ctl (serviço), psql/createdb/dropdb
+          #         (setup + update-apply), pg_dump/pg_restore (backup)
+          #   lib:  plpgsql.dll (template1), dict_snowball.dll (initdb corre
+          #         share\snowball_create.sql — sem ele o initdb falha)
+          #   share: tudo menos locale/ (NLS, 22MB) e extension/ (só plpgsql)
+          # Lista positiva de propósito: se um zip novo da EDB mudar nomes,
+          # o Test-Path falha o build aqui — peso escondido não volta a entrar.
+          & "C:\Program Files\7-Zip\7z.exe" x pg.zip "-o$env:RUNNER_TEMP\pg-x" -y `
+            "pgsql/bin/*" "pgsql/lib/*" "pgsql/share/*" | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "7z falhou a extrair pg.zip: $LASTEXITCODE" }
+          $pgSrc = "$env:RUNNER_TEMP\pg-x\pgsql"
+          New-Item -ItemType Directory -Force "$b\pgsql\bin", "$b\pgsql\lib", "$b\pgsql\share\extension" | Out-Null
+          $pgKeepBin = @(
+            'postgres.exe', 'initdb.exe', 'pg_ctl.exe', 'psql.exe',
+            'pg_dump.exe', 'pg_restore.exe', 'dropdb.exe', 'createdb.exe',
+            'icudt67.dll', 'icuin67.dll', 'icuuc67.dll',
+            'libcrypto-3-x64.dll', 'libiconv-2.dll', 'libintl-9.dll',
+            'liblz4.dll', 'libpq.dll', 'libssl-3-x64.dll',
+            'libwinpthread-1.dll', 'libxml2.dll', 'libzstd.dll', 'zlib1.dll'
+          )
+          foreach ($f in $pgKeepBin) {
+            if (-not (Test-Path "$pgSrc\bin\$f")) { throw "allowlist pgsql: bin\$f não existe no zip da EDB — rever a lista" }
+            Copy-Item "$pgSrc\bin\$f" "$b\pgsql\bin\"
+          }
+          foreach ($f in @('plpgsql.dll', 'dict_snowball.dll')) {
+            if (-not (Test-Path "$pgSrc\lib\$f")) { throw "allowlist pgsql: lib\$f não existe no zip da EDB — rever a lista" }
+            Copy-Item "$pgSrc\lib\$f" "$b\pgsql\lib\"
+          }
+          robocopy "$pgSrc\share" "$b\pgsql\share" /E /XD locale extension /NFL /NDL /NJH /NJS /NP | Out-Null
+          if ($LASTEXITCODE -ge 8) { throw "robocopy share falhou: $LASTEXITCODE" }
+          foreach ($f in @('plpgsql.control', 'plpgsql--1.0.sql')) {
+            if (-not (Test-Path "$pgSrc\share\extension\$f")) { throw "allowlist pgsql: share\extension\$f não existe — rever a lista" }
+            Copy-Item "$pgSrc\share\extension\$f" "$b\pgsql\share\extension\"
+          }
+          Remove-Item "$env:RUNNER_TEMP\pg-x" -Recurse -Force
+          $global:LASTEXITCODE = 0
           # Os binários EDB são MSVC e o zip não traz o redistributable. Num
           # Windows limpo sem VC++ 2015-2022 o initdb/postgres nem carregam;
           # app-local evita instalar um runtime global dentro do instalador.
@@ -288,6 +339,19 @@ jobs:
 
       - name: Compile tray app + installer and verify version metadata
         run: .\installer\build-windows.ps1 -Version "${{ github.ref_name }}" -SourceDir "stage"
+
+      - name: Guard — installer size regression
+        # A v1.0.28 tinha 295MB porque o pgAdmin 4 e o resto do zip da EDB
+        # iam dentro. Com a montagem por allowlist + a poda do node_modules
+        # o esperado ronda os ~90MB — o limite fica com ~15-20% de margem.
+        # Se isto falhar: ou voltou peso escondido ao bundle (investigar!)
+        # ou o crescimento é legítimo e a guarda se revê com justificação.
+        run: |
+          $sizeMB = (Get-Item dist\OficinaOS-Setup.exe).Length / 1MB
+          Write-Output ("OficinaOS-Setup.exe: {0:N1} MB" -f $sizeMB)
+          if ($sizeMB -gt 110) {
+            throw ("OficinaOS-Setup.exe com {0:N0}MB ultrapassa o limite de 110MB — peso escondido no bundle?" -f $sizeMB)
+          }
 
       - name: Generate winget manifest for this release
         run: |
