@@ -20,7 +20,7 @@ CREATE TABLE "credit_notes" (
   "refundMethod" TEXT,
   "createdById" TEXT NOT NULL,
   "createdAt" TIMESTAMPTZ NOT NULL DEFAULT now(),
-  "updatedAt" TIMESTAMPTZ NOT NULL DEFAULT now(),
+  "updatedAt" TIMESTAMPTZ NOT NULL,
 
   CONSTRAINT "credit_notes_pkey" PRIMARY KEY ("id")
 );

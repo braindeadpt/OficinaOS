@@ -219,7 +219,7 @@ model User {
   pontoEnabled        Boolean           @default(false)
   externalWork        Boolean           @default(false)
   pontoSmsAllowed     Boolean           @default(false)
-  pontoTeleworkDays   Int[]             @default([])
+  pontoTeleworkDays   Int[]               @default([])
   pontoScheduleStart  String?
   pontoScheduleEnd    String?
   // Isenção de horário de trabalho (art. 219.º CT): mesmo isento,
@@ -231,51 +231,51 @@ model User {
   createdAt           DateTime          @default(now()) @db.Timestamptz
   updatedAt           DateTime          @updatedAt @db.Timestamptz
 
-  assignedJobs            Job[]                       @relation("AssignedTechnician")
-  createdJobs             Job[]                       @relation("CreatedBy")
-  updatedJobs             Job[]                       @relation("UpdatedBy")
-  notes                   JobNote[]
-  jobParts                JobPart[]
-  jobRepairs              JobRepair[]
-  paymentsCreated         Payment[]                   @relation("PaymentCreatedBy")
-  stockMovementsCreated   StockMovement[]             @relation("StockMovementCreatedBy")
-  supplierInvoicesCreated SupplierInvoice[]           @relation("SupplierInvoiceCreatedBy")
-  salesCreated            Sale[]                      @relation("SaleCreatedBy")
-  creditNotesCreated      CreditNote[]                @relation("CreditNoteCreatedBy")
-  tradeInsCreated         TradeIn[]                   @relation("TradeInCreatedBy")
+  assignedJobs          Job[]               @relation("AssignedTechnician")
+  createdJobs           Job[]               @relation("CreatedBy")
+  updatedJobs           Job[]               @relation("UpdatedBy")
+  notes                 JobNote[]
+  jobParts              JobPart[]
+  jobRepairs            JobRepair[]
+  paymentsCreated       Payment[]           @relation("PaymentCreatedBy")
+  stockMovementsCreated StockMovement[]     @relation("StockMovementCreatedBy")
+  supplierInvoicesCreated SupplierInvoice[]     @relation("SupplierInvoiceCreatedBy")
+  salesCreated          Sale[]              @relation("SaleCreatedBy")
+  tradeInsCreated       TradeIn[]           @relation("TradeInCreatedBy")
   tradeInDocumentsCreated TradeInDocumentAttachment[] @relation("TradeInDocumentCreatedBy")
   tradeInDocumentsDeleted TradeInDocumentAttachment[] @relation("TradeInDocumentDeletedBy")
   tradeInDocumentAccesses TradeInDocumentAccessLog[]
-  auditLogs               AuditLog[]
-  mcpTokens               McpToken[]
-  pontoRegistosTokens     PontoRegistosToken[]
-  cashSessionsOpened      CashSession[]               @relation("CashSessionOpenedBy")
-  cashSessionsClosed      CashSession[]               @relation("CashSessionClosedBy")
-  conversations           AiConversation[]
-  sessions                Session[]
-  accounts                Account[]
-  verifications           Verification[]
-  twoFactor               TwoFactor?
-  inAppNotifications      InAppNotification[]
-  returnClaimsOpened      ReturnClaim[]               @relation("ReturnClaimOpenedBy")
-  returnClaimsResolved    ReturnClaim[]               @relation("ReturnClaimResolvedBy")
-  supplierRmas            SupplierRma[]
-  externalRepairsCreated  ExternalRepair[]
-  jobReferrals            JobReferral[]
-  tasksAssigned           WorkshopTask[]              @relation("TaskAssignee")
-  tasksCreated            WorkshopTask[]              @relation("TaskCreator")
-  taskRules               TaskRule[]
-  taskRulesAssigned       TaskRule[]                  @relation("TaskRuleAssignee")
-  inboxAssigned           InboxConversation[]         @relation("InboxAssignee")
-  inboxDraftsCreated      InboxDraft[]                @relation("InboxDraftCreator")
-  inboxDraftsApproved     InboxDraft[]                @relation("InboxDraftApprover")
-  timeEntries             TimeEntry[]
-  pontoInfoDelivery       PontoInfoDelivery?
-  timeEntriesCreated      TimeEntry[]                 @relation("TimeEntryCreatedBy")
-  timeEntryValidations    TimeEntryValidation[]
-  importBatches           ImportBatch[]               @relation("ImportBatchCreatedBy")
-  importBatchesUndone     ImportBatch[]               @relation("ImportBatchUndoneBy")
-  importColumnMappings    ImportColumnMapping[]
+  auditLogs             AuditLog[]
+  mcpTokens             McpToken[]
+  pontoRegistosTokens   PontoRegistosToken[]
+  cashSessionsOpened    CashSession[]       @relation("CashSessionOpenedBy")
+  creditNotesCreated    CreditNote[]          @relation("CreditNoteCreatedBy")
+  cashSessionsClosed    CashSession[]       @relation("CashSessionClosedBy")
+  conversations         AiConversation[]
+  sessions              Session[]
+  accounts              Account[]
+  verifications         Verification[]
+  twoFactor             TwoFactor?
+  inAppNotifications    InAppNotification[]
+  returnClaimsOpened    ReturnClaim[]       @relation("ReturnClaimOpenedBy")
+  returnClaimsResolved  ReturnClaim[]       @relation("ReturnClaimResolvedBy")
+  supplierRmas          SupplierRma[]
+  externalRepairsCreated ExternalRepair[]
+  jobReferrals          JobReferral[]
+  tasksAssigned         WorkshopTask[]      @relation("TaskAssignee")
+  tasksCreated          WorkshopTask[]      @relation("TaskCreator")
+  taskRules             TaskRule[]
+  taskRulesAssigned     TaskRule[]          @relation("TaskRuleAssignee")
+  inboxAssigned         InboxConversation[] @relation("InboxAssignee")
+  inboxDraftsCreated    InboxDraft[]        @relation("InboxDraftCreator")
+  inboxDraftsApproved   InboxDraft[]        @relation("InboxDraftApprover")
+  timeEntries           TimeEntry[]
+  pontoInfoDelivery     PontoInfoDelivery?
+  timeEntriesCreated    TimeEntry[]         @relation("TimeEntryCreatedBy")
+  timeEntryValidations  TimeEntryValidation[]
+  importBatches         ImportBatch[]       @relation("ImportBatchCreatedBy")
+  importBatchesUndone   ImportBatch[]       @relation("ImportBatchUndoneBy")
+  importColumnMappings  ImportColumnMapping[]
 
   @@map("users")
 }
@@ -388,6 +388,57 @@ model Brand {
 }
 
 // ─────────────────────────────────────────────
+// CREDIT NOTE (nota de crédito sobre uma venda ou reparação faturada)
+// O documento fiscal é emitido pela Cloud no serviço de faturação; esta
+// linha é o registo local da operação: seleção de linhas, motivo, estado
+// da emissão e os efeitos locais (stock e caixa), que acontecem uma única
+// vez na confirmação — nunca se repetem numa retomada da emissão.
+// ─────────────────────────────────────────────
+
+model CreditNote {
+  id        String @id @default(cuid())
+  // Referência de emissão única por loja (ex.: V2026-000123-NC1) — é a
+  // chave de idempotência da nota no serviço de faturação.
+  reference String @unique
+
+  saleId String?
+  sale   Sale?   @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  jobId  String?
+  job    Job?    @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  reason           String
+  // Seleção confirmada: [{ lineIndex, quantity, name, amountCents }] — a
+  // posição é a das linhas do documento original no serviço de faturação.
+  lines            Json
+  creditTotalCents Int
+
+  // Documento original congelado no momento da emissão.
+  originalDocId   String
+  originalDocType String
+
+  // issuing = escrita em curso/incerta; issued = emitida; failed = falha
+  // conhecida sem escrita (pode retomar com a mesma referência).
+  status           String  @default("issuing")
+  creditDocId      String?
+  creditDocNumber  String?
+  creditIssuanceId String?
+
+  // Efeitos locais registados na confirmação: artigos devolvidos ao stock
+  // e o reembolso no movimento da caixa (linha negativa no método dado).
+  returnStock  Boolean @default(false)
+  refundMethod String?
+
+  createdById String
+  createdBy   User     @relation("CreditNoteCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  createdAt   DateTime @default(now()) @db.Timestamptz
+  updatedAt   DateTime @updatedAt @db.Timestamptz
+
+  @@index([saleId])
+  @@index([jobId])
+  @@map("credit_notes")
+}
+
+// ─────────────────────────────────────────────
 // JOB COUNTER
 // year is the natural key. Use serializable $transaction
 // when incrementing lastSeq to prevent race conditions.
@@ -435,20 +486,20 @@ model Sale {
 
   // Pro module "invoicing" (InvoiceXpress) — set once the fiscal document
   // for this sale was issued. invoiceDocType: "FS" | "FR".
-  invoiceDocId                    String?
-  invoiceDocType                  String?
-  invoiceNumber                   String?
-  invoicePermalink                String?
-  invoicedAt                      DateTime? @db.Timestamptz
+  invoiceDocId     String?
+  invoiceDocType   String?
+  invoiceNumber    String?
+  invoicePermalink String?
+  invoicedAt       DateTime? @db.Timestamptz
   // FS emitida cuja liquidação ficou incógnita: a app pode re-verificar e
   // liquidar depois sem repetir nem bloquear o documento fiscal já emitido.
-  invoiceSettlementPending        Boolean   @default(false)
+  invoiceSettlementPending Boolean @default(false)
   // true = a última escrita de liquidação teve resultado incógnito; a
   // recuperação só reconcilia leituras e nunca envia uma segunda liquidação.
-  invoiceSettlementOutcomeUnknown Boolean   @default(false)
+  invoiceSettlementOutcomeUnknown Boolean @default(false)
   // Taxa de IVA (percentagem) com que o documento foi emitido — congelada
   // para a margem até ao regime por linha do FX2.
-  invoiceTaxRate                  Decimal?  @db.Decimal(5, 2)
+  invoiceTaxRate   Decimal?  @db.Decimal(5, 2)
 
   items       SaleItem[]
   payments    SalePayment[]
@@ -474,18 +525,18 @@ model SaleItem {
   tradeIn   TradeIn? @relation(fields: [tradeInId], references: [id], onDelete: SetNull)
 
   // Snapshotted at checkout.
-  name                 String
-  category             PartCategory
-  unitPrice            Decimal      @db.Decimal(10, 2)
-  quantity             Int
-  lineTotal            Decimal      @db.Decimal(10, 2)
+  name      String
+  category  PartCategory
+  unitPrice Decimal      @db.Decimal(10, 2)
+  quantity  Int
+  lineTotal Decimal      @db.Decimal(10, 2)
   // Custo médio do catálogo congelado quando a linha foi vendida — vazio
   // quando não havia custo registado (nunca assume zero).
-  unitCostAtUse        Decimal?     @db.Decimal(10, 2)
+  unitCostAtUse Decimal? @db.Decimal(10, 2)
   // Código fiscal do artigo congelado no momento da venda.
-  itemCode             String?
+  itemCode String?
   // Taxa de IVA da linha no documento (0 % nas linhas M13 do regime da margem).
-  taxRatePercent       Int?
+  taxRatePercent     Int?
   // Taxa normal de IVA congelada para o cálculo do IVA da margem — só nas
   // linhas M13; nula fora do regime da margem.
   marginVatRatePercent Int?
@@ -509,57 +560,6 @@ model SalePayment {
 
   @@index([saleId])
   @@map("sale_payments")
-}
-
-// ─────────────────────────────────────────────
-// CREDIT NOTE (nota de crédito sobre uma venda ou reparação faturada)
-// O documento fiscal é emitido pela Cloud no serviço de faturação; esta
-// linha é o registo local da operação: seleção de linhas, motivo, estado
-// da emissão e os efeitos locais (stock e caixa), que acontecem uma única
-// vez na confirmação — nunca se repetem numa retomada da emissão.
-// ─────────────────────────────────────────────
-
-model CreditNote {
-  id        String @id @default(cuid())
-  // Referência de emissão única por loja (ex.: V2026-000123-NC1) — é a
-  // chave de idempotência da nota no serviço de faturação.
-  reference String @unique
-
-  saleId String?
-  sale   Sale?   @relation(fields: [saleId], references: [id], onDelete: Cascade)
-  jobId  String?
-  job    Job?    @relation(fields: [jobId], references: [id], onDelete: Cascade)
-
-  reason           String
-  // Seleção confirmada: [{ lineIndex, quantity, name, amountCents }] — a
-  // posição é a das linhas do documento original no serviço de faturação.
-  lines            Json
-  creditTotalCents Int
-
-  // Documento original congelado no momento da emissão.
-  originalDocId   String
-  originalDocType String
-
-  // issuing = escrita em curso/incerta; issued = emitida; failed = falha
-  // conhecida sem escrita (pode retomar com a mesma referência).
-  status           String  @default("issuing")
-  creditDocId      String?
-  creditDocNumber  String?
-  creditIssuanceId String?
-
-  // Efeitos locais registados na confirmação: artigos devolvidos ao stock
-  // e o reembolso no movimento da caixa (linha negativa no método dado).
-  returnStock  Boolean @default(false)
-  refundMethod String?
-
-  createdById String
-  createdBy   User     @relation("CreditNoteCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
-  createdAt   DateTime @default(now()) @db.Timestamptz
-  updatedAt   DateTime @updatedAt
-
-  @@index([saleId])
-  @@index([jobId])
-  @@map("credit_notes")
 }
 
 // ─────────────────────────────────────────────
@@ -609,8 +609,8 @@ model Job {
   intakeTermsSnapshot    Json?
   intakeDocumentHash     String?
   // Proveniência dos termos resolvidos no servidor no momento da assinatura.
-  intakeTermsVersion     Int?
-  intakeTermsUpdatedAt   DateTime? @db.Timestamptz
+  intakeTermsVersion       Int?
+  intakeTermsUpdatedAt     DateTime? @db.Timestamptz
   signedAt               DateTime? @db.Timestamptz
   signedVia              String? // in_person | remote
   // Remote-signing provenance, captured when the signature is submitted.
@@ -632,11 +632,11 @@ model Job {
   // optional loanerDevice link points at the shop fleet unit and
   // loanerReturnedAt stamps when it physically came back (null = still
   // with the customer).
-  hasLoanerDevice  Boolean       @default(false)
-  loanerNote       String?       @db.Text
+  hasLoanerDevice  Boolean        @default(false)
+  loanerNote       String?        @db.Text
   loanerDeviceId   String?
-  loanerDevice     LoanerDevice? @relation(fields: [loanerDeviceId], references: [id], onDelete: SetNull)
-  loanerReturnedAt DateTime?     @db.Timestamptz
+  loanerDevice     LoanerDevice?  @relation(fields: [loanerDeviceId], references: [id], onDelete: SetNull)
+  loanerReturnedAt DateTime?      @db.Timestamptz
 
   // Digital signature of the loaner responsibility agreement — a document
   // separate from the intake ficha. The snapshot freezes the canonical
@@ -657,28 +657,28 @@ model Job {
   updatedAt     DateTime  @updatedAt @db.Timestamptz
 
   // Pro module "invoicing" (InvoiceXpress) — fiscal document refs.
-  invoiceDocId                    String?
-  invoiceDocType                  String?
-  invoiceNumber                   String?
-  invoicePermalink                String?
-  invoicedAt                      DateTime? @db.Timestamptz
+  invoiceDocId     String?
+  invoiceDocType   String?
+  invoiceNumber    String?
+  invoicePermalink String?
+  invoicedAt       DateTime? @db.Timestamptz
   // FS emitida cuja liquidação ficou incógnita: a app pode re-verificar e
   // liquidar depois sem repetir nem bloquear o documento fiscal já emitido.
-  invoiceSettlementPending        Boolean   @default(false)
+  invoiceSettlementPending Boolean @default(false)
   // true = a última escrita de liquidação teve resultado incógnito; a
   // recuperação só reconcilia leituras e nunca envia uma segunda liquidação.
-  invoiceSettlementOutcomeUnknown Boolean   @default(false)
+  invoiceSettlementOutcomeUnknown Boolean @default(false)
   // Emissão em curso — bloqueia mutações financeiras enquanto as linhas
   // estão congeladas. Limpa no fim; um encalhe expira passados 5 min.
-  invoiceIssuingAt                DateTime? @db.Timestamptz
+  invoiceIssuingAt DateTime? @db.Timestamptz
   // Desconto global aplicado no documento fiscal emitido (cêntimos) — o
   // saldo e o custo final da reparação medem-se contra o total COM este
   // desconto, senão a reparação ficava eternamente «por pagar» do valor
   // descontado. 0 = sem desconto.
-  invoiceDiscountCents            Int       @default(0)
+  invoiceDiscountCents Int @default(0)
   // Taxa de IVA (percentagem) com que o documento foi emitido — congelada
   // para a margem até ao regime por linha do FX2.
-  invoiceTaxRate                  Decimal?  @db.Decimal(5, 2)
+  invoiceTaxRate   Decimal?  @db.Decimal(5, 2)
 
   actualLaborHours Decimal? @db.Decimal(10, 2)
   holdReason       String?  @db.Text
@@ -712,7 +712,6 @@ model Job {
   photos             JobPhoto[]
   notes              JobNote[]
   payments           Payment[]
-  creditNotes        CreditNote[]
   quotes             JobQuote[]
   partsUsed          JobPart[]
   partsWaiting       JobPartsWaiting[]
@@ -720,6 +719,7 @@ model Job {
   auditLogs          AuditLog[]
   notifications      NotificationOutbox[]
   inAppNotifications InAppNotification[]
+  creditNotes        CreditNote[]
 
   // ── Return claims ────────────────────────────────────────────────────
   returnClaimsAgainst ReturnClaim[] @relation("OriginalJobReturnClaims")
@@ -768,33 +768,33 @@ enum IntakeRequestStatus {
 }
 
 model IntakeRequest {
-  id              String              @id @default(cuid())
-  code            String              @unique
+  id            String              @id @default(cuid())
+  code          String              @unique
   // Diagnostics pushed by the cloud diag-intake module: externalId is the
   // cloud IntakeReport id and dedupes redelivery after a partial failure.
-  externalId      String?             @unique
-  diagnostic      Json?
+  externalId    String?             @unique
+  diagnostic    Json?
   // AI report attached to the diagnostic — either generated in the diag tool
   // and sent with it, or generated on demand by the shop via cloud ai-reports.
-  aiReport        String?             @db.Text
+  aiReport      String?             @db.Text
   // Deterministic pre-quote built from the diagnostic checks against the
   // active catalogs (see quote-suggestion.service). Advisory snapshot only —
   // it never pre-fills a Job; staff reviews and picks what applies.
   quoteSuggestion Json?
-  customerName    String
-  customerPhone   String
-  customerEmail   String?
-  deviceLabel     String
-  problem         String              @db.Text
-  whatsappOptIn   Boolean             @default(false)
+  customerName  String
+  customerPhone String
+  customerEmail String?
+  deviceLabel   String
+  problem       String              @db.Text
+  whatsappOptIn Boolean             @default(false)
   // Optional appointment the customer asked for on the public form — a
   // request, not a confirmed booking; staff confirms by phone.
-  scheduledFor    DateTime?           @db.Timestamptz
-  status          IntakeRequestStatus @default(PENDING)
-  jobId           String?
-  job             Job?                @relation(fields: [jobId], references: [id], onDelete: SetNull)
-  createdAt       DateTime            @default(now()) @db.Timestamptz
-  updatedAt       DateTime            @updatedAt @db.Timestamptz
+  scheduledFor  DateTime?           @db.Timestamptz
+  status        IntakeRequestStatus @default(PENDING)
+  jobId         String?
+  job           Job?                @relation(fields: [jobId], references: [id], onDelete: SetNull)
+  createdAt     DateTime            @default(now()) @db.Timestamptz
+  updatedAt     DateTime            @updatedAt @db.Timestamptz
 
   @@index([status, createdAt])
   @@map("intake_requests")
@@ -825,6 +825,7 @@ model JobQuote {
   @@map("job_quotes")
 }
 
+
 // ─────────────────────────────────────────────
 // IMPORT BATCHES / SAVED COLUMN MAPPINGS
 // Local migration lineage. ImportBatch stores file metadata only — never the
@@ -853,7 +854,7 @@ model ImportBatch {
   reviewCount    Int               @default(0)
   errorCount     Int               @default(0)
   reconciliation Json?
-  undoResult     Json?
+  undoResult    Json?
   createdById    String
   createdBy      User              @relation("ImportBatchCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
   createdAt      DateTime          @default(now()) @db.Timestamptz
@@ -869,32 +870,32 @@ model ImportBatch {
 }
 
 model ImportBatchRecord {
-  id                String      @id @default(cuid())
-  batchId           String
-  batch             ImportBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
-  entity            String
-  recordId          String
-  action            String
-  rowNo             Int
-  sequence          Int         @default(0)
-  snapshot          Json?
-  previousValues    Json?
-  mutationValues    Json?
+  id             String      @id @default(cuid())
+  batchId        String
+  batch          ImportBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  entity         String
+  recordId       String
+  action         String
+  rowNo          Int
+  sequence       Int         @default(0)
+  snapshot       Json?
+  previousValues Json?
+  mutationValues Json?
   // Non-sensitive names of catalogue fields still owned by this row. They
   // survive payload cleanup so undo ordering needs no copied values.
-  mutationFields    String[]    @default([])
-  stockMutation     Boolean     @default(false)
-  undoState         String?
-  writtenAt         DateTime    @default(now()) @db.Timestamptz
+  mutationFields String[]   @default([])
+  stockMutation  Boolean    @default(false)
+  undoState      String?
+  writtenAt      DateTime    @default(now()) @db.Timestamptz
   // Non-personal before/after timestamps of the catalogue write. They survive
   // payload cleanup because undo uses them to distinguish import reversals
   // from external edits.
-  previousUpdatedAt DateTime?   @db.Timestamptz
-  mutationUpdatedAt DateTime?   @db.Timestamptz
+  previousUpdatedAt DateTime? @db.Timestamptz
+  mutationUpdatedAt DateTime? @db.Timestamptz
   // Global insertion order assigned at batch finalization. Row locks make it
   // match the mutation order for a catalogue row even across overlapping imports.
-  writeOrder        BigInt      @unique @default(autoincrement())
-  createdAt         DateTime    @default(now()) @db.Timestamptz
+  writeOrder     BigInt      @unique @default(autoincrement())
+  createdAt      DateTime    @default(now()) @db.Timestamptz
 
   @@index([batchId])
   @@index([batchId, sequence])
@@ -964,15 +965,15 @@ model JobNote {
 // ─────────────────────────────────────────────
 
 model JobPartsWaiting {
-  id         String    @id @default(cuid())
-  jobId      String
-  job        Job       @relation(fields: [jobId], references: [id], onDelete: Cascade)
-  partName   String
-  supplier   String?
+  id        String   @id @default(cuid())
+  jobId     String
+  job       Job      @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  partName  String
+  supplier  String?
   // Expected arrival date — shown to the customer-facing bot as
   // "chegada prevista" (never a guaranteed date).
   expectedAt DateTime? @db.Timestamptz
-  createdAt  DateTime  @default(now()) @db.Timestamptz
+  createdAt DateTime @default(now()) @db.Timestamptz
 
   @@index([jobId])
   @@map("job_parts_waiting")
@@ -1011,12 +1012,12 @@ model PartsCatalog {
   createdAt           DateTime        @default(now()) @db.Timestamptz
   updatedAt           DateTime        @updatedAt @db.Timestamptz
 
-  jobParts             JobPart[]
-  saleItems            SaleItem[]
-  stockMovements       StockMovement[]
+  jobParts       JobPart[]
+  saleItems      SaleItem[]
+  stockMovements StockMovement[]
   supplierInvoiceLines SupplierInvoiceLine[]
   supplierReferences   SupplierPartReference[]
-  supplierRmas         SupplierRma[]
+  supplierRmas   SupplierRma[]
 
   @@index([name])
   @@index([category])
@@ -1042,22 +1043,22 @@ model JobPart {
   tradeInId String?
   tradeIn   TradeIn? @relation(fields: [tradeInId], references: [id], onDelete: SetNull)
 
-  partName             String
-  category             PartCategory
-  unitPrice            Decimal      @db.Decimal(10, 2)
-  quantity             Int          @default(1)
-  supplier             String?
-  totalCost            Decimal      @db.Decimal(10, 2)
+  partName  String
+  category  PartCategory
+  unitPrice Decimal      @db.Decimal(10, 2)
+  quantity  Int          @default(1)
+  supplier  String?
+  totalCost Decimal      @db.Decimal(10, 2)
   // Acessório de venda adicionada no fecho da reparação (capa, película…) —
   // distinguível das peças da reparação nos relatórios.
-  isAccessory          Boolean      @default(false)
+  isAccessory Boolean       @default(false)
   // Custo médio do catálogo congelado quando a peça entrou na reparação —
   // vazio quando não havia custo registado (nunca assume zero).
-  unitCostAtUse        Decimal?     @db.Decimal(10, 2)
+  unitCostAtUse Decimal? @db.Decimal(10, 2)
   // Código fiscal congelado no momento da cobrança.
-  itemCode             String?
+  itemCode String?
   // Taxa de IVA da linha no documento (0 % nas linhas M13 do regime da margem).
-  taxRatePercent       Int?
+  taxRatePercent     Int?
   // Taxa normal de IVA congelada para o cálculo do IVA da margem — só nas
   // linhas M13; nula fora do regime da margem.
   marginVatRatePercent Int?
@@ -1083,12 +1084,12 @@ model JobPart {
 // ─────────────────────────────────────────────
 
 model StockMovement {
-  id             String        @id @default(cuid())
+  id     String       @id @default(cuid())
   // Nullable only so undoing an imported part can remove the catalogue row
   // without erasing the append-only ledger. The part* snapshots keep the
   // article identity after the FK is set null.
-  partId         String?
-  part           PartsCatalog? @relation(fields: [partId], references: [id], onDelete: SetNull)
+  partId       String?
+  part         PartsCatalog? @relation(fields: [partId], references: [id], onDelete: SetNull)
   // Immutable copy of the catalogue-row id as it was when the movement was
   // written. Unlike partId, this survives SetNull and cannot be reused by a
   // later catalogue row, so detached ledger history never mixes lifetimes.
@@ -1307,15 +1308,15 @@ model McpToken {
 }
 
 model PontoRegistosToken {
-  id        String    @id @default(cuid())
-  userId    String
-  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id         String    @id @default(cuid())
+  userId     String
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   // Mês pedido no comando REGISTOS (yyyy-mm) — o PDF é gerado para este mês.
-  month     String    @db.VarChar(7)
-  tokenHash String    @unique
-  expiresAt DateTime  @db.Timestamptz
-  usedAt    DateTime? @db.Timestamptz
-  createdAt DateTime  @default(now()) @db.Timestamptz
+  month      String    @db.VarChar(7)
+  tokenHash  String    @unique
+  expiresAt  DateTime  @db.Timestamptz
+  usedAt     DateTime? @db.Timestamptz
+  createdAt  DateTime  @default(now()) @db.Timestamptz
 
   @@index([userId, createdAt])
   @@map("ponto_registos_tokens")
@@ -1344,45 +1345,45 @@ model NotificationTemplate {
 // ─────────────────────────────────────────────
 
 model NotificationOutbox {
-  id                       String        @id @default(cuid())
-  jobId                    String?
-  job                      Job?          @relation(fields: [jobId], references: [id], onDelete: SetNull)
-  templateName             String
-  channel                  NotifyChannel
-  recipientPhone           String
-  renderedBody             String        @db.Text
+  id             String        @id @default(cuid())
+  jobId          String?
+  job            Job?          @relation(fields: [jobId], references: [id], onDelete: SetNull)
+  templateName   String
+  channel        NotifyChannel
+  recipientPhone String
+  renderedBody   String        @db.Text
   // Parâmetros posicionais ({{1}}…{{n}}) para envio Meta `type:"template"`
   // — ordem = ordem de aparecimento dos {{var}} no corpo do template.
   // Null quando a mensagem sai como texto livre (Evolution/sem vars).
-  templateParams           Json?
-  status                   OutboxStatus  @default(QUEUED)
-  error                    String?       @db.Text
+  templateParams Json?
+  status         OutboxStatus  @default(QUEUED)
+  error          String?       @db.Text
   // Metadados mínimos de uma falha terminal, gravados na mesma transição
   // para FAILED para o reconciliador da inbox conseguir reparar um crash.
-  failureCategory          String?
-  failureCode              Int?
-  failureSubcode           Int?
-  failureRetryable         Boolean?
-  failureFbtraceId         String?
-  failureInboxChannel      String?
-  inboxMessageId           String?
-  inboxFailureRecordedAt   DateTime?     @db.Timestamptz
+  failureCategory       String?
+  failureCode           Int?
+  failureSubcode        Int?
+  failureRetryable      Boolean?
+  failureFbtraceId      String?
+  failureInboxChannel   String?
+  inboxMessageId        String?
+  inboxFailureRecordedAt DateTime? @db.Timestamptz
   // Liquidação adiada do registo na inbox (#335): quando a escrita inicial
   // falha depois da recusa terminal do provider, a entrada passa logo a
   // FAILED (nunca é reenviada) e estes campos guiam a via de liquidação —
   // a conversa congelada no momento da falha (identidade original, #330),
   // o início da janela de 24h e a próxima tentativa com backoff.
   failureConversationId    String?
-  inboxRecordPendingAt     DateTime?     @db.Timestamptz
-  inboxRecordNextAttemptAt DateTime?     @db.Timestamptz
-  retryCount               Int           @default(0)
-  nextRetryAt              DateTime?     @db.Timestamptz
+  inboxRecordPendingAt     DateTime? @db.Timestamptz
+  inboxRecordNextAttemptAt DateTime? @db.Timestamptz
+  retryCount     Int           @default(0)
+  nextRetryAt    DateTime?     @db.Timestamptz
   // Hard send deadline for time-sensitive payloads (e.g. a signing link
   // whose session expires in minutes) — the worker cancels the entry
   // instead of delivering a link that is already dead.
-  deliverBy                DateTime?     @db.Timestamptz
-  createdAt                DateTime      @default(now()) @db.Timestamptz
-  sentAt                   DateTime?     @db.Timestamptz
+  deliverBy      DateTime?     @db.Timestamptz
+  createdAt      DateTime      @default(now()) @db.Timestamptz
+  sentAt         DateTime?     @db.Timestamptz
 
   @@index([status, createdAt])
   @@index([status, nextRetryAt])
@@ -1532,111 +1533,111 @@ enum FiscalRegion {
 // ─────────────────────────────────────────────
 
 model ShopSettings {
-  id                                 String       @id
-  shopName                           String       @default("")
+  id                          String    @id
+  shopName                    String    @default("")
   // "repair_shop" = OficinaOS completa; "ponto_only" = instância alojada
   // só com Livro de Ponto (plano-ponto-qualquer-empresa). Só o instalador
   // no primeiro setup ou um OWNER o pode alterar via API de definições.
-  shopMode                           String       @default("repair_shop")
-  logoPath                           String?
-  address                            String?
+  shopMode                    String    @default("repair_shop")
+  logoPath                    String?
+  address                     String?
   // Identificação fiscal/localidade usadas no cabeçalho legal da
   // exportação ACT do Livro de Ponto (consulta imediata, art. 202.º).
-  shopTaxId                          String?
-  shopLocality                       String?
-  phone                              String?
-  countryCode                        String       @default("PT")
-  currency                           String       @default("EUR")
-  defaultWarrantyDays                Int          @default(30)
-  timezone                           String? // IANA name, e.g. "Africa/Algiers". Null -> env TZ fallback.
-  receiptFooter                      String?      @db.Text
+  shopTaxId                   String?
+  shopLocality                String?
+  phone                       String?
+  countryCode                 String    @default("PT")
+  currency                    String    @default("EUR")
+  defaultWarrantyDays         Int       @default(30)
+  timezone                    String? // IANA name, e.g. "Africa/Algiers". Null -> env TZ fallback.
+  receiptFooter               String?   @db.Text
   // Custom clauses shown on the repair intake ficha and frozen into the
   // signed document. Null/empty = the app's built-in terms_text default.
-  intakeTerms                        String?      @db.Text
+  intakeTerms                 String?   @db.Text
   // Versão/data da cláusula resolvida no servidor e congelada na assinatura.
-  intakeTermsVersion                 Int          @default(1)
-  intakeTermsUpdatedAt               DateTime?    @db.Timestamptz
+  intakeTermsVersion          Int       @default(1)
+  intakeTermsUpdatedAt        DateTime? @db.Timestamptz
   // Printing — presets applied by the server-rendered receipt/label HTML.
   // receiptPaper: "58mm" | "80mm" (thermal roll) | "a4" (full document).
-  receiptPaper                       String       @default("80mm")
-  receiptShowImei                    Boolean      @default(true)
-  receiptShowProblem                 Boolean      @default(true)
-  receiptShowSignature               Boolean      @default(true)
-  receiptShowQr                      Boolean      @default(true)
-  receiptShowWarranty                Boolean      @default(true)
+  receiptPaper                String    @default("80mm")
+  receiptShowImei             Boolean   @default(true)
+  receiptShowProblem          Boolean   @default(true)
+  receiptShowSignature        Boolean   @default(true)
+  receiptShowQr               Boolean   @default(true)
+  receiptShowWarranty         Boolean   @default(true)
   // Job label sheet size: "40x20" | "57x32" | "62x29" (mm).
-  labelSize                          String       @default("40x20")
+  labelSize                   String    @default("40x20")
   // Direct network printing: "browser" (OS print dialog, any printer) or
   // "escpos" (server sends ESC/POS over TCP to printerHost:printerPort).
-  printerMode                        String       @default("browser")
-  printerHost                        String?
-  printerPort                        Int          @default(9100)
+  printerMode                 String    @default("browser")
+  printerHost                 String?
+  printerPort                 Int       @default(9100)
   // ESC/POS "alto contraste": every text line wrapped in ESC E (bold) — fixes
   // faint body text on printers with low density or worn heads/paper.
-  printerHighContrast                Boolean      @default(false)
+  printerHighContrast         Boolean   @default(false)
   // Meta mensal de faturação — progresso mostrado no dashboard do gerente.
   // Null = sem meta definida (não mostrar nada).
-  monthlyRevenueGoal                 Decimal?     @db.Decimal(10, 2)
-  whatsappApiTokenEncrypted          String?
+  monthlyRevenueGoal          Decimal?  @db.Decimal(10, 2)
+  whatsappApiTokenEncrypted   String?
   // Última gravação explícita do token Meta local. Tokens anteriores ao fim
   // da transição são purgeados; tokens introduzidos depois do prazo ficam
   // retidos apenas enquanto pendentes de upload para a Cloud (nunca enviam).
-  whatsappApiTokenWrittenAt          DateTime?    @db.Timestamptz
-  whatsappBusinessId                 String?
-  whatsappPhoneNumberId              String?
-  whatsappEnabled                    Boolean      @default(false)
+  whatsappApiTokenWrittenAt   DateTime? @db.Timestamptz
+  whatsappBusinessId          String?
+  whatsappPhoneNumberId       String?
+  whatsappEnabled             Boolean   @default(false)
   // True quando as credenciais Meta foram aceites pela cloud — outbound
   // passa a ir por POST /whatsapp/send. Durante a transição o token local
   // é mantido apenas como fallback transitório para falhas de rede/5xx da
   // Cloud; depois do prazo é removido pela tarefa de purge auditado.
-  whatsappCredentialsAtCloud         Boolean      @default(false)
+  whatsappCredentialsAtCloud  Boolean   @default(false)
   // Consentimento explícito da loja para guardar o token Meta cifrado na
   // OficinaOS Cloud e enviar pelo relay. Instalações já migradas ficam
   // grandfathered durante a transição; uploads novos exigem este timestamp.
-  whatsappCloudConsentAt             DateTime?    @db.Timestamptz
+  whatsappCloudConsentAt      DateTime? @db.Timestamptz
   // Início da transição de 30 dias do envio Meta direto/local — gravado
   // uma vez, incondicionalmente, no primeiro arranque da versão nova.
-  whatsappLocalDeprecationStartedAt  DateTime?    @db.Timestamptz
+  whatsappLocalDeprecationStartedAt DateTime? @db.Timestamptz
   // Aviso retrospetivo único às lojas migradas para a Cloud antes do
   // consentimento explícito existir. Null = ainda não foi visto/dispensado.
-  whatsappCloudMigrationNoticeSeenAt DateTime?    @db.Timestamptz
+  whatsappCloudMigrationNoticeSeenAt DateTime? @db.Timestamptz
   // Estado por template Meta após o último sync automático:
   // { [name]: { status, reason?, syncedAt } } — lido pela UI.
-  whatsappTemplatesJson              Json?
+  whatsappTemplatesJson       Json?
   // Transporte WhatsApp: "meta" = Cloud API oficial (relay na cloud ou
   // credenciais locais legadas — o módulo "whatsapp-bot" é enforced
   // server-side pela cloud); "evolution" = Evolution API self-hosted na
   // LAN da loja (Baileys — não-oficial, risco de ban), free com
   // disclaimer aceite (whatsappLocalDisclaimerAt).
-  whatsappTransport                  String       @default("meta")
-  evolutionUrl                       String?
-  evolutionInstance                  String?
-  evolutionApiKeyEncrypted           String?
-  whatsappLocalDisclaimerAt          DateTime?    @db.Timestamptz
+  whatsappTransport           String    @default("meta")
+  evolutionUrl                String?
+  evolutionInstance           String?
+  evolutionApiKeyEncrypted    String?
+  whatsappLocalDisclaimerAt   DateTime? @db.Timestamptz
   // Termo do BOT no transporte não-oficial (Evolution) — separado do
   // disclaimer do transporte: respostas automáticas aumentam o risco de
   // ban. Sem ele o bot inbound não processa mensagens (§5.7).
   // whatsappBotSuspendedAt: a app suspende o bot sozinha quando a sessão
   // da Evolution cai/é bloqueada; aceitar o termo de novo reativa.
   // whatsappBotDailyCap: teto de respostas automáticas/dia por instância.
-  whatsappBotDisclaimerAt            DateTime?    @db.Timestamptz
-  whatsappBotDisclaimerUserId        String?
-  whatsappBotDailyCap                Int          @default(200)
-  whatsappBotSuspendedAt             DateTime?    @db.Timestamptz
+  whatsappBotDisclaimerAt     DateTime? @db.Timestamptz
+  whatsappBotDisclaimerUserId String?
+  whatsappBotDailyCap         Int       @default(200)
+  whatsappBotSuspendedAt      DateTime? @db.Timestamptz
   // SMS via gateway local (core, grátis) — um Android na LAN com
   // sms-gate.app em modo Local Server. O envio é HTTP direto ao telemóvel;
   // o inbound chega por webhook registado no próprio aparelho.
-  smsEnabled                         Boolean      @default(false)
-  smsGatewayUrl                      String?
-  smsGatewayUser                     String?
-  smsGatewayPasswordEncrypted        String?
+  smsEnabled                  Boolean   @default(false)
+  smsGatewayUrl               String?
+  smsGatewayUser              String?
+  smsGatewayPasswordEncrypted String?
   // Segredo no path do webhook inbound — o gateway não suporta headers
   // de auth, por isso a rota é /api/public/sms/inbound/<token>.
-  smsWebhookToken                    String?
+  smsWebhookToken             String?
   // Segredo próprio do webhook Evolution
   // (/api/public/whatsapp/evolution/inbound/<token>) — separado do SMS:
   // quem tiver um não consegue chamar o outro (sec: impersonação).
-  evolutionWebhookToken              String?
+  evolutionWebhookToken       String?
   // Bot com IA (Pro) — respostas automáticas a mensagens de clientes.
   // botAiEnabled: flag de rollout — quando off, as mensagens respondem só
   // com as regras determinísticas (estado, orçamento SIM/NÃO, PARAR).
@@ -1646,137 +1647,137 @@ model ShopSettings {
   // peça chegar — a IA usa-o em vez de prometer datas finais.
   // botClosedFallbackText: texto enviado quando o PC da loja está offline
   // e a Cloud não consegue resposta (null → predefinição da app).
-  botAiEnabled                       Boolean      @default(false)
-  botInfoText                        String?      @db.Text
-  botAvgRepairDaysAfterPart          Int          @default(1)
-  botAiMaxRepliesPerConv             Int          @default(15)
+  botAiEnabled                Boolean  @default(false)
+  botInfoText                 String?  @db.Text
+  botAvgRepairDaysAfterPart   Int      @default(1)
+  botAiMaxRepliesPerConv      Int      @default(15)
   // Segundos sem mensagens novas antes de a IA responder a uma sequência;
   // 0 desliga a espera (comportamento imediato anterior).
-  botAiReplyDebounceSeconds          Int          @default(8)
-  botClosedFallbackText              String?      @db.Text
+  botAiReplyDebounceSeconds   Int      @default(8)
+  botClosedFallbackText       String?  @db.Text
   // Indicador «a escrever…» no WhatsApp oficial enquanto a IA prepara a
   // resposta. Desligado por omissão; só a app pede à Cloud quando ligado.
-  botWhatsAppTypingEnabled           Boolean      @default(false)
+  botWhatsAppTypingEnabled    Boolean  @default(false)
   // Remarketing automático (Pro module "remarketing") — proactive WhatsApp
   // re-engagement for customers idle for remarketingDays, throttled by a
   // cooldown and sent as a Meta-approved template message.
-  remarketingEnabled                 Boolean      @default(false)
-  remarketingDays                    Int          @default(90)
-  remarketingCooldownDays            Int          @default(180)
-  remarketingTemplate                String?
+  remarketingEnabled          Boolean   @default(false)
+  remarketingDays             Int       @default(90)
+  remarketingCooldownDays     Int       @default(180)
+  remarketingTemplate         String?
   // Pickup reminder (job_done_reminder): business-initiated message to a
   // customer outside the 24h WhatsApp window — must be an APPROVED Meta
   // template when the transport is meta/cloud. Evolution ignores it.
-  pickupReminderTemplate             String?
+  pickupReminderTemplate      String?
   // Version of the bundled device catalog last synced into brands/devices.
   // The startup sync upserts only when the bundled catalog is newer —
   // existing rows (and their categories) are never deleted.
-  deviceCatalogVersion               Int          @default(0)
+  deviceCatalogVersion        Int       @default(0)
   // Public base URL used to build customer-facing links (e.g. WhatsApp
   // tracking links). Optional: shops on a LAN may not expose one.
-  trackingBaseUrl                    String?
+  trackingBaseUrl             String?
   // Origins allowed to iframe /embed/* pages (CSP frame-ancestors) — one
   // origin per line, e.g. "https://loja-exemplo.pt". Empty = '*' (any site
   // may embed the public widget; it exposes no shop data).
-  embedAllowedOrigins                String?
+  embedAllowedOrigins         String?
   // Public review link (e.g. Google Business "write a review" URL) shown on
   // the tracking page after delivery and in the delivered notification.
-  reviewUrl                          String?
+  reviewUrl                   String?
   // OficinaOS Cloud pairing — Pro modules live server-side; the shop token
   // is stored encrypted like the AI key. Entitlements are cached and polled.
-  cloudApiUrl                        String?
-  cloudShopTokenEncrypted            String?
-  cloudShopId                        String?
-  cloudShopName                      String?
-  cloudEntitlements                  Json?
-  cloudSyncedAt                      DateTime?    @db.Timestamptz
+  cloudApiUrl                 String?
+  cloudShopTokenEncrypted     String?
+  cloudShopId                 String?
+  cloudShopName               String?
+  cloudEntitlements           Json?
+  cloudSyncedAt               DateTime? @db.Timestamptz
   // OficinaOS Trade device-code link — free/core, independent of the Cloud.
   // The mc_* token stays encrypted and is never returned by the API; the
   // remaining fields are only the non-secret account/display state.
-  tradeTokenEncrypted                String?
-  tradeClientId                      String?
-  tradeInstanceId                    String?
-  tradeSellerName                    String?
-  tradeNifLast4                      String?
-  tradeScopes                        Json?
-  tradeConnectedAt                   DateTime?    @db.Timestamptz
+  tradeTokenEncrypted         String?
+  tradeClientId               String?
+  tradeInstanceId             String?
+  tradeSellerName             String?
+  tradeNifLast4               String?
+  tradeScopes                 Json?
+  tradeConnectedAt            DateTime? @db.Timestamptz
   // HTTPS na LAN — o certificado público pode ficar na BD; a chave privada
   // fica apenas em ficheiros locais fora das pastas servidas/exportadas.
   // mode: off | manual | cloud. Em modo Pro o cache de entitlements manda;
   // um certificado manual guardado volta a valer se o módulo for perdido.
-  lanHttpsMode                       String       @default("off")
-  lanHttpsHostname                   String?
-  lanHttpsCertificatePem             String?      @db.Text
-  lanHttpsIssuedAt                   DateTime?    @db.Timestamptz
-  lanHttpsExpiresAt                  DateTime?    @db.Timestamptz
-  lanHttpsRenewAfter                 DateTime?    @db.Timestamptz
-  lanHttpsLastIp                     String?
-  lanHttpsDnsStatus                  String       @default("unknown")
-  lanHttpsDnsCheckedAt               DateTime?    @db.Timestamptz
-  lanHttpsDnsDetail                  String?
-  lanHttpsLastError                  String?
-  lanHttpsLastAttemptAt              DateTime?    @db.Timestamptz
-  lanHttpsManualUpdatedAt            DateTime?    @db.Timestamptz
+  lanHttpsMode                String    @default("off")
+  lanHttpsHostname            String?
+  lanHttpsCertificatePem      String?   @db.Text
+  lanHttpsIssuedAt            DateTime? @db.Timestamptz
+  lanHttpsExpiresAt           DateTime? @db.Timestamptz
+  lanHttpsRenewAfter          DateTime? @db.Timestamptz
+  lanHttpsLastIp              String?
+  lanHttpsDnsStatus           String    @default("unknown")
+  lanHttpsDnsCheckedAt        DateTime? @db.Timestamptz
+  lanHttpsDnsDetail           String?
+  lanHttpsLastError           String?
+  lanHttpsLastAttemptAt       DateTime? @db.Timestamptz
+  lanHttpsManualUpdatedAt     DateTime? @db.Timestamptz
   // Hostname concreto escolhido na instalação manual. As colunas públicas
   // lanHttps* são reutilizadas pelo modo Cloud, por isso este valor tem de
   // sobreviver ao ciclo Pro para restaurar o fallback correto.
-  lanHttpsManualHostname             String?
+  lanHttpsManualHostname      String?
   // Loja online (Pro module "storefront") — public page on the cloud.
-  storePublished                     Boolean      @default(false)
-  storeDescription                   String?      @db.Text
-  storeSlug                          String?
-  storeEmail                         String?
+  storePublished              Boolean   @default(false)
+  storeDescription            String?   @db.Text
+  storeSlug                   String?
+  storeEmail                  String?
   // Push to the cloud on the next entitlement sync when true.
-  storeDirty                         Boolean      @default(true)
+  storeDirty                  Boolean   @default(true)
   // Storefront+ (Pro module "storefront-plus") — paid store theme.
-  storeAccentColor                   String?
-  storeTemplate                      String?
+  storeAccentColor            String?
+  storeTemplate               String?
   // Shop logo as a data URL (≤~280KB); pushed to the cloud on sync.
-  storeLogoData                      String?      @db.Text
+  storeLogoData               String?   @db.Text
   // Preços de mercado (Pro module "market-prices") — anonymous opt-in
   // contribution of catalog prices to the cloud aggregate.
-  sharePrices                        Boolean      @default(false)
+  sharePrices                 Boolean   @default(false)
   // Push the price snapshot on the next entitlement sync when true.
-  pricesDirty                        Boolean      @default(true)
+  pricesDirty                 Boolean   @default(true)
   // Caixa de entrada (Pro module "ai-inbox") — dias de retenção das
   // conversas/mensagens gravadas localmente.
-  inboxRetentionDays                 Int          @default(365)
+  inboxRetentionDays          Int       @default(365)
   // Faturação (Pro module "invoicing") — provider credentials stay encrypted
   // in OficinaOS Cloud; this app only keeps the local enablement/tax choices.
-  invoicingEnabled                   Boolean      @default(false)
-  invoicingProvider                  String       @default("invoicexpress")
-  invoicingTaxName                   String       @default("IVA23")
+  invoicingEnabled            Boolean     @default(false)
+  invoicingProvider           String      @default("invoicexpress")
+  invoicingTaxName            String      @default("IVA23")
   // Identificador estável do imposto no serviço de faturação (Moloni: tax_id;
   // InvoiceXpress: o próprio nome). Nulo só em configurações antigas/limpas.
-  invoicingTaxExternalId             String?
+  invoicingTaxExternalId      String?
   // Região fiscal da loja — a taxa normal aplicada às linhas tributadas
   // sai da tabela única em shared/fiscal.ts, nunca de parsing livre.
-  fiscalRegion                       FiscalRegion @default(CONTINENTE)
+  fiscalRegion                FiscalRegion @default(CONTINENTE)
   // Retomas — purga automática de anexos ao fim de N anos; nulo/desligado
   // por omissão porque a conservação legal é responsabilidade da loja.
-  tradeInAutoPurgeYears              Int?
+  tradeInAutoPurgeYears       Int?
   // Livro de ponto (Pro module "ponto") — geolocalização da loja e raio do
   // registo (defeito 100 m), comportamento dos externos e lembretes do
   // bot. pontoWaNumber/pontoSmsNumber são os números que o QR do livro de
   // ponto divulga aos trabalhadores — publicados na Cloud via
   // PUT /api/ponto/config.
-  pontoGeoLat                        Float?
-  pontoGeoLng                        Float?
-  pontoRadiusM                       Int          @default(100)
-  pontoExternalAutoApprove           Boolean      @default(true)
-  pontoExternalPhotoRequired         Boolean      @default(false)
+  pontoGeoLat                Float?
+  pontoGeoLng                Float?
+  pontoRadiusM               Int       @default(100)
+  pontoExternalAutoApprove   Boolean   @default(true)
+  pontoExternalPhotoRequired Boolean   @default(false)
   // «Pedir sempre a localização» — desligado por omissão. Ligado, exige
   // justificação na avaliação de impacto (AIPD): a localização passa a
   // ser pedida mesmo quando o scan do ecrã na rede da loja prova presença.
-  pontoAlwaysAskLocation             Boolean      @default(false)
-  pontoRemoteAutoApprove             Boolean      @default(false)
-  pontoExitReminderTime              String?
-  pontoPauseReminderMinutes          Int          @default(20)
-  pontoInfoText                      String?      @db.Text
-  pontoWaNumber                      String?
-  pontoSmsNumber                     String?
-  createdAt                          DateTime     @default(now()) @db.Timestamptz
-  updatedAt                          DateTime     @updatedAt @db.Timestamptz
+  pontoAlwaysAskLocation     Boolean   @default(false)
+  pontoRemoteAutoApprove       Boolean   @default(false)
+  pontoExitReminderTime      String?
+  pontoPauseReminderMinutes  Int       @default(20)
+  pontoInfoText              String?   @db.Text
+  pontoWaNumber              String?
+  pontoSmsNumber             String?
+  createdAt                   DateTime  @default(now()) @db.Timestamptz
+  updatedAt                   DateTime  @updatedAt @db.Timestamptz
 
   @@map("shop_settings")
 }
@@ -1891,6 +1892,7 @@ enum TradeInCondition {
   POOR
 }
 
+
 enum TradeListingSourceType {
   JOB
   TRADE_IN
@@ -1901,15 +1903,15 @@ enum TradeListingSourceType {
 // de verdade do anúncio; esta row só conserva a correspondência idempotente
 // e o último estado conhecido para a ficha continuar legível se o Trade falhar.
 model TradeListingLink {
-  id           String                 @id @default(cuid())
+  id           String                  @id @default(cuid())
   sourceType   TradeListingSourceType
   sourceId     String
-  externalRef  String                 @unique @db.VarChar(120)
+  externalRef  String                  @unique @db.VarChar(120)
   listingId    String
   status       String
-  createdAt    DateTime               @default(now()) @db.Timestamptz
-  updatedAt    DateTime               @updatedAt @db.Timestamptz
-  lastSyncedAt DateTime?              @db.Timestamptz
+  createdAt    DateTime                @default(now()) @db.Timestamptz
+  updatedAt    DateTime                @updatedAt @db.Timestamptz
+  lastSyncedAt DateTime?               @db.Timestamptz
 
   @@unique([sourceType, sourceId])
   @@index([listingId])
@@ -2006,13 +2008,13 @@ model TradeInDocumentAttachment {
 // Cada leitura/apagamento de anexo fica registado — requisito RGPD/fiscal
 // para documentos de identificação conservados em formato digital.
 model TradeInDocumentAccessLog {
-  id           String                      @id @default(cuid())
+  id           String                       @id @default(cuid())
   attachmentId String
-  attachment   TradeInDocumentAttachment   @relation(fields: [attachmentId], references: [id], onDelete: Cascade)
+  attachment   TradeInDocumentAttachment    @relation(fields: [attachmentId], references: [id], onDelete: Cascade)
   action       TradeInDocumentAccessAction
   userId       String?
-  user         User?                       @relation(fields: [userId], references: [id], onDelete: SetNull)
-  createdAt    DateTime                    @default(now()) @db.Timestamptz
+  user         User?                        @relation(fields: [userId], references: [id], onDelete: SetNull)
+  createdAt    DateTime                     @default(now()) @db.Timestamptz
 
   @@index([attachmentId, createdAt])
   @@index([userId, createdAt])
@@ -2028,14 +2030,14 @@ model TradeInDocumentAccessLog {
 // ─────────────────────────────────────────────
 
 model LoanerDevice {
-  id        String   @id @default(cuid())
+  id    String  @id @default(cuid())
   // How staff recognise the unit ("iPhone 8 — loja #2") — required, and
   // what falls back into Job.loanerNote when the picker sets no text.
-  label     String   @db.VarChar(120)
-  brand     String?  @db.VarChar(60)
-  model     String?  @db.VarChar(120)
-  imei      String?  @db.VarChar(32)
-  notes     String?  @db.Text
+  label String  @db.VarChar(120)
+  brand String? @db.VarChar(60)
+  model String? @db.VarChar(120)
+  imei  String? @db.VarChar(32)
+  notes String? @db.Text
   // Retired units keep their loan history but can no longer be assigned.
   active    Boolean  @default(true)
   createdAt DateTime @default(now()) @db.Timestamptz
@@ -2057,28 +2059,28 @@ model LoanerDevice {
 // intakeSignatureDataUrl and the session row is left to expire. The token is
 // the only secret; no job or customer data rides on it.
 model SignatureSession {
-  id                   String    @id @default(cuid())
-  token                String    @unique
-  signatureDataUrl     String?   @db.Text
+  id               String    @id @default(cuid())
+  token            String    @unique
+  signatureDataUrl String?   @db.Text
   // Frozen intake document the customer is shown on /sign — created with the
   // session so later edits to terms or the ficha invalidate the link instead
   // of silently changing what gets signed.
-  snapshot             Json?
+  snapshot         Json?
   // sha256(canonical(snapshot) + signature image) + provenance, set when the
   // signature lands — copied onto the job at intake.
-  documentHash         String?
+  documentHash     String?
   // Proveniência dos termos no momento em que a sessão foi congelada.
-  intakeTermsVersion   Int?
+  intakeTermsVersion Int?
   intakeTermsUpdatedAt DateTime? @db.Timestamptz
-  signedAt             DateTime? @db.Timestamptz
-  signerIp             String?
-  signerUserAgent      String?   @db.Text
-  createdAt            DateTime  @default(now()) @db.Timestamptz
-  expiresAt            DateTime  @db.Timestamptz
+  signedAt         DateTime? @db.Timestamptz
+  signerIp         String?
+  signerUserAgent  String?   @db.Text
+  createdAt        DateTime  @default(now()) @db.Timestamptz
+  expiresAt        DateTime  @db.Timestamptz
   // True when the session was also published to the cloud relay — a pending
   // relayed session pulls fresh replies on each staff poll instead of
   // waiting for the ~2-minute entitlements sync.
-  relayed              Boolean   @default(false)
+  relayed          Boolean   @default(false)
 
   @@map("signature_sessions")
 }
@@ -2147,11 +2149,11 @@ model Supplier {
   createdAt DateTime @default(now()) @db.Timestamptz
   updatedAt DateTime @updatedAt @db.Timestamptz
 
-  rmas               SupplierRma[]
-  externalRepairs    ExternalRepair[]
+  rmas             SupplierRma[]
+  externalRepairs  ExternalRepair[]
   supplierInvoices   SupplierInvoice[]
   supplierReferences SupplierPartReference[]
-  parts              PartsCatalog[]
+  parts            PartsCatalog[]
 
   @@index([name])
   @@map("suppliers")
@@ -2238,11 +2240,11 @@ enum ExternalRepairStatus {
 }
 
 model ExternalRepair {
-  id         String   @id @default(cuid())
+  id         String               @id @default(cuid())
   jobId      String
-  job        Job      @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  job        Job                  @relation(fields: [jobId], references: [id], onDelete: Cascade)
   supplierId String
-  supplier   Supplier @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  supplier   Supplier             @relation(fields: [supplierId], references: [id], onDelete: Restrict)
 
   kind             ExternalRepairKind   @default(REPAIRER)
   status           ExternalRepairStatus @default(SENT)
@@ -2483,27 +2485,27 @@ model SupportTicket {
 // uma reentrega da fila repita só o ACK depois de a resposta ficar tratada
 // e preserva escaladas cujo handoff local ficou incompleto.
 model BotInboundReceipt {
-  id                  String    @id @default(cuid())
-  channel             String
-  externalId          String
-  replyDoneAt         DateTime? @db.Timestamptz
-  replyStartedAt      DateTime? @db.Timestamptz
-  replySubmittedAt    DateTime? @db.Timestamptz
-  replyFailedAt       DateTime? @db.Timestamptz
+  id                 String    @id @default(cuid())
+  channel            String
+  externalId         String
+  replyDoneAt        DateTime? @db.Timestamptz
+  replyStartedAt     DateTime? @db.Timestamptz
+  replySubmittedAt   DateTime? @db.Timestamptz
+  replyFailedAt      DateTime? @db.Timestamptz
   // Texto exato na fronteira de submissão: só é necessário se o resultado
   // ficar incerto; é limpo quando a entrega ou a rejeição fica confirmada.
-  replyText           String?   @db.Text
+  replyText          String?   @db.Text
   sequenceCancelledAt DateTime? @db.Timestamptz
-  handoffPendingAt    DateTime? @db.Timestamptz
-  handoffCompletedAt  DateTime? @db.Timestamptz
+  handoffPendingAt   DateTime? @db.Timestamptz
+  handoffCompletedAt DateTime? @db.Timestamptz
   // Recuperações locais falhadas deste handoff. Fica no recibo para não
   // ser reposto pelas tentativas normais de resposta da sequência.
-  handoffRetryCount   Int       @default(0)
-  silentReply         Boolean   @default(false)
-  jobId               String?
-  jobCode             String?
-  createdAt           DateTime  @default(now()) @db.Timestamptz
-  updatedAt           DateTime  @updatedAt @db.Timestamptz
+  handoffRetryCount  Int       @default(0)
+  silentReply        Boolean   @default(false)
+  jobId              String?
+  jobCode            String?
+  createdAt          DateTime  @default(now()) @db.Timestamptz
+  updatedAt          DateTime  @updatedAt @db.Timestamptz
 
   @@unique([channel, externalId])
   @@map("bot_inbound_receipts")
@@ -2513,36 +2515,36 @@ model BotInboundReceipt {
 // resposta única da IA. O estado fica na BD para sobreviver a reinícios;
 // o texto transitório é apagado quando a sequência termina.
 model BotAiReplySequence {
-  claimToken                   String?
-  cancelVersion                Int       @default(0)
-  aiReplySlotClaimedAt         DateTime? @db.Timestamptz
-  pendingAiReplySlotClaimedAt  DateTime? @db.Timestamptz
+  claimToken          String?
+  cancelVersion       Int       @default(0)
+  aiReplySlotClaimedAt        DateTime? @db.Timestamptz
+  pendingAiReplySlotClaimedAt DateTime? @db.Timestamptz
   pendingAiReplySlotGeneration Int?
-  reservedGeneration           Int?
-  reservedReply                String?
-  replyTransport               String?
-  replyAccount                 String?
+  reservedGeneration  Int?
+  reservedReply       String?
+  replyTransport      String?
+  replyAccount        String?
   // Fingerprint endpoint+shopId da pairing Cloud que classificou a
   // sequência; o worker falha fechado se a pairing atual for outra.
-  aiCloudAccount               String?
-  uncertainReply               String?
-  uncertainReplyAt             DateTime? @db.Timestamptz
-  id                           String    @id @default(cuid())
-  channel                      String
-  conversationKey              String    @unique
-  inboxConversationKey         String?
-  phone                        String
-  status                       String    @default("PENDING")
-  generation                   Int       @default(1)
-  attemptCount                 Int       @default(0)
-  firstMessageAt               DateTime  @db.Timestamptz
-  lastMessageAt                DateTime  @db.Timestamptz
-  dueAt                        DateTime  @db.Timestamptz
-  maxWaitUntil                 DateTime  @db.Timestamptz
-  processingStartedAt          DateTime? @db.Timestamptz
-  processedAt                  DateTime? @db.Timestamptz
-  createdAt                    DateTime  @default(now()) @db.Timestamptz
-  updatedAt                    DateTime  @updatedAt @db.Timestamptz
+  aiCloudAccount      String?
+  uncertainReply      String?
+  uncertainReplyAt    DateTime? @db.Timestamptz
+  id                  String    @id @default(cuid())
+  channel             String
+  conversationKey     String    @unique
+  inboxConversationKey String?
+  phone               String
+  status              String    @default("PENDING")
+  generation          Int       @default(1)
+  attemptCount        Int       @default(0)
+  firstMessageAt      DateTime  @db.Timestamptz
+  lastMessageAt       DateTime  @db.Timestamptz
+  dueAt               DateTime  @db.Timestamptz
+  maxWaitUntil        DateTime  @db.Timestamptz
+  processingStartedAt DateTime? @db.Timestamptz
+  processedAt         DateTime? @db.Timestamptz
+  createdAt           DateTime  @default(now()) @db.Timestamptz
+  updatedAt           DateTime  @updatedAt @db.Timestamptz
 
   messages BotAiReplySequenceMessage[]
 
@@ -2552,25 +2554,25 @@ model BotAiReplySequence {
 }
 
 model BotAiReplySequenceMessage {
-  id                   String             @id @default(cuid())
-  sequenceId           String
-  sequence             BotAiReplySequence @relation(fields: [sequenceId], references: [id], onDelete: Cascade)
-  channel              String
-  externalId           String
-  inboxMessageId       String?
-  senderPhone          String?
-  sequenceGeneration   Int?
-  submittedGeneration  Int?
-  submittedExternalId  String?
+  id               String    @id @default(cuid())
+  sequenceId       String
+  sequence         BotAiReplySequence @relation(fields: [sequenceId], references: [id], onDelete: Cascade)
+  channel          String
+  externalId       String
+  inboxMessageId   String?
+  senderPhone      String?
+  sequenceGeneration Int?
+  submittedGeneration Int?
+  submittedExternalId String?
   // Última rejeição definitiva do provider: a cobertura é reposta sem
   // perder a prova de que esta mensagem não deve ir para o fecho terminal.
-  submissionRejectedAt DateTime?          @db.Timestamptz
+  submissionRejectedAt DateTime? @db.Timestamptz
   // Momento em que uma rejeição já consumiu a única recuperação extra da
   // mensagem; impede que rejeições persistentes reciclem orçamentos.
-  submissionRecoveryAt DateTime?          @db.Timestamptz
-  text                 String             @db.Text
-  messageCreatedAt     DateTime           @db.Timestamptz
-  createdAt            DateTime           @default(now()) @db.Timestamptz
+  submissionRecoveryAt DateTime? @db.Timestamptz
+  text             String    @db.Text
+  messageCreatedAt DateTime  @db.Timestamptz
+  createdAt        DateTime  @default(now()) @db.Timestamptz
 
   @@unique([channel, externalId])
   @@index([sequenceId, createdAt])
@@ -2578,43 +2580,43 @@ model BotAiReplySequenceMessage {
 }
 
 model BusinessMessage {
-  id               String                @id @default(cuid())
-  channel          String
-  direction        String                @default("INBOUND")
-  deliveryStatus   String                @default("CAPTURED")
-  subject          String
-  body             String                @db.Text
-  correspondent    String?
-  externalId       String?
+  id             String                @id @default(cuid())
+  channel        String
+  direction      String                @default("INBOUND")
+  deliveryStatus String                @default("CAPTURED")
+  subject        String
+  body           String                @db.Text
+  correspondent  String?
+  externalId     String?
   // Correlação e estado do WhatsApp oficial. O wamid é o identificador
   // devolvido pela Meta no envio; os campos de erro são só metadados de
   // diagnóstico (nunca token, texto ou número completo do cliente).
-  waMessageId      String?               @unique
-  waDeliveryStatus String?
-  waDeliveryAt     DateTime?             @db.Timestamptz
-  waErrorCategory  String?
-  waErrorCode      Int?
-  waErrorSubcode   Int?
-  waErrorRetryable Boolean?
-  waErrorFbtraceId String?
-  customerId       String?
-  customer         Customer?             @relation(fields: [customerId], references: [id], onDelete: SetNull)
-  supplierId       String?
-  supplier         Supplier?             @relation(fields: [supplierId], references: [id], onDelete: SetNull)
-  createdById      String?
-  createdBy        User?                 @relation(fields: [createdById], references: [id], onDelete: Restrict)
-  receivedAt       DateTime              @default(now()) @db.Timestamptz
-  links            BusinessMessageLink[]
+  waMessageId           String?   @unique
+  waDeliveryStatus      String?
+  waDeliveryAt          DateTime? @db.Timestamptz
+  waErrorCategory       String?
+  waErrorCode           Int?
+  waErrorSubcode        Int?
+  waErrorRetryable      Boolean?
+  waErrorFbtraceId      String?
+  customerId     String?
+  customer       Customer?             @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  supplierId     String?
+  supplier       Supplier?             @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  createdById    String?
+  createdBy      User?                 @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  receivedAt     DateTime              @default(now()) @db.Timestamptz
+  links          BusinessMessageLink[]
   // Caixa de entrada unificada (módulo Pro "ai-inbox"): mensagens dos
   // canais WhatsApp/SMS/Evolution ligam-se a uma conversa por
   // conversationKey = "<canal>:<telefone>". handledBy: BOT | STAFF |
   // SYSTEM. readAt: leitura staff por mensagem inbound.
-  conversationKey  String?
-  conversationId   String?
-  conversation     InboxConversation?    @relation(fields: [conversationId], references: [id], onDelete: SetNull)
-  handledBy        String?
-  readAt           DateTime?             @db.Timestamptz
-  inboxDrafts      InboxDraft[]
+  conversationKey String?
+  conversationId  String?
+  conversation    InboxConversation?   @relation(fields: [conversationId], references: [id], onDelete: SetNull)
+  handledBy       String?
+  readAt          DateTime?            @db.Timestamptz
+  inboxDrafts     InboxDraft[]
 
   @@unique([channel, externalId])
   @@index([customerId, receivedAt])
@@ -2627,29 +2629,29 @@ model BusinessMessage {
 // mutável da conversa (status, atribuição, escalada, não-lidas) vive
 // aqui, não espalhado pelas mensagens.
 model InboxConversation {
-  id                 String            @id @default(cuid())
-  conversationKey    String            @unique
-  channel            String
-  phone              String
-  customerId         String?
-  customer           Customer?         @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  id              String            @id @default(cuid())
+  conversationKey String            @unique
+  channel         String
+  phone           String
+  customerId      String?
+  customer        Customer?         @relation(fields: [customerId], references: [id], onDelete: SetNull)
   // OPEN | PENDING | CLOSED
-  status             String            @default("OPEN")
-  assignedToId       String?
-  assignedTo         User?             @relation("InboxAssignee", fields: [assignedToId], references: [id], onDelete: SetNull)
-  escalatedAt        DateTime?         @db.Timestamptz
-  aiReplyCount       Int               @default(0)
-  aiReplyWindowStart DateTime?         @db.Timestamptz
-  aiPausedAt         DateTime?         @db.Timestamptz
-  handoffSummary     String?           @db.Text
-  unreadCount        Int               @default(0)
-  lastMessageAt      DateTime          @db.Timestamptz
-  lastInboundAt      DateTime?         @db.Timestamptz
-  lastOutboundAt     DateTime?         @db.Timestamptz
-  messages           BusinessMessage[]
-  drafts             InboxDraft[]
-  createdAt          DateTime          @default(now()) @db.Timestamptz
-  updatedAt          DateTime          @updatedAt @db.Timestamptz
+  status          String            @default("OPEN")
+  assignedToId    String?
+  assignedTo      User?             @relation("InboxAssignee", fields: [assignedToId], references: [id], onDelete: SetNull)
+  escalatedAt     DateTime?         @db.Timestamptz
+  aiReplyCount    Int               @default(0)
+  aiReplyWindowStart DateTime?      @db.Timestamptz
+  aiPausedAt      DateTime?         @db.Timestamptz
+  handoffSummary  String?           @db.Text
+  unreadCount     Int               @default(0)
+  lastMessageAt   DateTime          @db.Timestamptz
+  lastInboundAt   DateTime?         @db.Timestamptz
+  lastOutboundAt  DateTime?         @db.Timestamptz
+  messages        BusinessMessage[]
+  drafts          InboxDraft[]
+  createdAt       DateTime          @default(now()) @db.Timestamptz
+  updatedAt       DateTime          @updatedAt @db.Timestamptz
 
   @@index([status, lastMessageAt])
   @@index([assignedToId])
@@ -2661,25 +2663,25 @@ model InboxConversation {
 // rascunho criado por ferramenta/UI, aprovação humana na app, envio uma
 // vez pelo canal da conversa.
 model InboxDraft {
-  id             String            @id @default(cuid())
+  id             String             @id @default(cuid())
   conversationId String
-  conversation   InboxConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
-  text           String            @db.Text
+  conversation   InboxConversation  @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  text           String             @db.Text
   // Chave gerada no browser para tornar o envio manual idempotente.
-  idempotencyKey String?           @unique
+  idempotencyKey String?            @unique
   // DRAFT | PENDING (aguarda aprovação) | SENT | FAILED | CANCELLED
-  status         String            @default("DRAFT")
+  status         String             @default("DRAFT")
   createdById    String
-  createdBy      User              @relation("InboxDraftCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  createdBy      User               @relation("InboxDraftCreator", fields: [createdById], references: [id], onDelete: Restrict)
   approvedById   String?
-  approvedBy     User?             @relation("InboxDraftApprover", fields: [approvedById], references: [id], onDelete: SetNull)
-  approvedAt     DateTime?         @db.Timestamptz
-  sentAt         DateTime?         @db.Timestamptz
+  approvedBy     User?              @relation("InboxDraftApprover", fields: [approvedById], references: [id], onDelete: SetNull)
+  approvedAt     DateTime?          @db.Timestamptz
+  sentAt         DateTime?          @db.Timestamptz
   error          String?
   messageId      String?
-  message        BusinessMessage?  @relation(fields: [messageId], references: [id], onDelete: SetNull)
-  createdAt      DateTime          @default(now()) @db.Timestamptz
-  updatedAt      DateTime          @updatedAt @db.Timestamptz
+  message        BusinessMessage?   @relation(fields: [messageId], references: [id], onDelete: SetNull)
+  createdAt      DateTime           @default(now()) @db.Timestamptz
+  updatedAt      DateTime           @updatedAt @db.Timestamptz
 
   @@index([conversationId, createdAt])
   @@index([status])
@@ -2798,18 +2800,18 @@ model PontoInfoDelivery {
 }
 
 model TimeEntry {
-  id          String             @id @default(cuid())
-  userId      String
-  user        User               @relation(fields: [userId], references: [id], onDelete: Restrict)
-  type        TimeEntryType
+  id        String             @id @default(cuid())
+  userId    String
+  user      User               @relation(fields: [userId], references: [id], onDelete: Restrict)
+  type      TimeEntryType
   // Hora do servidor — nunca a do telemóvel nem a escrita na mensagem.
-  at          DateTime           @db.Timestamptz
-  transport   TimeEntryTransport
-  status      TimeEntryStatus
+  at        DateTime           @db.Timestamptz
+  transport TimeEntryTransport
+  status    TimeEntryStatus
   // Provas da avaliação da Cloud: codeValid, onShopWifi, lat, lng,
   // accuracy, distanceM, insideRadius, hasPhoto/photoSentAt.
-  proofs      Json
-  reason      String?
+  proofs    Json
+  reason    String?
   // Uma correção é uma linha nova que aponta para a original.
   correctsId  String?
   corrects    TimeEntry?         @relation("TimeEntryCorrection", fields: [correctsId], references: [id], onDelete: SetNull)
