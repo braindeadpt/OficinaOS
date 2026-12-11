@@ -93,9 +93,14 @@ Requer Inno Setup 6 e o bundle portátil montado em `installer\stage\`
 (`app\ bun\ pgsql\ tools\` + `OficinaOS.ico` na raiz de `installer\`):
 
 ```powershell
-# compilar o tray
-& "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /target:winexe `
-  /win32icon:installer\OficinaOS.ico /out:installer\stage\tools\OficinaOSTray.exe `
+# compilar o tray — o build-windows.ps1 descobre o csc Roslyn automaticamente
+# (vswhere + Enterprise/Professional/Community/BuildTools, com fallback para o
+# csc legado do Framework, que gera hash diferente em cada build). Para compilar
+# à mão usa o build-windows.ps1, ou adapta o caminho à edição do VS instalada:
+& "C:\Program Files\Microsoft Visual Studio\2022\Community\MSBuild\Current\Bin\Roslyn\csc.exe" `
+  /target:winexe /deterministic /optimize+ `
+  /win32icon:installer\OficinaOS.ico /win32manifest:installer\tray\OficinaOSTray.exe.manifest `
+  /out:installer\stage\tools\OficinaOSTray.exe `
   /r:System.Windows.Forms.dll /r:System.Drawing.dll installer\tray\OficinaOSTray.cs
 
 # compilar o instalador
