@@ -728,8 +728,7 @@ describe("SettingsInvoicingSection", () => {
     // A gravação falha mas a Cloud aplicou a transição para a conta nova:
     // a reconciliação da leitura tem de sincronizar o formulário com ela.
     const statusReads = () =>
-      mocks.get.mock.calls.filter((c) => c[0] === "/settings/invoicing")
-        .length;
+      mocks.get.mock.calls.filter((c) => c[0] === "/settings/invoicing").length;
     const statusReadsBefore = statusReads();
     account = "contaB";
     fireEvent.click(screen.getByRole("button", { name: "save" }));
@@ -738,12 +737,15 @@ describe("SettingsInvoicingSection", () => {
     // pode exceder o timeout por omissão das queries — espera primeiro que
     // a gravação e a leitura de reconciliação aconteçam de facto.
     await waitFor(() => expect(mocks.put).toHaveBeenCalledTimes(1), {
-      timeout: 15000,
+      timeout: 15_000,
     });
-    await waitFor(() => expect(statusReads()).toBeGreaterThan(statusReadsBefore), {
-      timeout: 15000,
-    });
-    await screen.findByDisplayValue("contaB", undefined, { timeout: 15000 });
+    await waitFor(
+      () => expect(statusReads()).toBeGreaterThan(statusReadsBefore),
+      {
+        timeout: 15_000,
+      }
+    );
+    await screen.findByDisplayValue("contaB", undefined, { timeout: 15_000 });
   });
 
   it("falha da lista durável mostra erro e permite retry", async () => {
