@@ -289,7 +289,7 @@ function Get-DataTree([string]$Root) {
     $queue.Enqueue($Root)
     while ($queue.Count -gt 0) {
         $dir = $queue.Dequeue()
-        foreach ($c in @(Get-ChildItem $dir -Force -ErrorAction SilentlyContinue)) {
+        foreach ($c in @(Get-ChildItem -LiteralPath $dir -Force -ErrorAction SilentlyContinue)) {
             if ($c.Attributes -band [IO.FileAttributes]::ReparsePoint) {
                 $links += $c.FullName
             } else {
@@ -319,7 +319,7 @@ if ($inaccessible) {
     foreach ($l in $tree.Links) {
         Write-Output "  reparse point removido: $l"
         try {
-            if ((Get-Item $l -Force).PSIsContainer) { [IO.Directory]::Delete($l) }
+            if ((Get-Item -LiteralPath $l -Force).PSIsContainer) { [IO.Directory]::Delete($l) }
             else { [IO.File]::Delete($l) }
         } catch { Write-Output "  falha ao remover $l — $_" }
     }
@@ -333,6 +333,9 @@ if ($inaccessible) {
     $repairLog = Join-Path $logDir "repair-acl.log"
     $repairDone = Join-Path $repairDir "repair-acl.done"
     Remove-Item $repairLog, $repairDone -Force -ErrorAction SilentlyContinue
+    # O marcador usa %~dp0 (pasta do proprio .cmd): TEMP com caracteres
+    # nao-ASCII (ex.: utilizador "Joao") serializava mal o caminho absoluto
+    # para o .cmd ASCII e o done nunca aparecia — timeout garantido.
     # A DACL restritiva vai para a RAIZ antes do /reset: os filhos passam a
     # herdar estas ACEs em vez das do ProgramData (que incluem Users:RX) —
     # sem isto havia uma janela em que dumps, a chave TLS e o cluster ficavam
@@ -343,7 +346,7 @@ if ($inaccessible) {
 icacls "$dataRoot" /inheritance:r /grant "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-20:(OI)(CI)F" >> "$repairLog" 2>&1
 icacls "$dataRoot" /reset /t /c >> "$repairLog" 2>&1
 icacls "$dataRoot" /inheritance:r /grant "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-20:(OI)(CI)F" >> "$repairLog" 2>&1
-echo done>"$repairDone"
+echo done>"%~dp0repair-acl.done"
 "@
     $eap = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
@@ -356,13 +359,32 @@ echo done>"$repairDone"
             Start-Sleep -Seconds 2
         }
         if (-not (Test-Path $repairDone)) {
-            # schtasks /delete nao para o processo — /end termina a tarefa e
-            # os filhos (takeown/icacls) sao mortos antes da re-sondagem,
-            # senao uma segunda reparacao podia sobrepor-se a esta.
+            # schtasks /delete nao para o processo — /end termina a tarefa.
+            # Os filhos que sobreviverem (takeown/icacls) sao identificados
+            # pela ARVORE de processos a partir do cmd.exe que corre o nosso
+            # .cmd — nunca por nome, para nao matar operacoes de outros admins.
             Write-Output "REPARACAO: prazo de 10 min excedido — processo terminado"
             & schtasks.exe /end /tn 'OficinaOS-ACLRepair' 2>&1 | Out-Null
-            Get-Process takeown, icacls -ErrorAction SilentlyContinue |
-                Stop-Process -Force
+            $all = @(Get-CimInstance Win32_Process)
+            $kill = New-Object 'System.Collections.Generic.HashSet[int]'
+            foreach ($p in $all) {
+                if ($p.CommandLine -and $p.CommandLine -like '*oficinaos-acl-repair*') {
+                    [void]$kill.Add([int]$p.ProcessId)
+                }
+            }
+            $grew = $kill.Count -gt 0
+            while ($grew) {
+                $grew = $false
+                foreach ($p in $all) {
+                    if ($kill.Contains([int]$p.ParentProcessId) -and
+                        -not $kill.Contains([int]$p.ProcessId)) {
+                        [void]$kill.Add([int]$p.ProcessId); $grew = $true
+                    }
+                }
+            }
+            foreach ($pid_ in $kill) {
+                Stop-Process -Id $pid_ -Force -ErrorAction SilentlyContinue
+            }
         }
         & schtasks.exe /delete /tn 'OficinaOS-ACLRepair' /f 2>&1 | Out-Null
     } finally {
