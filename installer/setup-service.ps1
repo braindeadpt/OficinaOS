@@ -89,6 +89,23 @@ function Protect-TreeAcl {
     return $failures
 }
 
+# Acesso efetivo de leitura — o teste que interessa para upgrades em que os
+# instaladores v1.0.23-v1.0.27 deixaram ficheiros com DACL vazia (nem o
+# proprietario do processo nem a conta de servico os leem).
+function Test-ItemAccessible([IO.FileSystemInfo]$item) {
+    try {
+        if ($item.PSIsContainer) {
+            [IO.Directory]::GetFileSystemEntries($item.FullName) | Out-Null
+        } else {
+            $fs = [IO.File]::Open($item.FullName, 'Open', 'Read', 'Read')
+            $fs.Close()
+        }
+        return $true
+    } catch {
+        return $false
+    }
+}
+
 # ── Uninstall / Stop ────────────────────────────────────────────────────────
 Stop-OurServices
 if ($Stop) { Stop-Transcript | Out-Null; exit 0 }
@@ -239,6 +256,38 @@ if ($envText -match '(?m)^SEED_ADMIN_PASSWORD=braindead\s*$') {
 # 0600 escrito pela app nao altera DACLs herdadas no Windows.
 $lanHttpsDir = "$dataRoot\lan-https"
 New-Item -ItemType Directory -Force -Path $lanHttpsDir | Out-Null
+# Reparacao de upgrades quebrados: os instaladores v1.0.23-v1.0.27 deixavam
+# todos os FICHEIROS de $dataRoot com DACL efetivamente vazia (icacls
+# /inheritance:r + ACEs "(OI)(CI)" escritos em ficheiros pelo /t sao
+# inherit-only — nao dao acesso a ninguem, nem ao postgres nem a este
+# processo). O icacls abaixo nao consegue escrever DACLs nesses ficheiros e a
+# instalacao abortava. Deteta itens ilegiveis APENAS dentro de $dataRoot e
+# repara: takeown (SeTakeOwnershipPrivilege funciona sem DACL) + /reset repoe
+# a heranca do ProgramData; o lockdown a seguir volta a aplicar as ACEs
+# corretas. Tem de correr ANTES de qualquer icacls e de qualquer arranque da
+# base de dados (a migracao trust usa o cluster). Escopo estrito a $dataRoot —
+# nunca toca em nada fora da pasta de dados da app.
+$inaccessible = @()
+if (Test-Path $dataRoot) {
+    foreach ($item in @(Get-ChildItem $dataRoot -Recurse -Force -ErrorAction SilentlyContinue)) {
+        if (-not (Test-ItemAccessible $item)) { $inaccessible += $item.FullName }
+    }
+}
+if ($inaccessible) {
+    Write-Output "REPARACAO: $($inaccessible.Count) itens sem acesso em $dataRoot (upgrade de v1.0.23-v1.0.27):"
+    foreach ($p in $inaccessible) { Write-Output "  $p" }
+    & takeown.exe /f $dataRoot /r /d y | Out-Null
+    & icacls.exe $dataRoot /reset /t /c /q | Out-Null
+    $stillInaccessible = @()
+    foreach ($item in @(Get-ChildItem $dataRoot -Recurse -Force -ErrorAction SilentlyContinue)) {
+        if (-not (Test-ItemAccessible $item)) { $stillInaccessible += $item.FullName }
+    }
+    if ($stillInaccessible) {
+        Write-Error "reparacao de ACLs falhou — $($stillInaccessible.Count) itens ainda sem acesso (ex.: $($stillInaccessible[0]))"
+    }
+    Write-Output "Reparacao concluida — heranca reposta; o lockdown abaixo aplica as permissoes corretas."
+}
+
 # Em upgrades estas pastas ja tem ficheiros (dumps, chave TLS): o padrao
 # antigo (/inheritance:r + (OI)(CI) + /t) deixava-os com DACLs ineficazes e
 # ilegiveis ate para o servico. Protect-TreeAcl aplica ACEs corretos por
