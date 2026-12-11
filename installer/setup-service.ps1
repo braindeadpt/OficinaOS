@@ -91,18 +91,23 @@ function Protect-TreeAcl {
 
 # Acesso efetivo de leitura — o teste que interessa para upgrades em que os
 # instaladores v1.0.23-v1.0.27 deixaram ficheiros com DACL vazia (nem o
-# proprietario do processo nem a conta de servico os leem).
+# proprietario do processo nem a conta de servico os leem). FileShare.ReadWrite
+# e UnauthorizedAccessException-only: um ficheiro aberto por outro processo
+# (o proprio setup.log desta transcript) falharia com FileShare.Read apesar de
+# a DACL estar sa — sharing violation nao e problema de ACL.
 function Test-ItemAccessible([IO.FileSystemInfo]$item) {
     try {
         if ($item.PSIsContainer) {
             [IO.Directory]::GetFileSystemEntries($item.FullName) | Out-Null
         } else {
-            $fs = [IO.File]::Open($item.FullName, 'Open', 'Read', 'Read')
+            $fs = [IO.File]::Open($item.FullName, 'Open', 'Read', 'ReadWrite')
             $fs.Close()
         }
         return $true
-    } catch {
+    } catch [UnauthorizedAccessException] {
         return $false
+    } catch {
+        return $true
     }
 }
 
