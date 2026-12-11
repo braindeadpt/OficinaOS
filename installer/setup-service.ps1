@@ -111,6 +111,43 @@ function Test-ItemAccessible([IO.FileSystemInfo]$item) {
     }
 }
 
+# Privilegios de takeover/restore no token — chegam desativados mesmo em
+# processos elevados. Sao NECESSARIOS para o icacls /setowner e /reset
+# tocarem em ficheiros com DACL vazia cujo dono e outro principal (o postgres
+# corre como SYSTEM): sem eles o setowner falha com "Acesso negado" por item
+# e o reset nao tem WRITE_DAC. Os privilegios ativados propagam-se aos
+# processos filho (o token e duplicado tal como esta).
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class TokenPrivs {
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool OpenProcessToken(IntPtr ProcessHandle, uint DesiredAccess, out IntPtr TokenHandle);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool LookupPrivilegeValue(string lpSystemName, string lpName, out LUID lpLuid);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool AdjustTokenPrivileges(IntPtr TokenHandle, bool DisableAllPrivileges, ref TOKEN_PRIVILEGES NewState, uint BufferLength, IntPtr PreviousState, IntPtr ReturnLength);
+    [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool CloseHandle(IntPtr hObject);
+    [StructLayout(LayoutKind.Sequential)] struct LUID { public uint LowPart; public int HighPart; }
+    [StructLayout(LayoutKind.Sequential)] struct TOKEN_PRIVILEGES { public int PrivilegeCount; public LUID Luid; public int Attributes; }
+    const uint TOKEN_ADJUST_PRIVILEGES = 0x20, TOKEN_QUERY = 0x8;
+    const int SE_PRIVILEGE_ENABLED = 0x2;
+    public static bool Enable(string name) {
+        IntPtr tok;
+        if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, out tok)) return false;
+        try {
+            LUID luid;
+            if (!LookupPrivilegeValue(null, name, out luid)) return false;
+            TOKEN_PRIVILEGES tp = new TOKEN_PRIVILEGES { PrivilegeCount = 1, Luid = luid, Attributes = SE_PRIVILEGE_ENABLED };
+            return AdjustTokenPrivileges(tok, false, ref tp, 0, IntPtr.Zero, IntPtr.Zero);
+        } finally { CloseHandle(tok); }
+    }
+}
+'@
+[void][TokenPrivs]::Enable('SeTakeOwnershipPrivilege')
+[void][TokenPrivs]::Enable('SeRestorePrivilege')
+
 # ── Uninstall / Stop ────────────────────────────────────────────────────────
 Stop-OurServices
 if ($Stop) { Stop-Transcript | Out-Null; exit 0 }
@@ -283,13 +320,15 @@ if (Test-Path $dataRoot) {
 if ($inaccessible) {
     Write-Output "REPARACAO: $($inaccessible.Count) itens sem acesso em $dataRoot (upgrade de v1.0.23-v1.0.27):"
     foreach ($p in $inaccessible) { Write-Output "  $p" }
-    & icacls.exe $dataRoot /setowner "*S-1-5-32-544" /t /c /q | Out-Null
-    & icacls.exe $dataRoot /reset /t /c /q | Out-Null
+    # O output vai para a transcript: se algum item falhar, fica registado.
+    & icacls.exe $dataRoot /setowner "*S-1-5-32-544" /t /c 2>&1 | Write-Output
+    & icacls.exe $dataRoot /reset /t /c 2>&1 | Write-Output
     $stillInaccessible = @()
     foreach ($item in @(Get-ChildItem $dataRoot -Recurse -Force -ErrorAction SilentlyContinue)) {
         if (-not (Test-ItemAccessible $item)) { $stillInaccessible += $item.FullName }
     }
     if ($stillInaccessible) {
+        & icacls.exe $stillInaccessible[0] 2>&1 | Write-Output
         Write-Error "reparacao de ACLs falhou — $($stillInaccessible.Count) itens ainda sem acesso (ex.: $($stillInaccessible[0]))"
     }
     Write-Output "Reparacao concluida — heranca reposta; o lockdown abaixo aplica as permissoes corretas."
