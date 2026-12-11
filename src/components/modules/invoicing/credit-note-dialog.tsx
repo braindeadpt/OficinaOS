@@ -2,7 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Field } from "@/components/ui/field";
 import { Icon } from "@/components/ui/icon";
+import { Input } from "@/components/ui/input";
 import { useFormatCurrency } from "@/hooks/use-format-currency";
 import { useModalEffects } from "@/hooks/use-modal-effects";
 import {
@@ -240,17 +243,15 @@ export default function CreditNoteDialog({
                 key={line.lineIndex}
               >
                 <div className="flex items-start gap-3">
-                  <input
+                  <Checkbox
                     aria-label={line.description}
                     checked={line.selected}
-                    className="mt-1 h-4 w-4 accent-primary"
                     disabled={remaining === 0}
                     onChange={(event) =>
                       updateLine(line.lineIndex, {
                         selected: event.target.checked,
                       })
                     }
-                    type="checkbox"
                   />
                   <div className="min-w-0 flex-1">
                     <p className="truncate font-medium text-on-surface text-sm">
@@ -264,9 +265,9 @@ export default function CreditNoteDialog({
                     </p>
                   </div>
                   {line.selected && (
-                    <input
+                    <Input
                       aria-label={t("credit_note.quantity_label")}
-                      className="min-h-[36px] w-16 rounded-lg border border-outline-variant bg-surface-container-lowest px-2 text-center text-on-surface text-sm"
+                      className="w-16 text-center"
                       max={remaining}
                       min={1}
                       onChange={(event) => {
@@ -290,33 +291,24 @@ export default function CreditNoteDialog({
         </div>
 
         <div className="mt-4">
-          <label
-            className="font-label text-on-surface-variant text-xs uppercase"
-            htmlFor="cn-reason"
-          >
-            {t("credit_note.reason_label")}
-          </label>
-          <input
-            className="mt-1 min-h-[44px] w-full rounded-lg border border-outline-variant bg-surface-container-lowest px-3 text-on-surface text-sm"
-            id="cn-reason"
-            maxLength={200}
-            onChange={(event) => setReason(event.target.value)}
-            placeholder={t("credit_note.reason_placeholder")}
-            value={reason}
-          />
+          <Field label={t("credit_note.reason_label")}>
+            <Input
+              maxLength={200}
+              onChange={(event) => setReason(event.target.value)}
+              placeholder={t("credit_note.reason_placeholder")}
+              value={reason}
+            />
+          </Field>
         </div>
 
-        <label className="mt-3 flex min-h-[44px] cursor-pointer items-center gap-3">
-          <input
-            checked={returnStock}
-            className="h-4 w-4 accent-primary"
-            onChange={(event) => setReturnStock(event.target.checked)}
-            type="checkbox"
-          />
-          <span className="text-on-surface text-sm">
-            {t("credit_note.return_stock")}
-          </span>
-        </label>
+        <div className="mt-3">
+          <Field horizontal label={t("credit_note.return_stock")}>
+            <Checkbox
+              checked={returnStock}
+              onChange={(event) => setReturnStock(event.target.checked)}
+            />
+          </Field>
+        </div>
 
         <div className="mt-2 flex items-baseline justify-between rounded-xl bg-surface-container-high px-4 py-3">
           <span className="font-label text-on-surface-variant text-xs uppercase">
