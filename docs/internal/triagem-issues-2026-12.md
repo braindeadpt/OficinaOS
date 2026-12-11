@@ -1,6 +1,6 @@
 # Triagem dos issues abertos — dezembro 2026
 
-Data: 2026-12-16. Âmbito: todos os issues abertos recolhidos em `braindeadpt/OficinaOS` (31) e `braindeadpt/oficinaos-cloud` (16).
+Data: 2026-12-11. Âmbito: todos os issues abertos recolhidos em `braindeadpt/OficinaOS` (31) e `braindeadpt/oficinaos-cloud` (16).
 
 ## Método e limites
 
@@ -37,8 +37,10 @@ Data: 2026-12-16. Âmbito: todos os issues abertos recolhidos em `braindeadpt/Of
 | #365 | app | Instalador Windows: follow-ups Minor do PR #360 | Confirmado parcialmente: VirusTotal valida HTTPS mas não host exato e envia a chave em query (`installer/virustotal-scan.ps1:79-82`, `:244-250`); rollback/firewall depende de sequência operacional (`installer/setup-service.ps1:180-193`). |
 | #364 | app | IA diferida: endurecer validações e testes menores | Não confirmado como bloco. Algumas áreas já foram endurecidas (`server/services/bot-ai-sequences.ts:701-720`, `:844-890`), mas não foi possível mapear todos os minors. Mantido B por mexer em envios automáticos. |
 | #363 | app | Refinamentos Minor da liquidação adiada do outbox (revisão do #361) | Confirmado: `inboxRecordPendingAt` é capturado no `catch`, depois da transação falhar (`server/services/notification-outbox.service.ts:284-323`); a decisão de congelar/usar `customerId` atual continua pendente. |
+| #308 | app | Reconciliar falhas terminais do outbox na caixa de entrada | Confirmado parcialmente. A base da liquidação existe, mas após 24h a pendência é libertada sem criar a mensagem (`server/services/notification-outbox.service.ts:1001-1009`) e o reconciliador só atualiza mensagens já existentes (`:866-882`). O critério de reparação após restart não fica garantido. |
 | #357 | app | Follow-ups menores do PR Trade sell (#356) | Não confirmado. O módulo Trade existe (`server/services/trade-listings.service.ts`), mas os minors de UX/concorrência exigem verificação interativa. B por impacto em stock/vendas. |
 | #355 | app | Inbox: isolar takeover e rollback por tentativa de envio | Confirmado parcialmente. Há claim/revert por rascunho (`server/services/staff-inbox-tools.ts:844-860`, `:952-1060`) e takeover antes do transporte (`server/routes/inbox.ts:499-527`), mas a fronteira por tentativa/rollback ainda não está isolada como pedido. |
+| #352 | app | IA diferida: tornar observável uma sequência com retries esgotados | Confirmado. `FAILED` só é escrito quando já não restam mensagens (`server/services/bot-ai-sequences.ts:786-800`); a mensagem seguinte reutiliza o mesmo registo e volta a marcá-lo `PENDING` (`:337-357`). Além disso, o campo é apenas `String` (`prisma/schema.prisma:2483`) — a linha 785 é `ImportBatchStatus`, não prova deste estado. Não há disposição observável durável para reconciliação. |
 | #353 | app | IA diferida: preservar resultado desconhecido após submissão sem conclusão | Confirmado parcialmente. Há marcação de submissão (`server/jobs/bot-ai-sequence-worker.ts:34-105`) e arquivo de incerteza (`server/services/bot-ai-sequences.ts:844-890`), mas não ficou provado que todo crash pós-submissão preserve o resultado completo. |
 | #351 | app | IA diferida: preservar todas as respostas incertas até reconciliação | Confirmado. O schema só tem `uncertainReply`/`uncertainReplyAt` (`prisma/schema.prisma:2476-2477`) e o fecho incerto sobrescreve esse par (`server/services/bot-ai-sequences.ts:874-876`); não há histórico de todas as incertas. |
 | #349 | app | IA diferida: invalidar sequências quando a conversa é assumida | Confirmado. `takeoverConversation` só define `aiPausedAt`, `assignedToId` e estado (`server/services/inbox-ai-control.ts:237-251`); não incrementa `cancelVersion` nem cancela sequências na mesma transação. |
@@ -78,8 +80,6 @@ Data: 2026-12-16. Âmbito: todos os issues abertos recolhidos em `braindeadpt/Of
 | Issue | Repo | Título | Evidência/resolução |
 |---|---|---|---|
 | #373 | app | Instaladores v1.0.23–v1.0.27: upgrade Windows deixa ficheiros de `data\` ilegíveis | Resolvido em `4cddc4fa` e hardening posterior. `installer/setup-service.ps1` tem deteção/reparação ACL escopada a `dataRoot`, tarefa SYSTEM, `takeown`, `icacls /reset`, DACLs restritivas e verificação (`:264-280`, `:406-420`, `:450-506`). |
-| #308 | app | Reconciliar falhas terminais do outbox na caixa de entrada | Resolvido por #361 (`e6bab5ff`, `ce4f9329`, merge `470b8d1f`). Há liquidação adiada com janela 24h, backoff, idempotência e reconciliador update-only (`server/services/notification-outbox.service.ts:950-1085`). #363 é follow-up, não duplicado. |
-| #352 | app | IA diferida: tornar observável uma sequência com retries esgotados | Resolvido. `exhaustBotAiSequenceGeneration` marca a geração terminal `FAILED` (`server/services/bot-ai-sequences.ts:701-720`, `:797`) e o schema contém `FAILED` (`prisma/schema.prisma:785`). |
 | #299 | app | Analisar HTTPS em rede local para eliminar avisos de transferência | Obsoleto como issue de análise: a funcionalidade existe (`server/services/lan-https.service.ts`, `server/services/lan-https-listener.ts`); os restantes riscos estão especificados em #331/#334 e cloud #195. |
 | #241 | app | Alinhar criação e identidade de utilizadores com o Better Auth | Resolvido. Username máximo 50 (`server/lib/auth.ts:174`), normalização lowercase e `displayUsername` (`server/services/user.service.ts:202-230`), password máxima 128 (`shared/schemas/auth.schema.ts:7`); commits `f33702a6`, `37d28b18`, `7e0bff13`. |
 | #189 | cloud | Health com commit e guarda de migrações novas | Resolvido em `5f8c51d`: `/health` devolve commit/probe schema (`oficinaos-cloud:src/routes/health.ts:77-133`), Dockerfile injeta `GIT_SHA` (`oficinaos-cloud:Dockerfile:40`) e CI corre a guarda (`oficinaos-cloud:.github/workflows/ci.yml:20`). |
@@ -88,8 +88,6 @@ Data: 2026-12-16. Âmbito: todos os issues abertos recolhidos em `braindeadpt/Of
 ### Comentários prontos para fechar D
 
 - **app #373:** “Fechado: a reparação de ACLs/dataRoot foi integrada no instalador/update e está em `main` desde `4cddc4fa`, com endurecimento posterior até v1.0.29.”
-- **app #308:** “Fechado: a reconciliação/liquidação adiada de falhas terminais do outbox foi implementada no PR #361 (`e6bab5ff`, `ce4f9329`). Os refinamentos menores continuam em #363.”
-- **app #352:** “Fechado: sequências com retries esgotados passam a estado terminal `FAILED` observável (`exhaustBotAiSequenceGeneration`).”
 - **app #299:** “Fechado como substituído: a análise resultou na implementação HTTPS LAN; os pontos restantes estão em #331, #334 e oficinaos-cloud#195.”
 - **app #241:** “Fechado: criação/identidade de utilizadores foi alinhada com Better Auth — limites, lowercase, `displayUsername` e atomicidade já estão em `main`.”
 - **cloud #189:** “Fechado: `/health` inclui commit/probe de schema e o CI valida prefixos de migrações desde `5f8c51d`.”
@@ -100,14 +98,14 @@ Data: 2026-12-16. Âmbito: todos os issues abertos recolhidos em `braindeadpt/Of
 Não encontrei pares 100% duplicados. Há guarda-chuva/subdivisões:
 
 1. **#299** é o guarda-chuva original HTTPS LAN; o trabalho atual está em **app #331/#334** e **cloud #195**. Fechar #299 como substituído, manter os específicos.
-2. **#308 vs #363** não são duplicados: #308 era a funcionalidade base (resolvida); #363 contém refinamentos abertos.
-3. **#349/#351/#353/#355/#358/#364** partilham subsistema mas são achados distintos; corrigir em lote, não fechar como duplicados.
+2. **#308 vs #363** não são duplicados: #308 cobre a garantia base de reconciliação ainda incompleta; #363 contém refinamentos dessa mesma via.
+3. **#349/#351/#352/#353/#355/#358/#364** partilham subsistema mas são achados distintos; corrigir em lote, não fechar como duplicados.
 4. **#200/#201/#203/#204/#205/#172/#159** partilham faturação, mas têm escopos diferentes. #204/#205 contêm integridade fiscal A; os restantes ficam B/C conforme acima.
 
 ## Lotes propostos para B
 
 1. **Faturação Cloud/Vendus/Moloni** — cloud #200, #201, #203, mais partes B de #172/#159 depois de resolver #204/#205. Ficheiros: `oficinaos-cloud/src/invoicing/vendus.provider.ts`, `oficinaos-cloud/src/routes/invoicing.ts`, `oficinaos-cloud/src/invoicing/idempotency.ts` e testes de invoicing. Partilham reservas, snapshots, reconciliação e contratos fiscais.
-2. **Inbox/IA diferida/outbox** — app #349, #351, #353, #355, #363 e revisão final de #364; #358 pode entrar como cobertura. Ficheiros: `server/services/bot-ai-sequences.ts`, `server/jobs/bot-ai-sequence-worker.ts`, `server/services/inbox-ai-control.ts`, `server/services/staff-inbox-tools.ts`, `server/services/notification-outbox.service.ts`, `prisma/schema.prisma`. Exige um desenho único de posse/cancelamento/gerações e reconciliação.
+2. **Inbox/IA diferida/outbox** — app #308, #349, #351, #352, #353, #355, #363 e revisão final de #364; #358 pode entrar como cobertura. Ficheiros: `server/services/bot-ai-sequences.ts`, `server/jobs/bot-ai-sequence-worker.ts`, `server/services/inbox-ai-control.ts`, `server/services/staff-inbox-tools.ts`, `server/services/notification-outbox.service.ts`, `prisma/schema.prisma`. Exige um desenho único de posse/cancelamento/gerações e reconciliação.
 3. **Instalador/update/importer Windows e LAN Docker** — app #314, #318, #334, #346, #365, #370. Ficheiros: `installer/setup-service.ps1`, `installer/virustotal-scan.ps1`, `INICIAR.bat`, `ATUALIZAR.bat`, `docker-compose*.yml` e scripts de importação/update. Validar numa matriz de upgrades reais.
 
 ## Pontos explicitamente não confirmados
