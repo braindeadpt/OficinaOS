@@ -328,11 +328,11 @@ if ($inaccessible) {
     # codigo arbitrario como SYSTEM (CWE-377). O TEMP deste processo elevado
     # so e gravavel por este administrador.
     $repairDir = Join-Path $env:TEMP "oficinaos-acl-repair"
-    New-Item -ItemType Directory -Force $repairDir | Out-Null
+    New-Item -ItemType Directory -Force -LiteralPath $repairDir | Out-Null
     $repairCmd = Join-Path $repairDir "repair-acl.cmd"
     $repairLog = Join-Path $logDir "repair-acl.log"
     $repairDone = Join-Path $repairDir "repair-acl.done"
-    Remove-Item $repairLog, $repairDone -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $repairLog, $repairDone -Force -ErrorAction SilentlyContinue
     # O marcador usa %~dp0 (pasta do proprio .cmd): TEMP com caracteres
     # nao-ASCII (ex.: utilizador "Joao") serializava mal o caminho absoluto
     # para o .cmd ASCII e o done nunca aparecia — timeout garantido.
@@ -340,7 +340,7 @@ if ($inaccessible) {
     # herdar estas ACEs em vez das do ProgramData (que incluem Users:RX) —
     # sem isto havia uma janela em que dumps, a chave TLS e o cluster ficavam
     # legiveis por qualquer utilizador ate ao lockdown abaixo (CWE-732).
-    Set-Content -Encoding ASCII -Path $repairCmd -Value @"
+    Set-Content -Encoding ASCII -LiteralPath $repairCmd -Value @"
 @echo off
 (echo y&echo s&echo o&echo j) | takeown /f "$dataRoot" /r /d y > "$repairLog" 2>&1
 icacls "$dataRoot" /inheritance:r /grant "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-20:(OI)(CI)F" >> "$repairLog" 2>&1
@@ -355,10 +355,10 @@ echo done>"%~dp0repair-acl.done"
             /ru SYSTEM /f /tr "`"$repairCmd`"" 2>&1 | Write-Output
         & schtasks.exe /run /tn 'OficinaOS-ACLRepair' 2>&1 | Write-Output
         $deadline = (Get-Date).AddMinutes(10)
-        while (-not (Test-Path $repairDone) -and (Get-Date) -lt $deadline) {
+        while (-not (Test-Path -LiteralPath $repairDone) -and (Get-Date) -lt $deadline) {
             Start-Sleep -Seconds 2
         }
-        if (-not (Test-Path $repairDone)) {
+        if (-not (Test-Path -LiteralPath $repairDone)) {
             # schtasks /delete nao para o processo — /end termina a tarefa.
             # Os filhos que sobreviverem (takeown/icacls) sao identificados
             # pela ARVORE de processos a partir do cmd.exe que corre o nosso
@@ -390,8 +390,8 @@ echo done>"%~dp0repair-acl.done"
     } finally {
         $ErrorActionPreference = $eap
     }
-    if (Test-Path $repairLog) { Get-Content $repairLog | Write-Output }
-    Remove-Item $repairDir -Recurse -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $repairLog) { Get-Content -LiteralPath $repairLog | Write-Output }
+    Remove-Item -LiteralPath $repairDir -Recurse -Force -ErrorAction SilentlyContinue
     $stillInaccessible = @()
     foreach ($item in (Get-DataTree $dataRoot).Items) {
         if (-not (Test-ItemAccessible $item)) { $stillInaccessible += $item.FullName }
