@@ -26,7 +26,7 @@ jobs:
           $ErrorActionPreference = "Stop"
           New-Item -ItemType Directory -Force -Path vt-test | Out-Null
 
-          # BEFORE — exatamente como a v1.0.28 foi compilada: fonte da tag,
+          # BEFORE - exatamente como a v1.0.28 foi compilada: fonte da tag,
           # csc legado do Framework, sem manifesto.
           git show v1.0.28:installer/tray/OficinaOSTray.cs | Out-File -Encoding utf8 vt-test\before.cs
           @"
@@ -39,7 +39,7 @@ jobs:
           & $legacy /target:winexe /nologo /win32icon:installer\OficinaOS.ico /out:vt-test\OficinaOSTray-before.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll vt-test\before.cs vt-test\ver.cs
           if ($LASTEXITCODE -ne 0) { throw "csc legado falhou" }
 
-          # AFTER — como o build-windows.ps1 deste branch: Roslyn + determinístico + manifesto.
+          # AFTER - como o build-windows.ps1 deste branch: Roslyn + deterministico + manifesto.
           Copy-Item installer\tray\OficinaOSTray.cs vt-test\after.cs
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $vsPath = & $vswhere -latest -products * -property installationPath | Select-Object -First 1
@@ -48,8 +48,8 @@ jobs:
           & $roslyn /target:winexe /nologo /deterministic /optimize+ /win32icon:installer\OficinaOS.ico /win32manifest:installer\tray\OficinaOSTray.exe.manifest /out:vt-test\OficinaOSTray-after.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll vt-test\after.cs vt-test\ver.cs
           if ($LASTEXITCODE -ne 0) { throw "csc roslyn falhou" }
 
-          # Determinismo: segunda compilação com o MESMO nome de saída (o nome do
-          # ficheiro define o nome do assembly, embutido no binário) noutra pasta.
+          # Determinismo: segunda compilacao com o MESMO nome de saida (o nome do
+          # ficheiro define o nome do assembly, embutido no binario) noutra pasta.
           New-Item -ItemType Directory -Force -Path vt-test\rebuild | Out-Null
           Copy-Item vt-test\after.cs,vt-test\ver.cs vt-test\rebuild\
           & $roslyn /target:winexe /nologo /deterministic /optimize+ /win32icon:installer\OficinaOS.ico /win32manifest:installer\tray\OficinaOSTray.exe.manifest /out:vt-test\rebuild\OficinaOSTray-after.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll vt-test\rebuild\after.cs vt-test\rebuild\ver.cs
@@ -58,8 +58,8 @@ jobs:
           $h2 = (Get-FileHash vt-test\rebuild\OficinaOSTray-after.exe).Hash
           Write-Host "AFTER hash build1: $h1"
           Write-Host "AFTER hash build2: $h2"
-          if ($h1 -ne $h2) { throw "compilação NÃO determinística" }
-          Write-Host "AFTER: compilação determinística confirmada"
+          if ($h1 -ne $h2) { throw "compilacao NAO deterministica" }
+          Write-Host "AFTER: compilacao deterministica confirmada"
           Write-Host ("BEFORE hash: " + (Get-FileHash vt-test\OficinaOSTray-before.exe).Hash)
 
       - name: Scan dos dois binários no VirusTotal
@@ -73,9 +73,9 @@ jobs:
               Start-Sleep -Seconds 16
               try {
                   $r = Invoke-RestMethod -Uri "https://www.virustotal.com/api/v3/files/$sha" -Headers $h -ErrorAction Stop
-                  Write-Host "$path : relatório existente"
+                  Write-Host "$path : relatorio existente"
                   return $r.data.attributes
-              } catch { Write-Host "$path : sem relatório, vai a upload" }
+              } catch { Write-Host "$path : sem relatorio, vai a upload" }
               Start-Sleep -Seconds 16
               $out = & curl.exe -sS --max-time 300 --header "x-apikey: $key" --header "accept: application/json" --form "file=@`"$path`"" "https://www.virustotal.com/api/v3/files"
               $up = $out | ConvertFrom-Json
@@ -89,14 +89,14 @@ jobs:
                       if ($a.data.attributes.status -eq "completed") { return $a.data.attributes }
                   } catch {}
               }
-              Write-Host "$path : análise não terminou a tempo"
+              Write-Host "$path : analise nao terminou a tempo"
               return $null
           }
           $initDone = $false
           foreach ($f in @("vt-test\OficinaOSTray-before.exe", "vt-test\OficinaOSTray-after.exe")) {
               $attrs = Vt-ScanFile $f
               if ($attrs -eq $null) {
-                  $line = "| $f | — | análise pendente |"
+                  $line = "| $f | - | analise pendente |"
               } else {
                   $stats = $attrs.stats
                   $det = [int]$stats.malicious + [int]$stats.suspicious
@@ -106,14 +106,14 @@ jobs:
                           $engines += "$($p.Name): $($p.Value.result)"
                       }
                   }
-                  Write-Host "== $f — deteções: $det"
+                  Write-Host "== $f - detecoes: $det"
                   $engines | Sort-Object | ForEach-Object { Write-Host "   $_" }
                   $line = "| $f | $det | " + (($engines | Sort-Object) -join "<br>") + " |"
               }
               if ($env:GITHUB_STEP_SUMMARY) {
                   if (-not $initDone) {
-                      "## VirusTotal antes/depois — OficinaOSTray.exe`n" | Out-File -Append $env:GITHUB_STEP_SUMMARY
-                      "| Ficheiro | Deteções | Motores (veredito) |`n|---|---|---|" | Out-File -Append $env:GITHUB_STEP_SUMMARY
+                      "## VirusTotal antes/depois - OficinaOSTray.exe`n" | Out-File -Append $env:GITHUB_STEP_SUMMARY
+                      "| Ficheiro | Detecoes | Motores (veredito) |`n|---|---|---|" | Out-File -Append $env:GITHUB_STEP_SUMMARY
                       $initDone = $true
                   }
                   $line | Out-File -Append $env:GITHUB_STEP_SUMMARY
@@ -130,8 +130,8 @@ jobs:
       - name: Criar ficheiro de teste de 300 MB e correr virustotal-scan.ps1
         shell: powershell
         run: |
-          # Ficheiro esparso de 300 MB com 1 MB aleatório no início — hash único,
-          # garante que a VT não tem relatório e o upload grande é mesmo exercido.
+          # Ficheiro esparso de 300 MB com 1 MB aleatorio no inicio - hash unico,
+          # garante que a VT nao tem relatorio e o upload grande e mesmo exercido.
           fsutil file createnew big-test.bin 314572800 | Out-Host
           $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
           $rnd = New-Object byte[] 1MB
@@ -167,19 +167,19 @@ jobs:
           $tray = "C:\Program Files\OficinaOS\tools\OficinaOSTray.exe"
           Write-Host "== Defender status:"
           Get-MpComputerStatus | Select-Object AMServiceEnabled,RealTimeProtectionEnabled,AntivirusSignatureVersion | Format-List | Out-Host
-          Write-Host "== Deteções recentes do Defender:"
+          Write-Host "== Detecoes recentes do Defender:"
           $threats = Get-MpThreatDetection -ErrorAction SilentlyContinue
           if ($threats) { $threats | Format-List ThreatName,Resources,InitialDetectionTime | Out-Host } else { Write-Host "(nenhuma)" }
-          Write-Host "== OficinaOSTray.exe existe após instalação: $(Test-Path $tray)"
+          Write-Host "== OficinaOSTray.exe existe apos instalacao: $(Test-Path $tray)"
           if (Test-Path $tray) {
-              Write-Host "== Scan explícito do Defender ao tray instalado:"
+              Write-Host "== Scan explicito do Defender ao tray instalado:"
               & "C:\Program Files\Windows Defender\MpCmdRun.exe" -Scan -ScanType 3 -File $tray 2>&1 | Out-Host
-              Write-Host "== Scan à pasta de instalação:"
+              Write-Host "== Scan a pasta de instalacao:"
               & "C:\Program Files\Windows Defender\MpCmdRun.exe" -Scan -ScanType 3 -File "C:\Program Files\OficinaOS" 2>&1 | Select-Object -Last 4 | Out-Host
           }
-          Write-Host "== estado dos serviços:"
+          Write-Host "== estado dos servicos:"
           Get-Service OficinaOS,OficinaOS-DB -ErrorAction SilentlyContinue | Format-Table Name,Status | Out-Host
           Write-Host "== entrada Run do tray:"
           Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" -ErrorAction SilentlyContinue | Select-Object OficinaOSTray | Format-List | Out-Host
-          Write-Host "== saúde da app:"
+          Write-Host "== saude da app:"
           try { $r = Invoke-WebRequest -Uri "http://localhost:4000/health" -UseBasicParsing -TimeoutSec 15; Write-Host "health: $($r.StatusCode)" } catch { Write-Host "health falhou: $($_.Exception.Message)" }
