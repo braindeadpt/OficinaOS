@@ -81,16 +81,28 @@ function Invoke-VtUpload {
             "--form", $vtFormArg,
             $Uri
         )
-        $code = & curl.exe @curlArgs 2>$null
+        $errFile = $outFile + ".err"
+        $code = & curl.exe @curlArgs 2>$errFile
+        $curlExit = $LASTEXITCODE
         $body = ""
         if (Test-Path $outFile) { $body = [System.IO.File]::ReadAllText($outFile) }
+        $errText = ""
+        if (Test-Path $errFile) { $errText = ([System.IO.File]::ReadAllText($errFile) -replace "`r?`n", " ").Trim() }
         $statusCode = 0
         [void][int]::TryParse([string]$code, [ref]$statusCode)
-        return @{ StatusCode = $statusCode; Body = $body; Error = $null }
+        # Erros de transporte (DNS/TLS/ligacao) nao produzem HTTP code — o stderr
+        # do curl é a única causa disponível e tem de chegar ao resumo da release.
+        $transportError = $null
+        if ($curlExit -ne 0 -and $statusCode -eq 0 -and $errText) {
+            if ($errText.Length -gt 200) { $errText = $errText.Substring(0, 200) }
+            $transportError = "curl exit $curlExit - $errText"
+        }
+        return @{ StatusCode = $statusCode; Body = $body; Error = $transportError }
     } catch {
         return @{ StatusCode = 0; Body = ""; Error = $_.Exception.Message }
     } finally {
         Remove-Item $outFile -Force -ErrorAction SilentlyContinue
+        if ($errFile) { Remove-Item $errFile -Force -ErrorAction SilentlyContinue }
     }
 }
 
