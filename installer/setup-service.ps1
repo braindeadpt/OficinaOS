@@ -89,6 +89,28 @@ function Protect-TreeAcl {
     return $failures
 }
 
+# Acesso efetivo de leitura — o teste que interessa para upgrades em que os
+# instaladores v1.0.23-v1.0.27 deixaram ficheiros com DACL vazia (nem o
+# proprietario do processo nem a conta de servico os leem). FileShare.ReadWrite
+# e UnauthorizedAccessException-only: um ficheiro aberto por outro processo
+# (o proprio setup.log desta transcript) falharia com FileShare.Read apesar de
+# a DACL estar sa — sharing violation nao e problema de ACL.
+function Test-ItemAccessible([IO.FileSystemInfo]$item) {
+    try {
+        if ($item.PSIsContainer) {
+            [IO.Directory]::GetFileSystemEntries($item.FullName) | Out-Null
+        } else {
+            $fs = [IO.File]::Open($item.FullName, 'Open', 'Read', 'ReadWrite')
+            $fs.Close()
+        }
+        return $true
+    } catch [UnauthorizedAccessException] {
+        return $false
+    } catch {
+        return $true
+    }
+}
+
 # ── Uninstall / Stop ────────────────────────────────────────────────────────
 Stop-OurServices
 if ($Stop) { Stop-Transcript | Out-Null; exit 0 }
@@ -239,6 +261,148 @@ if ($envText -match '(?m)^SEED_ADMIN_PASSWORD=braindead\s*$') {
 # 0600 escrito pela app nao altera DACLs herdadas no Windows.
 $lanHttpsDir = "$dataRoot\lan-https"
 New-Item -ItemType Directory -Force -Path $lanHttpsDir | Out-Null
+# Reparacao de upgrades quebrados: os instaladores v1.0.23-v1.0.27 deixavam
+# todos os FICHEIROS de $dataRoot com DACL efetivamente vazia (icacls
+# /inheritance:r + ACEs "(OI)(CI)" escritos em ficheiros pelo /t sao
+# inherit-only — nao dao acesso a ninguem, nem ao postgres nem a este
+# processo). O icacls abaixo nao consegue escrever DACLs nesses ficheiros e a
+# instalacao abortava. Deteta itens ilegiveis APENAS dentro de $dataRoot e
+# repara-os como SYSTEM via tarefa agendada: o processo do instalador, mesmo
+# elevado, nao consegue /setowner nem /reset em ficheiros cujo dono e outro
+# principal (o postgres corre como SYSTEM e cria-os como SYSTEM) —
+# verificado: "Access is denied" por item. A conta SYSTEM tem
+# SeTakeOwnershipPrivilege e SeRestorePrivilege sempre ativos — e a mesma
+# via da reparacao manual documentada no issue #373. takeown.exe e
+# obrigatorio: ativa os privilegios internamente e torna o chamador dono —
+# o icacls /setowner NAO faz o mesmo ("Access is denied" ate como SYSTEM).
+# Depois do takeown, o /reset ja tem WRITE_DAC implicito de dono e repoe a
+# heranca do ProgramData; o lockdown a seguir aplica as ACEs corretas.
+# Tem de correr ANTES de qualquer icacls e de qualquer arranque da
+# base de dados (a migracao trust usa o cluster). Escopo estrito a $dataRoot —
+# nunca toca em nada fora da pasta de dados da app.
+# A enumeracao e manual e NAO segue reparse points: uma junction plantada em
+# uploads\ ou logs\ (pastas Users:M) apontava o probe — e a reparacao —
+# para fora da pasta de dados. Os links sao devolvidos em separado.
+function Get-DataTree([string]$Root) {
+    $items = @(); $links = @()
+    $queue = New-Object 'System.Collections.Generic.Queue[string]'
+    $queue.Enqueue($Root)
+    while ($queue.Count -gt 0) {
+        $dir = $queue.Dequeue()
+        foreach ($c in @(Get-ChildItem -LiteralPath $dir -Force -ErrorAction SilentlyContinue)) {
+            if ($c.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                $links += $c.FullName
+            } else {
+                $items += $c
+                if ($c.PSIsContainer) { $queue.Enqueue($c.FullName) }
+            }
+        }
+    }
+    return @{ Items = $items; Links = $links }
+}
+
+$inaccessible = @()
+$tree = @{ Items = @(); Links = @() }
+if (Test-Path $dataRoot) {
+    $tree = Get-DataTree $dataRoot
+    foreach ($item in $tree.Items) {
+        if (-not (Test-ItemAccessible $item)) { $inaccessible += $item.FullName }
+    }
+}
+if ($inaccessible) {
+    Write-Output "REPARACAO: $($inaccessible.Count) itens sem acesso em $dataRoot (upgrade de v1.0.23-v1.0.27):"
+    foreach ($p in $inaccessible) { Write-Output "  $p" }
+    # Junctions/symlinks removidos ANTES do takeown/icacls recursivos — caso
+    # contrario a reparacao seguia-os e alterava ACLs fora de $dataRoot. So
+    # o link e apagado (o alvo fica intacto); a app nao cria links aqui, e as
+    # pastas bricadas nunca foram gravaveis por Users — nada legitimo se perde.
+    foreach ($l in $tree.Links) {
+        Write-Output "  reparse point removido: $l"
+        try {
+            if ((Get-Item -LiteralPath $l -Force).PSIsContainer) { [IO.Directory]::Delete($l) }
+            else { [IO.File]::Delete($l) }
+        } catch { Write-Output "  falha ao remover $l — $_" }
+    }
+    # O .cmd corre como SYSTEM — nao pode ficar em $logDir (Users:M): um
+    # utilizador local substituia-o antes da tarefa correr e executava
+    # codigo arbitrario como SYSTEM (CWE-377). O TEMP deste processo elevado
+    # so e gravavel por este administrador.
+    $repairDir = Join-Path $env:TEMP "oficinaos-acl-repair"
+    New-Item -ItemType Directory -Force -Path $repairDir | Out-Null
+    $repairCmd = Join-Path $repairDir "repair-acl.cmd"
+    $repairLog = Join-Path $logDir "repair-acl.log"
+    $repairDone = Join-Path $repairDir "repair-acl.done"
+    Remove-Item -LiteralPath $repairLog, $repairDone -Force -ErrorAction SilentlyContinue
+    # O marcador usa %~dp0 (pasta do proprio .cmd): TEMP com caracteres
+    # nao-ASCII (ex.: utilizador "Joao") serializava mal o caminho absoluto
+    # para o .cmd ASCII e o done nunca aparecia — timeout garantido.
+    # A DACL restritiva vai para a RAIZ antes do /reset: os filhos passam a
+    # herdar estas ACEs em vez das do ProgramData (que incluem Users:RX) —
+    # sem isto havia uma janela em que dumps, a chave TLS e o cluster ficavam
+    # legiveis por qualquer utilizador ate ao lockdown abaixo (CWE-732).
+    Set-Content -Encoding ASCII -LiteralPath $repairCmd -Value @"
+@echo off
+(echo y&echo s&echo o&echo j) | takeown /f "$dataRoot" /r /d y > "$repairLog" 2>&1
+icacls "$dataRoot" /inheritance:r /grant "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-20:(OI)(CI)F" >> "$repairLog" 2>&1
+icacls "$dataRoot" /reset /t /c >> "$repairLog" 2>&1
+icacls "$dataRoot" /inheritance:r /grant "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-20:(OI)(CI)F" >> "$repairLog" 2>&1
+echo done>"%~dp0repair-acl.done"
+"@
+    $eap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        & schtasks.exe /create /tn 'OficinaOS-ACLRepair' /sc once /st 00:00 `
+            /ru SYSTEM /f /tr "`"$repairCmd`"" 2>&1 | Write-Output
+        & schtasks.exe /run /tn 'OficinaOS-ACLRepair' 2>&1 | Write-Output
+        $deadline = (Get-Date).AddMinutes(10)
+        while (-not (Test-Path -LiteralPath $repairDone) -and (Get-Date) -lt $deadline) {
+            Start-Sleep -Seconds 2
+        }
+        if (-not (Test-Path -LiteralPath $repairDone)) {
+            # schtasks /delete nao para o processo — /end termina a tarefa.
+            # Os filhos que sobreviverem (takeown/icacls) sao identificados
+            # pela ARVORE de processos a partir do cmd.exe que corre o nosso
+            # .cmd — nunca por nome, para nao matar operacoes de outros admins.
+            Write-Output "REPARACAO: prazo de 10 min excedido — processo terminado"
+            & schtasks.exe /end /tn 'OficinaOS-ACLRepair' 2>&1 | Out-Null
+            $all = @(Get-CimInstance Win32_Process)
+            $kill = New-Object 'System.Collections.Generic.HashSet[int]'
+            foreach ($p in $all) {
+                if ($p.CommandLine -and $p.CommandLine -like '*oficinaos-acl-repair*') {
+                    [void]$kill.Add([int]$p.ProcessId)
+                }
+            }
+            $grew = $kill.Count -gt 0
+            while ($grew) {
+                $grew = $false
+                foreach ($p in $all) {
+                    if ($kill.Contains([int]$p.ParentProcessId) -and
+                        -not $kill.Contains([int]$p.ProcessId)) {
+                        [void]$kill.Add([int]$p.ProcessId); $grew = $true
+                    }
+                }
+            }
+            foreach ($pid_ in $kill) {
+                Stop-Process -Id $pid_ -Force -ErrorAction SilentlyContinue
+            }
+        }
+        & schtasks.exe /delete /tn 'OficinaOS-ACLRepair' /f 2>&1 | Out-Null
+    } finally {
+        $ErrorActionPreference = $eap
+    }
+    if (Test-Path -LiteralPath $repairLog) { Get-Content -LiteralPath $repairLog | Write-Output }
+    Remove-Item -LiteralPath $repairDir -Recurse -Force -ErrorAction SilentlyContinue
+    $stillInaccessible = @()
+    foreach ($item in (Get-DataTree $dataRoot).Items) {
+        if (-not (Test-ItemAccessible $item)) { $stillInaccessible += $item.FullName }
+    }
+    if ($stillInaccessible) {
+        & icacls.exe $stillInaccessible[0] 2>&1 | Write-Output
+        Write-Error "reparacao de ACLs falhou — $($stillInaccessible.Count) itens ainda sem acesso (ex.: $($stillInaccessible[0]))"
+    }
+    Write-Output "Reparacao concluida — ACLs restritivas aplicadas; o lockdown abaixo ajusta as permissoes finais."
+}
+
 # Em upgrades estas pastas ja tem ficheiros (dumps, chave TLS): o padrao
 # antigo (/inheritance:r + (OI)(CI) + /t) deixava-os com DACLs ineficazes e
 # ilegiveis ate para o servico. Protect-TreeAcl aplica ACEs corretos por
