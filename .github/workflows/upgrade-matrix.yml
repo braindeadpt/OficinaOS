@@ -1,0 +1,363 @@
+name: Upgrade matrix
+
+# Matriz de upgrade Windows com instaladores REAIS publicados: instala a
+# versão antiga, semeia dados fictícios, corre backup real, atualiza para o
+# instalador construído a partir deste ref e verifica serviços, saúde e dados.
+#
+# Corre nas tags v* (valida o instalador exato que sai na release) e uma vez
+# por semana ( apanha cedo um installer/ quebrado no main). Pesada por design:
+# descarrega ~1.5GB de releases antigas e corre 3 VMs Windows ~20min.
+#
+# ATENÇÃO — PowerShell 5.1 lê os ficheiros .ps1 temporários em ANSI/cp1252:
+# qualquer carácter não-ASCII dentro de strings em blocos `run:` (→, —, é, ç)
+# sai mojibake e pode quebrar a parsing ("missing the terminator"). Strings
+# novas em run: têm de ser ASCII; comentários toleram acentos.
+on:
+  push:
+    tags:
+      - 'v*'
+  schedule:
+    - cron: '0 4 * * 1' # segundas 04:00 UTC
+  workflow_dispatch:
+
+concurrency:
+  group: upgrade-matrix-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-installer:
+    name: build do instalador (payload da última release)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Assemble installer with real payload from latest release
+        # O payload (app/bun/pgsql) vem do zip portable da última release —
+        # rebuildar aqui custava ~15min e o que está sob teste nesta matriz é
+        # installer/ deste ref. Replica a montagem do job "setup" da
+        # release.yml, incluindo as DLLs VC++ app-local. curl.exe/ZipFile são
+        # muito mais rápidos que Invoke-WebRequest/Expand-Archive no PS 5.1.
+        shell: powershell
+        run: |
+          curl.exe -sSfL "https://github.com/${{ github.repository }}/releases/latest/download/oficinaos-portable.zip" `
+            -o "installer\portable.zip"
+          if ($LASTEXITCODE -ne 0) { throw "download do portable zip falhou: $LASTEXITCODE" }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [IO.Compression.ZipFile]::ExtractToDirectory("$PWD\installer\portable.zip", "$PWD\installer\portable-x")
+          Remove-Item "installer\portable.zip" -Force
+          $payload = "installer\portable-x\oficinaos-portable"
+          $s = "installer\stage-silent"
+          New-Item -ItemType Directory -Force "$s\tools" | Out-Null
+          foreach ($d in @('app','bun','pgsql')) {
+            Move-Item (Join-Path $payload $d) (Join-Path $s $d)
+          }
+          Remove-Item "installer\portable-x" -Recurse -Force
+          foreach ($dll in @('vcruntime140.dll','vcruntime140_1.dll','msvcp140.dll')) {
+            $src = Join-Path "$env:SystemRoot\System32" $dll
+            if (-not (Test-Path $src)) { throw "VC++ runtime em falta no runner: $dll" }
+            Copy-Item $src (Join-Path "$s\pgsql\bin" $dll)
+          }
+          Copy-Item installer\setup-service.ps1, installer\backup.ps1, installer\recover-access.ps1, installer\WinSW.NET4.xml "$s\tools\"
+          Invoke-WebRequest -UseBasicParsing "https://github.com/winsw/winsw/releases/download/v2.12.0/WinSW.NET4.exe" `
+            -OutFile "$s\tools\WinSW.NET4.exe"
+          $global:LASTEXITCODE = 0
+
+      - name: Install Inno Setup 6 + compile installer
+        shell: powershell
+        run: |
+          choco install innosetup --no-progress -y
+          # Em tags usa o próprio tag como versão (o instalador identifica-se
+          # como a release que sai); nos runs agendados um número alto para a
+          # atualização ser sempre "upgrade".
+          $v = if ("${{ github.ref_type }}" -eq 'tag') { "${{ github.ref_name }}" } else { 'v99.0.0-ci' }
+          .\installer\build-windows.ps1 -Version $v -SourceDir "stage-silent"
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: upgrade-matrix-setup-exe
+          path: dist/OficinaOS-Setup.exe
+          retention-days: 7
+
+  windows-upgrade:
+    name: upgrade Windows (${{ matrix.chain }})
+    needs: build-installer
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        # direct-26     — v1.0.26 -> instalador novo (upgrade direto, o caminho
+        #                 normal de quem salta versões)
+        # chain-26-27   — v1.0.26 -> v1.0.27 -> instalador novo (a 1.0.27 falha
+        #                 por um bug shipped; o workaround documentado abaixo
+        #                 repara e continua a cadeia)
+        # broken-27-28  — v1.0.26 -> v1.0.27 falhada SEM reparação -> instalador
+        #                 novo: prova que a versão nova se auto-recupera do
+        #                 estado bloqueado que a 1.0.27 deixa (issue #373)
+        chain: [direct-26, chain-26-27, broken-27-28]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Download new installer artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: upgrade-matrix-setup-exe
+          path: dist
+
+      - name: Download v1.0.26 (and v1.0.27) released installers
+        shell: powershell
+        run: |
+          curl.exe -sSfL "https://github.com/${{ github.repository }}/releases/download/v1.0.26/OficinaOS-Setup.exe" -o "$env:RUNNER_TEMP\setup-1026.exe"
+          if ($LASTEXITCODE -ne 0) { throw "download v1.0.26 falhou" }
+          if ("${{ matrix.chain }}" -ne "direct-26") {
+            curl.exe -sSfL "https://github.com/${{ github.repository }}/releases/download/v1.0.27/OficinaOS-Setup.exe" -o "$env:RUNNER_TEMP\setup-1027.exe"
+            if ($LASTEXITCODE -ne 0) { throw "download v1.0.27 falhou" }
+          }
+
+      - name: Pre-seed .env (workaround — bug no instalador v1.0.23–v1.0.27)
+        shell: powershell
+        run: |
+          # Bug shipped 1 dos instaladores v1.0.23-v1.0.27: o setup-service.ps1
+          # usa RandomNumberGenerator]::new() (classe abstracta no .NET
+          # Framework) — rebenta no PS 5.1 ao gerar o .env. Lojas reais nunca
+          # viram isto porque vieram de v<=1.0.22 (que usava Get-Random) por
+          # upgrade — o .env ja existia. Emulamos isso: .env pre-existente =>
+          # New-Secret nunca e chamado.
+          $appDir = 'C:\Program Files\OficinaOS\app'
+          New-Item -ItemType Directory -Force $appDir | Out-Null
+          $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+          $chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_'
+          $sec = { param($n) $b = [byte[]]::new($n); $rng.GetBytes($b); -join ($b | ForEach-Object { $chars[$_ % 64] }) }
+          $pgPass = & $sec 24
+          $lines = @(
+            'NODE_ENV=production',
+            'PORT=4000',
+            'HOST=0.0.0.0',
+            'LOG_LEVEL=info',
+            "DATABASE_URL=postgresql://postgres:$pgPass@127.0.0.1:5433/oficinaos",
+            'APP_URL=http://oficinaos.local:4000',
+            'EXTRA_TRUSTED_ORIGINS=http://localhost:4000,http://127.0.0.1:4000',
+            'MDNS_HOSTNAME=oficinaos',
+            "BETTER_AUTH_SECRET=$(& $sec 48)",
+            "AI_ENCRYPTION_KEY=$(& $sec 48)",
+            "COOKIE_SECRET=$(& $sec 48)",
+            "SETUP_TOKEN=$(& $sec 40)",
+            'UPLOAD_DIR=C:\ProgramData\OficinaOS\uploads',
+            'TZ=Europe/Lisbon'
+          )
+          [IO.File]::WriteAllText("$appDir\.env",
+            ($lines -join "`r`n") + "`r`n",
+            (New-Object System.Text.UTF8Encoding($false)))
+          echo ".env pre-semeado (emula loja real que veio de v<=1.0.22)"
+
+          # Bug shipped 2 dos instaladores v1.0.23-v1.0.27: o icacls
+          # /inheritance:r em data\ e backups\ corre ANTES do initdb. O
+          # initdb/postgres, corrido elevado, relanca-se com o grupo
+          # Administrators removido do token — sem ACE explicito para o
+          # utilizador, o initdb nao consegue escrever e a instalacao aborta.
+          # Versoes novas corrigiram a ordem (lockdown depois do initdb). Para
+          # criar o baseline antigo: ACE explicito ao utilizador corrente —
+          # /inheritance:r so remove ACEs herdados.
+          $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+          foreach ($d in @('C:\ProgramData\OficinaOS\data','C:\ProgramData\OficinaOS\backups')) {
+            New-Item -ItemType Directory -Force $d | Out-Null
+            icacls.exe $d /grant "${me}:(OI)(CI)F" | Out-Null
+          }
+
+      - name: Install v1.0.26 (silent)
+        shell: powershell
+        run: |
+          $p = Start-Process -FilePath "$env:RUNNER_TEMP\setup-1026.exe" `
+            -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/LOG=`"$env:RUNNER_TEMP\inno-1026.log`"" -PassThru
+          if (-not $p.WaitForExit(600000)) { throw "setup v1.0.26 expirou" }
+          if ($p.ExitCode -ne 0) { throw "setup v1.0.26 saiu com $($p.ExitCode)" }
+          echo "v1.0.26 instalada (exit 0)"
+
+      - name: Verify v1.0.26 baseline health
+        shell: powershell
+        run: |
+          $health = $null
+          $deadline = (Get-Date).AddSeconds(120)
+          while ((Get-Date) -lt $deadline -and $health -ne 200) {
+            try { $health = (Invoke-WebRequest -UseBasicParsing http://localhost:4000/health -TimeoutSec 10).StatusCode }
+            catch { Start-Sleep -Seconds 3 }
+          }
+          if ($health -ne 200) { throw "v1.0.26 sem health 200 (ultimo: $health)" }
+          echo "baseline v1.0.26 saudavel"
+
+      - name: Seed fictitious data on v1.0.26
+        shell: powershell
+        run: bun installer/e2e-upgrade/seed-data.ts
+
+      - name: Real backup before upgrade
+        shell: powershell
+        run: |
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File 'C:\Program Files\OficinaOS\tools\backup.ps1'
+          echo "backup.ps1 rc=$LASTEXITCODE"
+          $dumps = Get-ChildItem 'C:\ProgramData\OficinaOS\backups' -ErrorAction SilentlyContinue
+          if (-not $dumps) { throw "nenhuma copia de seguranca produzida antes do upgrade" }
+          echo "dumps presentes: $($dumps.Name -join ', ')"
+          $dumps | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash)  $($_.Name)" } |
+            Set-Content "$env:RUNNER_TEMP\backup-hashes.txt"
+
+      - name: Upgrade v1.0.26 → v1.0.27 (pernas com cadeia)
+        if: matrix.chain != 'direct-26'
+        shell: powershell
+        run: |
+          $p = Start-Process -FilePath "$env:RUNNER_TEMP\setup-1027.exe" `
+            -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/LOG=`"$env:RUNNER_TEMP\inno-1027.log`"" -PassThru
+          if (-not $p.WaitForExit(600000)) { throw "setup v1.0.27 expirou" }
+          if ($p.ExitCode -ne 0 -and "${{ matrix.chain }}" -eq 'broken-27-28') {
+            echo "setup v1.0.27 saiu com $($p.ExitCode) - estado bloqueado esperado"
+            # Bug shipped 3 (issue #373): icacls /inheritance:r + grant
+            # "X:(OI)(CI)F" /t numa arvore com ficheiros existentes deixa cada
+            # FICHEIRO com DACL efetivamente vazia — ACEs com flags (OI)(CI)
+            # escritas num ficheiro sao inherit-only, nao dao acesso a ninguem.
+            # Esta perna NAO repara nada: entrega a maquina exatamente como a
+            # loja real fica e deixa o instalador novo provar se se
+            # auto-recupera.
+            sc.exe qc OficinaOS-DB
+            icacls 'C:\ProgramData\OficinaOS\data\postgresql.conf'
+          } elseif ($p.ExitCode -ne 0) {
+            echo "setup v1.0.27 saiu com $($p.ExitCode) - diagnostico + retry como SYSTEM"
+            Get-Process postgres -ErrorAction SilentlyContinue | Select-Object Id, ProcessName, StartTime | Format-Table
+            netstat -ano | findstr ":5433"
+            sc.exe qc OficinaOS-DB
+            icacls 'C:\ProgramData\OficinaOS\data\postgresql.conf'
+            # Workaround do bug shipped 3 para obter um baseline 1.0.27 valido:
+            # repair como SYSTEM (takeown via SeTakeOwnershipPrivilege +
+            # /reset repoe heranca nos ficheiros bricados) e re-correr o
+            # setup-service SEM o /inheritance:r (senao volta a bricar os
+            # ficheiros reparados). O ps1 resolve caminhos a partir do proprio
+            # dir — a copia patched fica em tools\ para $PSScriptRoot
+            # resolver corretamente.
+            $T = $env:RUNNER_TEMP
+            $patched = 'C:\Program Files\OficinaOS\tools\setup-service-1027-patched.ps1'
+            (Get-Content 'C:\Program Files\OficinaOS\tools\setup-service.ps1' -Raw) -replace '/inheritance:r\s*', '' |
+              Set-Content $patched -Encoding utf8
+            $fix = "$T\fix-1027.cmd"
+            [System.IO.File]::WriteAllLines($fix, @(
+              ('icacls "C:\ProgramData\OficinaOS\data" > "' + $T + '\acl-data.txt" /t 2>&1'),
+              ('"C:\Program Files\OficinaOS\pgsql\bin\pg_ctl.exe" -D "C:\ProgramData\OficinaOS\data" -l "' + $T + '\pg-manual.log" -w -t 60 start'),
+              ('echo pgctl_rc=%errorlevel%> "' + $T + '\diag.txt"'),
+              ('type "' + $T + '\pg-manual.log" >> "' + $T + '\diag.txt" 2>&1'),
+              '"C:\Program Files\OficinaOS\pgsql\bin\pg_ctl.exe" -D "C:\ProgramData\OficinaOS\data" stop -m fast',
+              ('takeown /f "C:\ProgramData\OficinaOS" /r /d y >> "' + $T + '\diag.txt" 2>&1'),
+              ('icacls "C:\ProgramData\OficinaOS" /reset /t /c /q >> "' + $T + '\diag.txt" 2>&1'),
+              ('icacls "C:\ProgramData\OficinaOS\data" /grant "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" "NETWORK SERVICE:(OI)(CI)F" >> "' + $T + '\diag.txt" 2>&1'),
+              'del "C:\ProgramData\OficinaOS\data\postmaster.pid" 2>nul',
+              ('powershell -NoProfile -ExecutionPolicy Bypass -File "' + $patched + '" >> "' + $T + '\diag.txt" 2>&1 && echo setup_rc=0 >> "' + $T + '\diag.txt" || echo setup_rc=1 >> "' + $T + '\diag.txt"'),
+              ('echo done> "' + $T + '\fix-1027.done"')
+            ))
+            schtasks /create /tn "oficinaos-fix-1027" /sc once /st 00:00 /ru SYSTEM /tr "`"$fix`"" /f | Out-Null
+            schtasks /run /tn "oficinaos-fix-1027" | Out-Null
+            $w = (Get-Date).AddMinutes(5)
+            while ((Get-Date) -lt $w -and -not (Test-Path "$env:RUNNER_TEMP\fix-1027.done")) { Start-Sleep -Seconds 5 }
+            schtasks /delete /tn "oficinaos-fix-1027" /f | Out-Null
+            if (-not (Test-Path "$env:RUNNER_TEMP\fix-1027.done")) { throw "fix SYSTEM nao terminou em 5min" }
+            Get-Content "$env:RUNNER_TEMP\diag.txt" -ErrorAction SilentlyContinue | Select-Object -Last 60
+            Get-Content "$env:RUNNER_TEMP\acl-data.txt" -ErrorAction SilentlyContinue | Select-Object -First 15
+            Get-Content 'C:\ProgramData\OficinaOS\logs\setup.log' -ErrorAction SilentlyContinue | Select-Object -Last 30
+            if ((Select-String -Path "$env:RUNNER_TEMP\diag.txt" -Pattern 'setup_rc=0' -Quiet) -ne $true) { throw "setup-service.ps1 v1.0.27 falhou tambem como SYSTEM" }
+          }
+          # Na perna broken-27-28 com 1.0.27 falhada a BD esta propositadamente
+          # bricada — a app nao pode dar health. O instalador novo tem de
+          # recuperar.
+          if ("${{ matrix.chain }}" -eq 'broken-27-28' -and $p.ExitCode -ne 0) {
+            echo "health skip: maquina entregue bloqueada ao instalador novo"
+            return
+          }
+          $health = $null
+          $deadline = (Get-Date).AddSeconds(120)
+          while ((Get-Date) -lt $deadline -and $health -ne 200) {
+            try { $health = (Invoke-WebRequest -UseBasicParsing http://localhost:4000/health -TimeoutSec 10).StatusCode }
+            catch { Start-Sleep -Seconds 3 }
+          }
+          if ($health -ne 200) { throw "v1.0.27 (upgrade) sem health 200" }
+          echo "upgrade v1.0.26 -> v1.0.27 concluido e saudavel"
+
+      - name: Upgrade to new installer (silent)
+        shell: powershell
+        run: |
+          $p = Start-Process -FilePath (Resolve-Path "dist\OficinaOS-Setup.exe").Path `
+            -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/LOG=`"$env:RUNNER_TEMP\inno-new.log`"" -PassThru
+          if (-not $p.WaitForExit(600000)) { throw "setup novo expirou" }
+          echo "setup novo exit=$($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { throw "setup novo (upgrade) saiu com $($p.ExitCode)" }
+
+      - name: Verify post-upgrade state
+        shell: powershell
+        run: |
+          foreach ($name in @('OficinaOS','OficinaOS-DB')) {
+            $svc = Get-Service -Name $name -ErrorAction SilentlyContinue
+            if (-not $svc -or $svc.Status -ne 'Running') { throw "servico $name nao esta Running depois do upgrade" }
+          }
+          echo "servicos Running"
+          $health = $null
+          $deadline = (Get-Date).AddSeconds(120)
+          while ((Get-Date) -lt $deadline -and $health -ne 200) {
+            try { $health = (Invoke-WebRequest -UseBasicParsing http://localhost:4000/health -TimeoutSec 10).StatusCode }
+            catch { Start-Sleep -Seconds 3 }
+          }
+          if ($health -ne 200) { throw "upgrade sem health 200" }
+          echo "health 200 depois do upgrade"
+          $pre = @(Get-Content "$env:RUNNER_TEMP\backup-hashes.txt" -ErrorAction SilentlyContinue)
+          if (-not $pre) { throw "inventario de copias pre-upgrade em falta" }
+          foreach ($line in $pre) {
+            $h, $n = ($line -split '  ', 2)
+            $p = "C:\ProgramData\OficinaOS\backups\$n"
+            if (-not (Test-Path $p)) { throw "copia $n desapareceu no upgrade" }
+            if ((Get-FileHash $p -Algorithm SHA256).Hash -ne $h) { throw "copia $n foi substituida ou truncada no upgrade" }
+          }
+          echo "copias de seguranca intactas (hash SHA256 identico): $($pre.Count) ficheiro(s)"
+
+      - name: Verify data survived the upgrade (API)
+        shell: powershell
+        run: bun installer/e2e-upgrade/verify-data.ts
+
+      - name: Verify backup readable as SYSTEM after upgrade
+        shell: powershell
+        run: |
+          $dump = Get-ChildItem 'C:\ProgramData\OficinaOS\backups' | Select-Object -First 1
+          $reader = "$env:RUNNER_TEMP\dump-read.cmd"
+          $lines = @(
+            ('type "' + $dump.FullName + '" > "' + $env:RUNNER_TEMP + '\dump-read.txt" 2>&1'),
+            ('echo %ERRORLEVEL% > "' + $env:RUNNER_TEMP + '\dump-read.rc"'),
+            ('echo done> "' + $env:RUNNER_TEMP + '\dump-read.done"')
+          )
+          [System.IO.File]::WriteAllLines($reader, $lines)
+          schtasks /create /tn "oficinaos-dump-read" /sc once /st 00:00 /ru SYSTEM /tr "`"$reader`"" /f | Out-Null
+          schtasks /run /tn "oficinaos-dump-read" | Out-Null
+          $wait = (Get-Date).AddSeconds(30)
+          while ((Get-Date) -lt $wait -and -not (Test-Path "$env:RUNNER_TEMP\dump-read.done")) { Start-Sleep -Seconds 2 }
+          schtasks /delete /tn "oficinaos-dump-read" /f | Out-Null
+          $rc = if (Test-Path "$env:RUNNER_TEMP\dump-read.rc") { (Get-Content "$env:RUNNER_TEMP\dump-read.rc" -Raw).Trim() } else { 'sem-rc' }
+          $content = if (Test-Path "$env:RUNNER_TEMP\dump-read.txt") { [IO.File]::ReadAllText("$env:RUNNER_TEMP\dump-read.txt") } else { '' }
+          if ($rc -ne '0' -or $content.Length -eq 0) {
+            throw "copia de seguranca ilegivel pela conta de servico depois do upgrade (rc=$rc): $content"
+          }
+          echo "copia de seguranca legivel como SYSTEM depois do upgrade"
+
+      - name: Collect diagnostics
+        if: always()
+        shell: powershell
+        run: |
+          $out = "$env:RUNNER_TEMP\diag-upgrade"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          foreach ($f in @("$env:RUNNER_TEMP\inno-1026.log","$env:RUNNER_TEMP\inno-1027.log","$env:RUNNER_TEMP\inno-new.log","$env:RUNNER_TEMP\diag.txt","$env:RUNNER_TEMP\acl-data.txt","$env:RUNNER_TEMP\pg-manual.log")) {
+            if (Test-Path $f) { Copy-Item $f $out }
+          }
+          if (Test-Path 'C:\ProgramData\OficinaOS\logs') {
+            Copy-Item 'C:\ProgramData\OficinaOS\logs' (Join-Path $out 'oficinaos-logs') -Recurse -Force
+          }
+
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: upgrade-matrix-diag-${{ matrix.chain }}
+          path: ${{ runner.temp }}/diag-upgrade
+          retention-days: 14
