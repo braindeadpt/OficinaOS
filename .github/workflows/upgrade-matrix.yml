@@ -325,7 +325,7 @@ jobs:
           $reader = "$env:RUNNER_TEMP\dump-read.cmd"
           $lines = @(
             ('type "' + $dump.FullName + '" > "' + $env:RUNNER_TEMP + '\dump-read.txt" 2>&1'),
-            ('echo %ERRORLEVEL%> "' + $env:RUNNER_TEMP + '\dump-read.rc"'),
+            ('echo %ERRORLEVEL% > "' + $env:RUNNER_TEMP + '\dump-read.rc"'),
             ('echo done> "' + $env:RUNNER_TEMP + '\dump-read.done"')
           )
           [System.IO.File]::WriteAllLines($reader, $lines)
