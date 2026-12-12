@@ -282,6 +282,26 @@ bun run fix          # auto-fix lint
 bun run db:studio    # Prisma Studio
 ```
 
+### Disposable test database
+
+Integration tests create and drop throwaway databases/roles. They must not share the development, Cloud, or installed-app PostgreSQL clusters, so local runs use a dedicated Postgres 16 container:
+
+```bash
+bun run test:db:up
+```
+
+The container listens on `127.0.0.1:5434` with `postgresql://test:test@localhost:5434/test`; Vitest uses that URL by default when `DATABASE_URL` is unset. Reset or stop it with `bun run test:db:reset` / `bun run test:db:down`.
+
+If the container is not running, database-backed integration tests log a warning and skip. If `DATABASE_URL` points anywhere else — wrong port, non-loopback host, or a database name without a test marker — Vitest refuses to start and prints the refused URL with the password redacted, for example:
+
+```text
+Refusing to run tests with DATABASE_URL "postgresql://x:***@localhost:5432/oficinaos_cloud": port "5432" is not 5434; database "oficinaos_cloud" does not have a test name.
+```
+
+### Local hook vs CI test scope
+
+The pre-commit hook formats and lints the staged files, typechecks the repo, and runs `vitest related --project unit` only for staged non-Markdown files. Integration tests never run in the hook; the full suite, including integration, runs in CI and is required before merge. Documentation-only commits skip Vitest. Global test infrastructure files (`vitest.config.ts`/`vitest.setup.ts`) are validated by CI rather than expanding local `related` into nearly the whole suite. The full `bun run test` suite is intentionally CI-only; run it locally only when you need that extra confidence.
+
 ## Translations and i18n
 
 Locales live in `src/i18n/locales/` (`pt`, `en`, `fr`, `es`). Workflow for new strings:
