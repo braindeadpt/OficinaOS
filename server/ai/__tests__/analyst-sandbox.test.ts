@@ -82,6 +82,7 @@ let adminClient: Client | null = null;
 let pg: Client | null = null;
 let prisma: PrismaClient | null = null;
 let analystDb: PrismaClient | null = null;
+let dbBCreated = false;
 
 /** Non-null narrow for setup vars — it() blocks only run when reachable. */
 function need<T>(value: T | null): T {
@@ -145,36 +146,82 @@ beforeAll(async () => {
   });
 }, 120_000);
 
+function logCleanupError(step: string): (error: unknown) => void {
+  return (error) => {
+    console.warn(`[analyst-it] cleanup failed: ${step}:`, error);
+  };
+}
+
+async function dropOwnedInDatabase(
+  connectionString: string,
+  roles: string[],
+  databaseName: string
+): Promise<void> {
+  const cleaner = new Client({ connectionString });
+  try {
+    await cleaner.connect();
+  } catch (error) {
+    console.warn(
+      `[analyst-it] cleanup could not connect to ${databaseName}:`,
+      error
+    );
+    return;
+  }
+
+  try {
+    for (const role of roles) {
+      const roleExists = await cleaner.query(
+        "SELECT 1 FROM pg_roles WHERE rolname = $1",
+        [role]
+      );
+      if (roleExists.rowCount === 0) {
+        continue;
+      }
+      try {
+        await cleaner.query(`REASSIGN OWNED BY "${role}" TO CURRENT_USER`);
+        await cleaner.query(`DROP OWNED BY "${role}"`);
+      } catch (error) {
+        console.warn(
+          `[analyst-it] cleanup failed dropping objects of ${role} in ${databaseName}:`,
+          error
+        );
+      }
+    }
+  } finally {
+    await cleaner.end().catch(logCleanupError(`close ${databaseName} cleaner`));
+  }
+}
+
 afterAll(async () => {
-  await analystDb?.$disconnect().catch(() => undefined);
-  await prisma?.$disconnect().catch(() => undefined);
+  await analystDb
+    ?.$disconnect()
+    .catch(logCleanupError("disconnect analyst db"));
+  await prisma?.$disconnect().catch(logCleanupError("disconnect prisma"));
   if (pg) {
-    await pg.end().catch(() => undefined);
+    await pg.end().catch(logCleanupError("close pg client"));
   }
   if (adminClient && testDbUrl) {
     // pg_shdepend é global ao cluster: antes de DROP DATABASE/DROP ROLE,
-    // os objetos do role (grants, default privileges) têm de sair — só se
-    // limpa dentro da própria BD, por isso o DROP OWNED corre lá dentro.
-    const cleaner = new Client({ connectionString: testDbUrl });
-    await cleaner.connect().catch(() => undefined);
-    await cleaner
-      .query(`REASSIGN OWNED BY "${ROLE}" TO CURRENT_USER`)
-      .catch(() => undefined);
-    await cleaner.query(`DROP OWNED BY "${ROLE}"`).catch(() => undefined);
-    await cleaner.end().catch(() => undefined);
+    // os objetos dos roles (grants, default privileges) têm de sair — só se
+    // limpam dentro de cada BD, por isso o DROP OWNED corre lá dentro. A BD
+    // `_b` também tem grants do próprio role e pode ter restos cruzados.
+    await dropOwnedInDatabase(testDbUrl, [ROLE], DB_NAME);
+    if (dbBCreated && testDbUrlB) {
+      await dropOwnedInDatabase(testDbUrlB, [ROLE, ROLE_B], DB_NAME_B);
+    }
     await adminClient
       .query(`DROP DATABASE IF EXISTS "${DB_NAME}" WITH (FORCE)`)
-      .catch(() => undefined);
+      .catch(logCleanupError(`drop database ${DB_NAME}`));
     await adminClient
       .query(`DROP DATABASE IF EXISTS "${DB_NAME_B}" WITH (FORCE)`)
-      .catch(() => undefined);
+      .catch(logCleanupError(`drop database ${DB_NAME_B}`));
     await adminClient
       .query(`DROP ROLE IF EXISTS "${ROLE}"`)
-      .catch(() => undefined);
+      .catch(logCleanupError(`drop role ${ROLE}`));
     await adminClient
       .query(`DROP ROLE IF EXISTS "${ROLE_B}"`)
-      .catch(() => undefined);
-    await adminClient.end().catch(() => undefined);
+      .catch(logCleanupError(`drop role ${ROLE_B}`));
+    await adminClient.end().catch(logCleanupError("close admin client"));
   }
 });
 
@@ -324,6 +371,7 @@ maybeDescribe("cluster isolation — role is per-database", () => {
     // views de B nem as tabelas públicas.
     await need(adminClient).query(`DROP DATABASE IF EXISTS "${DB_NAME_B}"`);
     await need(adminClient).query(`CREATE DATABASE "${DB_NAME_B}"`);
+    dbBCreated = true;
     const migrate = await run(
       "bunx",
       ["prisma", "migrate", "deploy"],

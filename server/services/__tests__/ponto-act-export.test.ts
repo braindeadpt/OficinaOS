@@ -13,6 +13,13 @@ const RANGE: PontoRange = {
 };
 const NOW = new Date("2026-01-10T12:00:00.000Z");
 const SHA256_HEX = /^[0-9a-f]{64}$/;
+// CI is a controlled runner and keeps the strict 5s regression budget.
+// Outside CI the same wall-clock assertion runs on shared developer machines,
+// so it needs headroom instead of flaking under unrelated load.
+const ACT_EXPORT_PERF_BUDGET_MS = Number.parseInt(
+  process.env.PONTO_ACT_EXPORT_BUDGET_MS ?? (process.env.CI ? "5000" : "15000"),
+  10
+);
 
 function user(id: string, name = `Worker ${id}`) {
   return {
@@ -410,7 +417,7 @@ describe("exportação ACT do livro de ponto", () => {
     ]);
   });
 
-  it("30 trabalhadores × 1 mês são agregados em menos de 5 segundos", async () => {
+  it(`30 trabalhadores × 1 mês são agregados dentro do orçamento (${ACT_EXPORT_PERF_BUDGET_MS} ms)`, async () => {
     const users = Array.from({ length: 30 }, (_, i) => user(`u${i + 1}`));
     const rows: unknown[] = [];
     for (const u of users) {
@@ -460,6 +467,6 @@ describe("exportação ACT do livro de ponto", () => {
 
     expect(out.workers).toHaveLength(30);
     expect(out.workers[0]?.days).toHaveLength(31);
-    expect(elapsed).toBeLessThan(5000);
+    expect(elapsed).toBeLessThan(ACT_EXPORT_PERF_BUDGET_MS);
   });
 });

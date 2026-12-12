@@ -1,4 +1,5 @@
 import "@testing-library/jest-dom/vitest";
+import { assertTestDatabaseUrl } from "./server/lib/test-database-guard.js";
 
 // Node ≥22 exposes a global `localStorage` getter that returns undefined
 // unless --localstorage-file is passed. Vitest's jsdom env can't overwrite
@@ -22,7 +23,8 @@ if (typeof globalThis.localStorage === "undefined") {
 }
 
 process.env.NODE_ENV ??= "test";
-process.env.DATABASE_URL ??= "postgresql://test:test@localhost:5432/test";
+process.env.DATABASE_URL ??= "postgresql://test:test@localhost:5434/test";
+assertTestDatabaseUrl(process.env.DATABASE_URL);
 process.env.BETTER_AUTH_SECRET ??= "test-secret-at-least-thirty-two-chars-long";
 process.env.AI_ENCRYPTION_KEY ??= "test-aes-key-at-least-thirty-two-chars-ok";
 
