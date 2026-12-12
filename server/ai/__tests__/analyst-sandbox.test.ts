@@ -170,14 +170,14 @@ async function dropOwnedInDatabase(
 
   try {
     for (const role of roles) {
-      const roleExists = await cleaner.query(
-        "SELECT 1 FROM pg_roles WHERE rolname = $1",
-        [role]
-      );
-      if (roleExists.rowCount === 0) {
-        continue;
-      }
       try {
+        const roleExists = await cleaner.query(
+          "SELECT 1 FROM pg_roles WHERE rolname = $1",
+          [role]
+        );
+        if (roleExists.rowCount === 0) {
+          continue;
+        }
         await cleaner.query(`REASSIGN OWNED BY "${role}" TO CURRENT_USER`);
         await cleaner.query(`DROP OWNED BY "${role}"`);
       } catch (error) {

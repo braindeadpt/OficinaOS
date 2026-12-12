@@ -36,7 +36,7 @@ export default defineConfig({
     // under parallel load the 5s default flakes (seen in pre-commit runs).
     testTimeout: 15_000,
     // Integration teardowns close several Prisma/pg clients and then drop
-    // throwaway databases/roles; under pre-commit load the 10s default flakes.
+    // throwaway databases/roles; under full-suite load the 10s default flakes.
     hookTimeout: 30_000,
     coverage: {
       provider: "v8",

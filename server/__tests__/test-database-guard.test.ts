@@ -43,6 +43,14 @@ describe("test database guard", () => {
       "postgresql://x:secret@127.evil.com:5434/test",
       'host "127.evil.com" is not loopback',
     ],
+    [
+      "postgresql://x:secret@localhost:5434/test?host=127.0.0.1",
+      'query parameter "host" overrides the connection target',
+    ],
+    [
+      "postgresql://x:secret@localhost:5434/test?port=5433",
+      'query parameter "port" overrides the connection target',
+    ],
   ])("rejects %s", (databaseUrl, reason) => {
     expect(guardError(databaseUrl)).toContain(reason);
   });

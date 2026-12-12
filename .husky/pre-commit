@@ -45,7 +45,7 @@ run_related_tests() {
   printf '%s\n' "$ALL_STAGED_FILES" |
     grep -iv '\.md$' |
     grep -E '\.(ts|tsx|js|jsx)$' |
-    grep -Ev '(^vitest\.(config|setup)\.ts$|^server/lib/test-database-guard\.ts$|\.it\.test\.ts$|^server/__tests__/(delivery-payment-atomicity|demo-reset|loaner-concurrency|seed-whatsapp-templates|setup-concurrency|task-rules-migration|whatsapp-deprecation-migration)\.test\.ts$|^server/ai/__tests__/analyst-sandbox\.test\.ts$)' |
+    grep -Ev '(^vitest\.(config|setup)\.ts$|^server/lib/test-database-guard\.ts$)' |
     while IFS= read -r file; do
       if [ -f "$file" ]; then
         printf '%s\0' "$file"

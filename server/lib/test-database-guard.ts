@@ -85,6 +85,14 @@ export function assertTestDatabaseUrl(databaseUrl: string): void {
   if (port !== TEST_DB_PORT) {
     reasons.push(`port "${port}" is not ${TEST_DB_PORT}`);
   }
+  const targetOverrideKeys = new Set(
+    [...url.searchParams.keys()].map((key) => key.toLowerCase())
+  );
+  for (const key of ["host", "port"]) {
+    if (targetOverrideKeys.has(key)) {
+      reasons.push(`query parameter "${key}" overrides the connection target`);
+    }
+  }
   if (!isTestDatabaseName(databaseName)) {
     reasons.push(
       `database "${databaseName || "(empty)"}" does not have a test name`
@@ -100,5 +108,37 @@ export function assertTestDatabaseUrl(databaseUrl: string): void {
         "(starts with 'test', ends with '_test', or contains '_it_'). " +
         "Start it with `bun run test:db:up`."
     );
+  }
+}
+
+export async function assertCiDatabaseReachable(
+  databaseUrl: string
+): Promise<void> {
+  const { Client } = await import("pg");
+  const probe = new Client({
+    connectionString: databaseUrl,
+    connectionTimeoutMillis: 5000,
+  });
+  try {
+    await probe.connect();
+  } catch (error) {
+    const code =
+      typeof error === "object" && error !== null && "code" in error
+        ? String((error as { code?: unknown }).code)
+        : "";
+    const message = error instanceof Error ? error.message : String(error);
+    const detail =
+      [code, message].filter(Boolean).join(": ") || "unknown error";
+    throw new Error(
+      "Refusing to run tests in CI: the test PostgreSQL cluster is " +
+        `unreachable (${detail}). Database-backed integration tests probe ` +
+        "the cluster and skip when it is down; in CI that skip would hide " +
+        "the failure, so the suite fails here instead. Check the PostgreSQL " +
+        "service health in the workflow."
+    );
+  } finally {
+    await probe.end().catch(() => {
+      // best-effort cleanup
+    });
   }
 }
