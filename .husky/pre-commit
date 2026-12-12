@@ -41,6 +41,7 @@ run_step lint bun run check
 run_step typecheck bun run typecheck
 
 run_related_tests() {
+  related_files=$(mktemp)
   printf '%s\n' "$ALL_STAGED_FILES" |
     grep -iv '\.md$' |
     grep -E '\.(ts|tsx|js|jsx)$' |
@@ -49,8 +50,20 @@ run_related_tests() {
       if [ -f "$file" ]; then
         printf '%s\0' "$file"
       fi
-    done |
-    xargs -0 -r bunx vitest related --project unit --run --passWithNoTests
+    done > "$related_files"
+
+  if [ -s "$related_files" ]; then
+    if xargs -0 bunx vitest related --project unit --run --passWithNoTests < "$related_files"; then
+      status=0
+    else
+      status=$?
+    fi
+  else
+    echo "No related unit test files; skipping Vitest."
+    status=0
+  fi
+  rm -f "$related_files"
+  return $status
 }
 
 # The full suite is intentionally CI-only. Locally, run only unit tests

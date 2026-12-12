@@ -298,6 +298,8 @@ If the container is not running, database-backed integration tests log a warning
 Refusing to run tests with DATABASE_URL "postgresql://x:***@localhost:5432/oficinaos_cloud": port "5432" is not 5434; database "oficinaos_cloud" does not have a test name.
 ```
 
+The project `.env` does not trigger this — Vitest does not read it, so the disposable default applies. The refusal comes from a `DATABASE_URL` exported in your shell (or injected by another tool). Remove it for the test run (`unset DATABASE_URL` in bash, or start a fresh shell) rather than editing `.env`; if you intentionally want a different test cluster, the URL must stay on loopback port 5434 with a test database name.
+
 ### Local hook vs CI test scope
 
 The pre-commit hook formats and lints the staged files, typechecks the repo, and runs `vitest related --project unit` only for staged non-Markdown files. Integration tests never run in the hook; the full suite, including integration, runs in CI and is required before merge. Documentation-only commits skip Vitest. Global test infrastructure files (`vitest.config.ts`/`vitest.setup.ts`) are validated by CI rather than expanding local `related` into nearly the whole suite. The full `bun run test` suite is intentionally CI-only; run it locally only when you need that extra confidence.
