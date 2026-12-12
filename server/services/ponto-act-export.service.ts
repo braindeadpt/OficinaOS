@@ -26,6 +26,8 @@ import {
  * entitlements — a retenção legal de 5 anos sobrevive ao fim do Pro.
  */
 
+const MS_PER_MINUTE = 60_000;
+
 const USER_SELECT = {
   id: true,
   name: true,
@@ -187,7 +189,7 @@ function pauseMinutesForDay(args: {
         : dayEnd.getTime();
     pauseMs += Math.max(0, cutoff - openPauseMs);
   }
-  return Math.round(pauseMs / 60_000);
+  return Math.round(pauseMs / MS_PER_MINUTE);
 }
 
 function groupRangeRows(rows: ActEntryRow[], tz: string) {
