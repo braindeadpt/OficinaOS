@@ -1,3 +1,5 @@
+name: oficinaos-test
+
 services:
   test-db:
     image: postgres:16
