@@ -242,6 +242,26 @@ bun run fix          # auto-fix lint
 bun run db:studio    # Prisma Studio
 ```
 
+### Base de dados de testes descartável
+
+Os testes de integração criam e apagam bases de dados/roles descartáveis. Não devem partilhar os clusters PostgreSQL de desenvolvimento, da Cloud ou da app instalada, por isso as corridas locais usam um contentor Postgres 16 dedicado:
+
+```bash
+bun run test:db:up
+```
+
+O contentor escuta em `127.0.0.1:5434` com `postgresql://test:test@localhost:5434/test`; o Vitest usa esse URL por defeito quando `DATABASE_URL` não está definido. Repõe ou para o contentor com `bun run test:db:reset` / `bun run test:db:down`.
+
+Se o contentor não estiver ligado, os testes de integração que precisam de base de dados registam um aviso e são saltados. Se `DATABASE_URL` apontar para outro sítio — porta errada, host não-loopback ou nome sem marcador de teste — o Vitest recusa arrancar e imprime o URL recusado com a password escondida, por exemplo:
+
+```text
+Refusing to run tests with DATABASE_URL "postgresql://x:***@localhost:5432/oficinaos_cloud": port "5432" is not 5434; database "oficinaos_cloud" does not have a test name.
+```
+
+### Âmbito dos testes: hook local vs CI
+
+O pre-commit formata e analisa os ficheiros staged, faz typecheck ao repositório e corre `vitest related --project unit` apenas para os ficheiros staged que não sejam Markdown. Os testes de integração nunca correm no hook; a suite completa, incluindo integração, corre no CI e é obrigatória antes do merge. Commits só de documentação saltam o Vitest. Ficheiros globais de infraestrutura de testes (`vitest.config.ts`/`vitest.setup.ts`) são validados no CI em vez de expandirem o `related` local para quase toda a suite. A suite completa `bun run test` corre intencionalmente só no CI; corre-a localmente apenas quando precisares dessa confiança extra.
+
 ## Traduções e i18n
 
 Os locales ficam em `src/i18n/locales/` (`pt`, `en`, `fr`). Fluxo para strings novas:

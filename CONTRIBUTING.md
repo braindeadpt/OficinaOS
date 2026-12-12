@@ -86,11 +86,11 @@ bun run db:studio    # Prisma Studio
 ### Before every commit
 
 1. `bun run check` passes (zero warnings — we don't suppress lints).
-2. `bun run test` passes.
-3. No new TypeScript errors.
+2. `bun run typecheck` passes.
+3. `vitest related --project unit` passes for the staged non-Markdown files.
 4. Your changes are scoped to one concern. Don't refactor adjacent code unless your change needs it.
 
-A `husky` pre-commit hook runs these for you, but please run them locally before pushing — failed CI is slow feedback.
+A `husky` pre-commit hook formats the staged files and runs these checks for you. Integration tests never run in the hook; the full suite, including integration, runs in CI and is required before merge. Commits that only stage `.md` files skip Vitest. Global test infrastructure files (`vitest.config.ts`/`vitest.setup.ts`) are validated by CI rather than expanding local `related` into nearly the whole suite. The full `bun run test` suite is intentionally CI-only; run it locally when a change needs that extra confidence — failed CI is slow feedback.
 
 ## Project conventions
 

@@ -1,18 +1,32 @@
 #!/bin/sh
 set -e
 
-bun run test
+run_step() {
+  label=$1
+  shift
+  start=$(date +%s)
+  if "$@"; then
+    status=0
+  else
+    status=$?
+  fi
+  end=$(date +%s)
+  echo "pre-commit step: ${label} took $((end - start))s (exit $status)"
+  return $status
+}
 
-# Check if there are any staged files
+# Check if there are any staged files. Formatting keeps the original ACMR
+# filter; related-test selection additionally ignores files that no longer
+# exist (deletions).
+ALL_STAGED_FILES=$(git diff --cached --name-only)
 STAGED_FILES=$(git diff --cached --name-only --diff-filter=ACMR)
-if [ -z "$STAGED_FILES" ]; then
-  echo "No staged files to format"
+if [ -z "$ALL_STAGED_FILES" ]; then
+  echo "No staged files"
   exit 0
 fi
 
-# Run formatter
-bun run fix
-FORMAT_EXIT_CODE=$?
+# Run formatter first so lint/typecheck/tests see the final contents.
+run_step format bun run fix
 
 # Re-stage files that were already staged
 echo "$STAGED_FILES" | while IFS= read -r file; do
@@ -21,9 +35,43 @@ echo "$STAGED_FILES" | while IFS= read -r file; do
   fi
 done
 
-if [ $FORMAT_EXIT_CODE -ne 0 ]; then
-  echo "Ultracite found issues that could not be auto-fixed."
-  exit $FORMAT_EXIT_CODE
-fi
-
 echo "✨ Files formatted by Ultracite"
+
+run_step lint bun run check
+run_step typecheck bun run typecheck
+
+run_related_tests() {
+  related_files=$(mktemp)
+  printf '%s\n' "$ALL_STAGED_FILES" |
+    grep -iv '\.md$' |
+    grep -E '\.(ts|tsx|js|jsx)$' |
+    grep -Ev '(^vitest\.(config|setup)\.ts$|^server/lib/test-database-guard\.ts$)' |
+    while IFS= read -r file; do
+      if [ -f "$file" ]; then
+        printf '%s\0' "$file"
+      fi
+    done > "$related_files"
+
+  if [ -s "$related_files" ]; then
+    if xargs -0 bunx vitest related --project unit --run --passWithNoTests < "$related_files"; then
+      status=0
+    else
+      status=$?
+    fi
+  else
+    echo "No related unit test files; skipping Vitest."
+    status=0
+  fi
+  rm -f "$related_files"
+  return $status
+}
+
+# The full suite is intentionally CI-only. Locally, run only unit tests
+# related to staged non-Markdown files; integration tests never run here and
+# global test infrastructure is left for CI because it makes almost every
+# test "related". Documentation-only commits skip Vitest.
+if printf '%s\n' "$ALL_STAGED_FILES" | grep -iqv '\.md$'; then
+  run_step vitest-related run_related_tests
+else
+  echo "Only Markdown files staged; skipping related tests."
+fi
