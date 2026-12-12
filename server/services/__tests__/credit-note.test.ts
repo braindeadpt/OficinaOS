@@ -15,13 +15,28 @@ vi.mock("../invoicing.service.js", async (importOriginal) => {
   const original = await importOriginal<Record<string, unknown>>();
   return {
     ...original,
+    acquireInvoicingWriteAuthorization: vi.fn(async () => vi.fn()),
     loadCreditNoteProviderConfig: vi.fn(async () => ({
       provider: mocks.provider,
     })),
+    withInvoicingWriteGuard: vi.fn(
+      async (
+        acquire: () => Promise<() => void>,
+        write: () => Promise<unknown>
+      ) => {
+        const release = await acquire();
+        try {
+          return await write();
+        } finally {
+          release();
+        }
+      }
+    ),
   };
 });
 
 import { AppError } from "@shared/errors/app-error.js";
+import { createCreditNoteSchema } from "../../../shared/schemas/credit-note.schema.js";
 import {
   createCreditNoteForJob,
   createCreditNoteForSale,
@@ -130,7 +145,28 @@ function fakePrisma(overrides: Record<string, unknown> = {}) {
     ),
     creditNote: {
       count: vi.fn(async () => state.creditNotes.length),
+      findFirst: vi.fn(
+        async ({ where }: { where: { status?: string } } = { where: {} }) =>
+          state.creditNotes.find(
+            (note) => !where.status || note.status === where.status
+          ) ?? null
+      ),
       findUnique: vi.fn(async () => null),
+      update: vi.fn(
+        ({
+          data,
+          where,
+        }: {
+          data: Record<string, unknown>;
+          where: { id: string };
+        }) => {
+          const row = state.creditNotes.find((note) => note.id === where.id);
+          if (row) {
+            Object.assign(row, data);
+          }
+          return Promise.resolve(row);
+        }
+      ),
     },
     sale: {
       findUnique: vi.fn(async () => saleEntity()),
@@ -335,5 +371,146 @@ describe("credit-note.service — reparação", () => {
     expect(state.payments).toHaveLength(1);
     expect(state.payments[0]).toMatchObject({ method: "MBWAY", jobId: "j1" });
     expect(state.payments[0].amount).toBeCloseTo(-24.6, 2);
+  });
+});
+
+describe("credit-note.service — regra de fecho da revisão", () => {
+  const input = {
+    lines: [{ lineIndex: 1, quantity: 2 }],
+    reason: "Artigo com defeito",
+    returnStock: true,
+  };
+
+  it("a escrita fiscal corre dentro da guarda de configuração", async () => {
+    const { acquireInvoicingWriteAuthorization } = await import(
+      "../invoicing.service.js"
+    );
+    vi.mocked(acquireInvoicingWriteAuthorization).mockRejectedValueOnce(
+      new AppError("INVOICING_NOT_CONFIGURED")
+    );
+    const { prisma, state } = fakePrisma();
+    await expect(
+      createCreditNoteForSale(prisma, "s1", input, "u1", log)
+    ).rejects.toMatchObject({ code: "INVOICING_NOT_CONFIGURED" });
+    // A desativação concorrente impediu o POST — e nada se regista localmente.
+    expect(mocks.provider.createCreditNote).not.toHaveBeenCalled();
+    expect(state.creditNotes).toHaveLength(0);
+    expect(state.movements).toHaveLength(0);
+    expect(state.salePayments).toHaveLength(0);
+  });
+
+  it("nota de todas as linhas totaliza exatamente o documento (resto de 1 cêntimo)", async () => {
+    // 3 linhas de 2,71€ + IVA 23%: brutos de 333,33… cêntimos cada — o
+    // arredondamento independente por linha ficava 1 cêntimo aquém do total.
+    mocks.provider.getDocument.mockImplementation(async () => ({
+      externalId: "doc-1",
+      kind: "FR",
+      lines: [
+        { description: "A", quantity: 1, taxRateValue: 23, unitPriceNet: 2.71 },
+        { description: "B", quantity: 1, taxRateValue: 23, unitPriceNet: 2.71 },
+        { description: "C", quantity: 1, taxRateValue: 23, unitPriceNet: 2.71 },
+      ],
+      netTotal: 8.13,
+      number: "FR 1",
+      taxTotal: 1.87,
+    }));
+    const { prisma, state } = fakePrisma({
+      sale: {
+        findUnique: vi.fn(async () => ({
+          ...saleEntity(),
+          items: [
+            { name: "A", partId: null, quantity: 1, unitPrice: 3.33 },
+            { name: "B", partId: null, quantity: 1, unitPrice: 3.33 },
+            { name: "C", partId: null, quantity: 1, unitPrice: 3.33 },
+          ],
+        })),
+      },
+    });
+    const { note } = await createCreditNoteForSale(
+      prisma,
+      "s1",
+      {
+        lines: [
+          { lineIndex: 0, quantity: 1 },
+          { lineIndex: 1, quantity: 1 },
+          { lineIndex: 2, quantity: 1 },
+        ],
+        reason: "Devolução total",
+        returnStock: false,
+      },
+      "u1",
+      log
+    );
+    // 10,00€ exatos — nem 9,99€ nem 10,01€.
+    expect(note.creditTotalCents).toBe(1000);
+    const linesJson = note.lines as { amountCents: number }[];
+    expect(linesJson.reduce((sum, line) => sum + line.amountCents, 0)).toBe(
+      1000
+    );
+    expect(state.salePayments[0].amount).toBeCloseTo(-10, 2);
+  });
+
+  it("repetição após resultado incerto usa a mesma referência e não duplica efeitos", async () => {
+    const { ProviderError } = await import("../invoicing/provider.js");
+    mocks.provider.createCreditNote
+      .mockImplementationOnce(() => {
+        throw new ProviderError({ ambiguous: true, kind: "ambiguous" });
+      })
+      .mockImplementationOnce(async () => ({
+        document: { externalId: "nc-1", number: "NC 9" },
+      }));
+    const { prisma, state } = fakePrisma();
+
+    const first = await createCreditNoteForSale(prisma, "s1", input, "u1", log);
+    expect(first.note.status).toBe("issuing");
+    expect(state.creditNotes).toHaveLength(1);
+    expect(state.salePayments).toHaveLength(1);
+    expect(state.stock.get("part-capa")).toBe(7);
+
+    const second = await createCreditNoteForSale(
+      prisma,
+      "s1",
+      input,
+      "u1",
+      log
+    );
+    expect(second.note.status).toBe("issued");
+    // A mesma identidade: as duas chamadas levaram a referência VND-1-NC1.
+    const references = mocks.provider.createCreditNote.mock.calls.map(
+      (call) =>
+        (call as unknown as [string, string, { reference: string }])[2]
+          .reference
+    );
+    expect(references).toEqual(["VND-1-NC1", "VND-1-NC1"]);
+    // Uma única nota, efeitos registados uma única vez.
+    expect(state.creditNotes).toHaveLength(1);
+    expect(state.salePayments).toHaveLength(1);
+    expect(state.stock.get("part-capa")).toBe(7);
+  });
+
+  it("repetição com seleção diferente é recusada até reconciliar", async () => {
+    const { ProviderError } = await import("../invoicing/provider.js");
+    mocks.provider.createCreditNote.mockImplementationOnce(() => {
+      throw new ProviderError({ ambiguous: true, kind: "ambiguous" });
+    });
+    const { prisma } = fakePrisma();
+    await createCreditNoteForSale(prisma, "s1", input, "u1", log);
+    await expect(
+      createCreditNoteForSale(
+        prisma,
+        "s1",
+        { ...input, lines: [{ lineIndex: 1, quantity: 1 }] },
+        "u1",
+        log
+      )
+    ).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+  });
+
+  it("returnStock em falta é rejeitado pelo validador", () => {
+    const result = createCreditNoteSchema.safeParse({
+      lines: [{ lineIndex: 0, quantity: 1 }],
+      reason: "Sem decisão de stock",
+    });
+    expect(result.success).toBe(false);
   });
 });

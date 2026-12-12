@@ -1,4 +1,4 @@
-import type { PrismaClient } from "@generated/client";
+import type { CreditNote, PrismaClient } from "@generated/client";
 import { AppError, isAppError } from "@shared/errors/app-error.js";
 import type { FastifyBaseLogger } from "fastify";
 import { getOrCreateShopSettings } from "../repositories/settings.repository.js";
@@ -9,7 +9,11 @@ import type {
   ExternalDocumentLine,
 } from "./invoicing/provider.js";
 import { ProviderError } from "./invoicing/provider.js";
-import { loadCreditNoteProviderConfig } from "./invoicing.service.js";
+import {
+  acquireInvoicingWriteAuthorization,
+  loadCreditNoteProviderConfig,
+  withInvoicingWriteGuard,
+} from "./invoicing.service.js";
 import { markStoreDirtyIfListed } from "./storefront.service.js";
 
 export interface CreditNoteLineInput {
@@ -91,8 +95,12 @@ export function creditTotalsFromDocument(
   // de leitura além de um cêntimo relativo.
   const scale = docTotal > 0 ? docTotal / sumLines : 1;
 
-  const lineAmountsCents: number[] = [];
-  let totalCents = 0;
+  // Valor exato em cêntimos (fracionário) por linha selecionada — os
+  // arredondamentos são distribuídos pelo método do maior resto, com o
+  // índice da linha a desempatar: uma seleção de TODAS as linhas totaliza
+  // exatamente o total do documento original, nunca um cêntimo a mais ou
+  // a menos por acumulação de arredondamentos independentes.
+  const exacts: number[] = [];
   for (const selection of selections) {
     const gross = grosses[selection.lineIndex];
     const docLine = docLines[selection.lineIndex];
@@ -105,11 +113,21 @@ export function creditTotalsFromDocument(
     ) {
       return null;
     }
-    const amount = Math.round(
-      gross * (selection.quantity / docQty) * scale * 100
-    );
-    lineAmountsCents.push(amount);
-    totalCents += amount;
+    exacts.push(gross * (selection.quantity / docQty) * scale * 100);
+  }
+  const totalCents = Math.round(exacts.reduce((sum, exact) => sum + exact, 0));
+  const floors = exacts.map((exact) => Math.floor(exact));
+  let remainder = totalCents - floors.reduce((sum, cents) => sum + cents, 0);
+  const order = exacts
+    .map((exact, index) => ({ fraction: exact - Math.floor(exact), index }))
+    .sort((a, b) => b.fraction - a.fraction || a.index - b.index);
+  const lineAmountsCents = [...floors];
+  for (const { index } of order) {
+    if (remainder <= 0) {
+      break;
+    }
+    lineAmountsCents[index] += 1;
+    remainder -= 1;
   }
   return { lineAmountsCents, totalCents };
 }
@@ -199,7 +217,8 @@ async function prepareCreditNote(
   prisma: PrismaClient,
   entity: EntityData,
   entityKey: { jobId?: string; saleId?: string },
-  input: CreateCreditNoteInput
+  input: CreateCreditNoteInput,
+  config: Awaited<ReturnType<typeof loadCreditNoteProviderConfig>>
 ): Promise<PreparedCreditNote & { providerDocKind: "FR" | "FS" | "FT" }> {
   const settings = await getOrCreateShopSettings(prisma);
   if (!isModuleEnabled(settings as never, "invoicing")) {
@@ -210,7 +229,7 @@ async function prepareCreditNote(
       message: "A venda ou reparação ainda não está faturada.",
     });
   }
-  const { provider } = await loadCreditNoteProviderConfig(prisma);
+  const { provider } = config;
   if (!(provider.createCreditNote && provider.listCreditNotes)) {
     throw new AppError("INVOICING_CAPABILITY_UNAVAILABLE");
   }
@@ -367,26 +386,59 @@ async function createCreditNoteForEntity(input: {
   userId: string;
 }) {
   const { prisma } = input;
+
+  // Uma nota em «issuing» é uma operação com desfecho incógnito: enquanto
+  // não reconciliar, NÃO se cria operação nova. A repetição do mesmo pedido
+  // retoma a mesma identidade — a referência é a chave de idempotência no
+  // serviço de faturação, por isso a escrita efetiva acontece uma única vez.
+  const pending = await prisma.creditNote.findFirst({
+    where: { ...input.entityKey, status: "issuing" },
+  });
+  if (pending) {
+    return resumeCreditNoteEmission({
+      entity: input.entity,
+      entityKey: input.entityKey,
+      input: input.input,
+      log: input.log,
+      pending,
+      prisma,
+      userId: input.userId,
+    });
+  }
+
+  const config = await loadCreditNoteProviderConfig(prisma);
   const prepared = await prepareCreditNote(
     prisma,
     input.entity,
     input.entityKey,
-    input.input
+    input.input,
+    config
   );
-  const { provider } = await loadCreditNoteProviderConfig(prisma);
+  const { provider } = config;
   const refundMethod = predominantPaymentMethod(input.entity.payments);
 
   let issuedDocument: ExternalDocument | null = null;
   let issuanceId: string | null = null;
   let ambiguous = false;
   try {
-    const created = await provider.createCreditNote?.(
-      input.entity.invoiceDocId as string,
-      prepared.providerDocKind,
-      {
-        lines: input.input.lines,
-        reason: input.input.reason,
-        reference: prepared.reference,
+    const created = await withInvoicingWriteGuard(
+      () =>
+        acquireInvoicingWriteAuthorization(prisma, provider, config, {
+          ambiguousOnFailure: true,
+        }),
+      () => {
+        if (!provider.createCreditNote) {
+          throw new AppError("INVOICING_CAPABILITY_UNAVAILABLE");
+        }
+        return provider.createCreditNote(
+          input.entity.invoiceDocId as string,
+          prepared.providerDocKind,
+          {
+            lines: input.input.lines,
+            reason: input.input.reason,
+            reference: prepared.reference,
+          }
+        );
       }
     );
     issuedDocument = created?.document ?? null;
@@ -419,6 +471,106 @@ async function createCreditNoteForEntity(input: {
     userId: input.userId,
   });
   return { ambiguous, note };
+}
+
+/** Retoma a emissão de uma nota ficou incógnita. A seleção, o motivo e a
+ * decisão de stock TÊM de ser os da operação original — qualquer diferença
+ * é uma operação nova, proibida até à reconciliação. A referência é a
+ * mesma: o serviço de faturação deduplica pela chave de idempotência e a
+ * escrita efetiva acontece uma única vez. Os efeitos locais já estão
+ * registados e NUNCA se repetem aqui. */
+async function resumeCreditNoteEmission(input: {
+  entity: EntityData;
+  entityKey: { jobId?: string; saleId?: string };
+  input: CreateCreditNoteInput;
+  log: FastifyBaseLogger;
+  pending: CreditNote;
+  prisma: PrismaClient;
+  userId: string;
+}) {
+  const { pending, prisma } = input;
+  const pendingLines = Array.isArray(pending.lines)
+    ? (pending.lines as { lineIndex: number; quantity: number }[])
+    : [];
+  const sameLines =
+    pendingLines.length === input.input.lines.length &&
+    pendingLines.every((line) =>
+      input.input.lines.some(
+        (candidate) =>
+          candidate.lineIndex === line.lineIndex &&
+          candidate.quantity === line.quantity
+      )
+    );
+  if (
+    !sameLines ||
+    pending.reason !== input.input.reason ||
+    pending.returnStock !== input.input.returnStock
+  ) {
+    throw new AppError("VALIDATION_ERROR", {
+      message:
+        "Há uma nota de crédito por reconciliar neste documento — resolve o estado dela antes de uma operação nova.",
+    });
+  }
+
+  const config = await loadCreditNoteProviderConfig(prisma);
+  const { provider } = config;
+  if (!provider.createCreditNote) {
+    throw new AppError("INVOICING_CAPABILITY_UNAVAILABLE");
+  }
+  const docKind = input.entity.invoiceDocType as "FR" | "FS" | "FT";
+  let issuedDocument: ExternalDocument | null = null;
+  let issuanceId: string | null = null;
+  let ambiguous = false;
+  try {
+    const created = await withInvoicingWriteGuard(
+      () =>
+        acquireInvoicingWriteAuthorization(prisma, provider, config, {
+          ambiguousOnFailure: true,
+        }),
+      () => {
+        if (!provider.createCreditNote) {
+          throw new AppError("INVOICING_CAPABILITY_UNAVAILABLE");
+        }
+        return provider.createCreditNote(
+          input.entity.invoiceDocId as string,
+          docKind,
+          {
+            lines: input.input.lines,
+            reason: input.input.reason,
+            reference: pending.reference,
+          }
+        );
+      }
+    );
+    issuedDocument = created?.document ?? null;
+    issuanceId = created?.issuanceId ?? null;
+  } catch (err) {
+    if (err instanceof ProviderError && err.ambiguous) {
+      ambiguous = true;
+    } else if (isAppError(err) && err.details?.ambiguous === true) {
+      ambiguous = true;
+    } else {
+      throw err;
+    }
+  }
+
+  if (ambiguous) {
+    input.log.warn(
+      { reference: pending.reference },
+      "credit note re-emission still uncertain — stays reconciling"
+    );
+    return { ambiguous: true, note: pending };
+  }
+  const note = await prisma.creditNote.update({
+    data: {
+      creditDocId: issuedDocument?.externalId ?? null,
+      creditDocNumber: issuedDocument?.number ?? null,
+      creditIssuanceId: issuanceId,
+      status: "issued",
+    },
+    where: { id: pending.id },
+  });
+  return { ambiguous: false, note };
 }
 
 async function loadSaleEntity(

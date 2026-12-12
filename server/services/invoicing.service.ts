@@ -285,7 +285,7 @@ async function callProvider<T>(call: () => Promise<T>): Promise<T> {
  * criação. Exportada em nome próprio para o serviço de NCs. */
 export function loadCreditNoteProviderConfig(
   prisma: PrismaClient
-): Promise<{ provider: InvoicingProvider }> {
+): Promise<InvoicingConfigSnapshot> {
   return loadInvoicingConfig(prisma);
 }
 
@@ -490,7 +490,7 @@ async function assertInvoicingWriteAuthorization(
  * devolve depois da escrita fiscal começar/terminar no chamador. Assim, uma
  * desativação que ganhe o mutex primeiro é sempre vista pela validação; uma
  * escrita que já esteja dentro do mutex começou antes da desativação. */
-async function acquireInvoicingWriteAuthorization(
+export async function acquireInvoicingWriteAuthorization(
   prisma: PrismaClient,
   provider: InvoicingProvider,
   snapshot: InvoicingConfigSnapshot,
@@ -511,7 +511,7 @@ async function acquireInvoicingWriteAuthorization(
   }
 }
 
-async function withInvoicingWriteGuard<T>(
+export async function withInvoicingWriteGuard<T>(
   acquireGuard: () => Promise<() => void>,
   write: () => Promise<T>
 ): Promise<T> {

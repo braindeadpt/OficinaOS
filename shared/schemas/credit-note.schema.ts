@@ -14,7 +14,7 @@ export const createCreditNoteSchema = z.object({
     .min(1)
     .max(200),
   reason: z.string().trim().min(1).max(200),
-  returnStock: z.boolean().default(true),
+  returnStock: z.boolean(),
 });
 
 export type CreateCreditNoteSchemaInput = z.infer<
