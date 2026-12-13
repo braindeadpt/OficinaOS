@@ -15,6 +15,7 @@ import {
 } from "../repositories/payment.repository.js";
 import { isJobInvoiceLocked } from "../utils/job-mutations.js";
 import { createAuditLog } from "./audit.service.js";
+import { computeCollectibleBalanceDueCents } from "./balance.service.js";
 import { resettleJobIssuanceLock } from "./invoicing.service.js";
 
 export interface JobBalance {
@@ -23,10 +24,12 @@ export interface JobBalance {
 }
 
 /**
- * Balance due = (parts + repairs) - deposit - payments.
- * Negative totals (e.g. refund lines) are floored at zero for display.
+ * Balance due = (parts + repairs) − desconto faturado − créditos − sinal −
+ * pagamentos líquidos. Negative totals (e.g. refund lines) are floored at
+ * zero for display.
  */
 export function computeJobBalance(job: {
+  creditNotes?: { creditTotalCents: number }[];
   depositAmount?: { toNumber: () => number } | null;
   /** Desconto global aplicado no documento fiscal (cêntimos) — o saldo
    * mede-se contra o total faturado, não contra a soma das linhas. */
@@ -44,17 +47,17 @@ export function computeJobBalance(job: {
     (s, p) => s + p.amount.toNumber(),
     0
   );
-  const deposit = job.depositAmount?.toNumber() ?? 0;
-  const invoiceDiscount = (job.invoiceDiscountCents ?? 0) / 100;
-  // Arredondado ao cêntimo: um resíduo de vírgula flutuante (ex.: 0,004 €)
-  // não é saldo real — sem isto, a entrega gravava um «pagamento» de 0 €.
   const balanceDue =
-    Math.round(
-      Math.max(
-        0,
-        partsSum + repairsSum - invoiceDiscount - deposit - paidTotal
-      ) * 100
-    ) / 100;
+    computeCollectibleBalanceDueCents({
+      creditedCents: (job.creditNotes ?? []).reduce(
+        (sum, note) => sum + note.creditTotalCents,
+        0
+      ),
+      depositCents: Math.round((job.depositAmount?.toNumber() ?? 0) * 100),
+      invoiceDiscountCents: job.invoiceDiscountCents ?? 0,
+      paidCents: Math.round(paidTotal * 100),
+      totalCents: Math.round((partsSum + repairsSum) * 100),
+    }) / 100;
   return { balanceDue, paidTotal };
 }
 
@@ -121,6 +124,7 @@ export async function add(
       const fresh = await tx.job.findUnique({
         where: { id: jobId },
         select: {
+          creditNotes: { select: { creditTotalCents: true } },
           depositAmount: true,
           invoiceDiscountCents: true,
           payments: { select: { amount: true } },
@@ -344,6 +348,7 @@ export async function settlePaymentOnDelivery(
     const fresh = await tx.job.findUnique({
       where: { id: jobId },
       select: {
+        creditNotes: { select: { creditTotalCents: true } },
         depositAmount: true,
         invoiceDiscountCents: true,
         payments: { select: { amount: true } },

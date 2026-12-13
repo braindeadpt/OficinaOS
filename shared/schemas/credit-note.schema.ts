@@ -1,3 +1,4 @@
+import { PaymentMethod } from "@shared/constants";
 import { z } from "zod";
 
 /** Pedido de nota de crédito: seleção de linhas do documento original por
@@ -15,6 +16,16 @@ export const createCreditNoteSchema = z
       .min(1)
       .max(200),
     reason: z.string().trim().min(1).max(200),
+    refundMethod: z
+      .enum([
+        PaymentMethod.CASH,
+        PaymentMethod.CARD,
+        PaymentMethod.TRANSFER,
+        PaymentMethod.MB_WAY,
+        PaymentMethod.MULTIBANCO,
+        PaymentMethod.OTHER,
+      ])
+      .optional(),
     returnStock: z.boolean(),
   })
   .superRefine((value, ctx) => {

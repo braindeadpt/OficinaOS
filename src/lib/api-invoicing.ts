@@ -140,6 +140,7 @@ export async function createSaleCreditNote(
   input: {
     lines: CreditNoteLineSelection[];
     reason: string;
+    refundMethod?: string;
     returnStock: boolean;
   }
 ): Promise<CreditNote> {
@@ -154,6 +155,7 @@ export async function createJobCreditNote(
   input: {
     lines: CreditNoteLineSelection[];
     reason: string;
+    refundMethod?: string;
     returnStock: boolean;
   }
 ): Promise<CreditNote> {

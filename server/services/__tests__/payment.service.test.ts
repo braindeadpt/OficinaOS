@@ -66,6 +66,28 @@ describe("computeJobBalance", () => {
     expect(balanceDue).toBe(0);
   });
 
+  it("subtracts credit notes so a credited paid invoice reaches zero", () => {
+    const { balanceDue } = computeJobBalance({
+      creditNotes: [{ creditTotalCents: 2000 }],
+      depositAmount: null,
+      payments: [{ amount: { toNumber: () => 80 } }],
+      partsUsed: [{ totalCost: { toNumber: () => 100 } }],
+      repairs: [],
+    });
+    expect(balanceDue).toBe(0);
+  });
+
+  it("keeps the unpaid remainder of a partially credited invoice", () => {
+    const { balanceDue } = computeJobBalance({
+      creditNotes: [{ creditTotalCents: 2000 }],
+      depositAmount: null,
+      payments: [],
+      partsUsed: [{ totalCost: { toNumber: () => 100 } }],
+      repairs: [],
+    });
+    expect(balanceDue).toBe(80);
+  });
+
   it("treats missing deposit as zero", () => {
     const { balanceDue } = computeJobBalance({
       ...activeJob,

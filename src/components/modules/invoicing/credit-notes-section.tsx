@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import CreditNoteDialog from "@/components/modules/invoicing/credit-note-dialog";
 import { Icon } from "@/components/ui/icon";
+import { useCan } from "@/hooks/use-can";
 import { useFormatCurrency } from "@/hooks/use-format-currency";
 import {
   type CreditNote,
@@ -12,12 +13,19 @@ import {
 } from "@/lib/api-invoicing";
 import { openPdfBlankWindow } from "@/lib/open-pdf";
 
+interface PaymentLike {
+  amount: number | string | { toString(): string };
+  method: string;
+}
+
 interface CreditNotesSectionProps {
+  depositAmount?: number | string;
   docId: string;
   docType: "FR" | "FS" | "FT";
   entityId: string;
   entityKind: "job" | "sale";
   onChanged: () => void;
+  payments: PaymentLike[];
   refreshKey?: number;
 }
 
@@ -35,17 +43,20 @@ function statusIcon(status: CreditNote["status"]) {
 }
 
 export default function CreditNotesSection({
+  depositAmount = 0,
   docId,
   docType,
   entityId,
   entityKind,
   onChanged,
+  payments,
   refreshKey,
 }: CreditNotesSectionProps) {
   const { t } = useTranslation();
   const fmt = useFormatCurrency();
   const [notes, setNotes] = useState<CreditNote[] | null>(null);
   const [showDialog, setShowDialog] = useState(false);
+  const canCreatePayments = useCan({ payments: ["create"] });
 
   const load = useCallback(async () => {
     try {
@@ -100,14 +111,16 @@ export default function CreditNotesSection({
         <h3 className="font-bold font-headline text-on-surface text-sm">
           {t("credit_note.section_title")}
         </h3>
-        <button
-          className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-primary/30 bg-primary-container/40 px-3 font-bold text-primary text-xs transition-colors hover:bg-primary-container/60"
-          onClick={() => setShowDialog(true)}
-          type="button"
-        >
-          <Icon className="text-[16px]" name="assignment_return" />
-          {t("credit_note.action")}
-        </button>
+        {canCreatePayments && (
+          <button
+            className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-primary/30 bg-primary-container/40 px-3 font-bold text-primary text-xs transition-colors hover:bg-primary-container/60"
+            onClick={() => setShowDialog(true)}
+            type="button"
+          >
+            <Icon className="text-[16px]" name="assignment_return" />
+            {t("credit_note.action")}
+          </button>
+        )}
       </div>
 
       {notes && notes.length > 0 && (
@@ -127,7 +140,7 @@ export default function CreditNotesSection({
                   {statusLabel(note.status)} · {note.reason}
                 </p>
               </div>
-              {note.creditDocId && (
+              {note.creditDocId && canCreatePayments && (
                 <button
                   aria-label={t("credit_note.open_pdf")}
                   className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full text-primary transition-colors hover:bg-primary/10"
@@ -149,6 +162,11 @@ export default function CreditNotesSection({
       )}
 
       <CreditNoteDialog
+        creditedTotalCents={(notes ?? []).reduce(
+          (sum, note) => sum + note.creditTotalCents,
+          0
+        )}
+        depositAmount={depositAmount}
         docId={docId}
         docType={docType}
         entityId={entityId}
@@ -159,6 +177,7 @@ export default function CreditNotesSection({
         }}
         onClose={() => setShowDialog(false)}
         open={showDialog}
+        payments={payments}
       />
     </div>
   );

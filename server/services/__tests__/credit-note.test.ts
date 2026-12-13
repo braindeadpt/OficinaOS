@@ -40,6 +40,7 @@ import { createCreditNoteSchema } from "../../../shared/schemas/credit-note.sche
 import {
   createCreditNoteForJob,
   createCreditNoteForSale,
+  listCreditNotesForEntity,
 } from "../credit-note.service.js";
 
 const log = {
@@ -80,6 +81,7 @@ function saleEntity() {
     invoiceDocType: "FR",
     invoiceNumber: "FR 1",
     saleCode: "VND-1",
+    creditNotes: [],
     items: [
       { name: "Reparação ecrã", partId: null, quantity: 1, unitPrice: 123 },
       { name: "Capa", partId: "part-capa", quantity: 3, unitPrice: 12.3 },
@@ -95,8 +97,34 @@ function fakePrisma(overrides: Record<string, unknown> = {}) {
     salePayments: [] as Record<string, unknown>[],
     payments: [] as Record<string, unknown>[],
     stock: new Map([["part-capa", 5]]),
+    tradeIns: new Map([
+      [
+        "ti-1",
+        {
+          code: "RT-1",
+          deviceBrand: "Marca",
+          deviceModel: "Modelo",
+          purchasePrice: 50,
+          status: "SOLD",
+        },
+      ],
+    ]),
+  };
+  const updateCreditNoteRow = ({
+    data,
+    where,
+  }: {
+    data: Record<string, unknown>;
+    where: { id: string };
+  }) => {
+    const row = state.creditNotes.find((note) => note.id === where.id);
+    if (row) {
+      Object.assign(row, data);
+    }
+    return Promise.resolve(row);
   };
   const tx = {
+    $queryRaw: vi.fn(async () => []),
     partsCatalog: {
       update: vi.fn(
         ({
@@ -119,17 +147,55 @@ function fakePrisma(overrides: Record<string, unknown> = {}) {
         return Promise.resolve(data);
       }),
     },
+    tradeIn: {
+      updateMany: vi.fn(
+        ({
+          data,
+          where,
+        }: {
+          data: { status: string };
+          where: { id: string; status: string };
+        }) => {
+          const row = state.tradeIns.get(where.id) as
+            | { status: string }
+            | undefined;
+          if (!(row && row.status === where.status)) {
+            return Promise.resolve({ count: 0 });
+          }
+          row.status = data.status;
+          return Promise.resolve({ count: 1 });
+        }
+      ),
+    },
     salePayment: {
       create: vi.fn(({ data }: { data: Record<string, unknown> }) => {
         state.salePayments.push(data);
         return Promise.resolve(data);
       }),
+      findMany: vi.fn(
+        async ({ where }: { where: { reference: string; saleId?: string } }) =>
+          state.salePayments.filter(
+            (row) =>
+              row.reference === where.reference &&
+              (!where.saleId || row.saleId === where.saleId) &&
+              Number(row.amount) < 0
+          )
+      ),
     },
     payment: {
       create: vi.fn(({ data }: { data: Record<string, unknown> }) => {
         state.payments.push(data);
         return Promise.resolve(data);
       }),
+      findMany: vi.fn(
+        async ({ where }: { where: { reference: string; jobId?: string } }) =>
+          state.payments.filter(
+            (row) =>
+              row.reference === where.reference &&
+              (!where.jobId || row.jobId === where.jobId) &&
+              Number(row.amount) < 0
+          )
+      ),
     },
     creditNote: {
       create: vi.fn(({ data }: { data: Record<string, unknown> }) => {
@@ -137,11 +203,12 @@ function fakePrisma(overrides: Record<string, unknown> = {}) {
         state.creditNotes.push(row);
         return Promise.resolve(row);
       }),
+      update: vi.fn(updateCreditNoteRow),
     },
   };
   const prisma = {
     $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) =>
-      fn(tx)
+      fn({ ...prisma, ...tx })
     ),
     creditNote: {
       count: vi.fn(async () => state.creditNotes.length),
@@ -162,24 +229,16 @@ function fakePrisma(overrides: Record<string, unknown> = {}) {
           )
       ),
       findUnique: vi.fn(async () => null),
-      update: vi.fn(
-        ({
-          data,
-          where,
-        }: {
-          data: Record<string, unknown>;
-          where: { id: string };
-        }) => {
-          const row = state.creditNotes.find((note) => note.id === where.id);
-          if (row) {
-            Object.assign(row, data);
-          }
-          return Promise.resolve(row);
-        }
-      ),
+      update: vi.fn(updateCreditNoteRow),
     },
     sale: {
-      findUnique: vi.fn(async () => saleEntity()),
+      findUnique: vi.fn(async () => ({
+        ...saleEntity(),
+        creditNotes: state.creditNotes.map((note) => ({
+          creditTotalCents: note.creditTotalCents ?? 0,
+        })),
+        payments: [...saleEntity().payments, ...state.salePayments],
+      })),
     },
     job: {
       findUnique: vi.fn(async () => null),
@@ -221,19 +280,51 @@ function installTwoUnitSaleScenario() {
 }
 
 function installProvider() {
-  mocks.provider.getDocument.mockImplementation(async () => documentRows());
+  let lastCreditDocument: Record<string, unknown> | null = null;
+  mocks.provider.getDocument.mockImplementation(
+    async (_id: string, kind?: string) =>
+      kind === "NC" && lastCreditDocument ? lastCreditDocument : documentRows()
+  );
   mocks.provider.listCreditNotes.mockImplementation(async () => ({
     creditNotes: [],
     creditedByLine: [],
   }));
-  mocks.provider.createCreditNote.mockImplementation(async () => ({
-    document: { externalId: "nc-9", number: "NC 9", state: "finalized" },
-    issuanceId: "iss-9",
-  }));
+  mocks.provider.createCreditNote.mockImplementation(
+    async (
+      originalId: string,
+      originalKind: "FR" | "FS" | "FT",
+      input: { lines: { lineIndex: number; quantity: number }[] }
+    ) => {
+      const original = (await mocks.provider.getDocument(
+        originalId,
+        originalKind
+      )) as ReturnType<typeof documentRows>;
+      const lines = input.lines.map((selection) => ({
+        ...original.lines[selection.lineIndex],
+        quantity: selection.quantity,
+      }));
+      lastCreditDocument = {
+        externalId: "nc-9",
+        kind: "NC",
+        lines,
+        number: "NC 9",
+        state: "finalized",
+      };
+      return {
+        document: lastCreditDocument,
+        issuanceId: "iss-9",
+      };
+    }
+  );
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // mockImplementationOnce não consumido num teste que falha antes do POST
+  // não pode contaminar o cenário seguinte.
+  mocks.provider.createCreditNote.mockReset();
+  mocks.provider.getDocument.mockReset();
+  mocks.provider.listCreditNotes.mockReset();
   installProvider();
 });
 
@@ -339,9 +430,11 @@ describe("credit-note.service — venda", () => {
     );
     expect(note.status).toBe("issuing");
     expect(note.creditDocId).toBeNull();
-    // Mesmo incerta, a devolução física aconteceu — stock e caixa registados.
+    // Mesmo incerta, a devolução física aconteceu — mas o dinheiro só sai
+    // quando a reconciliação confirmar o total fiscal autoritativo da NC.
     expect(state.stock.get("part-capa")).toBe(7);
-    expect(state.salePayments).toHaveLength(1);
+    expect(note.creditTotalCents).toBe(0);
+    expect(state.salePayments).toHaveLength(0);
   });
 
   it("falha definitiva da Cloud não regista nada e propaga o erro", async () => {
@@ -381,6 +474,8 @@ describe("credit-note.service — reparação", () => {
           id: "j1",
           invoiceDocId: "doc-1",
           invoiceDocType: "FR",
+          creditNotes: [],
+          depositAmount: 0,
           jobCode: "REP-7",
           payments: [{ amount: 159.9, method: "MBWAY" }],
         })),
@@ -420,6 +515,22 @@ describe("credit-note.service — regra de fecho da revisão", () => {
     ...input,
     lines: [{ lineIndex: 1, quantity: 1 }],
   };
+
+  it("uma rejeição da guarda antes do POST não é tratada como resultado incerto", async () => {
+    const { acquireInvoicingWriteAuthorization } = await import(
+      "../invoicing.service.js"
+    );
+    const { prisma } = fakePrisma();
+    await createCreditNoteForSale(prisma, "s1", input, "u1", log);
+
+    const guardCall = vi.mocked(acquireInvoicingWriteAuthorization).mock
+      .calls[0];
+    expect((guardCall?.[3] ?? {}) as Record<string, unknown>).not.toMatchObject(
+      {
+        ambiguousOnFailure: true,
+      }
+    );
+  });
 
   it("a escrita fiscal corre dentro da guarda de configuração", async () => {
     const { acquireInvoicingWriteAuthorization } = await import(
@@ -492,19 +603,15 @@ describe("credit-note.service — regra de fecho da revisão", () => {
 
   it("repetição após resultado incerto usa a mesma referência e não duplica efeitos", async () => {
     const { ProviderError } = await import("../invoicing/provider.js");
-    mocks.provider.createCreditNote
-      .mockImplementationOnce(() => {
-        throw new ProviderError({ ambiguous: true, kind: "ambiguous" });
-      })
-      .mockImplementationOnce(async () => ({
-        document: { externalId: "nc-1", number: "NC 9" },
-      }));
+    mocks.provider.createCreditNote.mockImplementationOnce(() => {
+      throw new ProviderError({ ambiguous: true, kind: "ambiguous" });
+    });
     const { prisma, state } = fakePrisma();
 
     const first = await createCreditNoteForSale(prisma, "s1", input, "u1", log);
     expect(first.note.status).toBe("issuing");
     expect(state.creditNotes).toHaveLength(1);
-    expect(state.salePayments).toHaveLength(1);
+    expect(state.salePayments).toHaveLength(0);
     expect(state.stock.get("part-capa")).toBe(7);
 
     const second = await createCreditNoteForSale(
@@ -525,16 +632,31 @@ describe("credit-note.service — regra de fecho da revisão", () => {
     // Uma única nota, efeitos registados uma única vez.
     expect(state.creditNotes).toHaveLength(1);
     expect(state.salePayments).toHaveLength(1);
+    expect(state.salePayments[0].amount).toBeCloseTo(-24.6, 2);
     expect(state.stock.get("part-capa")).toBe(7);
   });
 
   it("dois cliques concorrentes na mesma devolução emitem uma única nota", async () => {
     let finishPost!: () => void;
     const postGate = new Promise<{
-      document: { externalId: string; number: string };
+      document: Record<string, unknown>;
     }>((resolve) => {
       finishPost = () =>
-        resolve({ document: { externalId: "nc-9", number: "NC 9" } });
+        resolve({
+          document: {
+            externalId: "nc-9",
+            lines: [
+              {
+                quantity: 2,
+                taxRateValue: 23,
+                unitPriceNet: 10,
+              },
+            ],
+            netTotal: 20,
+            number: "NC 9",
+            taxTotal: 4.6,
+          },
+        });
     });
     mocks.provider.createCreditNote.mockImplementationOnce(() => postGate);
     const { prisma, state } = fakePrisma();
@@ -601,10 +723,56 @@ describe("credit-note.service — regra de fecho da revisão", () => {
     );
     expect(first.note.status).toBe("issuing");
     expect(state.stock.get("part-capa")).toBe(6);
-    expect(state.salePayments).toHaveLength(1);
+    expect(state.salePayments).toHaveLength(0);
 
-    // A reconciliação posterior confirmou a emissão fiscal desta operação.
-    state.creditNotes[0].status = "issued";
+    // A reconciliação posterior confirma a emissão fiscal e só então fecha
+    // o valor local e o reembolso com o documento NC lido do serviço.
+    const ncDocument = {
+      externalId: "nc-9",
+      kind: "NC",
+      lines: [
+        {
+          description: "Capa",
+          quantity: 1,
+          taxRateValue: 23,
+          unitPriceNet: 10,
+        },
+      ],
+      netTotal: 10,
+      number: "NC 9",
+      taxTotal: 2.3,
+    };
+    const previousGetDocument =
+      mocks.provider.getDocument.getMockImplementation();
+    mocks.provider.getDocument.mockImplementation(async (id, kind) =>
+      kind === "NC"
+        ? ncDocument
+        : previousGetDocument?.(id, kind as "FR" | "FS" | "FT")
+    );
+    mocks.provider.listCreditNotes.mockImplementation(async () => ({
+      creditNotes: [
+        {
+          createdAt: "2026-01-01T10:00:00Z",
+          externalId: "nc-9",
+          issuanceId: "iss-9",
+          lines: singleUnitInput.lines,
+          number: "NC 9",
+          reference: "VND-1-NC1",
+          state: "finalized",
+        },
+      ],
+      creditedByLine: [{ lineIndex: 1, quantity: 1 }],
+    }));
+    const reconciled = await listCreditNotesForEntity(prisma, {
+      saleId: "s1",
+    });
+    expect(reconciled.items[0]).toMatchObject({
+      creditTotalCents: 1230,
+      status: "issued",
+    });
+    expect(state.salePayments).toHaveLength(1);
+    expect(state.salePayments[0].amount).toBeCloseTo(-12.3, 2);
+
     const second = await createCreditNoteForSale(
       prisma,
       "s1",
@@ -624,13 +792,9 @@ describe("credit-note.service — regra de fecho da revisão", () => {
 
   it("reconciliada como falhada, a mesma repetição retoma a referência sem efeitos novos", async () => {
     const { ProviderError } = await import("../invoicing/provider.js");
-    mocks.provider.createCreditNote
-      .mockImplementationOnce(() => {
-        throw new ProviderError({ ambiguous: true, kind: "ambiguous" });
-      })
-      .mockImplementationOnce(async () => ({
-        document: { externalId: "nc-1", number: "NC 9" },
-      }));
+    mocks.provider.createCreditNote.mockImplementationOnce(() => {
+      throw new ProviderError({ ambiguous: true, kind: "ambiguous" });
+    });
     const { prisma, state } = fakePrisma(installTwoUnitSaleScenario());
 
     const first = await createCreditNoteForSale(
@@ -642,10 +806,11 @@ describe("credit-note.service — regra de fecho da revisão", () => {
     );
     expect(first.note.status).toBe("issuing");
     expect(state.stock.get("part-capa")).toBe(6);
-    expect(state.salePayments).toHaveLength(1);
+    expect(state.salePayments).toHaveLength(0);
 
     // A reconciliação posterior marcou a primeira emissão fiscal como falhada;
-    // a devolução física e o reembolso dessa operação já existem.
+    // a devolução física já existe, sem reembolso porque nunca houve total
+    // fiscal autoritativo confirmado.
     state.creditNotes[0].status = "failed";
     const second = await createCreditNoteForSale(
       prisma,
@@ -666,6 +831,7 @@ describe("credit-note.service — regra de fecho da revisão", () => {
     expect(references).toEqual(["VND-1-NC1", "VND-1-NC1"]);
     expect(state.creditNotes).toHaveLength(1);
     expect(state.salePayments).toHaveLength(1);
+    expect(state.salePayments[0].amount).toBeCloseTo(-12.3, 2);
     expect(state.movements).toHaveLength(1);
     expect(state.stock.get("part-capa")).toBe(6);
   });
@@ -691,7 +857,7 @@ describe("credit-note.service — regra de fecho da revisão", () => {
     ).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
     expect(mocks.provider.createCreditNote).toHaveBeenCalledTimes(1);
     expect(state.creditNotes).toHaveLength(1);
-    expect(state.salePayments).toHaveLength(1);
+    expect(state.salePayments).toHaveLength(0);
     expect(state.movements).toHaveLength(1);
     expect(state.stock.get("part-capa")).toBe(6);
   });
@@ -896,5 +1062,338 @@ describe("credit-note.service — regra de fecho da revisão", () => {
       reason: "Sem decisão de stock",
     });
     expect(result.success).toBe(false);
+  });
+});
+
+function hundredEuroDocument() {
+  return {
+    externalId: "doc-100",
+    kind: "FR",
+    lines: [
+      {
+        description: "Serviço",
+        quantity: 1,
+        taxRateValue: 0,
+        unitPriceNet: 30,
+      },
+      {
+        description: "Equipamento",
+        quantity: 1,
+        taxRateValue: 0,
+        unitPriceNet: 70,
+      },
+    ],
+    netTotal: 100,
+    number: "FR 100",
+    taxTotal: 0,
+  };
+}
+
+function hundredEuroSale(payments: { amount: number; method: string }[]) {
+  return {
+    ...saleEntity(),
+    invoiceDocId: "doc-100",
+    items: [
+      { name: "Serviço", partId: null, quantity: 1, unitPrice: 30 },
+      { name: "Equipamento", partId: null, quantity: 1, unitPrice: 70 },
+    ],
+    payments,
+  };
+}
+
+const hundredEuroCreditInput = {
+  lines: [{ lineIndex: 1, quantity: 1 }],
+  reason: "Devolução do equipamento",
+  returnStock: false,
+};
+
+describe("credit-note.service — PR A dinheiro, totais e retomas", () => {
+  it.each([
+    ["fatura não paga", [], 0],
+    ["fatura paga por inteiro", [{ amount: 100, method: "CASH" }], -70],
+    ["fatura paga em parte", [{ amount: 50, method: "CASH" }], -20],
+  ] as const)("%s: o reembolso é limitado ao cobrado a mais", async (_label, payments, expectedRefund) => {
+    mocks.provider.getDocument.mockImplementation(async () =>
+      hundredEuroDocument()
+    );
+    const { prisma, state } = fakePrisma({
+      sale: { findUnique: vi.fn(async () => hundredEuroSale([...payments])) },
+    });
+
+    await createCreditNoteForSale(
+      prisma,
+      "s1",
+      hundredEuroCreditInput,
+      "u1",
+      log
+    );
+
+    if (expectedRefund === 0) {
+      expect(state.salePayments).toHaveLength(0);
+    } else {
+      expect(state.salePayments).toHaveLength(1);
+      expect(state.salePayments[0].amount).toBeCloseTo(expectedRefund, 2);
+    }
+    expect(state.creditNotes[0]).toMatchObject({ creditTotalCents: 7000 });
+  });
+
+  it.each([
+    ["reparação não paga", [], 0],
+    ["reparação paga por inteiro", [{ amount: 100, method: "CASH" }], -70],
+    ["reparação paga em parte", [{ amount: 50, method: "CASH" }], -20],
+  ] as const)("%s: o reembolso é limitado ao cobrado a mais", async (_label, payments, expectedRefund) => {
+    mocks.provider.getDocument.mockImplementation(async () =>
+      hundredEuroDocument()
+    );
+    const { prisma, state } = fakePrisma({
+      job: {
+        findUnique: vi.fn(async () => ({
+          depositAmount: 0,
+          id: "j1",
+          invoiceDocId: "doc-100",
+          invoiceDocType: "FR",
+          creditNotes: [],
+          jobCode: "REP-100",
+          payments: [...payments],
+        })),
+      },
+      jobRepair: { findMany: vi.fn(async () => [{ id: "r1", quantity: 1 }]) },
+      jobPart: {
+        findMany: vi.fn(async () => [{ partId: null, quantity: 1 }]),
+      },
+    });
+
+    await createCreditNoteForJob(
+      prisma,
+      "j1",
+      hundredEuroCreditInput,
+      "u1",
+      log
+    );
+
+    if (expectedRefund === 0) {
+      expect(state.payments).toHaveLength(0);
+    } else {
+      expect(state.payments).toHaveLength(1);
+      expect(state.payments[0].amount).toBeCloseTo(expectedRefund, 2);
+    }
+    expect(state.creditNotes[0]).toMatchObject({ creditTotalCents: 7000 });
+  });
+
+  it("reparação paga em parte: o sinal conta como dinheiro cobrado", async () => {
+    mocks.provider.getDocument.mockImplementation(async () =>
+      hundredEuroDocument()
+    );
+    const { prisma, state } = fakePrisma({
+      job: {
+        findUnique: vi.fn(async () => ({
+          depositAmount: 50,
+          id: "j1",
+          invoiceDocId: "doc-100",
+          invoiceDocType: "FR",
+          creditNotes: [],
+          jobCode: "REP-100",
+          payments: [],
+        })),
+      },
+      jobRepair: { findMany: vi.fn(async () => [{ id: "r1", quantity: 1 }]) },
+      jobPart: {
+        findMany: vi.fn(async () => [{ partId: null, quantity: 1 }]),
+      },
+    });
+
+    await createCreditNoteForJob(
+      prisma,
+      "j1",
+      hundredEuroCreditInput,
+      "u1",
+      log
+    );
+
+    expect(state.payments).toHaveLength(1);
+    expect(state.payments[0].amount).toBeCloseTo(-20, 2);
+  });
+
+  it("o total local e o reembolso vêm do documento da NC devolvido pelo serviço", async () => {
+    mocks.provider.createCreditNote.mockImplementation(async () => ({
+      document: {
+        externalId: "nc-9",
+        netTotal: 24.59,
+        number: "NC 9",
+        state: "finalized",
+        taxTotal: 0,
+      },
+      issuanceId: "iss-9",
+    }));
+    const { prisma, state } = fakePrisma();
+
+    const { note } = await createCreditNoteForSale(
+      prisma,
+      "s1",
+      {
+        lines: [{ lineIndex: 1, quantity: 2 }],
+        reason: "Artigo com defeito",
+        returnStock: false,
+      },
+      "u1",
+      log
+    );
+
+    expect(note.creditTotalCents).toBe(2459);
+    expect(state.salePayments[0].amount).toBeCloseTo(-24.59, 2);
+  });
+
+  it("documento original com total 0 € usa a mensagem clara da decisão", async () => {
+    mocks.provider.getDocument.mockImplementation(async () => ({
+      ...documentRows(),
+      netTotal: 0,
+      taxTotal: 0,
+    }));
+    const { prisma } = fakePrisma();
+
+    await expect(
+      createCreditNoteForSale(prisma, "s1", hundredEuroCreditInput, "u1", log)
+    ).rejects.toMatchObject({
+      code: "VALIDATION_ERROR",
+      details: {
+        message: "Esta fatura tem total 0 €; não há nada a creditar.",
+      },
+    });
+  });
+
+  it("retoma devolvida volta a PURCHASED com movimento RETURN próprio", async () => {
+    mocks.provider.getDocument.mockImplementation(async () =>
+      hundredEuroDocument()
+    );
+    const { prisma, state } = fakePrisma({
+      sale: {
+        findUnique: vi.fn(async () => ({
+          ...hundredEuroSale([{ amount: 100, method: "CASH" }]),
+          items: [
+            { name: "Serviço", partId: null, quantity: 1, unitPrice: 30 },
+            {
+              name: "Equipamento retomado",
+              partId: null,
+              quantity: 1,
+              tradeIn: {
+                code: "RT-1",
+                deviceBrand: "Marca",
+                deviceModel: "Modelo",
+                id: "ti-1",
+                purchasePrice: 50,
+              },
+              tradeInId: "ti-1",
+              unitPrice: 70,
+            },
+          ],
+        })),
+      },
+    });
+
+    await createCreditNoteForSale(
+      prisma,
+      "s1",
+      { ...hundredEuroCreditInput, returnStock: true },
+      "u1",
+      log
+    );
+
+    expect(state.tradeIns.get("ti-1")).toMatchObject({ status: "PURCHASED" });
+    expect(state.movements).toHaveLength(1);
+    expect(state.movements[0]).toMatchObject({
+      balanceAfter: 1,
+      partCode: "RT-1",
+      quantity: 1,
+      tradeInId: "ti-1",
+      type: "RETURN",
+    });
+  });
+
+  it("as linhas da reparação são lidas com ordenação determinística", async () => {
+    const jobRepairFindMany = vi.fn(async () => [{ id: "r1", quantity: 1 }]);
+    const jobPartFindMany = vi.fn(async () => [{ partId: null, quantity: 1 }]);
+    const { prisma } = fakePrisma({
+      job: {
+        findUnique: vi.fn(async () => ({
+          id: "j1",
+          invoiceDocId: "doc-1",
+          invoiceDocType: "FR",
+          creditNotes: [],
+          depositAmount: 0,
+          jobCode: "REP-7",
+          payments: [{ amount: 159.9, method: "CASH" }],
+        })),
+      },
+      jobPart: { findMany: jobPartFindMany },
+      jobRepair: { findMany: jobRepairFindMany },
+    });
+
+    await createCreditNoteForJob(
+      prisma,
+      "j1",
+      {
+        lines: [{ lineIndex: 1, quantity: 1 }],
+        reason: "Peça errada",
+        returnStock: false,
+      },
+      "u1",
+      log
+    );
+
+    const orderBy = [{ createdAt: "asc" }, { id: "asc" }];
+    expect(jobRepairFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({ orderBy })
+    );
+    expect(jobPartFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({ orderBy })
+    );
+  });
+
+  it("grava o método de reembolso escolhido numa venda paga por dois métodos", async () => {
+    mocks.provider.getDocument.mockImplementation(async () =>
+      hundredEuroDocument()
+    );
+    const { prisma, state } = fakePrisma({
+      sale: {
+        findUnique: vi.fn(async () =>
+          hundredEuroSale([
+            { amount: 60, method: "CASH" },
+            { amount: 40, method: "CARD" },
+          ])
+        ),
+      },
+    });
+
+    await createCreditNoteForSale(
+      prisma,
+      "s1",
+      { ...hundredEuroCreditInput, refundMethod: "CARD" } as never,
+      "u1",
+      log
+    );
+
+    expect(state.salePayments[0]).toMatchObject({ method: "CARD" });
+    expect(state.creditNotes[0]).toMatchObject({ refundMethod: "CARD" });
+  });
+
+  it("o método escolhido para o reembolso entra no pedido validado", () => {
+    const result = createCreditNoteSchema.safeParse({
+      lines: [{ lineIndex: 0, quantity: 1 }],
+      reason: "Devolução",
+      refundMethod: "CARD",
+      returnStock: false,
+    });
+    expect(result.success).toBe(true);
+    expect(
+      (result as { data?: { refundMethod?: string } }).data?.refundMethod
+    ).toBe("CARD");
+
+    const invalid = createCreditNoteSchema.safeParse({
+      lines: [{ lineIndex: 0, quantity: 1 }],
+      reason: "Devolução",
+      refundMethod: "BITCOIN",
+      returnStock: false,
+    });
+    expect(invalid.success).toBe(false);
   });
 });

@@ -1,6 +1,7 @@
 import type { PrismaClient } from "@generated/client";
 import { roles } from "@shared/permissions";
 import { resolveShopTimezone } from "../../shared/timezones";
+import { computeCollectibleBalanceDueCents } from "../services/balance.service.js";
 import {
   maskEmail,
   maskPhone,
@@ -269,6 +270,7 @@ async function getJob(
       estimatedCost: true,
       depositAmount: true,
       invoiceDiscountCents: true,
+      creditNotes: { select: { creditTotalCents: true } },
       // Cruzamento com o InvoiceXpress: número/tipo/data do documento — o
       // permalink NUNCA sai (é um link público com o documento completo).
       invoiceDocType: true,
@@ -317,7 +319,7 @@ async function getJob(
     return { error: "Reparação não encontrada", records: 0 };
   }
   // Nomes estáveis para o cliente MCP: repairName→name, partName→name.
-  const { partsUsed, repairs, payments: jobPayments, ...rest } = j;
+  const { creditNotes, partsUsed, repairs, payments: jobPayments, ...rest } = j;
   const payments = jobPayments ?? [];
   // Totais com a mesma fonte do computeJobBalance da faturação:
   // serviços (price) + peças (totalCost da linha), menos sinal e
@@ -366,13 +368,17 @@ async function getJob(
     // Mesma fórmula do computeJobBalance: o sinal desconta no saldo, não no
     // pago; o desconto faturado baixa o total certificado pelo documento.
     balanceDue:
-      Math.max(
-        0,
-        totalCents -
-          Number(rest.invoiceDiscountCents ?? 0) -
-          cents(rest.depositAmount) -
-          paidCents
-      ) / 100,
+      computeCollectibleBalanceDueCents({
+        creditedCents: (creditNotes ?? []).reduce(
+          (sum: number, note: { creditTotalCents: number }) =>
+            sum + note.creditTotalCents,
+          0
+        ),
+        depositCents: cents(rest.depositAmount),
+        invoiceDiscountCents: Number(rest.invoiceDiscountCents ?? 0),
+        paidCents,
+        totalCents,
+      }) / 100,
   };
   return { data: out, records: 1 };
 }
@@ -609,6 +615,7 @@ async function getSale(
       createdAt: true,
       invoiceNumber: true,
       invoiceDocType: true,
+      creditNotes: { select: { creditTotalCents: true } },
       invoicedAt: true,
       customer: { select: CUSTOMER_SELECT },
       items: {
@@ -633,8 +640,9 @@ async function getSale(
     0
   );
   const totalCents = Math.round(Number(s.total ?? 0) * 100);
+  const { creditNotes: saleCreditNotes, ...saleRest } = s;
   const out = {
-    ...s,
+    ...saleRest,
     customer: s.customer
       ? maskCustomer(
           s.customer as unknown as Record<string, unknown>,
@@ -642,7 +650,15 @@ async function getSale(
         )
       : null,
     paidTotal: paidCents / 100,
-    balanceDue: Math.max(0, totalCents - paidCents) / 100,
+    balanceDue:
+      computeCollectibleBalanceDueCents({
+        creditedCents: saleCreditNotes.reduce(
+          (sum, note) => sum + note.creditTotalCents,
+          0
+        ),
+        paidCents,
+        totalCents,
+      }) / 100,
   };
   return { data: out, records: 1 };
 }

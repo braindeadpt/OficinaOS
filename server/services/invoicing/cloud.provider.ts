@@ -703,6 +703,12 @@ export class CloudInvoicingProvider implements InvoicingProvider {
           throw new Error("missing document");
         }
         const row = document as ExternalDocument & { issuanceId?: string };
+        if (
+          typeof row.externalId !== "string" ||
+          row.externalId.trim().length === 0
+        ) {
+          throw new Error("missing credit note external id");
+        }
         return { document: row, issuanceId: row.issuanceId };
       }
     );
@@ -720,11 +726,31 @@ export class CloudInvoicingProvider implements InvoicingProvider {
         if (!(root && Array.isArray(root.creditNotes))) {
           throw new Error("missing credit notes");
         }
+        if (!Array.isArray(root.creditedByLine)) {
+          throw new Error("missing credited lines");
+        }
+        const creditedByLine = root.creditedByLine.map((entry) => {
+          const row = asObject(entry);
+          const lineIndex = row?.lineIndex;
+          const quantity = row?.quantity;
+          if (
+            !(
+              row &&
+              typeof lineIndex === "number" &&
+              Number.isInteger(lineIndex) &&
+              lineIndex >= 0 &&
+              typeof quantity === "number" &&
+              Number.isFinite(quantity) &&
+              quantity >= 0
+            )
+          ) {
+            throw new Error("malformed credited line");
+          }
+          return { lineIndex, quantity };
+        });
         return {
           creditNotes: root.creditNotes as CreditNoteSummary[],
-          creditedByLine: Array.isArray(root.creditedByLine)
-            ? (root.creditedByLine as { lineIndex: number; quantity: number }[])
-            : [],
+          creditedByLine,
         };
       }
     );

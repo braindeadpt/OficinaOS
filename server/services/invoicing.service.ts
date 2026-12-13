@@ -22,6 +22,7 @@ import { ambiguousIssuingKeys, issuingKeys } from "../utils/issuing-claims.js";
 import { logger } from "../utils/logger.js";
 import { dayRange } from "../utils/time-range.js";
 import { createAuditLog } from "./audit.service.js";
+import { computeCollectibleBalanceDueCents } from "./balance.service.js";
 import type { CloudInvoicingProvider } from "./invoicing/cloud.provider.js";
 import { getInvoicingProvider } from "./invoicing/factory.js";
 import type {
@@ -278,6 +279,13 @@ async function callProvider<T>(call: () => Promise<T>): Promise<T> {
   } catch (err) {
     throw legacyProviderError(err);
   }
+}
+
+/** Pipeline único de erros do serviço de faturação — também usado pelas
+ * operações pós-emissão (notas de crédito), para que corpos/mensagens do
+ * serviço nunca cheguem aos logs nem às respostas da API. */
+export function callInvoicingProvider<T>(call: () => Promise<T>): Promise<T> {
+  return callProvider(call);
 }
 
 /** Leitura de configuração para operações sobre documentos já emitidos
@@ -938,7 +946,11 @@ function assertNoBalanceDue(
   depositCents: number,
   paidCents: number
 ): void {
-  const dueCents = totalCents - depositCents - paidCents;
+  const dueCents = computeCollectibleBalanceDueCents({
+    depositCents,
+    paidCents,
+    totalCents,
+  });
   // 1 cêntimo de tolerância — alinhado com a criação da venda (±0,01 € por
   // arredondamento float) e com os resíduos de parcelas fracionárias; um
   // cêntimo nunca é subfacturação real.
@@ -2294,6 +2306,14 @@ async function searchBothDocumentKinds(
   return { found: null, kind: kinds[0] };
 }
 
+// Ordem única das linhas de uma reparação na emissão e nas notas de
+// crédito: o lineIndex posicional só é estável se as duas leituras usarem
+// exatamente a mesma ordenação determinística.
+export const JOB_LINE_ORDER = [
+  { createdAt: "asc" as const },
+  { id: "asc" as const },
+];
+
 interface InvoiceRepairRow {
   itemCode: string | null;
   price: unknown;
@@ -2432,10 +2452,12 @@ export async function resettleJobIssuanceLock(
   }
   const [recoveryRepairs, recoveryParts] = await Promise.all([
     prisma.jobRepair.findMany({
+      orderBy: JOB_LINE_ORDER,
       select: { itemCode: true, price: true, repairName: true },
       where: { jobId: job.id },
     }),
     prisma.jobPart.findMany({
+      orderBy: JOB_LINE_ORDER,
       select: {
         itemCode: true,
         partName: true,
@@ -2477,8 +2499,14 @@ export async function resettleJobIssuanceLock(
     allowFinalize: false,
   });
   const [repairs, parts] = await Promise.all([
-    prisma.jobRepair.findMany({ where: { jobId: job.id } }),
-    prisma.jobPart.findMany({ where: { jobId: job.id } }),
+    prisma.jobRepair.findMany({
+      orderBy: JOB_LINE_ORDER,
+      where: { jobId: job.id },
+    }),
+    prisma.jobPart.findMany({
+      orderBy: JOB_LINE_ORDER,
+      where: { jobId: job.id },
+    }),
   ]);
   const linesTotalCents =
     repairs.reduce(
@@ -2879,7 +2907,7 @@ export async function issueInvoiceForSale(
     const sale = await prisma.sale.findUnique({
       include: {
         customer: { select: customerOperationalSelect },
-        items: true,
+        items: { orderBy: [{ createdAt: "asc" }, { id: "asc" }] },
         payments: { select: { amount: true, method: true } },
       },
       where: { id: saleId },
@@ -3632,10 +3660,12 @@ export async function issueInvoiceForJob(
         where: { id: jobId },
       }),
       prisma.jobRepair.findMany({
+        orderBy: JOB_LINE_ORDER,
         select: { itemCode: true, price: true, repairName: true },
         where: { jobId },
       }),
       prisma.jobPart.findMany({
+        orderBy: JOB_LINE_ORDER,
         select: {
           itemCode: true,
           partName: true,

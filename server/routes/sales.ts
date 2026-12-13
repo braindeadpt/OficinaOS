@@ -229,6 +229,11 @@ export const saleRoutes: FastifyPluginAsync = async (app) => {
           ),
         });
       }
+      if (parsed.data.returnStock) {
+        // A devolução física altera o inventário — pagamentos:create sozinha
+        // não pode escrever stock através da nota de crédito.
+        await requirePermission({ parts: ["manageCatalog"] })(req, reply);
+      }
       const result = await createCreditNoteForSale(
         app.prisma,
         id,

@@ -9,7 +9,9 @@ export function findJobWithPayments(prisma: DbClient, jobId: string) {
       invoiceDocId: true,
       invoiceIssuingAt: true,
       status: true,
+      creditNotes: { select: { creditTotalCents: true } },
       depositAmount: true,
+      invoiceDiscountCents: true,
       paymentOnDeliveryMethod: true,
       payments: {
         select: { amount: true },
