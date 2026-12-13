@@ -965,12 +965,20 @@ async function createCreditNoteForEntity(input: CreditNoteOperationInput) {
     reason: input.input.reason,
     reference: prepared.reference,
   });
-  const authoritativeTotalCents = emission.ambiguous
+  const readTotalCents = emission.ambiguous
     ? null
     : await readAuthoritativeCreditTotalCents(
         config.provider,
         emission.issuedDocument
       );
+  // Um total devolvido fora do intervalo da coluna falharia a escrita local
+  // depois do POST fiscal — a NC existiria no serviço sem linha recuperável.
+  // Tal como uma leitura inconclusiva, fica por verificar: a linha grava-se
+  // como incógnita e a reconciliação decide com o documento real.
+  const authoritativeTotalCents =
+    readTotalCents !== null && readTotalCents <= MAX_POSTGRES_INT
+      ? readTotalCents
+      : null;
   const ambiguous = emission.ambiguous || authoritativeTotalCents === null;
 
   // Enquanto o desfecho fiscal é incógnito não existe ainda um total

@@ -1168,6 +1168,43 @@ describe("credit-note.service — totais fiscais autoritativos", () => {
     expect(state.salePayments).toHaveLength(0);
   });
 
+  it("total autoritativo fora do intervalo da coluna fica incógnito, não órfão", async () => {
+    // Sem o limite, a escrita local falhava depois do POST fiscal — a NC
+    // existia no serviço sem linha recuperável. Um total fora do inteiro da
+    // coluna é tratado como por verificar: a linha grava-se em 'issuing'.
+    const ncDocument = {
+      externalId: "nc-10",
+      kind: "NC",
+      lines: [{ quantity: 2, taxRateValue: 23, unitPriceNet: 10 }],
+      netTotal: 99_999_999.99,
+      number: "NC 10",
+      taxTotal: 0,
+    };
+    mocks.provider.createCreditNote.mockImplementation(async () => ({
+      document: ncDocument,
+      issuanceId: "iss-10",
+    }));
+    const previousGetDocument =
+      mocks.provider.getDocument.getMockImplementation();
+    mocks.provider.getDocument.mockImplementation(async (id, kind) =>
+      kind === "NC"
+        ? ncDocument
+        : previousGetDocument?.(id, kind as "FR" | "FS" | "FT")
+    );
+    const { prisma, state } = fakePrisma();
+    const { note } = await createCreditNoteForSale(
+      prisma,
+      "s1",
+      input,
+      "u1",
+      log
+    );
+    expect(note.status).toBe("issuing");
+    expect(note.creditTotalCents).toBe(0);
+    expect(note.creditDocId).toBe("nc-10");
+    expect(state.salePayments).toHaveLength(0);
+  });
+
   it("retoma com marca e modelo compridos cabe no livro de stock", async () => {
     const brand = "M".repeat(60);
     const model = "m".repeat(61);
