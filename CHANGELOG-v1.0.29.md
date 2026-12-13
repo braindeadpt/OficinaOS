@@ -10,7 +10,7 @@
 ### Instalador do Windows (grátis)
 
 - **Reparação automática de atualizações falhadas.** Nas versões 1.0.23 a 1.0.27, uma atualização podia deixar os dados da aplicação inacessíveis no Windows — o OficinaOS deixava de abrir e a reparação exigia comandos manuais. Esta versão deteta esse estado durante a instalação e repara as permissões automaticamente, com os dados intactos. Após a reparação, a base de dados e as cópias de segurança ficam restritas ao sistema e aos administradores do computador; os ficheiros enviados para a aplicação e os registos de atividade continuam acessíveis aos utilizadores do computador, como já acontecia.
-- **Menos alertas de antivírus no ícone da bandeja.** O ícone da bandeja passa a ser compilado de forma determinística e sem os padrões que alguns antivírus sinalizavam — o Microsoft Defender e outros motores deixaram de o assinalar. O SmartScreen pode continuar a avisar porque o programa não está assinado — nesse caso, escolha «Mais informações» → «Executar mesmo assim» para continuar.
+- **Menos alertas de antivírus no ícone da bandeja.** O ícone da bandeja passa a ser compilado de forma determinística e sem os padrões que alguns antivírus sinalizavam — o Microsoft Defender e alguns outros motores deixaram de o assinalar. O SmartScreen pode continuar a avisar porque o programa não está assinado — nesse caso, escolha «Mais informações» → «Executar mesmo assim» para continuar.
 - **Atualizações testadas antes de cada versão.** Além do teste de instalação num Windows limpo, cada versão passa a ser testada a atualizar a partir de versões anteriores reais — incluindo o cenário de uma atualização anterior falhada — antes de ser publicada.
 
 ## English
