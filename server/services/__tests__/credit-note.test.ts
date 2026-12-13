@@ -1133,6 +1133,41 @@ describe("credit-note.service — totais fiscais autoritativos", () => {
     expect(state.salePayments).toHaveLength(0);
   });
 
+  it("netTotal em branco não cai no fallback das linhas — fica incógnita", async () => {
+    const ncDocument = {
+      externalId: "nc-9",
+      kind: "NC",
+      lines: [{ quantity: 2, taxRateValue: 23, unitPriceNet: 10 }],
+      netTotal: " ",
+      number: "NC 9",
+      taxTotal: 0,
+    };
+    mocks.provider.createCreditNote.mockImplementation(async () => ({
+      document: ncDocument,
+      issuanceId: "iss-9",
+    }));
+    const previousGetDocument =
+      mocks.provider.getDocument.getMockImplementation();
+    mocks.provider.getDocument.mockImplementation(async (id, kind) =>
+      kind === "NC"
+        ? ncDocument
+        : previousGetDocument?.(id, kind as "FR" | "FS" | "FT")
+    );
+    const { prisma, state } = fakePrisma();
+    const { note } = await createCreditNoteForSale(
+      prisma,
+      "s1",
+      input,
+      "u1",
+      log
+    );
+    // Um agregado presente mas inválido não é ausente: sem fallback para a
+    // soma bruta das linhas, a operação fica por reconciliar e sem reembolso.
+    expect(note.status).toBe("issuing");
+    expect(note.creditTotalCents).toBe(0);
+    expect(state.salePayments).toHaveLength(0);
+  });
+
   it("retoma com marca e modelo compridos cabe no livro de stock", async () => {
     const brand = "M".repeat(60);
     const model = "m".repeat(61);

@@ -109,6 +109,17 @@ function asNumber(value: number | string | null | undefined): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+/** Um agregado presente mas inválido (em branco ou não numérico) NÃO é um
+ * agregado ausente — é um total fiscal por verificar. Só a ausência real
+ * (null/undefined) permite o fallback das linhas; o valor inválido falha
+ * fechado, senão uma NC com netTotal em branco era creditada pela soma
+ * bruta das linhas como se fosse autoritativa. */
+function presentButInvalidAggregate(
+  value: number | string | null | undefined
+): boolean {
+  return value !== null && value !== undefined && asNumber(value) === null;
+}
+
 /**
  * Total a creditar em cêntimos (com IVA), calculado das linhas do documento
  * original tal como ficou no serviço de faturação. O desconto global não vem
@@ -124,32 +135,46 @@ function unresolvedGlobalDiscount(document: ExternalDocument): boolean {
   );
 }
 
+/** Total bruto por linha do documento, ou null quando alguma linha não
+ * traz o detalhe completo — o fallback da soma das linhas só é válido
+ * com as linhas todas legíveis. */
+function lineGrossesOrNull(document: ExternalDocument): number[] | null {
+  const grosses = (document.lines ?? []).map((line) => {
+    const net = asNumber(line.unitPriceNet);
+    const qty = asNumber(line.quantity);
+    const rate = asNumber(line.taxRateValue);
+    if (net === null || qty === null || rate === null) {
+      return null;
+    }
+    return net * qty * (1 + rate / 100);
+  });
+  if (grosses.some((gross) => gross === null)) {
+    return null;
+  }
+  return grosses as number[];
+}
+
 export function creditTotalsFromDocument(
   document: ExternalDocument,
   selections: CreditNoteLineInput[]
 ): { lineAmountsCents: number[]; totalCents: number } | null {
   const docLines = document.lines ?? [];
-  const lineGross = (line: ExternalDocumentLine): number | null => {
-    const net = asNumber(line.unitPriceNet);
-    const qty = asNumber(line.quantity);
-    if (net === null || qty === null) {
-      return null;
-    }
-    const rate = asNumber(line.taxRateValue);
-    if (rate === null) {
-      return null;
-    }
-    return net * qty * (1 + rate / 100);
-  };
-  const grosses = docLines.map(lineGross);
-  if (grosses.some((g) => g === null)) {
+  const grossesOrNull = lineGrossesOrNull(document);
+  if (!grossesOrNull) {
     return null;
   }
-  const sumLines = (grosses as number[]).reduce((s, g) => s + g, 0);
+  const grosses = grossesOrNull;
+  const sumLines = grosses.reduce((s, g) => s + g, 0);
   if (sumLines <= 0) {
     return null;
   }
   const net = asNumber(document.netTotal);
+  if (
+    presentButInvalidAggregate(document.netTotal) ||
+    presentButInvalidAggregate(document.taxTotal)
+  ) {
+    return null;
+  }
   // Um documento explicitamente sem base tributável (tipicamente desconto
   // de 100%) não pode originar crédito calculado das linhas brutas. Sem
   // netTotal lido mantém-se o fallback anterior para a soma das linhas.
@@ -173,23 +198,25 @@ export function creditTotalsFromDocument(
   // O rácio só distribui desconto; nunca se afasta de 1 por arredondamentos
   // de leitura além de um cêntimo relativo.
   const scale = docTotal > 0 ? docTotal / sumLines : 1;
+  return allocateScaledCreditCents(docLines, grosses, selections, scale);
+}
 
-  // Valor exato em cêntimos (fracionário) por linha selecionada — os
-  // arredondamentos são distribuídos pelo método do maior resto, com o
-  // índice da linha a desempatar: uma seleção de TODAS as linhas totaliza
-  // exatamente o total do documento original, nunca um cêntimo a mais ou
-  // a menos por acumulação de arredondamentos independentes.
+/** Rateio em cêntimos da seleção: valor exato (fracionário) por linha,
+ * distribuído pelo método do maior resto com o índice a desempatar — uma
+ * seleção de TODAS as linhas totaliza exatamente o total do documento
+ * original, nunca um cêntimo a mais ou a menos por arredondamentos
+ * independentes. */
+function allocateScaledCreditCents(
+  docLines: ExternalDocumentLine[],
+  grosses: number[],
+  selections: CreditNoteLineInput[],
+  scale: number
+): { lineAmountsCents: number[]; totalCents: number } | null {
   const exacts: number[] = [];
   for (const selection of selections) {
     const gross = grosses[selection.lineIndex];
-    const docLine = docLines[selection.lineIndex];
-    const docQty = asNumber(docLine?.quantity);
-    if (
-      gross === null ||
-      gross === undefined ||
-      docQty === null ||
-      docQty <= 0
-    ) {
+    const docQty = asNumber(docLines[selection.lineIndex]?.quantity);
+    if (gross === undefined || docQty === null || docQty <= 0) {
       return null;
     }
     exacts.push(gross * (selection.quantity / docQty) * scale * 100);
@@ -216,6 +243,12 @@ export function creditTotalsFromDocument(
 function documentGrossTotalCents(document: ExternalDocument): number | null {
   const net = asNumber(document.netTotal);
   const tax = asNumber(document.taxTotal);
+  if (
+    presentButInvalidAggregate(document.netTotal) ||
+    presentButInvalidAggregate(document.taxTotal)
+  ) {
+    return null;
+  }
   // O par agregado é autoritativo por si só: com netTotal explícito o total
   // fiscal não depende do detalhe das linhas. A ausência de taxTotal nesse
   // caso não é IVA 0% — é um total por verificar e falha fechado.
@@ -235,19 +268,11 @@ function documentGrossTotalCents(document: ExternalDocument): number | null {
   if (unresolvedGlobalDiscount(document)) {
     return null;
   }
-  const grosses = (document.lines ?? []).map((line) => {
-    const lineNet = asNumber(line.unitPriceNet);
-    const quantity = asNumber(line.quantity);
-    const rate = asNumber(line.taxRateValue);
-    if (lineNet === null || quantity === null || rate === null) {
-      return null;
-    }
-    return lineNet * quantity * (1 + rate / 100);
-  });
-  if (grosses.some((gross) => gross === null)) {
+  const grossesOrNull = lineGrossesOrNull(document);
+  if (!grossesOrNull) {
     return null;
   }
-  const sumLines = (grosses as number[]).reduce((sum, gross) => sum + gross, 0);
+  const sumLines = grossesOrNull.reduce((sum, gross) => sum + gross, 0);
   if (!Number.isFinite(sumLines) || sumLines < 0) {
     return null;
   }
