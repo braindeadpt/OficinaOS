@@ -40,6 +40,8 @@ async function acquireCreditNoteOperationLock(
   };
 }
 
+const MAX_POSTGRES_INT = 2_147_483_647;
+
 export interface CreditNoteLineInput {
   lineIndex: number;
   quantity: number;
@@ -293,6 +295,11 @@ async function prepareCreditNote(
       message: "Não foi possível calcular o total a creditar.",
     });
   }
+  if (totals.totalCents > MAX_POSTGRES_INT) {
+    throw new AppError("VALIDATION_ERROR", {
+      message: "O total a creditar excede o limite suportado pela aplicação.",
+    });
+  }
 
   const stockReturns: { partId: string; quantity: number }[] = [];
   if (input.returnStock) {
@@ -437,60 +444,100 @@ function sameCreditNoteOperation(
   );
 }
 
-async function createCreditNoteForEntity(input: {
+interface CreditNoteOperationInput {
   entity: EntityData;
   entityKey: { jobId?: string; saleId?: string };
   input: CreateCreditNoteInput;
   log: FastifyBaseLogger;
   prisma: PrismaClient;
   userId: string;
-}) {
-  const { prisma } = input;
+}
 
+interface CreditNoteOperationResult {
+  ambiguous: boolean;
+  note: CreditNote;
+}
+
+function resumeOperation(
+  input: CreditNoteOperationInput,
+  pending: CreditNote
+): Promise<CreditNoteOperationResult> {
+  return resumeCreditNoteEmission({
+    entity: input.entity,
+    entityKey: input.entityKey,
+    input: input.input,
+    log: input.log,
+    pending,
+    prisma: input.prisma,
+    userId: input.userId,
+  });
+}
+
+async function recoverExistingCreditNoteOperation(
+  input: CreditNoteOperationInput,
+  existingNotes: CreditNote[]
+): Promise<CreditNoteOperationResult | null> {
   // A repetição exata de uma devolução reutiliza sempre a operação já
   // registada, qualquer que seja o estado fiscal conhecido: uma emitida é
   // apenas devolvida; uma incógnita/falhada retoma pela mesma referência.
   // Assim a chave de idempotência enviada ao serviço nunca muda no retry.
-  const existingNotes = await prisma.creditNote.findMany({
-    orderBy: { createdAt: "asc" },
-    where: input.entityKey,
-  });
   const sameOperation = existingNotes.find((note) =>
     sameCreditNoteOperation(note, input.input)
   );
-  if (sameOperation) {
-    if (sameOperation.status === "issued") {
-      return { ambiguous: false, note: sameOperation };
-    }
-    if (
-      sameOperation.status === "issuing" ||
-      sameOperation.status === "failed"
-    ) {
-      return resumeCreditNoteEmission({
-        entity: input.entity,
-        entityKey: input.entityKey,
-        input: input.input,
-        log: input.log,
-        pending: sameOperation,
-        prisma,
-        userId: input.userId,
+  if (sameOperation?.status === "issued") {
+    return { ambiguous: false, note: sameOperation };
+  }
+  if (sameOperation?.status === "issuing") {
+    return await resumeOperation(input, sameOperation);
+  }
+  if (sameOperation?.status === "failed") {
+    const otherPending = existingNotes.find(
+      (note) => note.status === "issuing" && note.id !== sameOperation.id
+    );
+    if (otherPending) {
+      throw new AppError("VALIDATION_ERROR", {
+        message:
+          "Há uma nota de crédito por reconciliar neste documento — resolve o estado dela antes de retomar outra operação.",
       });
     }
+    return await resumeOperation(input, sameOperation);
   }
 
   // Uma operação diferente enquanto há uma incógnita continua proibida —
   // primeiro reconcilia-se o desfecho da referência já reservada.
   const pending = existingNotes.find((note) => note.status === "issuing");
   if (pending) {
-    return resumeCreditNoteEmission({
-      entity: input.entity,
-      entityKey: input.entityKey,
-      input: input.input,
-      log: input.log,
-      pending,
-      prisma,
-      userId: input.userId,
+    return await resumeOperation(input, pending);
+  }
+
+  // Uma nota falhada já teve devolução física/reembolso registados. Até ser
+  // retomada pela mesma operação (ou existir reversão explícita), as suas
+  // quantidades ficam reservadas: uma operação diferente não pode consumir o
+  // teto fiscal nem duplicar os efeitos locais dessa devolução.
+  const failedWithEffects = existingNotes.find(
+    (note) => note.status === "failed"
+  );
+  if (failedWithEffects) {
+    throw new AppError("VALIDATION_ERROR", {
+      message:
+        "Há uma nota de crédito falhada com efeitos locais por retomar neste documento — retoma a operação original antes de uma operação nova.",
     });
+  }
+  return null;
+}
+
+async function createCreditNoteForEntity(input: CreditNoteOperationInput) {
+  const { prisma } = input;
+  const existingNotes = await prisma.creditNote.findMany({
+    orderBy: { createdAt: "asc" },
+    where: input.entityKey,
+  });
+  const recovered = await recoverExistingCreditNoteOperation(
+    input,
+    existingNotes
+  );
+  if (recovered) {
+    return recovered;
   }
 
   const config = await loadCreditNoteProviderConfig(prisma);

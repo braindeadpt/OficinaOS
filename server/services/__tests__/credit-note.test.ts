@@ -670,6 +670,83 @@ describe("credit-note.service — regra de fecho da revisão", () => {
     expect(state.stock.get("part-capa")).toBe(6);
   });
 
+  it("nota falhada com efeitos bloqueia uma operação diferente até retomar a original", async () => {
+    const { ProviderError } = await import("../invoicing/provider.js");
+    mocks.provider.createCreditNote.mockImplementationOnce(() => {
+      throw new ProviderError({ ambiguous: true, kind: "ambiguous" });
+    });
+    const { prisma, state } = fakePrisma(installTwoUnitSaleScenario());
+
+    await createCreditNoteForSale(prisma, "s1", singleUnitInput, "u1", log);
+    state.creditNotes[0].status = "failed";
+
+    await expect(
+      createCreditNoteForSale(
+        prisma,
+        "s1",
+        { ...input, lines: [{ lineIndex: 1, quantity: 2 }] },
+        "u1",
+        log
+      )
+    ).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+    expect(mocks.provider.createCreditNote).toHaveBeenCalledTimes(1);
+    expect(state.creditNotes).toHaveLength(1);
+    expect(state.salePayments).toHaveLength(1);
+    expect(state.movements).toHaveLength(1);
+    expect(state.stock.get("part-capa")).toBe(6);
+  });
+
+  it("total acima do limite inteiro é recusado antes da escrita fiscal", async () => {
+    mocks.provider.getDocument.mockImplementation(async () => ({
+      externalId: "doc-1",
+      kind: "FR",
+      lines: [
+        {
+          description: "Equipamento industrial",
+          quantity: 1,
+          taxRateValue: 23,
+          unitPriceNet: 99_999_999.99,
+        },
+      ],
+      netTotal: 99_999_999.99,
+      number: "FR 1",
+      taxTotal: 22_999_999.9977,
+    }));
+    const { prisma, state } = fakePrisma({
+      sale: {
+        findUnique: vi.fn(async () => ({
+          ...saleEntity(),
+          items: [
+            {
+              name: "Equipamento industrial",
+              partId: null,
+              quantity: 1,
+              unitPrice: 122_999_999.99,
+            },
+          ],
+        })),
+      },
+    });
+
+    await expect(
+      createCreditNoteForSale(
+        prisma,
+        "s1",
+        {
+          lines: [{ lineIndex: 0, quantity: 1 }],
+          reason: "Devolução total",
+          returnStock: false,
+        },
+        "u1",
+        log
+      )
+    ).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+    expect(mocks.provider.createCreditNote).not.toHaveBeenCalled();
+    expect(state.creditNotes).toHaveLength(0);
+    expect(state.salePayments).toHaveLength(0);
+    expect(state.movements).toHaveLength(0);
+  });
+
   it("netTotal zero por desconto de 100% é recusado antes do crédito", async () => {
     mocks.provider.getDocument.mockImplementation(async () => ({
       ...documentRows(),
