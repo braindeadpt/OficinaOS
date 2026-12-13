@@ -92,6 +92,15 @@ function asNumber(value: number | string | null | undefined): number | null {
  * nas linhas — é distribuído proporcionalmente escalando pelo rácio entre o
  * total do documento e a soma bruta das linhas, como os serviços fazem.
  */
+function unresolvedGlobalDiscount(document: ExternalDocument): boolean {
+  return (
+    document.hasUnrecognizedGlobalDiscount === true ||
+    (document.globalDiscount !== null &&
+      document.globalDiscount !== undefined &&
+      Number(document.globalDiscount.value) !== 0)
+  );
+}
+
 export function creditTotalsFromDocument(
   document: ExternalDocument,
   selections: CreditNoteLineInput[]
@@ -126,6 +135,12 @@ export function creditTotalsFromDocument(
   // total fiscal por verificar. Tratar como zero reduzia o crédito pelo
   // rácio de desconto e emitia uma NC com valor errado.
   if (net !== null && tax === null) {
+    return null;
+  }
+  // Sem netTotal o fallback é a soma bruta das linhas. Se houver desconto
+  // global, esse fallback não representa o total fiscal e inflacionava o
+  // crédito; falha fechada até haver um total autoritativo.
+  if (net === null && unresolvedGlobalDiscount(document)) {
     return null;
   }
   const docTotal = net === null ? sumLines : net + (tax ?? 0);
