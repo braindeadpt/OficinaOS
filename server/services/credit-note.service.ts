@@ -100,6 +100,12 @@ function asNumber(value: number | string | null | undefined): number | null {
   if (value === null || value === undefined) {
     return null;
   }
+  // Só números e strings são valores fiscais — booleanos, arrays e objetos
+  // de uma resposta malformada não podem chegar ao Number(): false virava
+  // 0 e um taxTotal false era aceite como IVA 0.
+  if (typeof value !== "number" && typeof value !== "string") {
+    return null;
+  }
   // Uma string vazia ou só com espaços não é zero — Number(" ") dá 0 e
   // aceitava-se um total fiscal em branco como se fosse IVA 0.
   if (typeof value === "string" && value.trim().length === 0) {
@@ -330,10 +336,11 @@ function predominantPaymentMethod(
   payments: { amount: number; method: string }[]
 ): string {
   const totals = new Map<string, number>();
+  // O método predominante é o do dinheiro que ainda está na caixa — os
+  // reembolsos (linhas negativas) abatem ao total do método. Sem o líquido,
+  // uma venda 60€ numerário + 40€ cartão já reembolsada dos 60€ continuava
+  // a propor numerário quando só resta o cartão.
   for (const payment of payments) {
-    if (payment.amount <= 0) {
-      continue;
-    }
     totals.set(
       payment.method,
       (totals.get(payment.method) ?? 0) + payment.amount

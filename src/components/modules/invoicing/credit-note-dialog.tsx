@@ -52,6 +52,23 @@ function num(value: unknown): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
+/** Agregado fiscal do documento, ou null quando ausente ou inválido — um
+ * total em branco ou de tipo errado não é zero; sem agregados fiáveis a
+ * pré-visualização monetária esconde-se, como o servidor falha fechado. */
+function aggregateOrNull(value: unknown): number | null {
+  if (value === null || value === undefined) {
+    return null;
+  }
+  if (typeof value !== "number" && typeof value !== "string") {
+    return null;
+  }
+  if (typeof value === "string" && value.trim().length === 0) {
+    return null;
+  }
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
 function cents(value: number): number {
   return Math.round(value * 100);
 }
@@ -97,14 +114,14 @@ export default function CreditNoteDialog({
 
   const paymentTotals = useMemo(() => {
     const totals = new Map<string, number>();
+    // Totais líquidos por método — reembolsos anteriores (linhas negativas)
+    // abatem ao que cada método ainda tem em caixa, como no servidor.
     for (const payment of payments) {
       const amountCents = cents(num(payment.amount));
-      if (amountCents > 0) {
-        totals.set(
-          payment.method,
-          (totals.get(payment.method) ?? 0) + amountCents
-        );
-      }
+      totals.set(
+        payment.method,
+        (totals.get(payment.method) ?? 0) + amountCents
+      );
     }
     return [...totals.entries()]
       .map(([method, amountCents]) => ({ amountCents, method }))
@@ -140,14 +157,8 @@ export default function CreditNoteDialog({
           unitPriceNet: num(line.unitPriceNet),
         };
       });
-      const netTotal =
-        document.netTotal === null || document.netTotal === undefined
-          ? null
-          : num(document.netTotal);
-      const taxTotal =
-        document.taxTotal === null || document.taxTotal === undefined
-          ? null
-          : num(document.taxTotal);
+      const netTotal = aggregateOrNull(document.netTotal);
+      const taxTotal = aggregateOrNull(document.taxTotal);
       setDocumentGrossCents(
         netTotal === null || taxTotal === null
           ? null

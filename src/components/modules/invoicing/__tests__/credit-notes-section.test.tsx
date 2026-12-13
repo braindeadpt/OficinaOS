@@ -37,6 +37,14 @@ vi.mock("@/lib/open-pdf", () => ({
   openPdfBlankWindow: vi.fn(),
 }));
 
+const dialogProps = vi.hoisted(() => ({ current: null as null | object }));
+vi.mock("../credit-note-dialog", () => ({
+  default: (props: object) => {
+    dialogProps.current = props;
+    return null;
+  },
+}));
+
 import CreditNotesSection from "../credit-notes-section";
 
 const NC_ONE_TEXT = /NC 1/;
@@ -81,6 +89,40 @@ describe("CreditNotesSection — permissões", () => {
     expect(
       screen.queryByRole("button", { name: "credit_note.open_pdf" })
     ).toBeNull();
+  });
+
+  it("a pré-visualização só soma notas confirmadas — falhadas não contam", async () => {
+    mocks.listSaleCreditNotes.mockResolvedValue([
+      {
+        createdAt: "2026-01-01T10:00:00Z",
+        creditDocId: "nc-1",
+        creditDocNumber: "NC 1",
+        creditTotalCents: 1000,
+        id: "cn-1",
+        lines: [],
+        reason: "Devolução",
+        reference: "VND-1-NC1",
+        returnStock: false,
+        status: "issued",
+      },
+      {
+        createdAt: "2026-01-02T10:00:00Z",
+        creditDocId: null,
+        creditDocNumber: null,
+        creditTotalCents: 2000,
+        id: "cn-2",
+        lines: [],
+        reason: "Tentativa falhada",
+        reference: "VND-1-NC2",
+        returnStock: false,
+        status: "failed",
+      },
+    ]);
+
+    render(<CreditNotesSection {...baseProps} />);
+    (await screen.findByText("credit_note.action")).click();
+
+    expect(dialogProps.current).toMatchObject({ creditedTotalCents: 1000 });
   });
 
   it("com payments:create a ação e o PDF ficam visíveis", async () => {

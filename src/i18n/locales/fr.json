@@ -3895,7 +3895,7 @@
     "issue_failed_effects": "L'avoir a échoué au service de facturation, mais le stock et le remboursement ont été enregistrés. ",
     "issued": "Note de crédit {{number}} émise",
     "issuing": "Délivrance…",
-    "issuing_unknown": "Le résultat fiscal est incertain : le stock a été enregistré, mais le remboursement est en attente de la vérification du document fiscal, qui se rapproche automatiquement. Ne répétez pas le retour.",
+    "issuing_unknown": "Le résultat fiscal est incertain : le stock a été enregistré, mais le remboursement est en attente de la vérification du document fiscal. Rouvrez la liste des notes de crédit dans quelques minutes pour le terminer. Ne répétez pas le retour.",
     "line_quantities": "{{quantity}} vendu · {{credited}} déjà crédité",
     "load_failed": "Impossible de lire les lignes du document du service de facturation.",
     "no_refund_preview": "Aucun remboursement ; le solde passe à {{balance}}.",

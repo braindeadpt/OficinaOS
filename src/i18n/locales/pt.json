@@ -3895,7 +3895,7 @@
     "issue_failed_effects": "A emissão fiscal falhou, mas o stock e o reembolso ficaram registados. Tente novamente a partir deste ecrã — nada é duplicado.",
     "issued": "Nota de crédito {{number}} emitida",
     "issuing": "A emitir…",
-    "issuing_unknown": "O resultado fiscal é incerto — o stock ficou registado, mas o reembolso está pendente da verificação do documento fiscal, que reconcilia automaticamente. Não repita a devolução.",
+    "issuing_unknown": "O resultado fiscal é incerto — o stock ficou registado, mas o reembolso está pendente da verificação do documento fiscal. Reabra a lista de notas de crédito dentro de alguns minutos para o concluir. Não repita a devolução.",
     "line_quantities": "{{quantity}} no documento · {{credited}} já creditadas",
     "load_failed": "Não foi possível ler as linhas do documento no serviço de faturação.",
     "no_refund_preview": "Sem reembolso; o saldo desce para {{balance}}.",

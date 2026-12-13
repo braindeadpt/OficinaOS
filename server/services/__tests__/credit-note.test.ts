@@ -1168,6 +1168,41 @@ describe("credit-note.service — totais fiscais autoritativos", () => {
     expect(state.salePayments).toHaveLength(0);
   });
 
+  it("agregado de tipo errado (booleano) não é IVA 0 — fica incógnita", async () => {
+    // false passava pelo Number() como 0: uma NC com taxTotal false era
+    // aceite como total positivo sem IVA. Tipos não fiscais falham fechado.
+    const ncDocument = {
+      externalId: "nc-11",
+      kind: "NC",
+      lines: [{ quantity: 2, taxRateValue: 23, unitPriceNet: 10 }],
+      netTotal: 16.26,
+      number: "NC 11",
+      taxTotal: false as unknown as number,
+    };
+    mocks.provider.createCreditNote.mockImplementation(async () => ({
+      document: ncDocument,
+      issuanceId: "iss-11",
+    }));
+    const previousGetDocument =
+      mocks.provider.getDocument.getMockImplementation();
+    mocks.provider.getDocument.mockImplementation(async (id, kind) =>
+      kind === "NC"
+        ? ncDocument
+        : previousGetDocument?.(id, kind as "FR" | "FS" | "FT")
+    );
+    const { prisma, state } = fakePrisma();
+    const { note } = await createCreditNoteForSale(
+      prisma,
+      "s1",
+      input,
+      "u1",
+      log
+    );
+    expect(note.status).toBe("issuing");
+    expect(note.creditTotalCents).toBe(0);
+    expect(state.salePayments).toHaveLength(0);
+  });
+
   it("total autoritativo fora do intervalo da coluna fica incógnito, não órfão", async () => {
     // Sem o limite, a escrita local falhava depois do POST fiscal — a NC
     // existia no serviço sem linha recuperável. Um total fora do inteiro da
@@ -1629,6 +1664,39 @@ describe("credit-note.service — PR A dinheiro, totais e retomas", () => {
 
     expect(state.salePayments[0]).toMatchObject({ method: "CARD" });
     expect(state.creditNotes[0]).toMatchObject({ refundMethod: "CARD" });
+  });
+
+  it("o método predominante líquido ignora o método já reembolsado", async () => {
+    // Venda de 100€ paga 60€ numerário + 40€ cartão, com os 60€ de numerário
+    // já reembolsados por uma NC anterior: só restam os 40€ do cartão — a
+    // falta de escolha explícita grava CARD, não o numerário já devolvido.
+    mocks.provider.getDocument.mockImplementation(async () =>
+      hundredEuroDocument()
+    );
+    const { prisma, state } = fakePrisma({
+      sale: {
+        findUnique: vi.fn(async () =>
+          hundredEuroSale([
+            { amount: 60, method: "CASH" },
+            { amount: 40, method: "CARD" },
+            { amount: -60, method: "CASH" },
+          ])
+        ),
+      },
+    });
+
+    await createCreditNoteForSale(
+      prisma,
+      "s1",
+      hundredEuroCreditInput,
+      "u1",
+      log
+    );
+
+    const refund = state.salePayments.find(
+      (payment) => (payment.amount as number) < 0
+    );
+    expect(refund?.method).toBe("CARD");
   });
 
   it("o método escolhido para o reembolso entra no pedido validado", () => {

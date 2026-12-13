@@ -3895,7 +3895,7 @@
     "issue_failed_effects": "La nota de crédito falló en el servicio de facturación, pero se registró el stock y el reembolso. ",
     "issued": "Nota de crédito {{number}} emitida",
     "issuing": "Emisor…",
-    "issuing_unknown": "El resultado fiscal es incierto: el stock se registró, pero el reembolso está pendiente de la verificación del documento fiscal, que se concilia automáticamente. No repita la devolución.",
+    "issuing_unknown": "El resultado fiscal es incierto: el stock se registró, pero el reembolso está pendiente de la verificación del documento fiscal. Vuelva a abrir la lista de notas de crédito en unos minutos para completarlo. No repita la devolución.",
     "line_quantities": "{{quantity}} vendido · {{credited}} ya acreditado",
     "load_failed": "No se pudieron leer las líneas del documento del servicio de facturación.",
     "no_refund_preview": "Sin reembolso; el saldo baja a {{balance}}.",

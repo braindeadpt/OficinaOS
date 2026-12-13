@@ -163,7 +163,11 @@ export default function CreditNotesSection({
 
       <CreditNoteDialog
         creditedTotalCents={(notes ?? []).reduce(
-          (sum, note) => sum + note.creditTotalCents,
+          (sum, note) =>
+            // Só notas confirmadas abatem ao collectible — notas falhadas ou
+            // pendentes com totais legacy não entram na pré-visualização,
+            // tal como não entram no saldo (confirmedCreditedCents).
+            note.status === "issued" ? sum + note.creditTotalCents : sum,
           0
         )}
         depositAmount={depositAmount}

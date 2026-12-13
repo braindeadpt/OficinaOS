@@ -130,6 +130,46 @@ describe("CreditNoteDialog — PR A", () => {
     await waitFor(() => expect(baseProps.onClose).toHaveBeenCalled());
   });
 
+  it("o método por omissão é o líquido — numerário já reembolsado não conta", async () => {
+    render(
+      <CreditNoteDialog
+        {...baseProps}
+        payments={[
+          { amount: 60, method: "CASH" },
+          { amount: 40, method: "CARD" },
+          { amount: -60, method: "CASH" },
+        ]}
+      />
+    );
+
+    const select = (await screen.findByLabelText(
+      "credit_note.refund_method"
+    )) as HTMLSelectElement;
+    expect(select.value).toBe("CARD");
+  });
+
+  it("agregados inválidos escondem a pré-visualização monetária", async () => {
+    mocks.fetchInvoiceDocument.mockResolvedValue({
+      lines: [
+        {
+          description: "Serviço",
+          quantity: 1,
+          taxRateValue: 23,
+          unitPriceNet: 100,
+        },
+      ],
+      netTotal: " ",
+      taxTotal: 23,
+    });
+    render(<CreditNoteDialog {...baseProps} />);
+
+    // As linhas carregam e a seleção funciona, mas sem totais fiáveis não
+    // se mostra reembolso nem saldo — o servidor falha fechado igualmente.
+    await screen.findByText("Serviço");
+    expect(screen.queryByText("credit_note.refund_preview")).toBeNull();
+    expect(screen.queryByText("credit_note.no_refund_preview")).toBeNull();
+  });
+
   it("sem permissão de stock a opção fica desativada e explica o motivo", async () => {
     mocks.canManageStock.value = false;
     render(<CreditNoteDialog {...baseProps} />);
