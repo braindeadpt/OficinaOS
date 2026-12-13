@@ -7,6 +7,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Field } from "@/components/ui/field";
 import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
+import { Select } from "@/components/ui/select";
 import { useCan } from "@/hooks/use-can";
 import { useFormatCurrency } from "@/hooks/use-format-currency";
 import { useModalEffects } from "@/hooks/use-modal-effects";
@@ -398,26 +399,20 @@ export default function CreditNoteDialog({
 
         {paymentTotals.length > 1 && (
           <div className="mt-3">
-            <label
-              className="mb-1.5 block font-bold font-label text-on-surface-variant text-xs uppercase tracking-wide"
-              htmlFor="credit-note-refund-method"
-            >
-              {t("credit_note.refund_method")}
-            </label>
-            <select
-              className="h-12 w-full appearance-none rounded-xl bg-surface-container-highest px-4 text-on-surface"
-              id="credit-note-refund-method"
-              onChange={(event) => setRefundMethod(event.target.value)}
-              value={refundMethod}
-            >
-              {paymentTotals.map(({ method }) => (
-                <option key={method} value={method}>
-                  {(PAYMENT_METHODS as string[]).includes(method)
-                    ? t(`payment_method.${method}`)
-                    : method}
-                </option>
-              ))}
-            </select>
+            <Field label={t("credit_note.refund_method")}>
+              <Select
+                onChange={(event) => setRefundMethod(event.target.value)}
+                value={refundMethod}
+              >
+                {paymentTotals.map(({ method }) => (
+                  <option key={method} value={method}>
+                    {(PAYMENT_METHODS as string[]).includes(method)
+                      ? t(`payment_method.${method}`)
+                      : method}
+                  </option>
+                ))}
+              </Select>
+            </Field>
           </div>
         )}
 
