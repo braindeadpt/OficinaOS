@@ -15,7 +15,10 @@ import {
 } from "../repositories/payment.repository.js";
 import { isJobInvoiceLocked } from "../utils/job-mutations.js";
 import { createAuditLog } from "./audit.service.js";
-import { computeCollectibleBalanceDueCents } from "./balance.service.js";
+import {
+  computeCollectibleBalanceDueCents,
+  confirmedCreditedCents,
+} from "./balance.service.js";
 import { resettleJobIssuanceLock } from "./invoicing.service.js";
 
 export interface JobBalance {
@@ -29,7 +32,7 @@ export interface JobBalance {
  * zero for display.
  */
 export function computeJobBalance(job: {
-  creditNotes?: { creditTotalCents: number }[];
+  creditNotes?: { creditTotalCents: number; status: string }[];
   depositAmount?: { toNumber: () => number } | null;
   /** Desconto global aplicado no documento fiscal (cêntimos) — o saldo
    * mede-se contra o total faturado, não contra a soma das linhas. */
@@ -49,10 +52,7 @@ export function computeJobBalance(job: {
   );
   const balanceDue =
     computeCollectibleBalanceDueCents({
-      creditedCents: (job.creditNotes ?? []).reduce(
-        (sum, note) => sum + note.creditTotalCents,
-        0
-      ),
+      creditedCents: confirmedCreditedCents(job.creditNotes),
       depositCents: Math.round((job.depositAmount?.toNumber() ?? 0) * 100),
       invoiceDiscountCents: job.invoiceDiscountCents ?? 0,
       paidCents: Math.round(paidTotal * 100),
@@ -124,7 +124,7 @@ export async function add(
       const fresh = await tx.job.findUnique({
         where: { id: jobId },
         select: {
-          creditNotes: { select: { creditTotalCents: true } },
+          creditNotes: { select: { creditTotalCents: true, status: true } },
           depositAmount: true,
           invoiceDiscountCents: true,
           payments: { select: { amount: true } },
@@ -348,7 +348,7 @@ export async function settlePaymentOnDelivery(
     const fresh = await tx.job.findUnique({
       where: { id: jobId },
       select: {
-        creditNotes: { select: { creditTotalCents: true } },
+        creditNotes: { select: { creditTotalCents: true, status: true } },
         depositAmount: true,
         invoiceDiscountCents: true,
         payments: { select: { amount: true } },

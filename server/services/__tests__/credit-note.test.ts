@@ -236,6 +236,7 @@ function fakePrisma(overrides: Record<string, unknown> = {}) {
         ...saleEntity(),
         creditNotes: state.creditNotes.map((note) => ({
           creditTotalCents: note.creditTotalCents ?? 0,
+          status: note.status,
         })),
         payments: [...saleEntity().payments, ...state.salePayments],
       })),
@@ -1062,6 +1063,188 @@ describe("credit-note.service — regra de fecho da revisão", () => {
       reason: "Sem decisão de stock",
     });
     expect(result.success).toBe(false);
+  });
+});
+
+describe("credit-note.service — totais fiscais autoritativos", () => {
+  const input = {
+    lines: [{ lineIndex: 1, quantity: 2 }],
+    reason: "Artigo com defeito",
+    returnStock: true,
+  };
+
+  it("usa o par netTotal+taxTotal da NC mesmo sem taxRate nas linhas", async () => {
+    mocks.provider.createCreditNote.mockImplementation(async () => ({
+      document: {
+        externalId: "nc-9",
+        kind: "NC",
+        // Linha sem taxRateValue — o total autoritativo vem dos agregados.
+        lines: [{ quantity: 2, unitPriceNet: 10 }],
+        netTotal: 20,
+        number: "NC 9",
+        taxTotal: 4.6,
+      },
+      issuanceId: "iss-9",
+    }));
+    const { prisma, state } = fakePrisma();
+    const { note } = await createCreditNoteForSale(
+      prisma,
+      "s1",
+      input,
+      "u1",
+      log
+    );
+    expect(note.status).toBe("issued");
+    expect(note.creditTotalCents).toBe(2460);
+    expect(state.salePayments).toHaveLength(1);
+    expect(state.salePayments[0].amount).toBeCloseTo(-24.6, 2);
+  });
+
+  it("taxTotal em branco não é zero — a operação fica incógnita sem reembolso", async () => {
+    const ncDocument = {
+      externalId: "nc-9",
+      kind: "NC",
+      lines: [{ quantity: 2, taxRateValue: 23, unitPriceNet: 10 }],
+      netTotal: 20,
+      number: "NC 9",
+      taxTotal: " ",
+    };
+    mocks.provider.createCreditNote.mockImplementation(async () => ({
+      document: ncDocument,
+      issuanceId: "iss-9",
+    }));
+    const previousGetDocument =
+      mocks.provider.getDocument.getMockImplementation();
+    mocks.provider.getDocument.mockImplementation(async (id, kind) =>
+      kind === "NC"
+        ? ncDocument
+        : previousGetDocument?.(id, kind as "FR" | "FS" | "FT")
+    );
+    const { prisma, state } = fakePrisma();
+    const { note } = await createCreditNoteForSale(
+      prisma,
+      "s1",
+      input,
+      "u1",
+      log
+    );
+    expect(note.status).toBe("issuing");
+    expect(note.creditTotalCents).toBe(0);
+    expect(state.salePayments).toHaveLength(0);
+  });
+
+  it("retoma com marca e modelo compridos cabe no livro de stock", async () => {
+    const brand = "M".repeat(60);
+    const model = "m".repeat(61);
+    const { prisma, state } = fakePrisma({
+      sale: {
+        findUnique: vi.fn(async () => ({
+          ...saleEntity(),
+          items: [
+            {
+              name: `${brand} ${model}`,
+              partId: null,
+              quantity: 1,
+              tradeIn: {
+                code: "RT-1",
+                deviceBrand: brand,
+                deviceModel: model,
+                id: "ti-1",
+                purchasePrice: 50,
+              },
+              unitPrice: 200,
+            },
+          ],
+        })),
+      },
+    });
+    mocks.provider.getDocument.mockImplementation(async () => ({
+      externalId: "doc-1",
+      kind: "FR",
+      lines: [
+        {
+          description: `${brand} ${model}`,
+          quantity: 1,
+          taxRateValue: 23,
+          unitPriceNet: 100,
+        },
+      ],
+      netTotal: 100,
+      number: "FR 1",
+      taxTotal: 23,
+    }));
+    const { note } = await createCreditNoteForSale(
+      prisma,
+      "s1",
+      {
+        lines: [{ lineIndex: 0, quantity: 1 }],
+        reason: "Devolução da retoma",
+        returnStock: true,
+      },
+      "u1",
+      log
+    );
+    expect(note.status).toBe("issued");
+    const movement = state.movements.find(
+      (row) => row.partCategory === "TRADE_IN"
+    );
+    expect(movement).toBeTruthy();
+    expect((movement?.partName as string).length).toBeLessThanOrEqual(120);
+    expect(movement?.tradeInId).toBe("ti-1");
+  });
+
+  it("retomada com leitura fiscal falhada volta a issuing com a identidade da NC", async () => {
+    const singleUnitInput = {
+      ...input,
+      lines: [{ lineIndex: 1, quantity: 1 }],
+    };
+    const { ProviderError } = await import("../invoicing/provider.js");
+    mocks.provider.createCreditNote.mockImplementationOnce(() => {
+      throw new ProviderError({ ambiguous: true, kind: "ambiguous" });
+    });
+    const { prisma, state } = fakePrisma(installTwoUnitSaleScenario());
+
+    const first = await createCreditNoteForSale(
+      prisma,
+      "s1",
+      singleUnitInput,
+      "u1",
+      log
+    );
+    expect(first.note.status).toBe("issuing");
+    state.creditNotes[0].status = "failed";
+
+    // A retomada confirma o POST (há externalId) mas o documento não traz
+    // totais e a releitura fiscal falha — é inconclusivo, nunca um erro
+    // que deixe a nota presa em failed fora da reconciliação.
+    mocks.provider.createCreditNote.mockImplementation(async () => ({
+      document: {
+        externalId: "nc-9",
+        kind: "NC",
+        lines: [],
+        number: "NC 9",
+      },
+      issuanceId: "iss-9",
+    }));
+    mocks.provider.getDocument.mockImplementation((_id, kind) =>
+      kind === "NC"
+        ? Promise.reject(
+            new ProviderError({ ambiguous: true, kind: "network" })
+          )
+        : Promise.resolve(documentRows())
+    );
+
+    const second = await createCreditNoteForSale(
+      prisma,
+      "s1",
+      singleUnitInput,
+      "u1",
+      log
+    );
+
+    expect(second.note.status).toBe("issuing");
+    expect(second.note.creditDocId).toBe("nc-9");
+    expect(state.salePayments).toHaveLength(0);
   });
 });
 

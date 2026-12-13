@@ -106,6 +106,9 @@ const MS_PER_DAY = 86_400_000;
 export const CUSTOMER_JOB_VIEW_SELECT = {
   accessCode: true,
   color: true,
+  // O saldo da vista de cliente usa a mesma fonte do detalhe: os créditos
+  // confirmados entram no computeJobBalance.
+  creditNotes: { select: { creditTotalCents: true, status: true } },
   depositAmount: true,
   invoiceDiscountCents: true,
   device: {

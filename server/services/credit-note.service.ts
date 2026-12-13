@@ -4,6 +4,7 @@ import type { FastifyBaseLogger } from "fastify";
 import { getOrCreateShopSettings } from "../repositories/settings.repository.js";
 import { createStockMovement } from "../repositories/stock-movement.repository.js";
 import { isModuleEnabled } from "../utils/modules.js";
+import { confirmedCreditedCents } from "./balance.service.js";
 import type {
   CreditNoteSummary,
   ExternalDocument,
@@ -76,7 +77,7 @@ interface LocalLine {
 
 interface EntityData {
   code: string;
-  creditNotes: { creditTotalCents: number }[];
+  creditNotes: { creditTotalCents: number; status: string }[];
   depositAmount: number;
   invoiceDocId: string | null;
   invoiceDocType: string | null;
@@ -97,6 +98,11 @@ function creditedByLineMap(
 
 function asNumber(value: number | string | null | undefined): number | null {
   if (value === null || value === undefined) {
+    return null;
+  }
+  // Uma string vazia ou só com espaços não é zero — Number(" ") dá 0 e
+  // aceitava-se um total fiscal em branco como se fosse IVA 0.
+  if (typeof value === "string" && value.trim().length === 0) {
     return null;
   }
   const parsed = Number(value);
@@ -208,32 +214,44 @@ export function creditTotalsFromDocument(
 /** Total bruto fiscal do documento tal como devolvido pelo serviço —
  * usado para medir o collectible original e o total autoritativo da NC. */
 function documentGrossTotalCents(document: ExternalDocument): number | null {
-  const grosses = (document.lines ?? []).map((line) => {
-    const net = asNumber(line.unitPriceNet);
-    const quantity = asNumber(line.quantity);
-    const rate = asNumber(line.taxRateValue);
-    if (net === null || quantity === null || rate === null) {
+  const net = asNumber(document.netTotal);
+  const tax = asNumber(document.taxTotal);
+  // O par agregado é autoritativo por si só: com netTotal explícito o total
+  // fiscal não depende do detalhe das linhas. A ausência de taxTotal nesse
+  // caso não é IVA 0% — é um total por verificar e falha fechado.
+  if (net !== null) {
+    if (tax === null) {
       return null;
     }
-    return net * quantity * (1 + rate / 100);
+    const aggregate = net + tax;
+    if (!Number.isFinite(aggregate) || aggregate < 0) {
+      return null;
+    }
+    return Math.round(aggregate * 100);
+  }
+  // Sem netTotal o fallback é a soma bruta das linhas — só representa o
+  // total fiscal quando não há desconto global por ratear, e exige o
+  // detalhe completo de todas as linhas.
+  if (unresolvedGlobalDiscount(document)) {
+    return null;
+  }
+  const grosses = (document.lines ?? []).map((line) => {
+    const lineNet = asNumber(line.unitPriceNet);
+    const quantity = asNumber(line.quantity);
+    const rate = asNumber(line.taxRateValue);
+    if (lineNet === null || quantity === null || rate === null) {
+      return null;
+    }
+    return lineNet * quantity * (1 + rate / 100);
   });
   if (grosses.some((gross) => gross === null)) {
     return null;
   }
   const sumLines = (grosses as number[]).reduce((sum, gross) => sum + gross, 0);
-  const net = asNumber(document.netTotal);
-  const tax = asNumber(document.taxTotal);
-  if (net !== null && tax === null) {
+  if (!Number.isFinite(sumLines) || sumLines < 0) {
     return null;
   }
-  if (net === null && unresolvedGlobalDiscount(document)) {
-    return null;
-  }
-  const total = net === null ? sumLines : net + (tax ?? 0);
-  if (!Number.isFinite(total) || total < 0) {
-    return null;
-  }
-  return Math.round(total * 100);
+  return Math.round(sumLines * 100);
 }
 
 function paidTotalCents(entity: EntityData): number {
@@ -383,6 +401,14 @@ function assertCreditableOriginalTotal(
   if (originalTotalCents <= 0) {
     throw new AppError("VALIDATION_ERROR", {
       message: "Esta fatura tem total 0 €; não há nada a creditar.",
+    });
+  }
+  // Verificado antes do POST fiscal: um original fora do limite inteiro
+  // faria a escrita local falhar com a NC já emitida no serviço.
+  if (originalTotalCents > MAX_POSTGRES_INT) {
+    throw new AppError("VALIDATION_ERROR", {
+      message:
+        "O total da fatura original excede o limite suportado pela aplicação.",
     });
   }
   return originalTotalCents;
@@ -554,7 +580,13 @@ async function applyStockReturns(
         partCategory: "TRADE_IN",
         partCode: stock.tradeIn.code,
         partId: null,
-        partName: `${stock.tradeIn.deviceBrand} ${stock.tradeIn.deviceModel}`,
+        // O snapshot cabe no limite da coluna do livro de stock (120) — a
+        // retoma fica ligada pelo tradeInId, onde está o nome completo.
+        partName:
+          `${stock.tradeIn.deviceBrand} ${stock.tradeIn.deviceModel}`.slice(
+            0,
+            120
+          ),
         quantity: 1,
         reference: input.prepared.reference,
         tradeInId: stock.tradeIn.id,
@@ -635,9 +667,8 @@ async function recordLocalEffects(input: {
       input.status === "issued"
         ? refundableCreditCents({
             creditTotalCents: prepared.creditTotalCents,
-            creditedBeforeCents: freshEntity.creditNotes.reduce(
-              (sum, note) => sum + note.creditTotalCents,
-              0
+            creditedBeforeCents: confirmedCreditedCents(
+              freshEntity.creditNotes
             ),
             originalTotalCents: prepared.originalTotalCents,
             paidCents: paidTotalCents(freshEntity),
@@ -1010,10 +1041,19 @@ async function finalizeCreditNoteAsIssued(input: {
   prisma: PrismaClient;
   provider: InvoicingProvider;
 }): Promise<CreditNote | null> {
-  const creditTotalCents = await authoritativeCreditTotalCents(
-    input.provider,
-    input.document
-  );
+  // As leituras fiscais dentro da finalização são inconclusivas quando
+  // falham — nunca derrubam a retomada: o chamador conserva a operação
+  // como incógnita (issuing) e a reconciliação volta a tentar. Apenas as
+  // falhas da transação local continuam a propagar-se.
+  let creditTotalCents: number | null = null;
+  try {
+    creditTotalCents = await authoritativeCreditTotalCents(
+      input.provider,
+      input.document
+    );
+  } catch {
+    creditTotalCents = null;
+  }
   if (
     creditTotalCents === null ||
     creditTotalCents <= 0 ||
@@ -1027,18 +1067,23 @@ async function finalizeCreditNoteAsIssued(input: {
   }
   let originalTotalCents = input.note.originalTotalCents;
   if (originalTotalCents === null || originalTotalCents === undefined) {
-    const original = await callInvoicingProvider(() =>
-      input.provider.getDocument(
-        input.note.originalDocId,
-        input.note.originalDocType as "FR" | "FS" | "FT"
-      )
-    );
-    originalTotalCents = documentGrossTotalCents(original);
+    try {
+      const original = await callInvoicingProvider(() =>
+        input.provider.getDocument(
+          input.note.originalDocId,
+          input.note.originalDocType as "FR" | "FS" | "FT"
+        )
+      );
+      originalTotalCents = documentGrossTotalCents(original);
+    } catch {
+      return null;
+    }
   }
   if (
     originalTotalCents === null ||
     originalTotalCents === undefined ||
-    originalTotalCents <= 0
+    originalTotalCents <= 0 ||
+    originalTotalCents > MAX_POSTGRES_INT
   ) {
     return null;
   }
@@ -1053,13 +1098,11 @@ async function finalizeCreditNoteAsIssued(input: {
       entityKey,
       input.note.reference
     );
-    const knownCreditTotalCents = entity.creditNotes.reduce(
-      (sum, credit) => sum + credit.creditTotalCents,
-      0
-    );
-    const creditedBeforeThisNoteCents = Math.max(
-      0,
-      knownCreditTotalCents - input.note.creditTotalCents
+    // A nota em finalização nunca está 'issued' nesta leitura, por isso a
+    // soma dos créditos confirmados é já o creditado antes desta nota —
+    // incógnitas e falhadas não abatem ao collectible.
+    const creditedBeforeThisNoteCents = confirmedCreditedCents(
+      entity.creditNotes
     );
     // O pago lido inclui reembolsos já registados com esta referência. Para
     // calcular o reembolso devido retira-se esse efeito; depois compara-se o
@@ -1104,6 +1147,39 @@ async function finalizeCreditNoteAsIssued(input: {
  * operação original. A referência é a mesma: o serviço de faturação
  * deduplica pela chave de idempotência e a escrita efetiva acontece uma
  * única vez. */
+/** Uma retomada incógnita mantém a operação reconciliável. Um POST
+ * confirmado sem total verificável conserva a identidade fiscal do
+ * documento na linha — a reconciliação parte dela e nunca emite uma
+ * segunda NC. Sem confirmação não se sobrepõe o que já lá estava. */
+async function markCreditNoteUncertainAgain(input: {
+  issuanceId: string | null;
+  issuedDocument: ExternalDocument | null;
+  pending: CreditNote;
+  prisma: PrismaClient;
+}): Promise<CreditNote> {
+  const { issuanceId, issuedDocument, pending, prisma } = input;
+  const confirmedDocId =
+    issuedDocument?.externalId && issuedDocument.externalId.trim().length > 0
+      ? issuedDocument.externalId
+      : null;
+  if (!(pending.status === "failed" || confirmedDocId)) {
+    return pending;
+  }
+  return await prisma.creditNote.update({
+    data: {
+      ...(confirmedDocId
+        ? {
+            creditDocId: confirmedDocId,
+            creditDocNumber: issuedDocument?.number ?? null,
+            creditIssuanceId: issuanceId,
+          }
+        : {}),
+      status: "issuing",
+    },
+    where: { id: pending.id },
+  });
+}
+
 async function resumeCreditNoteEmission(input: {
   entity: EntityData;
   entityKey: { jobId?: string; saleId?: string };
@@ -1169,14 +1245,13 @@ async function resumeCreditNoteEmission(input: {
       { reference: pending.reference },
       "credit note re-emission still uncertain — stays reconciling"
     );
-    if (pending.status === "failed") {
-      const uncertainAgain = await prisma.creditNote.update({
-        data: { status: "issuing" },
-        where: { id: pending.id },
-      });
-      return { ambiguous: true, note: uncertainAgain };
-    }
-    return { ambiguous: true, note: pending };
+    const note = await markCreditNoteUncertainAgain({
+      issuanceId,
+      issuedDocument,
+      pending,
+      prisma,
+    });
+    return { ambiguous: true, note };
   }
 
   throw new AppError("INVOICING_PROVIDER_FAILED");
@@ -1188,7 +1263,7 @@ async function loadSaleEntity(
 ): Promise<EntityData | null> {
   const sale = await prisma.sale.findUnique({
     include: {
-      creditNotes: { select: { creditTotalCents: true } },
+      creditNotes: { select: { creditTotalCents: true, status: true } },
       items: {
         include: {
           tradeIn: {
@@ -1214,6 +1289,7 @@ async function loadSaleEntity(
     code: sale.saleCode,
     creditNotes: sale.creditNotes.map((note) => ({
       creditTotalCents: note.creditTotalCents,
+      status: note.status,
     })),
     depositAmount: 0,
     invoiceDocId: sale.invoiceDocId,
@@ -1245,7 +1321,7 @@ async function loadJobEntity(
   const [job, repairs, parts] = await Promise.all([
     prisma.job.findUnique({
       include: {
-        creditNotes: { select: { creditTotalCents: true } },
+        creditNotes: { select: { creditTotalCents: true, status: true } },
         payments: { select: { amount: true, method: true } },
       },
       where: { id: jobId },
@@ -1299,6 +1375,7 @@ async function loadJobEntity(
     code: job.jobCode,
     creditNotes: job.creditNotes.map((note) => ({
       creditTotalCents: note.creditTotalCents,
+      status: note.status,
     })),
     depositAmount: Number(job.depositAmount),
     invoiceDocId: job.invoiceDocId,

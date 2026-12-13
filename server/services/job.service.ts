@@ -137,7 +137,7 @@ async function validateTechnician(prisma: PrismaClient, technicianId: string) {
 
 const JOB_INCLUDE = {
   customer: { select: customerJobSelect },
-  creditNotes: { select: { creditTotalCents: true } },
+  creditNotes: { select: { creditTotalCents: true, status: true } },
   device: { include: { brand: true } },
   loanerDevice: true,
   notes: {
@@ -1308,7 +1308,7 @@ async function assertHandover(
   const balanceJob = await tx.job.findUnique({
     where: { id },
     select: {
-      creditNotes: { select: { creditTotalCents: true } },
+      creditNotes: { select: { creditTotalCents: true, status: true } },
       depositAmount: true,
       invoiceDiscountCents: true,
       payments: { select: { amount: true } },

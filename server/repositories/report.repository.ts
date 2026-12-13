@@ -98,7 +98,7 @@ export function aggregateOutstandingJobs(
         ON p_total."jobId" = j."id"
       LEFT JOIN (SELECT "jobId", SUM("amount") AS paid FROM "payments" GROUP BY "jobId") pay
         ON pay."jobId" = j."id"
-      LEFT JOIN (SELECT "jobId", SUM("creditTotalCents") AS credited FROM "credit_notes" GROUP BY "jobId") cn
+      LEFT JOIN (SELECT "jobId", SUM("creditTotalCents") AS credited FROM "credit_notes" WHERE "status" = 'issued' GROUP BY "jobId") cn
         ON cn."jobId" = j."id"
       WHERE 1=1
       ${

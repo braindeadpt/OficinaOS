@@ -17,3 +17,15 @@ export function computeCollectibleBalanceDueCents(input: {
       input.paidCents
   );
 }
+
+/** Crédito confirmado: só uma NC emitida — com total fiscal autoritativo —
+ * abate ao collectible. Uma incógnita (issuing) ou falhada nunca reduz a
+ * dívida: o total delas ainda não é um facto fiscal. */
+export function confirmedCreditedCents(
+  notes: readonly { creditTotalCents: number; status: string }[] | undefined
+): number {
+  return (notes ?? []).reduce(
+    (sum, note) => sum + (note.status === "issued" ? note.creditTotalCents : 0),
+    0
+  );
+}

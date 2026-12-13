@@ -1,7 +1,10 @@
 import type { PrismaClient } from "@generated/client";
 import { roles } from "@shared/permissions";
 import { resolveShopTimezone } from "../../shared/timezones";
-import { computeCollectibleBalanceDueCents } from "../services/balance.service.js";
+import {
+  computeCollectibleBalanceDueCents,
+  confirmedCreditedCents,
+} from "../services/balance.service.js";
 import {
   maskEmail,
   maskPhone,
@@ -270,7 +273,7 @@ async function getJob(
       estimatedCost: true,
       depositAmount: true,
       invoiceDiscountCents: true,
-      creditNotes: { select: { creditTotalCents: true } },
+      creditNotes: { select: { creditTotalCents: true, status: true } },
       // Cruzamento com o InvoiceXpress: número/tipo/data do documento — o
       // permalink NUNCA sai (é um link público com o documento completo).
       invoiceDocType: true,
@@ -369,11 +372,7 @@ async function getJob(
     // pago; o desconto faturado baixa o total certificado pelo documento.
     balanceDue:
       computeCollectibleBalanceDueCents({
-        creditedCents: (creditNotes ?? []).reduce(
-          (sum: number, note: { creditTotalCents: number }) =>
-            sum + note.creditTotalCents,
-          0
-        ),
+        creditedCents: confirmedCreditedCents(creditNotes),
         depositCents: cents(rest.depositAmount),
         invoiceDiscountCents: Number(rest.invoiceDiscountCents ?? 0),
         paidCents,
@@ -615,7 +614,7 @@ async function getSale(
       createdAt: true,
       invoiceNumber: true,
       invoiceDocType: true,
-      creditNotes: { select: { creditTotalCents: true } },
+      creditNotes: { select: { creditTotalCents: true, status: true } },
       invoicedAt: true,
       customer: { select: CUSTOMER_SELECT },
       items: {
@@ -652,10 +651,7 @@ async function getSale(
     paidTotal: paidCents / 100,
     balanceDue:
       computeCollectibleBalanceDueCents({
-        creditedCents: saleCreditNotes.reduce(
-          (sum, note) => sum + note.creditTotalCents,
-          0
-        ),
+        creditedCents: confirmedCreditedCents(saleCreditNotes),
         paidCents,
         totalCents,
       }) / 100,
