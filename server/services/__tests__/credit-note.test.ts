@@ -151,6 +151,16 @@ function fakePrisma(overrides: Record<string, unknown> = {}) {
             (note) => !where.status || note.status === where.status
           ) ?? null
       ),
+      findMany: vi.fn(
+        async (
+          { where }: { where?: Record<string, unknown> } = { where: {} }
+        ) =>
+          state.creditNotes.filter((note) =>
+            Object.entries(where ?? {}).every(
+              ([key, value]) => value === undefined || note[key] === value
+            )
+          )
+      ),
       findUnique: vi.fn(async () => null),
       update: vi.fn(
         ({
@@ -182,6 +192,32 @@ function fakePrisma(overrides: Record<string, unknown> = {}) {
     ...overrides,
   };
   return { prisma: prisma as never, state };
+}
+
+function installTwoUnitSaleScenario() {
+  const document = documentRows();
+  const sale = saleEntity();
+  mocks.provider.getDocument.mockImplementation(async () => ({
+    ...document,
+    lines: [
+      document.lines[0],
+      { ...document.lines[1], quantity: 2, unitPriceNet: 10 },
+    ],
+    netTotal: 120,
+    taxTotal: 27.6,
+  }));
+  return {
+    sale: {
+      findUnique: vi.fn(async () => ({
+        ...sale,
+        items: [
+          sale.items[0],
+          { ...sale.items[1], quantity: 2, unitPrice: 12.3 },
+        ],
+        payments: [{ amount: 147.6, method: "CASH" }],
+      })),
+    },
+  };
 }
 
 function installProvider() {
@@ -380,6 +416,10 @@ describe("credit-note.service — regra de fecho da revisão", () => {
     reason: "Artigo com defeito",
     returnStock: true,
   };
+  const singleUnitInput = {
+    ...input,
+    lines: [{ lineIndex: 1, quantity: 1 }],
+  };
 
   it("a escrita fiscal corre dentro da guarda de configuração", async () => {
     const { acquireInvoicingWriteAuthorization } = await import(
@@ -504,6 +544,142 @@ describe("credit-note.service — regra de fecho da revisão", () => {
         log
       )
     ).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+  });
+
+  it("reconciliada como emitida, a mesma repetição não emite nem repete efeitos", async () => {
+    const { ProviderError } = await import("../invoicing/provider.js");
+    mocks.provider.createCreditNote.mockImplementationOnce(() => {
+      throw new ProviderError({ ambiguous: true, kind: "ambiguous" });
+    });
+    const { prisma, state } = fakePrisma(installTwoUnitSaleScenario());
+
+    const first = await createCreditNoteForSale(
+      prisma,
+      "s1",
+      singleUnitInput,
+      "u1",
+      log
+    );
+    expect(first.note.status).toBe("issuing");
+    expect(state.stock.get("part-capa")).toBe(6);
+    expect(state.salePayments).toHaveLength(1);
+
+    // A reconciliação posterior confirmou a emissão fiscal desta operação.
+    state.creditNotes[0].status = "issued";
+    const second = await createCreditNoteForSale(
+      prisma,
+      "s1",
+      singleUnitInput,
+      "u1",
+      log
+    );
+
+    expect(second.note.id).toBe(first.note.id);
+    expect(second.note.status).toBe("issued");
+    expect(mocks.provider.createCreditNote).toHaveBeenCalledTimes(1);
+    expect(state.creditNotes).toHaveLength(1);
+    expect(state.salePayments).toHaveLength(1);
+    expect(state.movements).toHaveLength(1);
+    expect(state.stock.get("part-capa")).toBe(6);
+  });
+
+  it("reconciliada como falhada, a mesma repetição retoma a referência sem efeitos novos", async () => {
+    const { ProviderError } = await import("../invoicing/provider.js");
+    mocks.provider.createCreditNote
+      .mockImplementationOnce(() => {
+        throw new ProviderError({ ambiguous: true, kind: "ambiguous" });
+      })
+      .mockImplementationOnce(async () => ({
+        document: { externalId: "nc-1", number: "NC 9" },
+      }));
+    const { prisma, state } = fakePrisma(installTwoUnitSaleScenario());
+
+    const first = await createCreditNoteForSale(
+      prisma,
+      "s1",
+      singleUnitInput,
+      "u1",
+      log
+    );
+    expect(first.note.status).toBe("issuing");
+    expect(state.stock.get("part-capa")).toBe(6);
+    expect(state.salePayments).toHaveLength(1);
+
+    // A reconciliação posterior marcou a primeira emissão fiscal como falhada;
+    // a devolução física e o reembolso dessa operação já existem.
+    state.creditNotes[0].status = "failed";
+    const second = await createCreditNoteForSale(
+      prisma,
+      "s1",
+      singleUnitInput,
+      "u1",
+      log
+    );
+
+    expect(second.note.id).toBe(first.note.id);
+    expect(second.note.status).toBe("issued");
+    expect(mocks.provider.createCreditNote).toHaveBeenCalledTimes(2);
+    const references = mocks.provider.createCreditNote.mock.calls.map(
+      (call) =>
+        (call as unknown as [string, string, { reference: string }])[2]
+          .reference
+    );
+    expect(references).toEqual(["VND-1-NC1", "VND-1-NC1"]);
+    expect(state.creditNotes).toHaveLength(1);
+    expect(state.salePayments).toHaveLength(1);
+    expect(state.movements).toHaveLength(1);
+    expect(state.stock.get("part-capa")).toBe(6);
+  });
+
+  it("netTotal zero por desconto de 100% é recusado antes do crédito", async () => {
+    mocks.provider.getDocument.mockImplementation(async () => ({
+      ...documentRows(),
+      netTotal: 0,
+      taxTotal: 0,
+    }));
+    const { prisma, state } = fakePrisma();
+
+    await expect(
+      createCreditNoteForSale(prisma, "s1", input, "u1", log)
+    ).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+    expect(mocks.provider.createCreditNote).not.toHaveBeenCalled();
+    expect(state.creditNotes).toHaveLength(0);
+    expect(state.salePayments).toHaveLength(0);
+    expect(state.movements).toHaveLength(0);
+  });
+
+  it("netTotal ausente mantém o cálculo pela soma das linhas", async () => {
+    mocks.provider.getDocument.mockImplementation(async () => ({
+      ...documentRows(),
+      netTotal: undefined as unknown as number,
+    }));
+    const { prisma } = fakePrisma();
+
+    const { note } = await createCreditNoteForSale(
+      prisma,
+      "s1",
+      singleUnitInput,
+      "u1",
+      log
+    );
+
+    expect(note.status).toBe("issued");
+    expect(note.creditTotalCents).toBe(1230);
+  });
+
+  it("lineIndex repetido é rejeitado pelo validador", () => {
+    const result = createCreditNoteSchema.safeParse({
+      lines: [
+        { lineIndex: 0, quantity: 1 },
+        { lineIndex: 0, quantity: 1 },
+      ],
+      reason: "Linha repetida",
+      returnStock: true,
+    });
+    expect(result.success).toBe(false);
+    expect(result.error?.issues[0]?.message).toBe(
+      "validations.credit_note_duplicate_line"
+    );
   });
 
   it("returnStock em falta é rejeitado pelo validador", () => {

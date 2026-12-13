@@ -257,6 +257,32 @@ describe("POST /api/sales/:id/invoice", () => {
   });
 });
 
+describe("POST /api/sales/:id/credit-note — validação", () => {
+  it("rejeita lineIndex repetido com 400 e erro claro", async () => {
+    const { prisma } = fakePrisma();
+    const app = buildApp(prisma);
+
+    const res = await app.inject({
+      method: "POST",
+      payload: {
+        lines: [
+          { lineIndex: 0, quantity: 1 },
+          { lineIndex: 0, quantity: 1 },
+        ],
+        reason: "Linha repetida",
+        returnStock: true,
+      },
+      url: "/api/sales/s1/credit-note",
+    });
+
+    expect(res.statusCode).toBe(400);
+    expect(res.json().code).toBe("VALIDATION_ERROR");
+    expect(res.json().details.errors.lines).toContain(
+      "validations.credit_note_duplicate_line"
+    );
+  });
+});
+
 describe("liquidações pendentes", () => {
   it("lista reparações e vendas com liquidação pendente", async () => {
     const { prisma } = fakePrisma();
@@ -294,6 +320,20 @@ describe("liquidações pendentes", () => {
       { code: "VND-1", docId: "56", entity: "sale" },
       { code: "REP-1", docId: "55", entity: "job" },
     ]);
+  });
+
+  it("settle rejeita NC com 400 antes de qualquer vínculo", async () => {
+    const { prisma } = fakePrisma();
+    const app = buildApp(prisma);
+
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/invoicing/documents/NC/55/settle",
+    });
+
+    expect(res.statusCode).toBe(400);
+    expect(res.json().code).toBe("VALIDATION_ERROR");
+    expect(mocks.recheckDocumentSettlement).not.toHaveBeenCalled();
   });
 
   it("settle exige o tipo local do documento e uma pendência registada", async () => {

@@ -2443,6 +2443,7 @@
     "invalid_value": "Invalid value",
     "invalid_number": "Enter a valid number",
     "invalid_option": "Invalid option",
+    "credit_note_duplicate_line": "Each invoice line can only be selected once.",
     "import_duplicate": "Duplicate name in the catalogue — the ambiguous row was skipped",
     "import_error": "This row could not be imported",
     "customer_personal_fields_forbidden": "Address and notes require permission to access personal customer data",

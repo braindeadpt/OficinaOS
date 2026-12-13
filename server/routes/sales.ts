@@ -222,7 +222,12 @@ export const saleRoutes: FastifyPluginAsync = async (app) => {
       const { id } = req.params as { id: string };
       const parsed = createCreditNoteSchema.safeParse(req.body ?? {});
       if (!parsed.success) {
-        throw new AppError("VALIDATION_ERROR");
+        throw new AppError("VALIDATION_ERROR", {
+          errors: resolveZodErrors(
+            parsed.error.flatten().fieldErrors,
+            req.locale
+          ),
+        });
       }
       const result = await createCreditNoteForSale(
         app.prisma,

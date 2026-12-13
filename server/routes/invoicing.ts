@@ -121,6 +121,12 @@ const docParams = z.object({
   docType: z.enum(["FS", "FR", "NC"]),
 });
 
+// A liquidação só existe nas faturas de venda — uma NC não é um documento
+// a receber e nunca pode entrar neste endpoint nem reparar vínculos antigos.
+const invoiceDocParams = docParams.extend({
+  docType: z.enum(["FS", "FR"]),
+});
+
 // Lightweight capability probe for POS/job UIs — staff roles have no
 // `settings` permission, so they cannot read /api/settings/invoicing to
 // know whether the "Emitir fatura" action should render. Reveals only
@@ -318,7 +324,11 @@ export const invoicingRoutes: FastifyPluginAsync = async (app) => {
       preHandler: [requirePermission({ payments: ["create"] })],
     },
     async (req, reply) => {
-      const params = docParams.parse(req.params);
+      const parsedParams = invoiceDocParams.safeParse(req.params);
+      if (!parsedParams.success) {
+        throw new AppError("VALIDATION_ERROR");
+      }
+      const params = parsedParams.data;
       const local = await assertLocalDocument(
         app.prisma,
         params.docId,

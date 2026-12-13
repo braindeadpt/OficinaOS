@@ -89,6 +89,12 @@ export function creditTotalsFromDocument(
     return null;
   }
   const net = asNumber(document.netTotal);
+  // Um documento explicitamente sem base tributável (tipicamente desconto
+  // de 100%) não pode originar crédito calculado das linhas brutas. Sem
+  // netTotal lido mantém-se o fallback anterior para a soma das linhas.
+  if (net !== null && net <= 0) {
+    return null;
+  }
   const tax = asNumber(document.taxTotal) ?? 0;
   const docTotal = net === null ? sumLines : net + tax;
   // O rácio só distribui desconto; nunca se afasta de 1 por arredondamentos
@@ -377,6 +383,36 @@ async function recordLocalEffects(input: {
   return note;
 }
 
+function creditNoteLinesMatch(
+  storedLines: unknown,
+  selections: CreditNoteLineInput[]
+): boolean {
+  const lines = Array.isArray(storedLines)
+    ? (storedLines as { lineIndex: number; quantity: number }[])
+    : [];
+  return (
+    lines.length === selections.length &&
+    lines.every((line) =>
+      selections.some(
+        (candidate) =>
+          candidate.lineIndex === line.lineIndex &&
+          candidate.quantity === line.quantity
+      )
+    )
+  );
+}
+
+function sameCreditNoteOperation(
+  note: CreditNote,
+  input: CreateCreditNoteInput
+): boolean {
+  return (
+    creditNoteLinesMatch(note.lines, input.lines) &&
+    note.reason === input.reason &&
+    note.returnStock === input.returnStock
+  );
+}
+
 async function createCreditNoteForEntity(input: {
   entity: EntityData;
   entityKey: { jobId?: string; saleId?: string };
@@ -387,13 +423,40 @@ async function createCreditNoteForEntity(input: {
 }) {
   const { prisma } = input;
 
-  // Uma nota em «issuing» é uma operação com desfecho incógnito: enquanto
-  // não reconciliar, NÃO se cria operação nova. A repetição do mesmo pedido
-  // retoma a mesma identidade — a referência é a chave de idempotência no
-  // serviço de faturação, por isso a escrita efetiva acontece uma única vez.
-  const pending = await prisma.creditNote.findFirst({
-    where: { ...input.entityKey, status: "issuing" },
+  // A repetição exata de uma devolução reutiliza sempre a operação já
+  // registada, qualquer que seja o estado fiscal conhecido: uma emitida é
+  // apenas devolvida; uma incógnita/falhada retoma pela mesma referência.
+  // Assim a chave de idempotência enviada ao serviço nunca muda no retry.
+  const existingNotes = await prisma.creditNote.findMany({
+    orderBy: { createdAt: "asc" },
+    where: input.entityKey,
   });
+  const sameOperation = existingNotes.find((note) =>
+    sameCreditNoteOperation(note, input.input)
+  );
+  if (sameOperation) {
+    if (sameOperation.status === "issued") {
+      return { ambiguous: false, note: sameOperation };
+    }
+    if (
+      sameOperation.status === "issuing" ||
+      sameOperation.status === "failed"
+    ) {
+      return resumeCreditNoteEmission({
+        entity: input.entity,
+        entityKey: input.entityKey,
+        input: input.input,
+        log: input.log,
+        pending: sameOperation,
+        prisma,
+        userId: input.userId,
+      });
+    }
+  }
+
+  // Uma operação diferente enquanto há uma incógnita continua proibida —
+  // primeiro reconcilia-se o desfecho da referência já reservada.
+  const pending = existingNotes.find((note) => note.status === "issuing");
   if (pending) {
     return resumeCreditNoteEmission({
       entity: input.entity,
@@ -473,12 +536,11 @@ async function createCreditNoteForEntity(input: {
   return { ambiguous, note };
 }
 
-/** Retoma a emissão de uma nota ficou incógnita. A seleção, o motivo e a
- * decisão de stock TÊM de ser os da operação original — qualquer diferença
- * é uma operação nova, proibida até à reconciliação. A referência é a
- * mesma: o serviço de faturação deduplica pela chave de idempotência e a
- * escrita efetiva acontece uma única vez. Os efeitos locais já estão
- * registados e NUNCA se repetem aqui. */
+/** Retoma a emissão fiscal de uma operação já registada, sem repetir os
+ * efeitos locais. A seleção, o motivo e a decisão de stock TÊM de ser os da
+ * operação original. A referência é a mesma: o serviço de faturação
+ * deduplica pela chave de idempotência e a escrita efetiva acontece uma
+ * única vez. */
 async function resumeCreditNoteEmission(input: {
   entity: EntityData;
   entityKey: { jobId?: string; saleId?: string };
@@ -489,23 +551,7 @@ async function resumeCreditNoteEmission(input: {
   userId: string;
 }) {
   const { pending, prisma } = input;
-  const pendingLines = Array.isArray(pending.lines)
-    ? (pending.lines as { lineIndex: number; quantity: number }[])
-    : [];
-  const sameLines =
-    pendingLines.length === input.input.lines.length &&
-    pendingLines.every((line) =>
-      input.input.lines.some(
-        (candidate) =>
-          candidate.lineIndex === line.lineIndex &&
-          candidate.quantity === line.quantity
-      )
-    );
-  if (
-    !sameLines ||
-    pending.reason !== input.input.reason ||
-    pending.returnStock !== input.input.returnStock
-  ) {
+  if (!sameCreditNoteOperation(pending, input.input)) {
     throw new AppError("VALIDATION_ERROR", {
       message:
         "Há uma nota de crédito por reconciliar neste documento — resolve o estado dela antes de uma operação nova.",
@@ -559,6 +605,13 @@ async function resumeCreditNoteEmission(input: {
       { reference: pending.reference },
       "credit note re-emission still uncertain — stays reconciling"
     );
+    if (pending.status === "failed") {
+      const uncertainAgain = await prisma.creditNote.update({
+        data: { status: "issuing" },
+        where: { id: pending.id },
+      });
+      return { ambiguous: true, note: uncertainAgain };
+    }
     return { ambiguous: true, note: pending };
   }
   const note = await prisma.creditNote.update({

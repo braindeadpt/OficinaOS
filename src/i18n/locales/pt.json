@@ -2443,6 +2443,7 @@
     "invalid_value": "Valor inválido",
     "invalid_number": "Introduza um número válido",
     "invalid_option": "Opção inválida",
+    "credit_note_duplicate_line": "Cada linha da fatura só pode ser selecionada uma vez.",
     "import_duplicate": "Nome duplicado no catálogo — a linha ambígua foi ignorada",
     "import_error": "Não foi possível importar esta linha",
     "customer_personal_fields_forbidden": "Morada e notas requerem permissão para aceder aos dados pessoais do cliente",
