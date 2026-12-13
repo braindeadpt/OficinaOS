@@ -121,8 +121,14 @@ export function creditTotalsFromDocument(
   if (net !== null && net <= 0) {
     return null;
   }
-  const tax = asNumber(document.taxTotal) ?? 0;
-  const docTotal = net === null ? sumLines : net + tax;
+  const tax = asNumber(document.taxTotal);
+  // Com netTotal explícito, a ausência de taxTotal não é IVA 0% — é um
+  // total fiscal por verificar. Tratar como zero reduzia o crédito pelo
+  // rácio de desconto e emitia uma NC com valor errado.
+  if (net !== null && tax === null) {
+    return null;
+  }
+  const docTotal = net === null ? sumLines : net + (tax ?? 0);
   // O rácio só distribui desconto; nunca se afasta de 1 por arredondamentos
   // de leitura além de um cêntimo relativo.
   const scale = docTotal > 0 ? docTotal / sumLines : 1;

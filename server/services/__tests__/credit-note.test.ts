@@ -764,6 +764,62 @@ describe("credit-note.service — regra de fecho da revisão", () => {
     expect(state.movements).toHaveLength(0);
   });
 
+  it("taxTotal ausente com netTotal explícito é recusado antes da escrita fiscal", async () => {
+    mocks.provider.getDocument.mockImplementation(async () => ({
+      ...documentRows(),
+      taxTotal: undefined as unknown as number,
+    }));
+    const { prisma, state } = fakePrisma();
+
+    await expect(
+      createCreditNoteForSale(prisma, "s1", input, "u1", log)
+    ).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+    expect(mocks.provider.createCreditNote).not.toHaveBeenCalled();
+    expect(state.creditNotes).toHaveLength(0);
+    expect(state.salePayments).toHaveLength(0);
+    expect(state.movements).toHaveLength(0);
+  });
+
+  it("IVA explicitamente zero continua válido", async () => {
+    mocks.provider.getDocument.mockImplementation(async () => ({
+      ...documentRows(),
+      lines: [
+        {
+          description: "Serviço",
+          quantity: 1,
+          taxRateValue: 0,
+          unitPriceNet: 100,
+        },
+      ],
+      netTotal: 100,
+      taxTotal: 0,
+    }));
+    const { prisma } = fakePrisma({
+      sale: {
+        findUnique: vi.fn(async () => ({
+          ...saleEntity(),
+          items: [
+            { name: "Serviço", partId: null, quantity: 1, unitPrice: 100 },
+          ],
+        })),
+      },
+    });
+
+    const { note } = await createCreditNoteForSale(
+      prisma,
+      "s1",
+      {
+        lines: [{ lineIndex: 0, quantity: 1 }],
+        reason: "Devolução isenta",
+        returnStock: false,
+      },
+      "u1",
+      log
+    );
+    expect(note.status).toBe("issued");
+    expect(note.creditTotalCents).toBe(10_000);
+  });
+
   it("netTotal ausente mantém o cálculo pela soma das linhas", async () => {
     mocks.provider.getDocument.mockImplementation(async () => ({
       ...documentRows(),
