@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { Can } from "@/components/modules/can";
+import CreditNotesSection from "@/components/modules/invoicing/credit-notes-section";
 import RestockHint from "@/components/pos/restock-hint";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
@@ -67,6 +68,10 @@ function priceCents(value: number | string | null | undefined): number | null {
 }
 
 interface CompletedSaleSummary {
+  id?: string;
+  invoiceDocId?: string | null;
+  invoiceDocType?: string | null;
+  invoiceNumber?: string | null;
   margin?: MarginDetails;
   saleCode: string;
   total: number | string;
@@ -74,17 +79,20 @@ interface CompletedSaleSummary {
 
 function SaleCompletedDialog({
   fmt,
+  onChanged,
   onClose,
   sale,
   t,
 }: {
   fmt: (value: number) => string;
+  onChanged: () => void;
   onClose: () => void;
   sale: CompletedSaleSummary;
   t: (key: string, opts?: Record<string, unknown>) => string;
 }) {
   const dialogRef = useRef<HTMLDivElement>(null);
   useModalEffects(true, onClose, dialogRef);
+  const canCredit = useCan({ payments: ["view"] });
   const incompleteMarginLabel =
     sale.margin?.incompleteReason === "unknown_document_tax_rate"
       ? t("margin_unknown_document_tax_rate")
@@ -139,6 +147,17 @@ function SaleCompletedDialog({
             </>
           )}
         </div>
+        {canCredit && sale.id && sale.invoiceDocId && (
+          <div className="mt-4 border-outline-variant border-t pt-3">
+            <CreditNotesSection
+              docId={sale.invoiceDocId}
+              docType={sale.invoiceDocType === "FR" ? "FR" : "FS"}
+              entityId={sale.id}
+              entityKind="sale"
+              onChanged={onChanged}
+            />
+          </div>
+        )}
         <div className="mt-5 flex justify-end">
           <Button onClick={onClose} type="button">
             {t("close")}
@@ -324,6 +343,34 @@ export default function PosPage() {
     () => setShowCustomForm(false),
     customFormRef
   );
+
+  useEffect(() => {
+    if (!completedSale?.id || completedSale.invoiceDocId) {
+      return;
+    }
+    const saleId = completedSale.id;
+    let attempts = 0;
+    const timer = setInterval(() => {
+      attempts += 1;
+      if (attempts > 24) {
+        clearInterval(timer);
+        return;
+      }
+      api
+        .get(`/sales/${saleId}`)
+        .then((detail) => {
+          const next = detail.data as CompletedSaleSummary;
+          if (next.invoiceDocId) {
+            clearInterval(timer);
+          }
+          setCompletedSale((current) =>
+            current?.id === saleId ? next : current
+          );
+        })
+        .catch(() => undefined);
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [completedSale?.id, completedSale?.invoiceDocId]);
   useModalEffects(showCheckout, closeCheckout, checkoutRef);
 
   const loadTradeIns = useCallback(async (): Promise<TradeIn[] | null> => {
@@ -1033,6 +1080,17 @@ export default function PosPage() {
       {completedSale && (
         <SaleCompletedDialog
           fmt={fmt}
+          onChanged={() => {
+            if (!completedSale.id) {
+              return;
+            }
+            api
+              .get(`/sales/${completedSale.id}`)
+              .then((detail) => {
+                setCompletedSale(detail.data as CompletedSaleSummary);
+              })
+              .catch(() => undefined);
+          }}
           onClose={() => setCompletedSale(null)}
           sale={completedSale}
           t={t}

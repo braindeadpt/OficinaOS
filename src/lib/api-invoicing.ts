@@ -100,7 +100,7 @@ export async function sendInvoiceEmail(
  * autenticado da app (inclui Android/WebView); o blob abre sem `<a download>`
  * porque o Chrome bloqueia essa transferência em HTTP de rede local. */
 export async function openInvoicePdf(
-  docType: "FS" | "FR",
+  docType: "FS" | "FR" | "NC",
   docId: string,
   targetWindow?: Window | null
 ): Promise<{ opened: boolean; url: string }> {
@@ -115,4 +115,105 @@ export async function openInvoicePdf(
     );
   }
   return openPdfBlob(blob, targetWindow);
+}
+
+export interface CreditNoteLineSelection {
+  lineIndex: number;
+  quantity: number;
+}
+
+export interface CreditNote {
+  createdAt: string;
+  creditDocId: string | null;
+  creditDocNumber: string | null;
+  creditTotalCents: number;
+  id: string;
+  lines: { amountCents: number; lineIndex: number; quantity: number }[];
+  reason: string;
+  reference: string;
+  returnStock: boolean;
+  status: "failed" | "issued" | "issuing";
+}
+
+export async function createSaleCreditNote(
+  saleId: string,
+  input: {
+    lines: CreditNoteLineSelection[];
+    reason: string;
+    returnStock: boolean;
+  }
+): Promise<CreditNote> {
+  const res = await api.post(`/sales/${saleId}/credit-note`, input, {
+    timeout: 90_000,
+  });
+  return res.data as CreditNote;
+}
+
+export async function createJobCreditNote(
+  jobId: string,
+  input: {
+    lines: CreditNoteLineSelection[];
+    reason: string;
+    returnStock: boolean;
+  }
+): Promise<CreditNote> {
+  const res = await api.post(`/jobs/${jobId}/credit-note`, input, {
+    timeout: 90_000,
+  });
+  return res.data as CreditNote;
+}
+
+export async function listSaleCreditNotes(
+  saleId: string
+): Promise<CreditNote[]> {
+  const res = await api.get(`/sales/${saleId}/credit-notes`);
+  return (res.data as { items: CreditNote[] }).items;
+}
+
+export async function listJobCreditNotes(jobId: string): Promise<CreditNote[]> {
+  const res = await api.get(`/jobs/${jobId}/credit-notes`);
+  return (res.data as { items: CreditNote[] }).items;
+}
+
+/** Linhas do documento original no serviço de faturação — lidas na hora
+ * para o diálogo de seleção da nota de crédito. */
+export interface OriginalDocumentLine {
+  description?: string | null;
+  itemCode?: string | null;
+  quantity?: number | string | null;
+  taxRateValue?: number | null;
+  unitPriceNet?: number | string | null;
+}
+
+export interface OriginalDocumentForCredit {
+  lines?: OriginalDocumentLine[];
+  netTotal?: number | string | null;
+  taxTotal?: number | string | null;
+}
+
+export async function fetchInvoiceDocument(
+  docType: "FS" | "FR" | "FT",
+  docId: string
+): Promise<OriginalDocumentForCredit> {
+  const res = await api.get(`/invoicing/documents/${docType}/${docId}`, {
+    timeout: 45_000,
+  });
+  return (res.data as { document: OriginalDocumentForCredit }).document;
+}
+
+/** Lista o que já foi creditado por linha no documento original, segundo o
+ * serviço de faturação — o que resta creditar vem daqui, não de contas da app. */
+export async function fetchCreditNotesOfDocument(
+  docType: "FS" | "FR" | "FT",
+  docId: string
+): Promise<{ lineIndex: number; quantity: number }[]> {
+  const res = await api.get(
+    `/invoicing/documents/${docType}/${docId}/credit-notes`,
+    {
+      timeout: 45_000,
+    }
+  );
+  return (
+    res.data as { creditedByLine: { lineIndex: number; quantity: number }[] }
+  ).creditedByLine;
 }

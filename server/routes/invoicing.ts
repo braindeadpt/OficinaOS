@@ -3,6 +3,8 @@ import type { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
 import { requirePermission } from "../middlewares/rbac.js";
 import {
+  fetchDocumentCreditNotes,
+  fetchDocumentDetail,
   fetchDocumentPdf,
   invoicingEmailAvailable,
   recheckDocumentSettlement,
@@ -15,6 +17,9 @@ import { isModuleEnabled } from "../utils/modules.js";
  * desta loja — o id do provider é sequencial e adivinhável. */
 async function assertLocalDocument(
   prisma: {
+    creditNote?: {
+      findFirst: (a: never) => Promise<unknown>;
+    };
     job: {
       findFirst: (a: never) => Promise<unknown>;
       updateMany: (a: never) => Promise<unknown>;
@@ -25,8 +30,22 @@ async function assertLocalDocument(
     };
   },
   docId: string,
-  docType: "FS" | "FR"
+  docType: "FS" | "FR" | "NC"
 ): Promise<{ settlementPending: boolean }> {
+  // Uma NC pertence à loja através do registo local da operação — o id é
+  // sequencial e adivinhável, tal como o do documento original.
+  if (docType === "NC") {
+    const note = prisma.creditNote
+      ? await prisma.creditNote.findFirst({
+          select: { id: true },
+          where: { creditDocId: docId },
+        } as never)
+      : null;
+    if (!note) {
+      throw new AppError("NOT_FOUND");
+    }
+    return { settlementPending: false };
+  }
   const exactWhere = { invoiceDocId: docId, invoiceDocType: docType };
   const [job, sale] = await Promise.all([
     prisma.job.findFirst({
@@ -99,6 +118,12 @@ const docParams = z.object({
   // ids do InvoiceXpress são alfanuméricos — separadores (/, ., ?, #, %)
   // mudariam o path/query do pedido autenticado ao provider.
   docId: z.string().regex(/^[A-Za-z0-9_-]+$/),
+  docType: z.enum(["FS", "FR", "NC"]),
+});
+
+// A liquidação só existe nas faturas de venda — uma NC não é um documento
+// a receber e nunca pode entrar neste endpoint nem reparar vínculos antigos.
+const invoiceDocParams = docParams.extend({
   docType: z.enum(["FS", "FR"]),
 });
 
@@ -240,6 +265,55 @@ export const invoicingRoutes: FastifyPluginAsync = async (app) => {
     }
   );
 
+  // Documento original lido no serviço de faturação — alimenta o diálogo
+  // de seleção da nota de crédito com as linhas e quantidades atuais.
+  app.get(
+    "/documents/:docType/:docId",
+    {
+      schema: { tags: ["invoicing"] },
+      preHandler: [requirePermission({ payments: ["view"] })],
+    },
+    async (req, reply) => {
+      const params = docParams.parse(req.params);
+      if (params.docType === "NC") {
+        throw new AppError("VALIDATION_ERROR");
+      }
+      await assertLocalDocument(app.prisma, params.docId, params.docType);
+      const document = await fetchDocumentDetail(
+        app.prisma,
+        params.docId,
+        params.docType
+      );
+      return reply.send({ document });
+    }
+  );
+
+  // O que já foi creditado por linha no original — inclui notas emitidas
+  // fora da app. É o que define quanto ainda se pode creditar por linha.
+  app.get(
+    "/documents/:docType/:docId/credit-notes",
+    {
+      schema: { tags: ["invoicing"] },
+      preHandler: [requirePermission({ payments: ["view"] })],
+    },
+    async (req, reply) => {
+      const params = docParams.parse(req.params);
+      if (params.docType === "NC") {
+        throw new AppError("VALIDATION_ERROR");
+      }
+      await assertLocalDocument(app.prisma, params.docId, params.docType);
+      const result = await fetchDocumentCreditNotes(
+        app.prisma,
+        params.docId,
+        params.docType
+      );
+      return reply.send({
+        creditNotes: result?.creditNotes ?? [],
+        creditedByLine: result?.creditedByLine ?? [],
+      });
+    }
+  );
+
   // Re-verificação explícita de uma FS cuja liquidação ficou incógnita.
   // Não emite nada: lê primeiro e só liquida o documento já ligado à venda
   // ou reparação local.
@@ -250,7 +324,11 @@ export const invoicingRoutes: FastifyPluginAsync = async (app) => {
       preHandler: [requirePermission({ payments: ["create"] })],
     },
     async (req, reply) => {
-      const params = docParams.parse(req.params);
+      const parsedParams = invoiceDocParams.safeParse(req.params);
+      if (!parsedParams.success) {
+        throw new AppError("VALIDATION_ERROR");
+      }
+      const params = parsedParams.data;
       const local = await assertLocalDocument(
         app.prisma,
         params.docId,

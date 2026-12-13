@@ -249,6 +249,7 @@ model User {
   mcpTokens             McpToken[]
   pontoRegistosTokens   PontoRegistosToken[]
   cashSessionsOpened    CashSession[]       @relation("CashSessionOpenedBy")
+  creditNotesCreated    CreditNote[]          @relation("CreditNoteCreatedBy")
   cashSessionsClosed    CashSession[]       @relation("CashSessionClosedBy")
   conversations         AiConversation[]
   sessions              Session[]
@@ -387,6 +388,57 @@ model Brand {
 }
 
 // ─────────────────────────────────────────────
+// CREDIT NOTE (nota de crédito sobre uma venda ou reparação faturada)
+// O documento fiscal é emitido pela Cloud no serviço de faturação; esta
+// linha é o registo local da operação: seleção de linhas, motivo, estado
+// da emissão e os efeitos locais (stock e caixa), que acontecem uma única
+// vez na confirmação — nunca se repetem numa retomada da emissão.
+// ─────────────────────────────────────────────
+
+model CreditNote {
+  id        String @id @default(cuid())
+  // Referência de emissão única por loja (ex.: V2026-000123-NC1) — é a
+  // chave de idempotência da nota no serviço de faturação.
+  reference String @unique
+
+  saleId String?
+  sale   Sale?   @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  jobId  String?
+  job    Job?    @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  reason           String
+  // Seleção confirmada: [{ lineIndex, quantity, name, amountCents }] — a
+  // posição é a das linhas do documento original no serviço de faturação.
+  lines            Json
+  creditTotalCents Int
+
+  // Documento original congelado no momento da emissão.
+  originalDocId   String
+  originalDocType String
+
+  // issuing = escrita em curso/incerta; issued = emitida; failed = falha
+  // conhecida sem escrita (pode retomar com a mesma referência).
+  status           String  @default("issuing")
+  creditDocId      String?
+  creditDocNumber  String?
+  creditIssuanceId String?
+
+  // Efeitos locais registados na confirmação: artigos devolvidos ao stock
+  // e o reembolso no movimento da caixa (linha negativa no método dado).
+  returnStock  Boolean @default(false)
+  refundMethod String?
+
+  createdById String
+  createdBy   User     @relation("CreditNoteCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  createdAt   DateTime @default(now()) @db.Timestamptz
+  updatedAt   DateTime @updatedAt @db.Timestamptz
+
+  @@index([saleId])
+  @@index([jobId])
+  @@map("credit_notes")
+}
+
+// ─────────────────────────────────────────────
 // JOB COUNTER
 // year is the natural key. Use serializable $transaction
 // when incrementing lastSeq to prevent race conditions.
@@ -449,8 +501,9 @@ model Sale {
   // para a margem até ao regime por linha do FX2.
   invoiceTaxRate   Decimal?  @db.Decimal(5, 2)
 
-  items    SaleItem[]
-  payments SalePayment[]
+  items       SaleItem[]
+  payments    SalePayment[]
+  creditNotes CreditNote[]
 
   @@index([createdAt])
   @@index([customerId])
@@ -666,6 +719,7 @@ model Job {
   auditLogs          AuditLog[]
   notifications      NotificationOutbox[]
   inAppNotifications InAppNotification[]
+  creditNotes        CreditNote[]
 
   // ── Return claims ────────────────────────────────────────────────────
   returnClaimsAgainst ReturnClaim[] @relation("OriginalJobReturnClaims")
