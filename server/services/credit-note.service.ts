@@ -16,6 +16,30 @@ import {
 } from "./invoicing.service.js";
 import { markStoreDirtyIfListed } from "./storefront.service.js";
 
+// A app corre numa única instância; este mutex por entidade impede que dois
+// cliques/submissões sobrepostas escolham referências diferentes para a mesma
+// devolução antes de a primeira existir na BD. O segundo pedido entra só depois
+// da primeira operação terminar e passa então pela deduplicação/registo local.
+const creditNoteOperationTails = new Map<string, Promise<void>>();
+
+async function acquireCreditNoteOperationLock(
+  key: string
+): Promise<() => void> {
+  const previous = creditNoteOperationTails.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  creditNoteOperationTails.set(key, current);
+  await previous;
+  return () => {
+    release();
+    if (creditNoteOperationTails.get(key) === current) {
+      creditNoteOperationTails.delete(key);
+    }
+  };
+}
+
 export interface CreditNoteLineInput {
   lineIndex: number;
   quantity: number;
@@ -704,18 +728,23 @@ export async function createCreditNoteForSale(
   userId: string,
   log: FastifyBaseLogger
 ) {
-  const entity = await loadSaleEntity(prisma, saleId);
-  if (!entity) {
-    throw new AppError("SALE_NOT_FOUND");
+  const release = await acquireCreditNoteOperationLock(`sale:${saleId}`);
+  try {
+    const entity = await loadSaleEntity(prisma, saleId);
+    if (!entity) {
+      throw new AppError("SALE_NOT_FOUND");
+    }
+    return await createCreditNoteForEntity({
+      entity,
+      entityKey: { saleId },
+      input,
+      log,
+      prisma,
+      userId,
+    });
+  } finally {
+    release();
   }
-  return createCreditNoteForEntity({
-    entity,
-    entityKey: { saleId },
-    input,
-    log,
-    prisma,
-    userId,
-  });
 }
 
 export async function createCreditNoteForJob(
@@ -725,18 +754,23 @@ export async function createCreditNoteForJob(
   userId: string,
   log: FastifyBaseLogger
 ) {
-  const entity = await loadJobEntity(prisma, jobId);
-  if (!entity) {
-    throw new AppError("JOB_NOT_FOUND");
+  const release = await acquireCreditNoteOperationLock(`job:${jobId}`);
+  try {
+    const entity = await loadJobEntity(prisma, jobId);
+    if (!entity) {
+      throw new AppError("JOB_NOT_FOUND");
+    }
+    return await createCreditNoteForEntity({
+      entity,
+      entityKey: { jobId },
+      input,
+      log,
+      prisma,
+      userId,
+    });
+  } finally {
+    release();
   }
-  return createCreditNoteForEntity({
-    entity,
-    entityKey: { jobId },
-    input,
-    log,
-    prisma,
-    userId,
-  });
 }
 
 /** Lista as NCs locais de uma entidade e reconcilia as que ficaram incertas

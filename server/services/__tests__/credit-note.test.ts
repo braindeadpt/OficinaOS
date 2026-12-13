@@ -528,6 +528,45 @@ describe("credit-note.service — regra de fecho da revisão", () => {
     expect(state.stock.get("part-capa")).toBe(7);
   });
 
+  it("dois cliques concorrentes na mesma devolução emitem uma única nota", async () => {
+    let finishPost!: () => void;
+    const postGate = new Promise<{
+      document: { externalId: string; number: string };
+    }>((resolve) => {
+      finishPost = () =>
+        resolve({ document: { externalId: "nc-9", number: "NC 9" } });
+    });
+    mocks.provider.createCreditNote.mockImplementationOnce(() => postGate);
+    const { prisma, state } = fakePrisma();
+
+    const firstPromise = createCreditNoteForSale(
+      prisma,
+      "s1",
+      input,
+      "u1",
+      log
+    );
+    const secondPromise = createCreditNoteForSale(
+      prisma,
+      "s1",
+      input,
+      "u1",
+      log
+    );
+    await vi.waitFor(() =>
+      expect(mocks.provider.createCreditNote).toHaveBeenCalledTimes(1)
+    );
+    finishPost();
+    const [first, second] = await Promise.all([firstPromise, secondPromise]);
+
+    expect(second.note.id).toBe(first.note.id);
+    expect(mocks.provider.createCreditNote).toHaveBeenCalledTimes(1);
+    expect(state.creditNotes).toHaveLength(1);
+    expect(state.salePayments).toHaveLength(1);
+    expect(state.movements).toHaveLength(1);
+    expect(state.stock.get("part-capa")).toBe(7);
+  });
+
   it("repetição com seleção diferente é recusada até reconciliar", async () => {
     const { ProviderError } = await import("../invoicing/provider.js");
     mocks.provider.createCreditNote.mockImplementationOnce(() => {
