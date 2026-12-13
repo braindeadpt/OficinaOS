@@ -112,7 +112,10 @@ export function creditTotalsFromDocument(
     if (net === null || qty === null) {
       return null;
     }
-    const rate = line.taxRateValue ?? 0;
+    const rate = asNumber(line.taxRateValue);
+    if (rate === null) {
+      return null;
+    }
     return net * qty * (1 + rate / 100);
   };
   const grosses = docLines.map(lineGross);

@@ -820,6 +820,24 @@ describe("credit-note.service — regra de fecho da revisão", () => {
     expect(note.creditTotalCents).toBe(10_000);
   });
 
+  it("taxRate ausente é recusado antes da escrita fiscal", async () => {
+    mocks.provider.getDocument.mockImplementation(async () => ({
+      ...documentRows(),
+      lines: documentRows().lines.map((line) => ({
+        ...line,
+        taxRateValue: undefined as unknown as number,
+      })),
+    }));
+    const { prisma, state } = fakePrisma();
+
+    await expect(
+      createCreditNoteForSale(prisma, "s1", input, "u1", log)
+    ).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+    expect(mocks.provider.createCreditNote).not.toHaveBeenCalled();
+    expect(state.creditNotes).toHaveLength(0);
+    expect(state.salePayments).toHaveLength(0);
+  });
+
   it("netTotal ausente com desconto global é recusado antes da escrita fiscal", async () => {
     mocks.provider.getDocument.mockImplementation(async () => ({
       ...documentRows(),
