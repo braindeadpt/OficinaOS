@@ -6,6 +6,9 @@ import { saleRoutes } from "../routes/sales.js";
 import { settingsRoutes } from "../routes/settings.js";
 
 const mocks = vi.hoisted(() => ({
+  createCreditNoteForSale: vi.fn(),
+  fetchDocumentCreditNotes: vi.fn(),
+  fetchDocumentDetail: vi.fn(),
   fetchDocumentPdf: vi.fn(),
   invoicingEmailAvailable: vi.fn().mockResolvedValue(true),
   issueInvoiceForJob: vi.fn(),
@@ -16,6 +19,8 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("../services/invoicing.service.js", () => ({
+  fetchDocumentCreditNotes: mocks.fetchDocumentCreditNotes,
+  fetchDocumentDetail: mocks.fetchDocumentDetail,
   fetchDocumentPdf: mocks.fetchDocumentPdf,
   invoicingEmailAvailable: mocks.invoicingEmailAvailable,
   issueInvoiceForJob: mocks.issueInvoiceForJob,
@@ -24,6 +29,12 @@ vi.mock("../services/invoicing.service.js", () => ({
   sendDocumentEmail: mocks.sendDocumentEmail,
   verifyDocumentTypeForReconciliation:
     mocks.verifyDocumentTypeForReconciliation,
+}));
+
+vi.mock("../services/credit-note.service.js", () => ({
+  createCreditNoteForSale: mocks.createCreditNoteForSale,
+  createCreditNoteForJob: vi.fn(),
+  listCreditNotesForEntity: vi.fn(async () => ({ items: [] })),
 }));
 
 vi.mock("../lib/crypto.js", () => ({
@@ -104,7 +115,15 @@ function buildApp(
   });
   app.decorate("auth", {
     api: {
-      userHasPermission: () => Promise.resolve({ error: null, success: true }),
+      userHasPermission: ({ body }: { body: { permissions?: unknown } }) => {
+        const permissions = body.permissions as
+          | { parts?: string[] }
+          | undefined;
+        const deniedStockWrite =
+          user?.role !== "OWNER" &&
+          permissions?.parts?.includes("manageCatalog") === true;
+        return Promise.resolve({ error: null, success: !deniedStockWrite });
+      },
     },
   } as never);
   app.decorate("prisma", prisma as never);
@@ -136,6 +155,29 @@ function jsonResponsePromise(
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.createCreditNoteForSale.mockResolvedValue({
+    note: { id: "cn-1", status: "issued" },
+  });
+  mocks.fetchDocumentCreditNotes.mockResolvedValue({
+    creditNotes: [],
+    creditedByLine: [],
+  });
+  mocks.fetchDocumentDetail.mockResolvedValue({
+    externalId: "55",
+    lines: [
+      {
+        description: "Capa",
+        itemCode: "CAPA",
+        quantity: 1,
+        taxRateValue: 23,
+        unitPriceNet: 10,
+      },
+    ],
+    netTotal: 10,
+    permalink: "https://cloud.example.test/public/55",
+    reference: "VND-1",
+    taxTotal: 2.3,
+  });
   vi.stubGlobal(
     "fetch",
     vi.fn((url: string | URL) => {
@@ -972,5 +1014,90 @@ describe("DELETE /api/settings/invoicing/connection", () => {
     expect(JSON.stringify(upsert.mock.calls[0][0])).toContain(
       '"invoicingEnabled":false'
     );
+  });
+});
+
+describe("PR A — rotas de documentos e permissões da NC", () => {
+  it("parâmetros inválidos nas leituras do documento dão 400, nunca 500", async () => {
+    const { prisma } = fakePrisma();
+    const app = buildApp(prisma);
+
+    for (const url of [
+      "/api/invoicing/documents/FR/bad%24id",
+      "/api/invoicing/documents/FR/bad%24id/credit-notes",
+      "/api/invoicing/documents/FR/bad%24id/pdf",
+    ]) {
+      const res = await app.inject({ method: "GET", url });
+      expect(res.statusCode).toBe(400);
+      expect(res.json().code).toBe("VALIDATION_ERROR");
+    }
+  });
+
+  it("o proxy projeta só linhas e totais — permalink e referência não saem", async () => {
+    const { prisma } = fakePrisma();
+    vi.mocked(prisma.job.findFirst).mockResolvedValue({
+      id: "j1",
+      invoiceSettlementPending: false,
+    } as never);
+    const app = buildApp(prisma);
+
+    const res = await app.inject({
+      method: "GET",
+      url: "/api/invoicing/documents/FR/55",
+    });
+
+    expect(res.statusCode).toBe(200);
+    const document = res.json().document;
+    expect(document).toMatchObject({
+      lines: [
+        {
+          description: "Capa",
+          quantity: 1,
+          taxRateValue: 23,
+          unitPriceNet: 10,
+        },
+      ],
+      netTotal: 10,
+      taxTotal: 2.3,
+    });
+    expect(document.permalink).toBeUndefined();
+    expect(document.reference).toBeUndefined();
+    expect(document.externalId).toBeUndefined();
+  });
+
+  it("returnStock=true exige a permissão dos movimentos de stock", async () => {
+    const { prisma } = fakePrisma();
+    const app = buildApp(prisma, { id: "fd1", role: "FRONT_DESK" });
+
+    const res = await app.inject({
+      method: "POST",
+      payload: {
+        lines: [{ lineIndex: 0, quantity: 1 }],
+        reason: "Devolução",
+        returnStock: true,
+      },
+      url: "/api/sales/s1/credit-note",
+    });
+
+    expect(res.statusCode).toBe(403);
+    expect(mocks.createCreditNoteForSale).not.toHaveBeenCalled();
+  });
+
+  it("quem só tem payments:create emite a NC com returnStock=false", async () => {
+    const { prisma } = fakePrisma();
+    const app = buildApp(prisma, { id: "fd1", role: "FRONT_DESK" });
+
+    const res = await app.inject({
+      method: "POST",
+      payload: {
+        lines: [{ lineIndex: 0, quantity: 1 }],
+        reason: "Devolução sem stock",
+        returnStock: false,
+      },
+      url: "/api/sales/s1/credit-note",
+    });
+
+    expect(res.statusCode).toBe(201);
+    expect(mocks.createCreditNoteForSale).toHaveBeenCalledOnce();
   });
 });

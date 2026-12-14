@@ -75,9 +75,10 @@ export function aggregateOutstandingJobs(
 
   const technicianFilter = where.technicianId ?? undefined;
 
-  // Outstanding = billed (repairs + parts) − deposit − payments, per job,
-  // floored at zero — the same basis as computeJobBalance, computed in SQL
-  // so the report never has to hydrate every unpaid job.
+  // Outstanding = billed (repairs + parts) − invoice discount − credit
+  // notes − deposit − payments, per job, floored at zero — the same basis
+  // as computeJobBalance, computed in SQL so the report never has to
+  // hydrate every unpaid job.
   return prisma.$queryRaw<{ balance: string; count: number }[]>`
     SELECT
       COALESCE(SUM(o.outstanding), 0)::text AS balance,
@@ -87,6 +88,7 @@ export function aggregateOutstandingJobs(
         GREATEST(0,
           COALESCE(r_total.repair_sum, 0) + COALESCE(p_total.parts_sum, 0)
             - COALESCE(j."invoiceDiscountCents", 0) / 100.0
+            - COALESCE(cn.credited, 0) / 100.0
             - COALESCE(j."depositAmount", 0) - COALESCE(pay.paid, 0)
         ) AS outstanding
       FROM "jobs" j
@@ -96,6 +98,8 @@ export function aggregateOutstandingJobs(
         ON p_total."jobId" = j."id"
       LEFT JOIN (SELECT "jobId", SUM("amount") AS paid FROM "payments" GROUP BY "jobId") pay
         ON pay."jobId" = j."id"
+      LEFT JOIN (SELECT "jobId", SUM("creditTotalCents") AS credited FROM "credit_notes" WHERE "status" = 'issued' GROUP BY "jobId") cn
+        ON cn."jobId" = j."id"
       WHERE 1=1
       ${
         statusFilter

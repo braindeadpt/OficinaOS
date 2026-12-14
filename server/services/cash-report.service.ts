@@ -44,9 +44,13 @@ export async function computeCashReport(
     createdAt: rangeFilter,
     ...(isTechnician ? { createdById: scope.userId } : {}),
   };
-  const saleWhere = {
+
+  // Pagamentos/reembolsos de vendas entram pela data do próprio movimento.
+  // O âmbito do técnico continua a ser o criador da venda — SalePayment não
+  // tem createdById próprio.
+  const salePaymentWhere = {
     createdAt: rangeFilter,
-    ...(isTechnician ? { createdById: scope.userId } : {}),
+    ...(isTechnician ? { sale: { createdById: scope.userId } } : {}),
   };
 
   const [jobMethodAgg, saleMethodAgg, jobPaymentRows, salePaymentRows] =
@@ -59,7 +63,7 @@ export async function computeCashReport(
       }),
       db.salePayment.groupBy({
         by: ["method"],
-        where: { sale: saleWhere },
+        where: salePaymentWhere,
         _count: { _all: true },
         _sum: { amount: true },
       }),
@@ -72,7 +76,7 @@ export async function computeCashReport(
         },
       }),
       db.salePayment.findMany({
-        where: { sale: saleWhere },
+        where: salePaymentWhere,
         select: {
           amount: true,
           method: true,

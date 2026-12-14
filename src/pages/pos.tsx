@@ -73,6 +73,7 @@ interface CompletedSaleSummary {
   invoiceDocType?: string | null;
   invoiceNumber?: string | null;
   margin?: MarginDetails;
+  payments?: { amount: number | string; method: string }[];
   saleCode: string;
   total: number | string;
 }
@@ -155,6 +156,7 @@ function SaleCompletedDialog({
               entityId={sale.id}
               entityKind="sale"
               onChanged={onChanged}
+              payments={sale.payments ?? []}
             />
           </div>
         )}

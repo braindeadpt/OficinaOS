@@ -209,6 +209,22 @@ beforeAll(async () => {
     },
   });
 
+  // NC de 10 € numa fatura ainda não cobrada por inteiro: não há reembolso,
+  // mas o saldo certificado desce 10 € em qualquer leitura da mesma fonte.
+  await db.creditNote.create({
+    data: {
+      jobId: job.id,
+      reference: "JOB-IT-1-NC1",
+      reason: "Correção fiscal",
+      lines: [{ amountCents: 1000, lineIndex: 0, quantity: 1 }],
+      creditTotalCents: 1000,
+      originalDocId: "DOC-IT-1",
+      originalDocType: "FR",
+      status: "issued",
+      createdById: user.id,
+    },
+  });
+
   const sale = await db.sale.create({
     data: {
       saleCode: "SALE-IT-1",
@@ -338,11 +354,11 @@ describe.skipIf(skip)(
       expect(res.text).not.toContain("NAO-PODE-SAIR");
       // Totais da fonte computeJobBalance, exatos ao cêntimo:
       // 79,90 + 45 = 124,90; pago 50 (o sinal de 20 não engorda o pago —
-      // sem esta distinção ambas as fórmulas passavam); saldo 124,90−20−50.
+      // sem esta distinção ambas as fórmulas passavam); saldo 124,90−20−50−10 de NC.
       const job = parseData(res);
       expect(job.total).toBe(124.9);
       expect(job.paidTotal).toBe(50);
-      expect(job.balanceDue).toBe(54.9);
+      expect(job.balanceDue).toBe(44.9);
       // Máscara RGPD sem showPii: telefone/email do cliente mascarados
       expect(res.text).not.toContain("912345678");
       expect(res.text).not.toContain("cli@it.pt");

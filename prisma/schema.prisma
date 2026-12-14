@@ -412,6 +412,11 @@ model CreditNote {
   lines            Json
   creditTotalCents Int
 
+  // Total bruto fiscal do documento original no momento da operação — uma
+  // emissão incógnita só calcula o reembolso quando a reconciliação confirmar
+  // o total autoritativo da NC.
+  originalTotalCents Int?
+
   // Documento original congelado no momento da emissão.
   originalDocId   String
   originalDocType String
@@ -541,6 +546,10 @@ model SaleItem {
   // linhas M13; nula fora do regime da margem.
   marginVatRatePercent Int?
   taxExemptionReason   String?
+
+  // Ordem estável explícita nas leituras fiscais — sem createdAt o motor da
+  // base de dados podia devolver as linhas por qualquer ordem física.
+  createdAt DateTime @default(now()) @db.Timestamptz
 
   @@index([saleId])
   @@index([partId])
@@ -1110,6 +1119,11 @@ model StockMovement {
   supplierInvoiceId String?
   supplierInvoice   SupplierInvoice? @relation(fields: [supplierInvoiceId], references: [id], onDelete: SetNull)
 
+  // Retoma devolvida num movimento de segunda mão — o equipamento é unitário
+  // e não existe no catálogo, mas continua rastreável no ledger de stock.
+  tradeInId String?
+  tradeIn   TradeIn? @relation(fields: [tradeInId], references: [id], onDelete: Restrict)
+
   createdById String
   createdBy   User     @relation("StockMovementCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
   createdAt   DateTime @default(now()) @db.Timestamptz
@@ -1118,6 +1132,7 @@ model StockMovement {
 
   @@index([partId, createdAt])
   @@index([supplierInvoiceId])
+  @@index([tradeInId])
   @@map("stock_movements")
 }
 
@@ -1962,9 +1977,10 @@ model TradeIn {
   createdAt           DateTime             @default(now()) @db.Timestamptz
   updatedAt           DateTime             @updatedAt @db.Timestamptz
 
-  saleItems   SaleItem[]
-  jobParts    JobPart[]
-  attachments TradeInDocumentAttachment[]
+  saleItems      SaleItem[]
+  jobParts       JobPart[]
+  attachments    TradeInDocumentAttachment[]
+  stockMovements StockMovement[]
 
   @@index([status, createdAt])
   @@map("trade_ins")

@@ -378,3 +378,47 @@ describe("CloudInvoicingProvider — ligação", () => {
     });
   });
 });
+
+describe("CloudInvoicingProvider — notas de crédito falham fechado", () => {
+  it("emissão sem externalId não conta como sucesso", async () => {
+    fetchSpy.mockResolvedValueOnce(
+      await jsonRes(200, { document: { number: "NC 1" } })
+    );
+
+    await expect(
+      provider().createCreditNote("d1", "FR", {
+        lines: [{ lineIndex: 0, quantity: 1 }],
+        reason: "Devolução",
+        reference: "VND-1-NC1",
+      })
+    ).rejects.toMatchObject({ ambiguous: true });
+  });
+
+  it("creditedByLine ausente é erro ambíguo; array vazio explícito é válido", async () => {
+    fetchSpy.mockResolvedValueOnce(await jsonRes(200, { creditNotes: [] }));
+    await expect(provider().listCreditNotes("d1", "FR")).rejects.toMatchObject({
+      ambiguous: true,
+    });
+
+    fetchSpy.mockResolvedValueOnce(
+      await jsonRes(200, { creditNotes: [], creditedByLine: [] })
+    );
+    await expect(provider().listCreditNotes("d1", "FR")).resolves.toEqual({
+      creditNotes: [],
+      creditedByLine: [],
+    });
+  });
+
+  it("creditedByLine malformado falha fechado", async () => {
+    fetchSpy.mockResolvedValueOnce(
+      await jsonRes(200, {
+        creditNotes: [],
+        creditedByLine: [{ lineIndex: "0", quantity: 1 }],
+      })
+    );
+
+    await expect(provider().listCreditNotes("d1", "FR")).rejects.toMatchObject({
+      ambiguous: true,
+    });
+  });
+});

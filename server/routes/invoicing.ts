@@ -127,6 +127,28 @@ const invoiceDocParams = docParams.extend({
   docType: z.enum(["FS", "FR"]),
 });
 
+function parseDocumentParams(params: unknown) {
+  const parsed = docParams.safeParse(params);
+  if (!parsed.success) {
+    throw new AppError("VALIDATION_ERROR");
+  }
+  return parsed.data;
+}
+
+/** Leitura usada pelo diálogo da NC: só os dados necessários à seleção e
+ * ao cálculo — nunca ids externos, referências nem permalinks públicos. */
+function projectDocumentForCreditNote(document: {
+  lines?: unknown;
+  netTotal?: unknown;
+  taxTotal?: unknown;
+}) {
+  return {
+    lines: document.lines ?? [],
+    netTotal: document.netTotal ?? null,
+    taxTotal: document.taxTotal ?? null,
+  };
+}
+
 // Lightweight capability probe for POS/job UIs — staff roles have no
 // `settings` permission, so they cannot read /api/settings/invoicing to
 // know whether the "Emitir fatura" action should render. Reveals only
@@ -252,7 +274,7 @@ export const invoicingRoutes: FastifyPluginAsync = async (app) => {
       preHandler: [requirePermission({ payments: ["create"] })],
     },
     async (req, reply) => {
-      const params = docParams.parse(req.params);
+      const params = parseDocumentParams(req.params);
       await assertLocalDocument(app.prisma, params.docId, params.docType);
       const body = req.body as { email: string; name?: string };
       await sendDocumentEmail(app.prisma, {
@@ -274,7 +296,7 @@ export const invoicingRoutes: FastifyPluginAsync = async (app) => {
       preHandler: [requirePermission({ payments: ["view"] })],
     },
     async (req, reply) => {
-      const params = docParams.parse(req.params);
+      const params = parseDocumentParams(req.params);
       if (params.docType === "NC") {
         throw new AppError("VALIDATION_ERROR");
       }
@@ -284,7 +306,7 @@ export const invoicingRoutes: FastifyPluginAsync = async (app) => {
         params.docId,
         params.docType
       );
-      return reply.send({ document });
+      return reply.send({ document: projectDocumentForCreditNote(document) });
     }
   );
 
@@ -297,7 +319,7 @@ export const invoicingRoutes: FastifyPluginAsync = async (app) => {
       preHandler: [requirePermission({ payments: ["view"] })],
     },
     async (req, reply) => {
-      const params = docParams.parse(req.params);
+      const params = parseDocumentParams(req.params);
       if (params.docType === "NC") {
         throw new AppError("VALIDATION_ERROR");
       }
@@ -358,7 +380,7 @@ export const invoicingRoutes: FastifyPluginAsync = async (app) => {
       preHandler: [requirePermission({ payments: ["create"] })],
     },
     async (req, reply) => {
-      const params = docParams.parse(req.params);
+      const params = parseDocumentParams(req.params);
       await assertLocalDocument(app.prisma, params.docId, params.docType);
       const pdf = await fetchDocumentPdf(
         app.prisma,

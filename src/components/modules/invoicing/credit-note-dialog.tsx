@@ -1,3 +1,4 @@
+import { PAYMENT_METHODS } from "@shared/constants";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -6,6 +7,8 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Field } from "@/components/ui/field";
 import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
+import { Select } from "@/components/ui/select";
+import { useCan } from "@/hooks/use-can";
 import { useFormatCurrency } from "@/hooks/use-format-currency";
 import { useModalEffects } from "@/hooks/use-modal-effects";
 import {
@@ -21,11 +24,19 @@ interface DialogLine {
   lineIndex: number;
   quantity: number;
   selected: boolean;
+  taxRateValue: number;
   toCredit: number;
   unitPriceNet: number;
 }
 
+interface PaymentLike {
+  amount: number | string | { toString(): string };
+  method: string;
+}
+
 interface CreditNoteDialogProps {
+  creditedTotalCents?: number;
+  depositAmount?: number | string;
   docId: string;
   docType: "FR" | "FS" | "FT";
   entityId: string;
@@ -33,6 +44,7 @@ interface CreditNoteDialogProps {
   onChanged: () => void;
   onClose: () => void;
   open: boolean;
+  payments?: PaymentLike[];
 }
 
 function num(value: unknown): number {
@@ -40,11 +52,41 @@ function num(value: unknown): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
+/** Agregado fiscal do documento, ou null quando ausente ou inválido — um
+ * total em branco ou de tipo errado não é zero; sem agregados fiáveis a
+ * pré-visualização monetária esconde-se, como o servidor falha fechado. */
+function aggregateOrNull(value: unknown): number | null {
+  if (value === null || value === undefined) {
+    return null;
+  }
+  if (typeof value !== "number" && typeof value !== "string") {
+    return null;
+  }
+  if (typeof value === "string" && value.trim().length === 0) {
+    return null;
+  }
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function cents(value: number): number {
+  return Math.round(value * 100);
+}
+
+function grossCents(
+  line: Pick<DialogLine, "taxRateValue" | "unitPriceNet">,
+  quantity: number
+): number {
+  return line.unitPriceNet * quantity * (1 + line.taxRateValue / 100) * 100;
+}
+
 /** Diálogo de emissão de nota de crédito — seleção de linhas do documento
  * original com as quantidades a devolver. Nenhum valor fiscal é decidido
  * aqui: as linhas e o já creditado leem-se do serviço de faturação através
  * da Cloud e é a Cloud que calcula e emite o documento. */
 export default function CreditNoteDialog({
+  creditedTotalCents = 0,
+  depositAmount = 0,
   docId,
   docType,
   entityId,
@@ -52,17 +94,43 @@ export default function CreditNoteDialog({
   onChanged,
   onClose,
   open,
+  payments = [],
 }: CreditNoteDialogProps) {
   const { t } = useTranslation();
   const fmt = useFormatCurrency();
   const dialogRef = useRef<HTMLDivElement>(null);
   useModalEffects(open, onClose, dialogRef);
+  const canManageStock = useCan({ parts: ["manageCatalog"] });
 
   const [lines, setLines] = useState<DialogLine[] | null>(null);
+  const [documentGrossCents, setDocumentGrossCents] = useState<number | null>(
+    null
+  );
   const [loadError, setLoadError] = useState(false);
   const [reason, setReason] = useState("");
   const [returnStock, setReturnStock] = useState(true);
+  const [refundMethod, setRefundMethod] = useState("");
   const [busy, setBusy] = useState(false);
+
+  const paymentTotals = useMemo(() => {
+    const totals = new Map<string, number>();
+    // Totais líquidos por método — reembolsos anteriores (linhas negativas)
+    // abatem ao que cada método ainda tem em caixa, como no servidor.
+    for (const payment of payments) {
+      const amountCents = cents(num(payment.amount));
+      totals.set(
+        payment.method,
+        (totals.get(payment.method) ?? 0) + amountCents
+      );
+    }
+    return [...totals.entries()]
+      .map(([method, amountCents]) => ({ amountCents, method }))
+      .sort(
+        (a, b) =>
+          b.amountCents - a.amountCents || a.method.localeCompare(b.method)
+      );
+  }, [payments]);
+  const predominantMethod = paymentTotals[0]?.method ?? "";
 
   const load = useCallback(async () => {
     setLoadError(false);
@@ -84,13 +152,22 @@ export default function CreditNoteDialog({
           lineIndex,
           quantity,
           selected: remaining > 0,
+          taxRateValue: num(line.taxRateValue),
           toCredit: remaining,
           unitPriceNet: num(line.unitPriceNet),
         };
       });
+      const netTotal = aggregateOrNull(document.netTotal);
+      const taxTotal = aggregateOrNull(document.taxTotal);
+      setDocumentGrossCents(
+        netTotal === null || taxTotal === null
+          ? null
+          : cents(netTotal + taxTotal)
+      );
       setLines(rows);
     } catch {
       setLines(null);
+      setDocumentGrossCents(null);
       setLoadError(true);
     }
   }, [docId, docType]);
@@ -99,10 +176,11 @@ export default function CreditNoteDialog({
     if (open) {
       setLines(null);
       setReason("");
-      setReturnStock(true);
+      setReturnStock(canManageStock);
+      setRefundMethod(predominantMethod);
       load();
     }
-  }, [open, load]);
+  }, [open, load, canManageStock, predominantMethod]);
 
   const selection = useMemo(
     () =>
@@ -115,14 +193,40 @@ export default function CreditNoteDialog({
     [lines]
   );
 
-  const estimate = useMemo(
-    () =>
-      (lines ?? []).reduce(
-        (sum, line) =>
-          line.selected ? sum + line.unitPriceNet * line.toCredit : sum,
-        0
-      ),
-    [lines]
+  const estimateCents = useMemo(() => {
+    const rows = lines ?? [];
+    const selectedGross = rows.reduce(
+      (sum, line) =>
+        line.selected ? sum + grossCents(line, line.toCredit) : sum,
+      0
+    );
+    const fullDocumentGross = rows.reduce(
+      (sum, line) => sum + grossCents(line, line.quantity),
+      0
+    );
+    const discountRatio =
+      documentGrossCents !== null &&
+      fullDocumentGross > 0 &&
+      documentGrossCents >= 0
+        ? documentGrossCents / fullDocumentGross
+        : 1;
+    return Math.round(selectedGross * discountRatio);
+  }, [documentGrossCents, lines]);
+
+  const paidCents =
+    cents(num(depositAmount)) +
+    payments.reduce((sum, payment) => sum + cents(num(payment.amount)), 0);
+  const collectibleAfterCents = Math.max(
+    0,
+    (documentGrossCents ?? 0) - creditedTotalCents - estimateCents
+  );
+  const refundPreviewCents = Math.max(
+    0,
+    Math.min(estimateCents, paidCents - collectibleAfterCents)
+  );
+  const balanceAfterCents = Math.max(
+    0,
+    collectibleAfterCents - (paidCents - refundPreviewCents)
   );
 
   const canSubmit =
@@ -145,7 +249,8 @@ export default function CreditNoteDialog({
       const input = {
         lines: selection,
         reason: reason.trim(),
-        returnStock,
+        returnStock: returnStock && canManageStock,
+        ...(refundMethod ? { refundMethod } : {}),
       };
       const note =
         entityKind === "sale"
@@ -173,12 +278,14 @@ export default function CreditNoteDialog({
       setBusy(false);
     }
   }, [
+    canManageStock,
     canSubmit,
     entityId,
     entityKind,
     onChanged,
     onClose,
     reason,
+    refundMethod,
     returnStock,
     selection,
     t,
@@ -301,20 +408,60 @@ export default function CreditNoteDialog({
           </Field>
         </div>
 
+        {paymentTotals.length > 1 && (
+          <div className="mt-3">
+            <Field label={t("credit_note.refund_method")}>
+              <Select
+                onChange={(event) => setRefundMethod(event.target.value)}
+                value={refundMethod}
+              >
+                {paymentTotals.map(({ method }) => (
+                  <option key={method} value={method}>
+                    {(PAYMENT_METHODS as string[]).includes(method)
+                      ? t(`payment_method.${method}`)
+                      : method}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+          </div>
+        )}
+
         <div className="mt-3">
           <Field horizontal label={t("credit_note.return_stock")}>
             <Checkbox
-              checked={returnStock}
+              checked={returnStock && canManageStock}
+              disabled={!canManageStock}
               onChange={(event) => setReturnStock(event.target.checked)}
             />
           </Field>
+          {!canManageStock && (
+            <p className="mt-1 text-on-surface-variant text-xs">
+              {t("credit_note.return_stock_no_permission")}
+            </p>
+          )}
         </div>
 
-        <div className="mt-2 flex items-baseline justify-between rounded-xl bg-surface-container-high px-4 py-3">
-          <span className="font-label text-on-surface-variant text-xs uppercase">
-            {t("credit_note.estimated_net")}
-          </span>
-          <span className="font-bold text-on-surface">{fmt(estimate)}</span>
+        <div className="mt-2 rounded-xl bg-surface-container-high px-4 py-3">
+          <div className="flex items-baseline justify-between">
+            <span className="font-label text-on-surface-variant text-xs uppercase">
+              {t("credit_note.estimated_total")}
+            </span>
+            <span className="font-bold text-on-surface">
+              {fmt(estimateCents / 100)}
+            </span>
+          </div>
+          {selection.length > 0 && documentGrossCents !== null && (
+            <p className="mt-1 text-on-surface-variant text-sm">
+              {refundPreviewCents > 0
+                ? t("credit_note.refund_preview", {
+                    amount: fmt(refundPreviewCents / 100),
+                  })
+                : t("credit_note.no_refund_preview", {
+                    balance: fmt(balanceAfterCents / 100),
+                  })}
+            </p>
+          )}
         </div>
 
         <div className="mt-5 flex justify-end gap-2">

@@ -444,11 +444,13 @@ export default function JobPaymentsSection({
       {invoiced && invoiceDocId && (
         <Can perm={{ payments: ["view"] }}>
           <CreditNotesSection
+            depositAmount={faturarJob?.depositAmount ?? 0}
             docId={invoiceDocId}
             docType={invoiceDocType}
             entityId={jobId}
             entityKind="job"
             onChanged={onChanged}
+            payments={payments}
           />
         </Can>
       )}

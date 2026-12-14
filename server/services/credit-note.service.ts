@@ -1,16 +1,21 @@
-import type { CreditNote, PrismaClient } from "@generated/client";
+import type { CreditNote, Prisma, PrismaClient } from "@generated/client";
 import { AppError, isAppError } from "@shared/errors/app-error.js";
 import type { FastifyBaseLogger } from "fastify";
 import { getOrCreateShopSettings } from "../repositories/settings.repository.js";
 import { createStockMovement } from "../repositories/stock-movement.repository.js";
 import { isModuleEnabled } from "../utils/modules.js";
+import { confirmedCreditedCents } from "./balance.service.js";
 import type {
+  CreditNoteSummary,
   ExternalDocument,
   ExternalDocumentLine,
+  InvoicingProvider,
 } from "./invoicing/provider.js";
 import { ProviderError } from "./invoicing/provider.js";
 import {
   acquireInvoicingWriteAuthorization,
+  callInvoicingProvider,
+  JOB_LINE_ORDER,
   loadCreditNoteProviderConfig,
   withInvoicingWriteGuard,
 } from "./invoicing.service.js";
@@ -50,17 +55,30 @@ export interface CreditNoteLineInput {
 export interface CreateCreditNoteInput {
   lines: CreditNoteLineInput[];
   reason: string;
+  refundMethod?: string;
   returnStock: boolean;
+}
+
+interface TradeInSnapshot {
+  code: string;
+  deviceBrand: string;
+  deviceModel: string;
+  id: string;
+  purchasePrice: number | null;
 }
 
 interface LocalLine {
   /** Linha de catálogo com devolução de stock, quando é artigo. */
   partId: string | null;
   quantity: number;
+  /** Equipamento de retoma vendido nesta linha (sempre quantidade 1). */
+  tradeIn: TradeInSnapshot | null;
 }
 
 interface EntityData {
   code: string;
+  creditNotes: { creditTotalCents: number; status: string }[];
+  depositAmount: number;
   invoiceDocId: string | null;
   invoiceDocType: string | null;
   lines: LocalLine[];
@@ -82,8 +100,30 @@ function asNumber(value: number | string | null | undefined): number | null {
   if (value === null || value === undefined) {
     return null;
   }
+  // Só números e strings são valores fiscais — booleanos, arrays e objetos
+  // de uma resposta malformada não podem chegar ao Number(): false virava
+  // 0 e um taxTotal false era aceite como IVA 0.
+  if (typeof value !== "number" && typeof value !== "string") {
+    return null;
+  }
+  // Uma string vazia ou só com espaços não é zero — Number(" ") dá 0 e
+  // aceitava-se um total fiscal em branco como se fosse IVA 0.
+  if (typeof value === "string" && value.trim().length === 0) {
+    return null;
+  }
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : null;
+}
+
+/** Um agregado presente mas inválido (em branco ou não numérico) NÃO é um
+ * agregado ausente — é um total fiscal por verificar. Só a ausência real
+ * (null/undefined) permite o fallback das linhas; o valor inválido falha
+ * fechado, senão uma NC com netTotal em branco era creditada pela soma
+ * bruta das linhas como se fosse autoritativa. */
+function presentButInvalidAggregate(
+  value: number | string | null | undefined
+): boolean {
+  return value !== null && value !== undefined && asNumber(value) === null;
 }
 
 /**
@@ -101,32 +141,46 @@ function unresolvedGlobalDiscount(document: ExternalDocument): boolean {
   );
 }
 
+/** Total bruto por linha do documento, ou null quando alguma linha não
+ * traz o detalhe completo — o fallback da soma das linhas só é válido
+ * com as linhas todas legíveis. */
+function lineGrossesOrNull(document: ExternalDocument): number[] | null {
+  const grosses = (document.lines ?? []).map((line) => {
+    const net = asNumber(line.unitPriceNet);
+    const qty = asNumber(line.quantity);
+    const rate = asNumber(line.taxRateValue);
+    if (net === null || qty === null || rate === null) {
+      return null;
+    }
+    return net * qty * (1 + rate / 100);
+  });
+  if (grosses.some((gross) => gross === null)) {
+    return null;
+  }
+  return grosses as number[];
+}
+
 export function creditTotalsFromDocument(
   document: ExternalDocument,
   selections: CreditNoteLineInput[]
 ): { lineAmountsCents: number[]; totalCents: number } | null {
   const docLines = document.lines ?? [];
-  const lineGross = (line: ExternalDocumentLine): number | null => {
-    const net = asNumber(line.unitPriceNet);
-    const qty = asNumber(line.quantity);
-    if (net === null || qty === null) {
-      return null;
-    }
-    const rate = asNumber(line.taxRateValue);
-    if (rate === null) {
-      return null;
-    }
-    return net * qty * (1 + rate / 100);
-  };
-  const grosses = docLines.map(lineGross);
-  if (grosses.some((g) => g === null)) {
+  const grossesOrNull = lineGrossesOrNull(document);
+  if (!grossesOrNull) {
     return null;
   }
-  const sumLines = (grosses as number[]).reduce((s, g) => s + g, 0);
+  const grosses = grossesOrNull;
+  const sumLines = grosses.reduce((s, g) => s + g, 0);
   if (sumLines <= 0) {
     return null;
   }
   const net = asNumber(document.netTotal);
+  if (
+    presentButInvalidAggregate(document.netTotal) ||
+    presentButInvalidAggregate(document.taxTotal)
+  ) {
+    return null;
+  }
   // Um documento explicitamente sem base tributável (tipicamente desconto
   // de 100%) não pode originar crédito calculado das linhas brutas. Sem
   // netTotal lido mantém-se o fallback anterior para a soma das linhas.
@@ -150,23 +204,25 @@ export function creditTotalsFromDocument(
   // O rácio só distribui desconto; nunca se afasta de 1 por arredondamentos
   // de leitura além de um cêntimo relativo.
   const scale = docTotal > 0 ? docTotal / sumLines : 1;
+  return allocateScaledCreditCents(docLines, grosses, selections, scale);
+}
 
-  // Valor exato em cêntimos (fracionário) por linha selecionada — os
-  // arredondamentos são distribuídos pelo método do maior resto, com o
-  // índice da linha a desempatar: uma seleção de TODAS as linhas totaliza
-  // exatamente o total do documento original, nunca um cêntimo a mais ou
-  // a menos por acumulação de arredondamentos independentes.
+/** Rateio em cêntimos da seleção: valor exato (fracionário) por linha,
+ * distribuído pelo método do maior resto com o índice a desempatar — uma
+ * seleção de TODAS as linhas totaliza exatamente o total do documento
+ * original, nunca um cêntimo a mais ou a menos por arredondamentos
+ * independentes. */
+function allocateScaledCreditCents(
+  docLines: ExternalDocumentLine[],
+  grosses: number[],
+  selections: CreditNoteLineInput[],
+  scale: number
+): { lineAmountsCents: number[]; totalCents: number } | null {
   const exacts: number[] = [];
   for (const selection of selections) {
     const gross = grosses[selection.lineIndex];
-    const docLine = docLines[selection.lineIndex];
-    const docQty = asNumber(docLine?.quantity);
-    if (
-      gross === null ||
-      gross === undefined ||
-      docQty === null ||
-      docQty <= 0
-    ) {
+    const docQty = asNumber(docLines[selection.lineIndex]?.quantity);
+    if (gross === undefined || docQty === null || docQty <= 0) {
       return null;
     }
     exacts.push(gross * (selection.quantity / docQty) * scale * 100);
@@ -188,10 +244,102 @@ export function creditTotalsFromDocument(
   return { lineAmountsCents, totalCents };
 }
 
+/** Total bruto fiscal do documento tal como devolvido pelo serviço —
+ * usado para medir o collectible original e o total autoritativo da NC. */
+function documentGrossTotalCents(document: ExternalDocument): number | null {
+  const net = asNumber(document.netTotal);
+  const tax = asNumber(document.taxTotal);
+  if (
+    presentButInvalidAggregate(document.netTotal) ||
+    presentButInvalidAggregate(document.taxTotal)
+  ) {
+    return null;
+  }
+  // O par agregado é autoritativo por si só: com netTotal explícito o total
+  // fiscal não depende do detalhe das linhas. A ausência de taxTotal nesse
+  // caso não é IVA 0% — é um total por verificar e falha fechado.
+  if (net !== null) {
+    if (tax === null) {
+      return null;
+    }
+    const aggregate = net + tax;
+    if (!Number.isFinite(aggregate) || aggregate < 0) {
+      return null;
+    }
+    return Math.round(aggregate * 100);
+  }
+  // Sem netTotal o fallback é a soma bruta das linhas — só representa o
+  // total fiscal quando não há desconto global por ratear, e exige o
+  // detalhe completo de todas as linhas.
+  if (unresolvedGlobalDiscount(document)) {
+    return null;
+  }
+  const grossesOrNull = lineGrossesOrNull(document);
+  if (!grossesOrNull) {
+    return null;
+  }
+  const sumLines = grossesOrNull.reduce((sum, gross) => sum + gross, 0);
+  if (!Number.isFinite(sumLines) || sumLines < 0) {
+    return null;
+  }
+  return Math.round(sumLines * 100);
+}
+
+function paidTotalCents(entity: EntityData): number {
+  const deposit = Math.round(entity.depositAmount * 100);
+  const payments = entity.payments.reduce(
+    (sum, payment) => sum + Math.round(payment.amount * 100),
+    0
+  );
+  return deposit + payments;
+}
+
+/** Dinheiro efetivamente a devolver: nunca o valor creditado inteiro quando
+ * parte da fatura continua por cobrar. */
+function refundableCreditCents(input: {
+  creditedBeforeCents: number;
+  creditTotalCents: number;
+  originalTotalCents: number;
+  paidCents: number;
+}): number {
+  const collectibleAfter = Math.max(
+    0,
+    input.originalTotalCents -
+      input.creditedBeforeCents -
+      input.creditTotalCents
+  );
+  return Math.max(
+    0,
+    Math.min(input.creditTotalCents, input.paidCents - collectibleAfter)
+  );
+}
+
+async function authoritativeCreditTotalCents(
+  provider: InvoicingProvider,
+  document: ExternalDocument
+): Promise<number | null> {
+  const direct = documentGrossTotalCents(document);
+  if (direct !== null && direct > 0) {
+    return direct;
+  }
+  if (!(document.externalId && provider.getDocument)) {
+    return null;
+  }
+  const reread = await callInvoicingProvider(() =>
+    provider.getDocument(document.externalId as string, "NC")
+  );
+  const total = documentGrossTotalCents(reread);
+  return total !== null && total > 0 ? total : null;
+}
+
 function predominantPaymentMethod(
   payments: { amount: number; method: string }[]
 ): string {
   const totals = new Map<string, number>();
+  // O método predominante é o do dinheiro que ainda está na caixa — os
+  // reembolsos (linhas negativas) abatem ao total do método. Sem o líquido,
+  // uma venda 60€ numerário + 40€ cartão já reembolsada dos 60€ continuava
+  // a propor numerário quando só resta o cartão.
   for (const payment of payments) {
     totals.set(
       payment.method,
@@ -262,11 +410,62 @@ async function nextCreditReference(
   });
 }
 
+type StockReturn =
+  | { partId: string; quantity: number }
+  | { quantity: 1; tradeIn: TradeInSnapshot };
+
 interface PreparedCreditNote {
   creditAmountsCents: number[];
   creditTotalCents: number;
+  originalTotalCents: number;
   reference: string;
-  stockReturns: { partId: string; quantity: number }[];
+  stockReturns: StockReturn[];
+}
+
+function assertCreditableOriginalTotal(
+  originalTotalCents: number | null
+): number {
+  if (originalTotalCents === null) {
+    throw new AppError("VALIDATION_ERROR", {
+      message: "Não foi possível verificar o total fiscal da fatura original.",
+    });
+  }
+  if (originalTotalCents <= 0) {
+    throw new AppError("VALIDATION_ERROR", {
+      message: "Esta fatura tem total 0 €; não há nada a creditar.",
+    });
+  }
+  // Verificado antes do POST fiscal: um original fora do limite inteiro
+  // faria a escrita local falhar com a NC já emitida no serviço.
+  if (originalTotalCents > MAX_POSTGRES_INT) {
+    throw new AppError("VALIDATION_ERROR", {
+      message:
+        "O total da fatura original excede o limite suportado pela aplicação.",
+    });
+  }
+  return originalTotalCents;
+}
+
+function stockReturnsForSelection(
+  entity: EntityData,
+  input: CreateCreditNoteInput
+): StockReturn[] {
+  const stockReturns: StockReturn[] = [];
+  if (!input.returnStock) {
+    return stockReturns;
+  }
+  for (const selection of input.lines) {
+    const local = entity.lines[selection.lineIndex];
+    if (local?.partId) {
+      stockReturns.push({
+        partId: local.partId,
+        quantity: Math.min(selection.quantity, local.quantity),
+      });
+    } else if (local?.tradeIn) {
+      stockReturns.push({ quantity: 1, tradeIn: local.tradeIn });
+    }
+  }
+  return stockReturns;
 }
 
 async function prepareCreditNote(
@@ -291,8 +490,14 @@ async function prepareCreditNote(
   }
   const docKind = entity.invoiceDocType as "FR" | "FS" | "FT";
   const [document, list] = await Promise.all([
-    provider.getDocument(entity.invoiceDocId, docKind),
-    provider.listCreditNotes(entity.invoiceDocId, docKind),
+    callInvoicingProvider(() =>
+      provider.getDocument(entity.invoiceDocId as string, docKind)
+    ),
+    callInvoicingProvider(() =>
+      (
+        provider.listCreditNotes as NonNullable<typeof provider.listCreditNotes>
+      )(entity.invoiceDocId as string, docKind)
+    ),
   ]);
   const credited = creditedByLineMap(list.creditedByLine);
   assertSelectionWithinCaps({
@@ -313,6 +518,10 @@ async function prepareCreditNote(
     });
   }
 
+  const originalTotalCents = assertCreditableOriginalTotal(
+    documentGrossTotalCents(document)
+  );
+
   const totals = creditTotalsFromDocument(document, input.lines);
   if (!totals || totals.totalCents <= 0) {
     throw new AppError("VALIDATION_ERROR", {
@@ -325,27 +534,137 @@ async function prepareCreditNote(
     });
   }
 
-  const stockReturns: { partId: string; quantity: number }[] = [];
-  if (input.returnStock) {
-    for (const selection of input.lines) {
-      const local = entity.lines[selection.lineIndex];
-      if (local?.partId) {
-        stockReturns.push({
-          partId: local.partId,
-          quantity: Math.min(selection.quantity, local.quantity),
-        });
-      }
-    }
-  }
+  const stockReturns = stockReturnsForSelection(entity, input);
 
   const reference = await nextCreditReference(prisma, entityKey, entity.code);
   return {
     creditAmountsCents: totals.lineAmountsCents,
     creditTotalCents: totals.totalCents,
+    originalTotalCents,
     providerDocKind: docKind,
     reference,
     stockReturns,
   };
+}
+
+async function lockCreditNoteEntityRow(
+  tx: Prisma.TransactionClient,
+  entityKey: { jobId?: string; saleId?: string }
+): Promise<void> {
+  if (entityKey.saleId) {
+    await tx.$queryRaw`SELECT "id" FROM "sales" WHERE "id" = ${entityKey.saleId} FOR UPDATE`;
+  } else if (entityKey.jobId) {
+    await tx.$queryRaw`SELECT "id" FROM "jobs" WHERE "id" = ${entityKey.jobId} FOR UPDATE`;
+  }
+}
+
+async function lockAndLoadCreditNoteEntity(
+  tx: Prisma.TransactionClient,
+  entityKey: { jobId?: string; saleId?: string }
+): Promise<EntityData | null> {
+  await lockCreditNoteEntityRow(tx, entityKey);
+  return await loadEntityForCreditNoteKey(
+    tx as unknown as PrismaClient,
+    entityKey
+  );
+}
+
+async function applyStockReturns(
+  tx: Prisma.TransactionClient,
+  input: {
+    prepared: PreparedCreditNote;
+    userId: string;
+  }
+): Promise<string[]> {
+  const dirtyPartIds: string[] = [];
+  for (const stock of input.prepared.stockReturns) {
+    if ("partId" in stock) {
+      const updated = await tx.partsCatalog.update({
+        data: { stockQuantity: { increment: stock.quantity } },
+        select: { stockQuantity: true },
+        where: { id: stock.partId },
+      });
+      await createStockMovement(tx, {
+        balanceAfter: updated.stockQuantity,
+        createdById: input.userId,
+        note: `Devolução ${input.prepared.reference}`,
+        partId: stock.partId,
+        quantity: stock.quantity,
+        reference: input.prepared.reference,
+        type: "RETURN",
+      });
+      dirtyPartIds.push(stock.partId);
+    } else {
+      // A transição condicionada não ressuscita uma retoma que entretanto
+      // já tenha sido vendida noutro documento: nesse caso toda a NC falha
+      // antes de qualquer efeito parcial de stock ou caixa.
+      const returned = await tx.tradeIn.updateMany({
+        data: { status: "PURCHASED" },
+        where: { id: stock.tradeIn.id, status: "SOLD" },
+      });
+      if (returned.count !== 1) {
+        throw new AppError("TRADE_IN_INVALID_STATE");
+      }
+      await createStockMovement(tx, {
+        balanceAfter: 1,
+        createdById: input.userId,
+        note: `Retoma devolvida ${stock.tradeIn.code}`,
+        partCategory: "TRADE_IN",
+        partCode: stock.tradeIn.code,
+        partId: null,
+        // O snapshot cabe no limite da coluna do livro de stock (120) — a
+        // retoma fica ligada pelo tradeInId, onde está o nome completo.
+        partName:
+          `${stock.tradeIn.deviceBrand} ${stock.tradeIn.deviceModel}`.slice(
+            0,
+            120
+          ),
+        quantity: 1,
+        reference: input.prepared.reference,
+        tradeInId: stock.tradeIn.id,
+        type: "RETURN",
+        unitCost: stock.tradeIn.purchasePrice,
+      });
+    }
+  }
+  return dirtyPartIds;
+}
+
+async function writeCreditNoteRefund(
+  tx: Prisma.TransactionClient,
+  input: {
+    createdById: string;
+    entityKey: { jobId?: string; saleId?: string };
+    reference: string;
+    refundCents: number;
+    refundMethod: string;
+  }
+): Promise<void> {
+  if (input.refundCents <= 0) {
+    return;
+  }
+  const negativeAmount = -(input.refundCents / 100);
+  if (input.entityKey.saleId) {
+    await tx.salePayment.create({
+      data: {
+        amount: negativeAmount,
+        method: input.refundMethod as never,
+        reference: input.reference,
+        saleId: input.entityKey.saleId,
+      },
+    });
+  } else if (input.entityKey.jobId) {
+    await tx.payment.create({
+      data: {
+        amount: negativeAmount,
+        createdById: input.createdById,
+        method: input.refundMethod as never,
+        note: `Reembolso ${input.reference}`,
+        reference: input.reference,
+        jobId: input.entityKey.jobId,
+      },
+    });
+  }
 }
 
 /** Efeitos locais da confirmação — artigos de volta ao stock e o reembolso
@@ -358,7 +677,6 @@ async function recordLocalEffects(input: {
   originalDocType: string;
   prisma: PrismaClient;
   prepared: PreparedCreditNote;
-  refundMethod: string;
   status: "issuing" | "issued";
   creditDocId?: string | null;
   creditDocNumber?: string | null;
@@ -368,46 +686,43 @@ async function recordLocalEffects(input: {
   const { prisma, prepared } = input;
   const dirtyPartIds: string[] = [];
   const note = await prisma.$transaction(async (tx) => {
-    for (const stock of prepared.stockReturns) {
-      const updated = await tx.partsCatalog.update({
-        data: { stockQuantity: { increment: stock.quantity } },
-        select: { stockQuantity: true },
-        where: { id: stock.partId },
+    // A mesma linha de entidade serializa pagamentos e reembolsos: o cálculo
+    // do dinheiro relê pagamentos/créditos já com a linha bloqueada, não uma
+    // fotografia anterior ao POST fiscal externo.
+    const freshEntity = await lockAndLoadCreditNoteEntity(tx, input.entityKey);
+    if (!freshEntity) {
+      throw new AppError("VALIDATION_ERROR", {
+        message: "A entidade da nota de crédito já não existe.",
       });
-      await createStockMovement(tx, {
-        balanceAfter: updated.stockQuantity,
-        createdById: input.userId,
-        note: `Devolução ${prepared.reference}`,
-        partId: stock.partId,
-        quantity: stock.quantity,
-        reference: prepared.reference,
-        type: "RETURN",
-      });
-      dirtyPartIds.push(stock.partId);
     }
+    const refundCents =
+      input.status === "issued"
+        ? refundableCreditCents({
+            creditTotalCents: prepared.creditTotalCents,
+            creditedBeforeCents: confirmedCreditedCents(
+              freshEntity.creditNotes
+            ),
+            originalTotalCents: prepared.originalTotalCents,
+            paidCents: paidTotalCents(freshEntity),
+          })
+        : 0;
+    const refundMethod =
+      input.input.refundMethod ??
+      predominantPaymentMethod(freshEntity.payments);
 
-    const negativeAmount = -(prepared.creditTotalCents / 100);
-    if (input.entityKey.saleId) {
-      await tx.salePayment.create({
-        data: {
-          amount: negativeAmount,
-          method: input.refundMethod as never,
-          reference: prepared.reference,
-          saleId: input.entityKey.saleId,
-        },
-      });
-    } else if (input.entityKey.jobId) {
-      await tx.payment.create({
-        data: {
-          amount: negativeAmount,
-          createdById: input.userId,
-          method: input.refundMethod as never,
-          note: `Reembolso ${prepared.reference}`,
-          reference: prepared.reference,
-          jobId: input.entityKey.jobId,
-        },
-      });
-    }
+    dirtyPartIds.push(
+      ...(await applyStockReturns(tx, {
+        prepared,
+        userId: input.userId,
+      }))
+    );
+    await writeCreditNoteRefund(tx, {
+      createdById: input.userId,
+      entityKey: input.entityKey,
+      reference: prepared.reference,
+      refundCents,
+      refundMethod,
+    });
 
     return tx.creditNote.create({
       data: {
@@ -424,9 +739,10 @@ async function recordLocalEffects(input: {
         })),
         originalDocId: input.originalDocId,
         originalDocType: input.originalDocType,
+        originalTotalCents: prepared.originalTotalCents,
         reason: input.input.reason,
         reference: prepared.reference,
-        refundMethod: input.refundMethod,
+        refundMethod,
         returnStock: input.input.returnStock,
         status: input.status,
       },
@@ -550,6 +866,81 @@ async function recoverExistingCreditNoteOperation(
   return null;
 }
 
+interface CreditNoteEmissionResult {
+  ambiguous: boolean;
+  issuanceId: string | null;
+  issuedDocument: ExternalDocument | null;
+}
+
+async function requestCreditNoteEmission(input: {
+  config: Awaited<ReturnType<typeof loadCreditNoteProviderConfig>>;
+  docKind: "FR" | "FS" | "FT";
+  invoiceDocId: string;
+  lines: CreditNoteLineInput[];
+  prisma: PrismaClient;
+  reason: string;
+  reference: string;
+}): Promise<CreditNoteEmissionResult> {
+  const { provider } = input.config;
+  let issuedDocument: ExternalDocument | null = null;
+  let issuanceId: string | null = null;
+  let ambiguous = false;
+  try {
+    const created = await withInvoicingWriteGuard(
+      () =>
+        acquireInvoicingWriteAuthorization(
+          input.prisma,
+          provider,
+          input.config
+        ),
+      () => {
+        if (!provider.createCreditNote) {
+          throw new AppError("INVOICING_CAPABILITY_UNAVAILABLE");
+        }
+        return callInvoicingProvider(() =>
+          (
+            provider.createCreditNote as NonNullable<
+              typeof provider.createCreditNote
+            >
+          )(input.invoiceDocId, input.docKind, {
+            lines: input.lines,
+            reason: input.reason,
+            reference: input.reference,
+          })
+        );
+      }
+    );
+    issuedDocument = created?.document ?? null;
+    issuanceId = created?.issuanceId ?? null;
+  } catch (err) {
+    if (err instanceof ProviderError && err.ambiguous) {
+      ambiguous = true;
+    } else if (isAppError(err) && err.details?.ambiguous === true) {
+      ambiguous = true;
+    } else {
+      throw err;
+    }
+  }
+  return { ambiguous, issuanceId, issuedDocument };
+}
+
+/** Lê o total fiscal da NC criada. Qualquer falha de leitura ou documento
+ * incompleto devolve null — o chamador conserva a operação como incógnita,
+ * nunca fecha dinheiro com a estimativa local. */
+async function readAuthoritativeCreditTotalCents(
+  provider: InvoicingProvider,
+  document: ExternalDocument | null
+): Promise<number | null> {
+  if (!document?.externalId || document.externalId.trim().length === 0) {
+    return null;
+  }
+  try {
+    return await authoritativeCreditTotalCents(provider, document);
+  } catch {
+    return null;
+  }
+}
+
 async function createCreditNoteForEntity(input: CreditNoteOperationInput) {
   const { prisma } = input;
   const existingNotes = await prisma.creditNote.findMany({
@@ -572,63 +963,223 @@ async function createCreditNoteForEntity(input: CreditNoteOperationInput) {
     input.input,
     config
   );
-  const { provider } = config;
-  const refundMethod = predominantPaymentMethod(input.entity.payments);
+  const emission = await requestCreditNoteEmission({
+    config,
+    docKind: prepared.providerDocKind,
+    invoiceDocId: input.entity.invoiceDocId as string,
+    lines: input.input.lines,
+    prisma,
+    reason: input.input.reason,
+    reference: prepared.reference,
+  });
+  const readTotalCents = emission.ambiguous
+    ? null
+    : await readAuthoritativeCreditTotalCents(
+        config.provider,
+        emission.issuedDocument
+      );
+  // Um total devolvido fora do intervalo da coluna falharia a escrita local
+  // depois do POST fiscal — a NC existiria no serviço sem linha recuperável.
+  // Tal como uma leitura inconclusiva, fica por verificar: a linha grava-se
+  // como incógnita e a reconciliação decide com o documento real.
+  const authoritativeTotalCents =
+    readTotalCents !== null && readTotalCents <= MAX_POSTGRES_INT
+      ? readTotalCents
+      : null;
+  const ambiguous = emission.ambiguous || authoritativeTotalCents === null;
 
-  let issuedDocument: ExternalDocument | null = null;
-  let issuanceId: string | null = null;
-  let ambiguous = false;
-  try {
-    const created = await withInvoicingWriteGuard(
-      () =>
-        acquireInvoicingWriteAuthorization(prisma, provider, config, {
-          ambiguousOnFailure: true,
-        }),
-      () => {
-        if (!provider.createCreditNote) {
-          throw new AppError("INVOICING_CAPABILITY_UNAVAILABLE");
-        }
-        return provider.createCreditNote(
-          input.entity.invoiceDocId as string,
-          prepared.providerDocKind,
-          {
-            lines: input.input.lines,
-            reason: input.input.reason,
-            reference: prepared.reference,
-          }
-        );
-      }
-    );
-    issuedDocument = created?.document ?? null;
-    issuanceId = created?.issuanceId ?? null;
-  } catch (err) {
-    if (err instanceof ProviderError && err.ambiguous) {
-      ambiguous = true;
-    } else if (isAppError(err) && err.details?.ambiguous === true) {
-      ambiguous = true;
-    } else {
-      throw err;
-    }
-  }
-
-  // Mesmo na escrita incerta a devolução física aconteceu — os efeitos
-  // locais registam-se já e a reconciliação fiscal segue pela referência
-  // na leitura das notas, que nunca emite uma segunda NC.
+  // Enquanto o desfecho fiscal é incógnito não existe ainda um total
+  // autoritativo da NC. O stock devolvido registra-se já (a devolução física
+  // aconteceu), mas o valor local fica zero e NENHUM reembolso sai da caixa:
+  // ambos são fechados na reconciliação, a partir do documento fiscal real.
+  const effectivePrepared: PreparedCreditNote = {
+    ...prepared,
+    creditTotalCents: authoritativeTotalCents ?? 0,
+  };
+  // Mesmo na escrita incerta a devolução física aconteceu — o stock
+  // registra-se já e a reconciliação fiscal segue pela referência na leitura
+  // das notas, que nunca emite uma segunda NC nem repete esse movimento.
   const note = await recordLocalEffects({
-    creditDocId: issuedDocument?.externalId ?? null,
-    creditDocNumber: issuedDocument?.number ?? null,
-    creditIssuanceId: issuanceId,
+    creditDocId: emission.issuedDocument?.externalId ?? null,
+    creditDocNumber: emission.issuedDocument?.number ?? null,
+    creditIssuanceId: emission.issuanceId,
     entityKey: input.entityKey,
     input: input.input,
     originalDocId: input.entity.invoiceDocId as string,
     originalDocType: prepared.providerDocKind,
-    prepared,
+    prepared: effectivePrepared,
     prisma,
-    refundMethod,
     status: ambiguous ? "issuing" : "issued",
     userId: input.userId,
   });
   return { ambiguous, note };
+}
+
+async function refundAlreadyRecordedCents(
+  tx: Prisma.TransactionClient,
+  entityKey: { jobId?: string; saleId?: string },
+  reference: string
+): Promise<number> {
+  const rows = entityKey.saleId
+    ? await tx.salePayment.findMany({
+        select: { amount: true },
+        where: {
+          amount: { lt: 0 },
+          reference,
+          saleId: entityKey.saleId,
+        },
+      })
+    : await tx.payment.findMany({
+        select: { amount: true },
+        where: {
+          amount: { lt: 0 },
+          reference,
+          jobId: entityKey.jobId,
+        },
+      });
+  return rows.reduce(
+    (sum, row) => sum + Math.abs(Math.round(Number(row.amount) * 100)),
+    0
+  );
+}
+
+async function loadEntityForCreditNoteKey(
+  prisma: PrismaClient,
+  entityKey: { jobId?: string; saleId?: string }
+): Promise<EntityData | null> {
+  if (entityKey.saleId) {
+    return await loadSaleEntity(prisma, entityKey.saleId);
+  }
+  if (entityKey.jobId) {
+    return await loadJobEntity(prisma, entityKey.jobId);
+  }
+  return null;
+}
+
+function creditNoteEntityKey(
+  note: CreditNote
+): { jobId?: string; saleId?: string } | null {
+  if (note.saleId) {
+    return { saleId: note.saleId };
+  }
+  if (note.jobId) {
+    return { jobId: note.jobId };
+  }
+  return null;
+}
+
+/** Fecha uma operação cuja NC já existe no serviço: copia o total fiscal
+ * autoritativo para a linha local e só então escreve o reembolso calculado
+ * desse total. Reembolsos antigos com a mesma referência contam para o
+ * já registado — a reconciliação nunca duplica a saída de caixa. */
+async function finalizeCreditNoteAsIssued(input: {
+  creditDocId: string | null;
+  creditDocNumber: string | null;
+  creditIssuanceId: string | null;
+  document: ExternalDocument;
+  note: CreditNote;
+  prisma: PrismaClient;
+  provider: InvoicingProvider;
+}): Promise<CreditNote | null> {
+  // As leituras fiscais dentro da finalização são inconclusivas quando
+  // falham — nunca derrubam a retomada: o chamador conserva a operação
+  // como incógnita (issuing) e a reconciliação volta a tentar. Apenas as
+  // falhas da transação local continuam a propagar-se.
+  let creditTotalCents: number | null = null;
+  try {
+    creditTotalCents = await authoritativeCreditTotalCents(
+      input.provider,
+      input.document
+    );
+  } catch {
+    creditTotalCents = null;
+  }
+  if (
+    creditTotalCents === null ||
+    creditTotalCents <= 0 ||
+    creditTotalCents > MAX_POSTGRES_INT
+  ) {
+    return null;
+  }
+  const entityKey = creditNoteEntityKey(input.note);
+  if (!entityKey) {
+    return null;
+  }
+  let originalTotalCents = input.note.originalTotalCents;
+  if (originalTotalCents === null || originalTotalCents === undefined) {
+    try {
+      const original = await callInvoicingProvider(() =>
+        input.provider.getDocument(
+          input.note.originalDocId,
+          input.note.originalDocType as "FR" | "FS" | "FT"
+        )
+      );
+      originalTotalCents = documentGrossTotalCents(original);
+    } catch {
+      return null;
+    }
+  }
+  if (
+    originalTotalCents === null ||
+    originalTotalCents === undefined ||
+    originalTotalCents <= 0 ||
+    originalTotalCents > MAX_POSTGRES_INT
+  ) {
+    return null;
+  }
+
+  return await input.prisma.$transaction(async (tx) => {
+    const entity = await lockAndLoadCreditNoteEntity(tx, entityKey);
+    if (!entity) {
+      return null;
+    }
+    const alreadyRefundedCents = await refundAlreadyRecordedCents(
+      tx,
+      entityKey,
+      input.note.reference
+    );
+    // A nota em finalização nunca está 'issued' nesta leitura, por isso a
+    // soma dos créditos confirmados é já o creditado antes desta nota —
+    // incógnitas e falhadas não abatem ao collectible.
+    const creditedBeforeThisNoteCents = confirmedCreditedCents(
+      entity.creditNotes
+    );
+    // O pago lido inclui reembolsos já registados com esta referência. Para
+    // calcular o reembolso devido retira-se esse efeito; depois compara-se o
+    // devido com o que já saiu e escreve-se apenas a diferença em falta.
+    const paidBeforeThisRefundCents =
+      paidTotalCents(entity) + alreadyRefundedCents;
+    const refundDueCents = refundableCreditCents({
+      creditedBeforeCents: creditedBeforeThisNoteCents,
+      creditTotalCents,
+      originalTotalCents,
+      paidCents: paidBeforeThisRefundCents,
+    });
+    const refundToWriteCents = Math.max(
+      0,
+      refundDueCents - alreadyRefundedCents
+    );
+    const refundMethod =
+      input.note.refundMethod ?? predominantPaymentMethod(entity.payments);
+    await writeCreditNoteRefund(tx, {
+      createdById: input.note.createdById,
+      entityKey,
+      reference: input.note.reference,
+      refundCents: refundToWriteCents,
+      refundMethod,
+    });
+    return await tx.creditNote.update({
+      data: {
+        creditDocId: input.creditDocId,
+        creditDocNumber: input.creditDocNumber,
+        creditIssuanceId: input.creditIssuanceId,
+        creditTotalCents,
+        originalTotalCents,
+        status: "issued",
+      },
+      where: { id: input.note.id },
+    });
+  });
 }
 
 /** Retoma a emissão fiscal de uma operação já registada, sem repetir os
@@ -636,6 +1187,39 @@ async function createCreditNoteForEntity(input: CreditNoteOperationInput) {
  * operação original. A referência é a mesma: o serviço de faturação
  * deduplica pela chave de idempotência e a escrita efetiva acontece uma
  * única vez. */
+/** Uma retomada incógnita mantém a operação reconciliável. Um POST
+ * confirmado sem total verificável conserva a identidade fiscal do
+ * documento na linha — a reconciliação parte dela e nunca emite uma
+ * segunda NC. Sem confirmação não se sobrepõe o que já lá estava. */
+async function markCreditNoteUncertainAgain(input: {
+  issuanceId: string | null;
+  issuedDocument: ExternalDocument | null;
+  pending: CreditNote;
+  prisma: PrismaClient;
+}): Promise<CreditNote> {
+  const { issuanceId, issuedDocument, pending, prisma } = input;
+  const confirmedDocId =
+    issuedDocument?.externalId && issuedDocument.externalId.trim().length > 0
+      ? issuedDocument.externalId
+      : null;
+  if (!(pending.status === "failed" || confirmedDocId)) {
+    return pending;
+  }
+  return await prisma.creditNote.update({
+    data: {
+      ...(confirmedDocId
+        ? {
+            creditDocId: confirmedDocId,
+            creditDocNumber: issuedDocument?.number ?? null,
+            creditIssuanceId: issuanceId,
+          }
+        : {}),
+      status: "issuing",
+    },
+    where: { id: pending.id },
+  });
+}
+
 async function resumeCreditNoteEmission(input: {
   entity: EntityData;
   entityKey: { jobId?: string; saleId?: string };
@@ -659,39 +1243,40 @@ async function resumeCreditNoteEmission(input: {
     throw new AppError("INVOICING_CAPABILITY_UNAVAILABLE");
   }
   const docKind = input.entity.invoiceDocType as "FR" | "FS" | "FT";
-  let issuedDocument: ExternalDocument | null = null;
-  let issuanceId: string | null = null;
-  let ambiguous = false;
-  try {
-    const created = await withInvoicingWriteGuard(
-      () =>
-        acquireInvoicingWriteAuthorization(prisma, provider, config, {
-          ambiguousOnFailure: true,
-        }),
-      () => {
-        if (!provider.createCreditNote) {
-          throw new AppError("INVOICING_CAPABILITY_UNAVAILABLE");
-        }
-        return provider.createCreditNote(
-          input.entity.invoiceDocId as string,
-          docKind,
-          {
-            lines: input.input.lines,
-            reason: input.input.reason,
-            reference: pending.reference,
-          }
-        );
-      }
-    );
-    issuedDocument = created?.document ?? null;
-    issuanceId = created?.issuanceId ?? null;
-  } catch (err) {
-    if (err instanceof ProviderError && err.ambiguous) {
-      ambiguous = true;
-    } else if (isAppError(err) && err.details?.ambiguous === true) {
+  const emission = await requestCreditNoteEmission({
+    config,
+    docKind,
+    invoiceDocId: input.entity.invoiceDocId as string,
+    lines: input.input.lines,
+    prisma,
+    reason: input.input.reason,
+    reference: pending.reference,
+  });
+  const { issuanceId, issuedDocument } = emission;
+  let ambiguous = emission.ambiguous;
+
+  if (!ambiguous) {
+    if (
+      !issuedDocument?.externalId ||
+      issuedDocument.externalId.trim().length === 0
+    ) {
       ambiguous = true;
     } else {
-      throw err;
+      const finalized = await finalizeCreditNoteAsIssued({
+        creditDocId: issuedDocument.externalId,
+        creditDocNumber: issuedDocument.number ?? null,
+        creditIssuanceId: issuanceId,
+        document: issuedDocument,
+        note: pending,
+        prisma,
+        provider,
+      });
+      if (finalized) {
+        return { ambiguous: false, note: finalized };
+      }
+      // O POST foi confirmado mas o documento lido não traz um total fiscal
+      // verificável: a operação continua incógnita, nunca fecha com estimativa.
+      ambiguous = true;
     }
   }
 
@@ -700,25 +1285,16 @@ async function resumeCreditNoteEmission(input: {
       { reference: pending.reference },
       "credit note re-emission still uncertain — stays reconciling"
     );
-    if (pending.status === "failed") {
-      const uncertainAgain = await prisma.creditNote.update({
-        data: { status: "issuing" },
-        where: { id: pending.id },
-      });
-      return { ambiguous: true, note: uncertainAgain };
-    }
-    return { ambiguous: true, note: pending };
+    const note = await markCreditNoteUncertainAgain({
+      issuanceId,
+      issuedDocument,
+      pending,
+      prisma,
+    });
+    return { ambiguous: true, note };
   }
-  const note = await prisma.creditNote.update({
-    data: {
-      creditDocId: issuedDocument?.externalId ?? null,
-      creditDocNumber: issuedDocument?.number ?? null,
-      creditIssuanceId: issuanceId,
-      status: "issued",
-    },
-    where: { id: pending.id },
-  });
-  return { ambiguous: false, note };
+
+  throw new AppError("INVOICING_PROVIDER_FAILED");
 }
 
 async function loadSaleEntity(
@@ -727,7 +1303,21 @@ async function loadSaleEntity(
 ): Promise<EntityData | null> {
   const sale = await prisma.sale.findUnique({
     include: {
-      items: true,
+      creditNotes: { select: { creditTotalCents: true, status: true } },
+      items: {
+        include: {
+          tradeIn: {
+            select: {
+              code: true,
+              deviceBrand: true,
+              deviceModel: true,
+              id: true,
+              purchasePrice: true,
+            },
+          },
+        },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      },
       payments: { select: { amount: true, method: true } },
     },
     where: { id: saleId },
@@ -737,11 +1327,25 @@ async function loadSaleEntity(
   }
   return {
     code: sale.saleCode,
+    creditNotes: sale.creditNotes.map((note) => ({
+      creditTotalCents: note.creditTotalCents,
+      status: note.status,
+    })),
+    depositAmount: 0,
     invoiceDocId: sale.invoiceDocId,
     invoiceDocType: sale.invoiceDocType,
     lines: sale.items.map((item) => ({
       partId: item.partId ?? null,
       quantity: item.quantity,
+      tradeIn: item.tradeIn
+        ? {
+            code: item.tradeIn.code,
+            deviceBrand: item.tradeIn.deviceBrand,
+            deviceModel: item.tradeIn.deviceModel,
+            id: item.tradeIn.id,
+            purchasePrice: Number(item.tradeIn.purchasePrice),
+          }
+        : null,
     })),
     payments: sale.payments.map((p) => ({
       amount: Number(p.amount),
@@ -757,15 +1361,30 @@ async function loadJobEntity(
   const [job, repairs, parts] = await Promise.all([
     prisma.job.findUnique({
       include: {
+        creditNotes: { select: { creditTotalCents: true, status: true } },
         payments: { select: { amount: true, method: true } },
       },
       where: { id: jobId },
     }),
-    // A emissão lê repairs e parts com estes mesmos findMany sem ordem — as
-    // linhas são imutáveis desde a criação, por isso a ordem natural é a
-    // mesma nas duas leituras.
-    prisma.jobRepair.findMany({ where: { jobId } }),
-    prisma.jobPart.findMany({ where: { jobId } }),
+    prisma.jobRepair.findMany({
+      orderBy: JOB_LINE_ORDER,
+      where: { jobId },
+    }),
+    prisma.jobPart.findMany({
+      include: {
+        tradeIn: {
+          select: {
+            code: true,
+            deviceBrand: true,
+            deviceModel: true,
+            id: true,
+            purchasePrice: true,
+          },
+        },
+      },
+      orderBy: JOB_LINE_ORDER,
+      where: { jobId },
+    }),
   ]);
   if (!job) {
     return null;
@@ -773,10 +1392,19 @@ async function loadJobEntity(
   // A fatura da reparação emite os serviços primeiro e as peças depois —
   // a mesma ordem do invoiceLinesFromJobRows da emissão.
   const lines: LocalLine[] = [
-    ...repairs.map(() => ({ partId: null, quantity: 1 })),
+    ...repairs.map(() => ({ partId: null, quantity: 1, tradeIn: null })),
     ...parts.map((part) => ({
       partId: part.partId ?? null,
       quantity: part.quantity,
+      tradeIn: part.tradeIn
+        ? {
+            code: part.tradeIn.code,
+            deviceBrand: part.tradeIn.deviceBrand,
+            deviceModel: part.tradeIn.deviceModel,
+            id: part.tradeIn.id,
+            purchasePrice: Number(part.tradeIn.purchasePrice),
+          }
+        : null,
     })),
   ];
   const payments = job.payments.map((p) => ({
@@ -785,6 +1413,11 @@ async function loadJobEntity(
   }));
   return {
     code: job.jobCode,
+    creditNotes: job.creditNotes.map((note) => ({
+      creditTotalCents: note.creditTotalCents,
+      status: note.status,
+    })),
+    depositAmount: Number(job.depositAmount),
     invoiceDocId: job.invoiceDocId,
     invoiceDocType: job.invoiceDocType,
     lines,
@@ -844,10 +1477,52 @@ export async function createCreditNoteForJob(
   }
 }
 
+async function reconcilePendingCreditNote(
+  prisma: PrismaClient,
+  provider: InvoicingProvider,
+  note: CreditNote,
+  remote: CreditNoteSummary
+): Promise<void> {
+  if (remote.state === "failed") {
+    await prisma.creditNote.update({
+      data: { status: "failed" },
+      where: { id: note.id, status: "issuing" },
+    });
+    note.status = "failed";
+    return;
+  }
+  if (!(remote.state === "created" || remote.state === "finalized")) {
+    return;
+  }
+  if (!remote.externalId || remote.externalId.trim().length === 0) {
+    return;
+  }
+  const document = await callInvoicingProvider(() =>
+    provider.getDocument(remote.externalId as string, "NC")
+  );
+  const finalized = await finalizeCreditNoteAsIssued({
+    creditDocId: remote.externalId,
+    creditDocNumber: remote.number ?? note.creditDocNumber,
+    creditIssuanceId: remote.issuanceId ?? note.creditIssuanceId,
+    document,
+    note,
+    prisma,
+    provider,
+  });
+  if (!finalized) {
+    return;
+  }
+  note.status = finalized.status as CreditNote["status"];
+  note.creditDocId = finalized.creditDocId;
+  note.creditDocNumber = finalized.creditDocNumber;
+  note.creditIssuanceId = finalized.creditIssuanceId;
+  note.creditTotalCents = finalized.creditTotalCents;
+}
+
 /** Lista as NCs locais de uma entidade e reconcilia as que ficaram incertas
  * com o estado que o serviço conhece — a referência é única por loja, por
  * isso a correspondência nunca admite uma segunda nota. */
-export async function listCreditNotesForEntity(
+async function listCreditNotesForEntityLocked(
   prisma: PrismaClient,
   entityKey: { jobId?: string; saleId?: string }
 ) {
@@ -869,41 +1544,37 @@ export async function listCreditNotesForEntity(
     if (!provider.listCreditNotes) {
       return { items: notes };
     }
-    const list = await provider.listCreditNotes(
-      notes[0].originalDocId,
-      notes[0].originalDocType as "FR" | "FS" | "FT"
+    const list = await callInvoicingProvider(() =>
+      (
+        provider.listCreditNotes as NonNullable<typeof provider.listCreditNotes>
+      )(notes[0].originalDocId, notes[0].originalDocType as "FR" | "FS" | "FT")
     );
     const byReference = new Map(
       list.creditNotes.map((row) => [row.reference, row])
     );
     for (const note of pending) {
       const remote = byReference.get(note.reference);
-      if (!remote) {
-        continue;
-      }
-      if (remote.state === "created" || remote.state === "finalized") {
-        await prisma.creditNote.update({
-          data: {
-            creditDocId: remote.externalId ?? note.creditDocId,
-            creditDocNumber: remote.number ?? note.creditDocNumber,
-            creditIssuanceId: remote.issuanceId ?? note.creditIssuanceId,
-            status: "issued",
-          },
-          where: { id: note.id, status: "issuing" },
-        });
-        note.status = "issued";
-        note.creditDocId = remote.externalId ?? note.creditDocId;
-        note.creditDocNumber = remote.number ?? note.creditDocNumber;
-      } else if (remote.state === "failed") {
-        await prisma.creditNote.update({
-          data: { status: "failed" },
-          where: { id: note.id, status: "issuing" },
-        });
-        note.status = "failed";
+      if (remote) {
+        await reconcilePendingCreditNote(prisma, provider, note, remote);
       }
     }
   } catch {
     // A reconciliação é oportunista — a lista local é sempre servida.
   }
   return { items: notes };
+}
+
+export async function listCreditNotesForEntity(
+  prisma: PrismaClient,
+  entityKey: { jobId?: string; saleId?: string }
+) {
+  const key = entityKey.jobId
+    ? `job:${entityKey.jobId}`
+    : `sale:${entityKey.saleId}`;
+  const release = await acquireCreditNoteOperationLock(key);
+  try {
+    return await listCreditNotesForEntityLocked(prisma, entityKey);
+  } finally {
+    release();
+  }
 }

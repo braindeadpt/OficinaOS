@@ -100,9 +100,7 @@ describe("cashReport", () => {
     );
     expect(prisma.salePayment.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: expect.objectContaining({
-          sale: expect.objectContaining({ createdAt: dayFilter }),
-        }),
+        where: expect.objectContaining({ createdAt: dayFilter }),
       })
     );
   });
@@ -191,5 +189,35 @@ describe("cashReport", () => {
     expect(result.largestPayment).toBeNull();
     expect(result.summary.totalCollected).toBe(0);
     expect(result.summary.userCount).toBe(0);
+  });
+});
+
+describe("cashReport — reembolsos de notas de crédito", () => {
+  it("usa a data do próprio SalePayment e mantém o filtro de âmbito da venda", async () => {
+    const prisma = makePrisma();
+    const now = new Date("2026-07-16T10:00:00.000Z");
+
+    await cashReport(prisma, techScope, "Europe/Lisbon", now);
+
+    const expectedDay = {
+      gte: new Date("2026-07-15T23:00:00.000Z"),
+      lt: new Date("2026-07-16T23:00:00.000Z"),
+    };
+    expect(prisma.salePayment.groupBy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          createdAt: expectedDay,
+          sale: expect.objectContaining({ createdById: "t1" }),
+        }),
+      })
+    );
+    expect(prisma.salePayment.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          createdAt: expectedDay,
+          sale: expect.objectContaining({ createdById: "t1" }),
+        }),
+      })
+    );
   });
 });
