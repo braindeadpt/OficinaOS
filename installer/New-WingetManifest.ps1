@@ -56,6 +56,7 @@ PublisherUrl: https://oficinaos.app
 PublisherSupportUrl: https://oficinaos.app/docs/
 PackageName: OficinaOS
 PackageUrl: https://oficinaos.app
+PrivacyUrl: https://oficinaos.app/privacy/
 License: MIT
 LicenseUrl: $licenseUrl
 Copyright: Copyright (c) 2026 OficinaOS contributors
@@ -79,6 +80,7 @@ PackageIdentifier: OficinaOS.OficinaOS
 PackageVersion: $v
 PackageLocale: pt-PT
 Publisher: OficinaOS
+PrivacyUrl: https://oficinaos.app/privacy/
 ShortDescription: Gestão de lojas de reparação de telemóveis e computadores
 Description: O OficinaOS é um sistema local de gestão para uma loja de reparações. Gere receção, reparações, inventário, ponto de venda, comunicação com clientes, backups e operação da oficina numa aplicação web que corre dentro da loja.
 ManifestType: locale
@@ -92,6 +94,7 @@ PackageIdentifier: OficinaOS.OficinaOS
 PackageVersion: $v
 PackageLocale: es-ES
 Publisher: OficinaOS
+PrivacyUrl: https://oficinaos.app/privacy/
 ShortDescription: Gestión de talleres de reparación de móviles y ordenadores
 Description: OficinaOS es un sistema local de gestión para un taller de reparaciones. Gestiona recepción, reparaciones, inventario, punto de venta, comunicación con clientes, copias de seguridad y operación del taller desde una aplicación web que funciona dentro de la tienda.
 ManifestType: locale
