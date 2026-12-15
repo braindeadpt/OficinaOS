@@ -1,3 +1,7 @@
+import {
+  type InvoicingConfigStaleField,
+  parseInvoicingConfigStaleFields,
+} from "@shared/invoicing-config-stale";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import SettingsInvoicingPendingSettlements from "@/components/modules/settings/settings-invoicing-pending-settlements";
@@ -15,6 +19,7 @@ import api, {
   isResponselessRequestError,
 } from "@/lib/api";
 import { useDemoMode } from "@/lib/demo";
+import { invoicingConfigStaleMessage } from "@/lib/invoicing-config-stale";
 
 type InvoicingProviderId = "invoicexpress" | "moloni" | "vendus";
 
@@ -54,6 +59,11 @@ interface MoloniOptions {
   paymentMethods: MoloniNamedOption[];
 }
 
+interface MoloniConfigCheck {
+  ok: boolean;
+  stale: InvoicingConfigStaleField[];
+}
+
 const RATE_BY_REGION = { ACORES: 16, CONTINENTE: 23, MADEIRA: 22 } as const;
 const MOLONI_POLL_INTERVAL_MS = 3000;
 const MOLONI_POLL_TIMEOUT_MS = 120_000;
@@ -66,12 +76,19 @@ function taxesAtRate(taxes: InvoicingTax[], ratePercent: number) {
 }
 
 function chooseRegionalTax(input: {
+  allowSingleFallback?: boolean;
   provider: InvoicingProviderId;
   regionalTaxes: InvoicingTax[];
   taxExternalId: string;
   taxName: string;
 }) {
-  const { provider, regionalTaxes, taxExternalId, taxName } = input;
+  const {
+    allowSingleFallback = true,
+    provider,
+    regionalTaxes,
+    taxExternalId,
+    taxName,
+  } = input;
   const current = regionalTaxes.find((tax) => tax.externalId === taxExternalId);
   if (current) {
     return current;
@@ -83,7 +100,9 @@ function chooseRegionalTax(input: {
   if (legacyMatches.length === 1) {
     return legacyMatches[0];
   }
-  return regionalTaxes.length === 1 ? regionalTaxes[0] : null;
+  return allowSingleFallback && regionalTaxes.length === 1
+    ? regionalTaxes[0]
+    : null;
 }
 
 function connectedAccountFor(status: InvoicingStatus | null) {
@@ -224,6 +243,92 @@ function pendingReferences(err: unknown): string[] {
     : [];
 }
 
+function focusControlSoon(id: string) {
+  // O seletor começa desativado enquanto a lista (empresas/impostos) carrega
+  // do serviço; um elemento disabled não aceita focus(). Tenta durante ~3s,
+  // o tempo normal do carregamento, e desiste sem roubar o foco depois disso.
+  let attempts = 30;
+  const tryFocus = () => {
+    const control = document.getElementById(id) as HTMLSelectElement | null;
+    if (control && !control.disabled) {
+      control.scrollIntoView?.({ block: "center" });
+      control.focus();
+      return;
+    }
+    attempts -= 1;
+    if (attempts > 0) {
+      window.setTimeout(tryFocus, 100);
+    }
+  };
+  window.setTimeout(tryFocus, 100);
+}
+
+function useMoloniConfigCheck(input: {
+  active: boolean;
+  isDemo: boolean;
+  taxExternalId: string | null | undefined;
+}) {
+  const { active, isDemo, taxExternalId } = input;
+  const [staleFields, setStaleFields] = useState<InvoicingConfigStaleField[]>(
+    []
+  );
+  const [correctionOpen, setCorrectionOpen] = useState(false);
+
+  const checkConfig = useCallback(
+    async (
+      taxId: string | null | undefined,
+      shouldApply: () => boolean = () => true
+    ) => {
+      if (!(active && !isDemo)) {
+        if (shouldApply()) {
+          setStaleFields([]);
+          setCorrectionOpen(false);
+        }
+        return;
+      }
+      try {
+        const res = await api.get<MoloniConfigCheck>(
+          "/settings/invoicing/moloni/config-check",
+          { params: taxId ? { taxId } : {} }
+        );
+        const parsed = parseInvoicingConfigStaleFields(res.data.stale);
+        const nextStale =
+          typeof res.data.ok === "boolean" && parsed ? parsed : [];
+        if (!shouldApply()) {
+          return;
+        }
+        setStaleFields(nextStale);
+        if (nextStale.length === 0) {
+          setCorrectionOpen(false);
+        }
+      } catch {
+        if (shouldApply()) {
+          setStaleFields([]);
+          setCorrectionOpen(false);
+        }
+      }
+    },
+    [active, isDemo]
+  );
+
+  // O config-check é a única fonte do aviso: 404, rede, 5xx ou uma Cloud
+  // antiga/indisponível limpam o resultado e a secção fica no estado normal.
+  useEffect(() => {
+    let cancelled = false;
+    checkConfig(taxExternalId, () => !cancelled).catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [checkConfig, taxExternalId]);
+
+  return {
+    checkConfig,
+    correctionOpen,
+    setCorrectionOpen,
+    staleFields,
+  };
+}
+
 interface MoloniPanelProps {
   authorizeUrl: string | null;
   busy: boolean;
@@ -246,6 +351,8 @@ interface MoloniPanelProps {
   paymentMethodId: string;
   paymentMethods: MoloniNamedOption[] | null;
   reconnect: boolean;
+  staleCorrection: boolean;
+  staleFields: InvoicingConfigStaleField[];
   waiting: boolean;
 }
 
@@ -271,6 +378,8 @@ function MoloniPanel({
   paymentMethodId,
   paymentMethods,
   reconnect,
+  staleCorrection,
+  staleFields,
   waiting,
 }: MoloniPanelProps) {
   const { t } = useTranslation();
@@ -282,6 +391,10 @@ function MoloniPanel({
     isDemo ||
     moloniBusy ||
     !(documentSetId && paymentMethodId && companyId);
+  const staleFieldError = (field: InvoicingConfigStaleField) =>
+    staleCorrection && staleFields.includes(field)
+      ? t("invoicing.config_stale_field")
+      : undefined;
 
   return (
     <div className="flex flex-col gap-3 rounded-xl bg-surface-container px-3 py-3">
@@ -299,6 +412,7 @@ function MoloniPanel({
           <Field label={t("invoicing.moloni_company")}>
             <Select
               disabled={isDemo || !companies}
+              id="moloni-company-select"
               onChange={(e) => onCompanyChange(e.target.value)}
               value={companyId}
             >
@@ -310,9 +424,13 @@ function MoloniPanel({
               ))}
             </Select>
           </Field>
-          <Field label={t("invoicing.moloni_document_set")}>
+          <Field
+            error={staleFieldError("documentSet")}
+            label={t("invoicing.moloni_document_set")}
+          >
             <Select
               disabled={isDemo || !documentSets}
+              id="moloni-document-set-select"
               onChange={(e) => onDocumentSetChange(e.target.value)}
               value={documentSetId}
             >
@@ -326,9 +444,13 @@ function MoloniPanel({
               ))}
             </Select>
           </Field>
-          <Field label={t("invoicing.moloni_payment_method")}>
+          <Field
+            error={staleFieldError("paymentMethod")}
+            label={t("invoicing.moloni_payment_method")}
+          >
             <Select
               disabled={isDemo || !paymentMethods}
+              id="moloni-payment-method-select"
               onChange={(e) => onPaymentMethodChange(e.target.value)}
               value={paymentMethodId}
             >
@@ -498,6 +620,207 @@ function InvoicingStatusLine({
   );
 }
 
+type SettingsTranslate = (
+  key: string,
+  opts?: Record<string, unknown>
+) => string;
+
+type InvoicingStatusLike = InvoicingStatus | null | undefined;
+
+function invoicingProviderConnected(
+  status: InvoicingStatusLike,
+  provider: InvoicingProviderId
+) {
+  return status?.provider === provider && status.status === "connected";
+}
+
+function invoicingProviderNeedsReauth(
+  status: InvoicingStatusLike,
+  provider: InvoicingProviderId
+) {
+  return status?.provider === provider && status.status === "needs_reauth";
+}
+
+function moloniNeedsCompanySelection(
+  provider: InvoicingProviderId,
+  status: InvoicingStatusLike
+) {
+  return (
+    provider === "moloni" &&
+    status?.provider === "moloni" &&
+    status.status === "needs_company"
+  );
+}
+
+function moloniCompanySetupVisible(input: {
+  correctionOpen: boolean;
+  needsCompany: boolean;
+  provider: InvoicingProviderId;
+  staleDocumentConfig: boolean;
+}) {
+  return (
+    input.needsCompany ||
+    (input.provider === "moloni" &&
+      input.correctionOpen &&
+      input.staleDocumentConfig)
+  );
+}
+
+function moloniConfigWarningVisible(
+  connectionActive: boolean,
+  provider: InvoicingProviderId
+) {
+  return connectionActive && provider === "moloni";
+}
+
+function invoicingTaxFieldError(input: {
+  correctionOpen: boolean;
+  staleFields: InvoicingConfigStaleField[];
+  t: SettingsTranslate;
+  taxError: string | null | undefined;
+}) {
+  return input.correctionOpen && input.staleFields.includes("tax")
+    ? input.t("invoicing.config_stale_field")
+    : input.taxError;
+}
+
+function invoicingTaxSelectDisabled(
+  isDemo: boolean,
+  accountTaxes: InvoicingTax[] | null,
+  regionalTaxes: InvoicingTax[]
+) {
+  return isDemo || !accountTaxes || regionalTaxes.length === 0;
+}
+
+function providerPanelVisible(
+  pendingSwitchProvider: InvoicingProviderId | null,
+  provider: InvoicingProviderId,
+  target: InvoicingProviderId
+) {
+  return !pendingSwitchProvider && provider === target;
+}
+
+function MoloniConfigStaleWarning({
+  fields,
+  onReview,
+  t,
+  visible,
+}: {
+  fields: InvoicingConfigStaleField[];
+  onReview: () => void;
+  t: SettingsTranslate;
+  visible: boolean;
+}) {
+  if (!(visible && fields.length > 0)) {
+    return null;
+  }
+  return (
+    <div className="rounded-xl border border-warning/40 bg-warning/10 px-3 py-3">
+      <p className="text-on-surface text-sm">
+        {invoicingConfigStaleMessage(fields, t)}
+      </p>
+      <div className="mt-2">
+        <Button onClick={onReview} size="sm" variant="secondary">
+          {t("invoicing.config_stale_review")}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function ProviderSwitchWarning({
+  currentServiceName,
+  onCancel,
+  onConfirm,
+  pendingProvider,
+  t,
+}: {
+  currentServiceName: string;
+  onCancel: () => void;
+  onConfirm: () => void;
+  pendingProvider: InvoicingProviderId | null;
+  t: SettingsTranslate;
+}) {
+  if (!pendingProvider) {
+    return null;
+  }
+  return (
+    <div className="rounded-xl border border-warning/40 bg-warning/10 px-3 py-3">
+      <p className="text-on-surface text-sm">
+        {t("invoicing.switch_warning", {
+          currentService: currentServiceName,
+        })}
+      </p>
+      <div className="mt-2 flex gap-2">
+        <Button onClick={onConfirm} size="sm" variant="secondary">
+          {t("invoicing.switch_confirm")}
+        </Button>
+        <Button onClick={onCancel} size="sm" variant="ghost">
+          {t("cancel")}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function InvoiceXpressFields({
+  account,
+  apiKey,
+  apiKeyError,
+  isDemo,
+  onAccountChange,
+  onApiKeyChange,
+  status,
+  t,
+  visible,
+}: {
+  account: string;
+  apiKey: string;
+  apiKeyError: string | null;
+  isDemo: boolean;
+  onAccountChange: (value: string) => void;
+  onApiKeyChange: (value: string) => void;
+  status: InvoicingStatus | null;
+  t: SettingsTranslate;
+  visible: boolean;
+}) {
+  if (!visible) {
+    return null;
+  }
+  return (
+    <>
+      <Field label={t("invoicing.account")}>
+        <Input
+          autoComplete="off"
+          disabled={isDemo}
+          onChange={(e) => onAccountChange(e.target.value)}
+          placeholder={t("invoicing.account_placeholder")}
+          value={account}
+        />
+      </Field>
+
+      <Field
+        error={apiKeyError}
+        hint={t("invoicing.credentials_consent")}
+        label={t("invoicing.api_key")}
+      >
+        <Input
+          autoComplete="off"
+          disabled={isDemo}
+          onChange={(e) => onApiKeyChange(e.target.value)}
+          placeholder={
+            status?.status === "connected"
+              ? t("invoicing.api_key_set")
+              : t("invoicing.api_key_placeholder")
+          }
+          type="password"
+          value={apiKey}
+        />
+      </Field>
+    </>
+  );
+}
+
 export default function SettingsInvoicingSection({
   onDirtyChange,
   onToast,
@@ -608,6 +931,17 @@ export default function SettingsInvoicingSection({
   }, [refresh]);
 
   const connectedAccount = connectedAccountFor(status);
+  const moloniConnectionActive = invoicingProviderConnected(status, "moloni");
+  const {
+    checkConfig: checkMoloniConfig,
+    correctionOpen: moloniCorrectionOpen,
+    setCorrectionOpen: setMoloniCorrectionOpen,
+    staleFields: moloniConfigStale,
+  } = useMoloniConfigCheck({
+    active: moloniConnectionActive,
+    isDemo,
+    taxExternalId: status?.taxExternalId,
+  });
 
   // Quando a conta ligada muda fora de uma gravação reconhecida (ex.: uma
   // gravação ambígua em que a Cloud aplicou a conta nova), a seleção de
@@ -677,6 +1011,13 @@ export default function SettingsInvoicingSection({
     }
     const regionalTaxes = taxesAtRate(taxes, RATE_BY_REGION[fiscalRegion]);
     const selected = chooseRegionalTax({
+      // Uma taxa Moloni já gravada nunca é substituída por omissão: se
+      // desapareceu do serviço, o config-check é quem explica a correção.
+      allowSingleFallback: !(
+        provider === "moloni" &&
+        (status?.taxExternalId ||
+          (moloniCorrectionOpen && moloniConfigStale.includes("tax")))
+      ),
       provider,
       regionalTaxes,
       taxExternalId,
@@ -703,6 +1044,9 @@ export default function SettingsInvoicingSection({
     taxExternalId,
     taxName,
     taxes,
+    moloniConfigStale,
+    moloniCorrectionOpen,
+    status?.taxExternalId,
     taxesAccount,
     taxesLoadFailed,
   ]);
@@ -735,16 +1079,22 @@ export default function SettingsInvoicingSection({
     };
   }, [moloniWaiting, refresh]);
 
-  const moloniNeedsCompany =
-    provider === "moloni" &&
-    status?.provider === "moloni" &&
-    status.status === "needs_company";
+  const moloniNeedsCompany = moloniNeedsCompanySelection(provider, status);
+  const moloniStaleDocumentConfig = moloniConfigStale.some(
+    (field) => field === "documentSet" || field === "paymentMethod"
+  );
+  const moloniCompanySetupOpen = moloniCompanySetupVisible({
+    correctionOpen: moloniCorrectionOpen,
+    needsCompany: moloniNeedsCompany,
+    provider,
+    staleDocumentConfig: moloniStaleDocumentConfig,
+  });
   const wasMoloniNeedsCompany = useRef(false);
 
   useEffect(() => {
     const enteredCompanySetup =
-      moloniNeedsCompany && !wasMoloniNeedsCompany.current;
-    wasMoloniNeedsCompany.current = moloniNeedsCompany;
+      moloniCompanySetupOpen && !wasMoloniNeedsCompany.current;
+    wasMoloniNeedsCompany.current = moloniCompanySetupOpen;
     if (enteredCompanySetup) {
       setMoloniCompanies(null);
       setMoloniOptions(null);
@@ -752,10 +1102,10 @@ export default function SettingsInvoicingSection({
       setMoloniDocumentSetId("");
       setMoloniPaymentMethodId("");
     }
-  }, [moloniNeedsCompany]);
+  }, [moloniCompanySetupOpen]);
 
   useEffect(() => {
-    if (!moloniNeedsCompany) {
+    if (!moloniCompanySetupOpen) {
       setMoloniCompanies(null);
       return;
     }
@@ -769,7 +1119,7 @@ export default function SettingsInvoicingSection({
           return;
         }
         setMoloniCompanies(res.data.companies);
-        if (res.data.companies.length === 1) {
+        if (!moloniCorrectionOpen && res.data.companies.length === 1) {
           setMoloniCompanyId(res.data.companies[0].id);
         }
       })
@@ -783,10 +1133,10 @@ export default function SettingsInvoicingSection({
     return () => {
       cancelled = true;
     };
-  }, [moloniNeedsCompany, moloniErrorMessage, t]);
+  }, [moloniCompanySetupOpen, moloniCorrectionOpen, moloniErrorMessage, t]);
 
   useEffect(() => {
-    if (!(moloniNeedsCompany && moloniCompanyId)) {
+    if (!(moloniCompanySetupOpen && moloniCompanyId)) {
       setMoloniOptions(null);
       return;
     }
@@ -800,10 +1150,10 @@ export default function SettingsInvoicingSection({
           return;
         }
         setMoloniOptions(res.data);
-        if (res.data.documentSets.length === 1) {
+        if (!moloniCorrectionOpen && res.data.documentSets.length === 1) {
           setMoloniDocumentSetId(res.data.documentSets[0].id);
         }
-        if (res.data.paymentMethods.length === 1) {
+        if (!moloniCorrectionOpen && res.data.paymentMethods.length === 1) {
           setMoloniPaymentMethodId(res.data.paymentMethods[0].id);
         }
       })
@@ -817,7 +1167,13 @@ export default function SettingsInvoicingSection({
     return () => {
       cancelled = true;
     };
-  }, [moloniCompanyId, moloniErrorMessage, moloniNeedsCompany, t]);
+  }, [
+    moloniCompanyId,
+    moloniCompanySetupOpen,
+    moloniCorrectionOpen,
+    moloniErrorMessage,
+    t,
+  ]);
 
   function handleProviderChange(next: InvoicingProviderId) {
     const connectedLike =
@@ -897,6 +1253,7 @@ export default function SettingsInvoicingSection({
         ...vendusCredentialPayload(),
       });
       await refresh();
+      checkMoloniConfig(taxExternalId).catch(() => undefined);
       setVendusDirty(false);
       onDirtyChange?.(false);
       onToast(t("invoicing.saved"), "success");
@@ -970,6 +1327,31 @@ export default function SettingsInvoicingSection({
     }
   }
 
+  function handleMoloniConfigCorrection() {
+    if (moloniConfigStale.length === 0) {
+      return;
+    }
+    setMoloniCorrectionOpen(true);
+    if (moloniStaleDocumentConfig) {
+      setMoloniCompanies(null);
+      setMoloniOptions(null);
+      setMoloniCompanyId("");
+      setMoloniDocumentSetId("");
+      setMoloniPaymentMethodId("");
+      focusControlSoon("moloni-company-select");
+    }
+    if (moloniConfigStale.includes("tax")) {
+      if (taxExternalId) {
+        onDirtyChange?.(true);
+      }
+      setTaxExternalId("");
+      setTaxName("");
+      if (!moloniStaleDocumentConfig) {
+        focusControlSoon("invoicing-tax-select");
+      }
+    }
+  }
+
   async function handleMoloniCompanySave() {
     if (!(moloniCompanyId && moloniDocumentSetId && moloniPaymentMethodId)) {
       return;
@@ -983,6 +1365,7 @@ export default function SettingsInvoicingSection({
         paymentMethodId: moloniPaymentMethodId,
       });
       await refresh();
+      checkMoloniConfig(status?.taxExternalId).catch(() => undefined);
       onToast(t("invoicing.moloni_company_saved"), "success");
     } catch (err) {
       await refresh(false);
@@ -1001,10 +1384,7 @@ export default function SettingsInvoicingSection({
   }
 
   const currentServiceName = serviceDisplayName(status?.provider);
-  const moloniConnected =
-    status?.provider === "moloni" && status.status === "connected";
-  const moloniReconnect =
-    status?.provider === "moloni" && status.status === "needs_reauth";
+  const moloniReconnect = invoicingProviderNeedsReauth(status, "moloni");
   const accountTaxes = taxesForAccount(taxes, taxesAccount, connectedAccount);
   const regionalRatePercent = RATE_BY_REGION[fiscalRegion];
   const regionalTaxes = taxesAtRate(accountTaxes ?? [], regionalRatePercent);
@@ -1054,6 +1434,13 @@ export default function SettingsInvoicingSection({
 
       <SettingsInvoicingPendingSettlements />
 
+      <MoloniConfigStaleWarning
+        fields={moloniConfigStale}
+        onReview={handleMoloniConfigCorrection}
+        t={t}
+        visible={moloniConfigWarningVisible(moloniConnectionActive, provider)}
+      />
+
       <Field label={t("invoicing.provider")}>
         <Select
           disabled={isDemo}
@@ -1068,49 +1455,31 @@ export default function SettingsInvoicingSection({
         </Select>
       </Field>
 
-      {pendingSwitchProvider && (
-        <div className="rounded-xl border border-warning/40 bg-warning/10 px-3 py-3">
-          <p className="text-on-surface text-sm">
-            {t("invoicing.switch_warning", {
-              currentService: currentServiceName,
-            })}
-          </p>
-          <div className="mt-2 flex gap-2">
-            <Button
-              onClick={() => setPendingSwitchProvider(null)}
-              size="sm"
-              variant="secondary"
-            >
-              {t("invoicing.switch_confirm")}
-            </Button>
-            <Button
-              onClick={() => {
-                setProvider(status?.provider ?? "invoicexpress");
-                setPendingSwitchProvider(null);
-              }}
-              size="sm"
-              variant="ghost"
-            >
-              {t("cancel")}
-            </Button>
-          </div>
-        </div>
-      )}
+      <ProviderSwitchWarning
+        currentServiceName={currentServiceName}
+        onCancel={() => {
+          setProvider(status?.provider ?? "invoicexpress");
+          setPendingSwitchProvider(null);
+        }}
+        onConfirm={() => setPendingSwitchProvider(null)}
+        pendingProvider={pendingSwitchProvider}
+        t={t}
+      />
 
-      {!pendingSwitchProvider && provider === "moloni" && (
+      {providerPanelVisible(pendingSwitchProvider, provider, "moloni") && (
         <MoloniPanel
           authorizeUrl={moloniAuthorizeUrl}
           busy={busy}
           companies={moloniCompanies}
           company={status?.account ?? null}
           companyId={moloniCompanyId}
-          connected={moloniConnected}
+          connected={moloniConnectionActive}
           documentSetId={moloniDocumentSetId}
           documentSets={moloniOptions?.documentSets ?? null}
           error={moloniError}
           isDemo={isDemo}
           moloniBusy={moloniBusy}
-          needsCompany={moloniNeedsCompany}
+          needsCompany={moloniCompanySetupOpen}
           onAuthorized={handleMoloniAuthorized}
           onCompanyChange={(value) => {
             setMoloniCompanyId(value);
@@ -1125,18 +1494,18 @@ export default function SettingsInvoicingSection({
           paymentMethodId={moloniPaymentMethodId}
           paymentMethods={moloniOptions?.paymentMethods ?? null}
           reconnect={moloniReconnect}
+          staleCorrection={moloniCorrectionOpen}
+          staleFields={moloniConfigStale}
           waiting={moloniWaiting}
         />
       )}
 
-      {!pendingSwitchProvider && provider === "vendus" && (
+      {providerPanelVisible(pendingSwitchProvider, provider, "vendus") && (
         <SettingsInvoicingVendusPanel
           apiKey={apiKey}
           apiKeyError={apiKeyError}
           busy={vendusBusy}
-          connected={
-            status?.provider === "vendus" && status.status === "connected"
-          }
+          connected={invoicingProviderConnected(status, "vendus")}
           error={vendusError}
           isDemo={isDemo}
           mode={vendusMode}
@@ -1171,45 +1540,28 @@ export default function SettingsInvoicingSection({
         />
       )}
 
-      {!pendingSwitchProvider && provider === "invoicexpress" && (
-        <>
-          <Field label={t("invoicing.account")}>
-            <Input
-              autoComplete="off"
-              disabled={isDemo}
-              onChange={(e) => {
-                setAccount(e.target.value);
-                onDirtyChange?.(true);
-              }}
-              placeholder={t("invoicing.account_placeholder")}
-              value={account}
-            />
-          </Field>
-
-          <Field
-            error={apiKeyError}
-            hint={t("invoicing.credentials_consent")}
-            label={t("invoicing.api_key")}
-          >
-            <Input
-              autoComplete="off"
-              disabled={isDemo}
-              onChange={(e) => {
-                setApiKey(e.target.value);
-                setApiKeyError(null);
-                onDirtyChange?.(true);
-              }}
-              placeholder={
-                status?.status === "connected"
-                  ? t("invoicing.api_key_set")
-                  : t("invoicing.api_key_placeholder")
-              }
-              type="password"
-              value={apiKey}
-            />
-          </Field>
-        </>
-      )}
+      <InvoiceXpressFields
+        account={account}
+        apiKey={apiKey}
+        apiKeyError={apiKeyError}
+        isDemo={isDemo}
+        onAccountChange={(value) => {
+          setAccount(value);
+          onDirtyChange?.(true);
+        }}
+        onApiKeyChange={(value) => {
+          setApiKey(value);
+          setApiKeyError(null);
+          onDirtyChange?.(true);
+        }}
+        status={status}
+        t={t}
+        visible={providerPanelVisible(
+          pendingSwitchProvider,
+          provider,
+          "invoicexpress"
+        )}
+      />
 
       <Field label={t("invoicing.fiscal_region")}>
         <Select
@@ -1233,9 +1585,22 @@ export default function SettingsInvoicingSection({
         </Select>
       </Field>
 
-      <Field error={taxError} label={t("invoicing.tax_name")}>
+      <Field
+        error={invoicingTaxFieldError({
+          correctionOpen: moloniCorrectionOpen,
+          staleFields: moloniConfigStale,
+          t,
+          taxError,
+        })}
+        label={t("invoicing.tax_name")}
+      >
         <Select
-          disabled={isDemo || !accountTaxes || regionalTaxes.length === 0}
+          disabled={invoicingTaxSelectDisabled(
+            isDemo,
+            accountTaxes,
+            regionalTaxes
+          )}
+          id="invoicing-tax-select"
           onChange={(e) => {
             const nextExternalId = e.target.value;
             const selected = regionalTaxes.find(

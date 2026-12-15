@@ -17,6 +17,7 @@ import {
   fetchCreditNotesOfDocument,
   fetchInvoiceDocument,
 } from "@/lib/api-invoicing";
+import { invoicingConfigStaleErrorMessage } from "@/lib/invoicing-config-stale";
 
 interface DialogLine {
   credited: number;
@@ -270,10 +271,22 @@ export default function CreditNoteDialog({
       onChanged();
       onClose();
     } catch (err) {
-      const fields = (err as { details?: { fields?: { message?: string }[] } })
-        ?.details?.fields;
-      const message = fields?.find((field) => field?.message)?.message;
-      toast.error(message ?? t("credit_note.issue_failed"));
+      const configStaleMessage = invoicingConfigStaleErrorMessage(err, t);
+      if (configStaleMessage) {
+        toast.error(configStaleMessage, {
+          action: {
+            label: t("invoicing.config_stale_open_settings"),
+            onClick: () => window.location.assign("/settings?tab=cloud"),
+          },
+          duration: Number.POSITIVE_INFINITY,
+        });
+      } else {
+        const fields = (
+          err as { details?: { fields?: { message?: string }[] } }
+        )?.details?.fields;
+        const message = fields?.find((field) => field?.message)?.message;
+        toast.error(message ?? t("credit_note.issue_failed"));
+      }
     } finally {
       setBusy(false);
     }

@@ -112,6 +112,8 @@ function deferred<T>() {
 import { issueJobInvoice } from "@/lib/api-invoicing";
 import FaturarDialog from "../faturar-dialog";
 
+const INVOICE_FIELD_DOCUMENT_SET_TEXT = /invoice_field_error\.documentSet/;
+
 const job = {
   balanceDue: 123,
   customerEmail: null,
@@ -262,6 +264,46 @@ describe("FaturarDialog — fatura pendente", () => {
     ).toBeInTheDocument();
     expect(
       screen.queryByText("texto interno do fornecedor que nao pode aparecer")
+    ).not.toBeInTheDocument();
+  });
+
+  it("mostra configuração desatualizada com ação para definições e sem campos de fornecedor", async () => {
+    vi.mocked(issueJobInvoice).mockRejectedValueOnce({
+      code: "INVOICING_CONFIG_STALE",
+      details: { fields: ["documentSet", "tax"] },
+      message: "texto interno do serviço que não pode aparecer",
+    });
+    mocks.fetchPayments.mockResolvedValueOnce({
+      payments: [{ amount: 123, id: "p1", method: "CASH" }],
+    });
+    render(
+      <FaturarDialog
+        job={{ ...job, balanceDue: 0 }}
+        onChanged={vi.fn()}
+        onClose={vi.fn()}
+        open
+      />
+    );
+
+    const issueButton = await screen.findByRole("button", {
+      name: "faturar.issue_button",
+    });
+    await waitFor(() => expect(issueButton).toBeEnabled());
+    fireEvent.click(issueButton);
+
+    expect(
+      await screen.findByText(
+        "invoicing.config_stale_title invoicing.config_stale_document_set invoicing.config_stale_tax invoicing.config_stale_retry"
+      )
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: "invoicing.config_stale_open_settings" })
+    ).toHaveAttribute("href", "/settings?tab=cloud");
+    expect(
+      screen.queryByText(INVOICE_FIELD_DOCUMENT_SET_TEXT)
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("texto interno do serviço que não pode aparecer")
     ).not.toBeInTheDocument();
   });
 

@@ -6,6 +6,7 @@ import { cloudFetch } from "../cloud.service.js";
 import {
   type CloudInvoicingConnection,
   type CloudMoloniCompany,
+  type CloudMoloniConfigCheck,
   type CloudMoloniOptions,
   type CloudVendusOptions,
   createCloudInvoicingProvider,
@@ -95,6 +96,15 @@ export async function listCloudMoloniOptions(
 ): Promise<CloudMoloniOptions> {
   return await callMoloniEndpoint(async () =>
     (await cloudInvoicingProvider(prisma)).listMoloniOptions(companyId)
+  );
+}
+
+export async function checkCloudMoloniConfig(
+  prisma: DbClient,
+  taxId?: string
+): Promise<CloudMoloniConfigCheck> {
+  return await callMoloniEndpoint(async () =>
+    (await cloudInvoicingProvider(prisma)).checkMoloniConfig(taxId)
   );
 }
 

@@ -473,6 +473,79 @@ describe("liquidações pendentes", () => {
   });
 });
 
+describe("GET /api/settings/invoicing/moloni/config-check", () => {
+  it("proxy do taxId e devolve apenas a lista fechada de campos stale", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string | URL) => {
+        if (String(url).includes("/shops/invoicing/moloni/config-check")) {
+          return jsonResponsePromise(200, {
+            ok: false,
+            stale: ["documentSet", "tax"],
+          });
+        }
+        return jsonResponsePromise(500, null);
+      })
+    );
+    const { prisma } = fakePrisma();
+    const app = buildApp(prisma);
+
+    const res = await app.inject({
+      method: "GET",
+      url: "/api/settings/invoicing/moloni/config-check?taxId=999",
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({
+      ok: false,
+      stale: ["documentSet", "tax"],
+    });
+    const [url, init] = vi.mocked(fetch).mock.calls[0] as [string, RequestInit];
+    expect(String(url)).toBe(
+      "https://cloud.example.test/shops/invoicing/moloni/config-check?taxId=999"
+    );
+    expect(init.headers).toMatchObject({
+      authorization: "Bearer cloud-token",
+    });
+  });
+
+  it.each([
+    ["404 da Cloud antiga", 404, null],
+    ["lista malformed", 200, { ok: false, stale: ["unknown-field"] }],
+    ["erro 5xx da Cloud", 503, { error: { code: "INTERNAL_ERROR" } }],
+  ])("falha fechada sem inventar aviso: %s", async (_label, cloudStatus, cloudBody) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => jsonResponsePromise(cloudStatus, cloudBody))
+    );
+    const { prisma } = fakePrisma();
+    const app = buildApp(prisma);
+
+    const res = await app.inject({
+      method: "GET",
+      url: "/api/settings/invoicing/moloni/config-check?taxId=999",
+    });
+
+    expect(res.statusCode).toBe(502);
+    expect(res.json().code).toBe("CLOUD_REQUEST_FAILED");
+    expect(JSON.stringify(res.json())).not.toContain("unknown-field");
+  });
+
+  it("rejeita taxId fora do formato antes de chamar a Cloud", async () => {
+    const { prisma } = fakePrisma();
+    const app = buildApp(prisma);
+
+    const res = await app.inject({
+      method: "GET",
+      url: "/api/settings/invoicing/moloni/config-check?taxId=bad%20id",
+    });
+
+    expect(res.statusCode).toBe(400);
+    expect(res.json().code).toBe("VALIDATION_ERROR");
+    expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
 describe("PUT /api/settings/invoicing — credenciais na Cloud", () => {
   it("envia conta/chave uma vez para a Cloud e nunca as grava no Prisma", async () => {
     const { prisma, upsert } = fakePrisma();

@@ -403,6 +403,86 @@ describe("issueInvoiceForSale", () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
+  it("maps the Cloud pre-write config refusal to INVOICING_CONFIG_STALE and releases the operation", async () => {
+    const json = (status: number, body: unknown) =>
+      ({
+        json: async () => body,
+        ok: status >= 200 && status < 300,
+        status,
+      }) as Response;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: string | URL, init?: RequestInit) => {
+        const url = new URL(String(input));
+        const method = init?.method ?? "GET";
+        if (url.pathname === "/shops/invoicing-connection") {
+          return Promise.resolve(
+            json(200, {
+              account: "moloni-account",
+              accountKey: "moloni-account",
+              capabilities: { customers: true, sendEmail: true },
+              provider: "moloni",
+              status: "connected",
+            })
+          );
+        }
+        if (url.pathname === "/invoicing/taxes") {
+          return Promise.resolve(
+            json(200, {
+              taxes: [{ externalId: "101", name: "IVA 23", value: 23 }],
+            })
+          );
+        }
+        if (url.pathname === "/invoicing/documents" && method === "POST") {
+          return Promise.resolve(
+            json(422, {
+              error: {
+                code: "INVOICING_CONFIG_STALE",
+                fields: [{ field: "documentSet" }, { field: "paymentMethod" }],
+                message: "provider text that must never reach the shop",
+              },
+            })
+          );
+        }
+        return Promise.resolve(json(500, null));
+      })
+    );
+    const update = vi.fn(async () => ({}));
+    const prisma = fakePrisma({
+      sale: {
+        findUnique: vi.fn(async () => ({
+          id: "s-stale",
+          saleCode: "VND-STALE",
+          invoiceDocId: null,
+          customer: null,
+          items: [{ name: "Capa", quantity: 1, unitPrice: 10, lineTotal: 10 }],
+          payments: [{ amount: 10, method: "CARD" }],
+        })),
+        update,
+      },
+      shopSettings: {
+        findUnique: vi.fn(async () => ({
+          ...SETTINGS,
+          invoicingTaxExternalId: "101",
+        })),
+      },
+    });
+
+    const rejection = await issueInvoiceForSale(prisma, "s-stale", log).catch(
+      (err: unknown) => err
+    );
+
+    expect(rejection).toMatchObject({
+      code: "INVOICING_CONFIG_STALE",
+      details: { fields: ["documentSet", "paymentMethod"] },
+    });
+    expect(JSON.stringify(rejection)).not.toContain(
+      "provider text that must never reach the shop"
+    );
+    expect(issuingKeys.has("sale:s-stale")).toBe(false);
+    expect(update).not.toHaveBeenCalled();
+  });
+
   it("maps provider failures to INVOICING_PROVIDER_FAILED", async () => {
     const prisma = fakePrisma({
       sale: {

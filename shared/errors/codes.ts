@@ -500,6 +500,12 @@ export const ERRORS = {
     status: 502,
     message: "errors.invoicing_provider_failed",
   },
+  // IDs gravados da série/método de pagamento/imposto deixaram de existir
+  // no serviço ligado — recusa pré-escrita, segura de repetir após correção.
+  INVOICING_CONFIG_STALE: {
+    status: 422,
+    message: "errors.invoicing_config_stale",
+  },
   // Resultado desconhecido (timeout/rede): o doc fiscal pode já existir no
   // provider — o utilizador deve verificar antes de tentar de novo.
   INVOICING_OUTCOME_UNKNOWN: {

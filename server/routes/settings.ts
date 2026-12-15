@@ -58,6 +58,7 @@ import {
   setEvolutionWebhook,
 } from "../services/evolution.service.js";
 import {
+  checkCloudMoloniConfig,
   chooseCloudMoloniCompany,
   clearInvoicingCustomerCodes,
   deleteCloudInvoicingCredentials,
@@ -1422,6 +1423,30 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
       return reply.send({
         companies: await listCloudMoloniCompanies(app.prisma),
       });
+    }
+  );
+
+  app.get(
+    "/invoicing/moloni/config-check",
+    {
+      schema: {
+        tags: ["settings"],
+        summary: "Check whether the stored Moloni configuration still exists",
+      },
+    },
+    async (req, reply) => {
+      assertNotDemoMode();
+      const parsed = z
+        .object({
+          taxId: z.string().regex(MOLONI_ID_PATTERN).max(100).optional(),
+        })
+        .safeParse(req.query);
+      if (!parsed.success) {
+        throw new AppError("VALIDATION_ERROR");
+      }
+      return reply.send(
+        await checkCloudMoloniConfig(app.prisma, parsed.data.taxId)
+      );
     }
   );
 
