@@ -10,7 +10,7 @@ import { Icon } from "@/components/ui/icon";
 import { CardSkeleton } from "@/components/ui/skeleton";
 import { useCan } from "@/hooks/use-can";
 import { useFormatCurrency } from "@/hooks/use-format-currency";
-import api from "@/lib/api";
+import api, { type ApiError } from "@/lib/api";
 import { fetchInvoicingStatus } from "@/lib/api-invoicing";
 
 interface SaleDetail {
@@ -78,12 +78,14 @@ function missingInvoiceMessage(
 function InvoiceSection({
   formatDate,
   invoicingActive,
+  invoicingStatusError,
   onChanged,
   sale,
   state,
 }: {
   formatDate: (value: string) => string;
   invoicingActive: boolean;
+  invoicingStatusError: boolean;
   onChanged: () => void;
   sale: SaleDetail;
   state: SaleInvoiceState;
@@ -147,9 +149,20 @@ function InvoiceSection({
         </div>
       ) : (
         <div className="mt-4 rounded-xl bg-surface-container-lowest p-4">
-          <p className="text-on-surface-variant text-sm">
-            {missingInvoiceMessage(state, invoicingActive, t)}
-          </p>
+          {invoicingStatusError ? (
+            <div className="flex flex-wrap items-center gap-3">
+              <p className="text-on-surface-variant text-sm">
+                {t("sales.invoice_status_failed")}
+              </p>
+              <Button onClick={onChanged} size="sm" variant="secondary">
+                {t("retry")}
+              </Button>
+            </div>
+          ) : (
+            <p className="text-on-surface-variant text-sm">
+              {missingInvoiceMessage(state, invoicingActive, t)}
+            </p>
+          )}
         </div>
       )}
     </section>
@@ -269,7 +282,9 @@ export default function SaleDetailPage() {
   const [sale, setSale] = useState<SaleDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
+  const [loadError, setLoadError] = useState(false);
   const [invoicingActive, setInvoicingActive] = useState(false);
+  const [invoicingStatusError, setInvoicingStatusError] = useState(false);
 
   const load = useCallback(() => {
     if (!id) {
@@ -277,17 +292,33 @@ export default function SaleDetailPage() {
     }
     setLoading(true);
     setNotFound(false);
+    setLoadError(false);
+    setInvoicingStatusError(false);
     Promise.all([
       api.get(`/sales/${id}`),
-      fetchInvoicingStatus().catch(() => null),
+      fetchInvoicingStatus().then(
+        (status) => ({ failed: false, status }),
+        () => ({ failed: true, status: null })
+      ),
     ])
       .then(([saleResponse, invoicing]) => {
         setSale(saleResponse.data as SaleDetail);
-        setInvoicingActive(Boolean(invoicing?.enabled && invoicing.module));
+        setInvoicingActive(
+          Boolean(
+            !invoicing.failed &&
+              invoicing.status?.enabled &&
+              invoicing.status.module
+          )
+        );
+        setInvoicingStatusError(invoicing.failed);
       })
-      .catch(() => {
+      .catch((err: unknown) => {
         setSale(null);
-        setNotFound(true);
+        if ((err as ApiError).code === "SALE_NOT_FOUND") {
+          setNotFound(true);
+        } else {
+          setLoadError(true);
+        }
       })
       .finally(() => setLoading(false));
   }, [id]);
@@ -308,6 +339,21 @@ export default function SaleDetailPage() {
         <CardSkeleton />
         <CardSkeleton />
       </div>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <EmptyState
+        action={
+          <Button onClick={load} variant="secondary">
+            {t("retry")}
+          </Button>
+        }
+        description={t("sales.load_failed_desc")}
+        icon="error"
+        title={t("sales.load_failed")}
+      />
     );
   }
 
@@ -353,6 +399,11 @@ export default function SaleDetailPage() {
         {!sale.invoiceDocId && invoicingActive && canIssue && (
           <SaleInvoiceAction
             onChanged={load}
+            onOutcomeUnknown={() =>
+              setSale((current) =>
+                current ? { ...current, invoiceOutcomeUnknown: true } : current
+              )
+            }
             outcomeUnknown={sale.invoiceOutcomeUnknown}
             saleId={sale.id}
             size="md"
@@ -363,6 +414,7 @@ export default function SaleDetailPage() {
       <InvoiceSection
         formatDate={formatDate}
         invoicingActive={invoicingActive}
+        invoicingStatusError={invoicingStatusError}
         onChanged={load}
         sale={sale}
         state={state}

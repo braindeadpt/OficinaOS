@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useSearchParams } from "react-router";
 import SaleInvoiceAction from "@/components/modules/invoicing/sale-invoice-action";
@@ -29,25 +29,14 @@ interface SaleListItem {
 }
 
 interface SalesListResponse {
+  defaultFrom?: string;
+  invoicingInactive?: boolean;
   nextCursor: string | null;
   sales: SaleListItem[];
   total?: number;
 }
 
 type Translate = (key: string, options?: Record<string, unknown>) => string;
-
-function localIsoDate(date: Date): string {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
-}
-
-function defaultFromDate(): string {
-  const date = new Date();
-  date.setDate(date.getDate() - 30);
-  return localIsoDate(date);
-}
 
 function invoiceState(
   sale: SaleListItem
@@ -73,10 +62,12 @@ function InvoiceStateBadge({ sale }: { sale: SaleListItem }) {
 function SaleAction({
   canIssue,
   onChanged,
+  onOutcomeUnknown,
   sale,
 }: {
   canIssue: boolean;
   onChanged: () => void;
+  onOutcomeUnknown: (saleId: string) => void;
   sale: SaleListItem;
 }) {
   if (sale.invoiceDocId || !canIssue) {
@@ -85,6 +76,7 @@ function SaleAction({
   return (
     <SaleInvoiceAction
       onChanged={onChanged}
+      onOutcomeUnknown={() => onOutcomeUnknown(sale.id)}
       outcomeUnknown={sale.invoiceOutcomeUnknown}
       saleId={sale.id}
     />
@@ -96,6 +88,7 @@ function DesktopSalesTable({
   formatDate,
   fmt,
   onChanged,
+  onOutcomeUnknown,
   sales,
   t,
 }: {
@@ -103,6 +96,7 @@ function DesktopSalesTable({
   formatDate: (value: string) => string;
   fmt: (value: number) => string;
   onChanged: () => void;
+  onOutcomeUnknown: (saleId: string) => void;
   sales: SaleListItem[];
   t: Translate;
 }) {
@@ -151,6 +145,7 @@ function DesktopSalesTable({
                   <SaleAction
                     canIssue={canIssue}
                     onChanged={onChanged}
+                    onOutcomeUnknown={onOutcomeUnknown}
                     sale={sale}
                   />
                   <Link
@@ -175,6 +170,7 @@ function MobileSalesCards({
   formatDate,
   fmt,
   onChanged,
+  onOutcomeUnknown,
   sales,
   t,
 }: {
@@ -182,6 +178,7 @@ function MobileSalesCards({
   formatDate: (value: string) => string;
   fmt: (value: number) => string;
   onChanged: () => void;
+  onOutcomeUnknown: (saleId: string) => void;
   sales: SaleListItem[];
   t: Translate;
 }) {
@@ -210,7 +207,12 @@ function MobileSalesCards({
             <span className="font-bold text-on-surface">
               {fmt(Number(sale.total))}
             </span>
-            <SaleAction canIssue={canIssue} onChanged={onChanged} sale={sale} />
+            <SaleAction
+              canIssue={canIssue}
+              onChanged={onChanged}
+              onOutcomeUnknown={onOutcomeUnknown}
+              sale={sale}
+            />
           </div>
         </div>
       ))}
@@ -221,6 +223,7 @@ function MobileSalesCards({
 function SalesResults({
   canIssue,
   error,
+  invoicingInactive,
   formatDate,
   fmt,
   loading,
@@ -228,12 +231,14 @@ function SalesResults({
   loadMore,
   nextCursor,
   onChanged,
+  onOutcomeUnknown,
   sales,
   t,
   uninvoicedOnly,
 }: {
   canIssue: boolean;
   error: boolean;
+  invoicingInactive: boolean;
   formatDate: (value: string) => string;
   fmt: (value: number) => string;
   loading: boolean;
@@ -241,6 +246,7 @@ function SalesResults({
   loadMore: () => void;
   nextCursor: string | null;
   onChanged: () => void;
+  onOutcomeUnknown: (saleId: string) => void;
   sales: SaleListItem[];
   t: Translate;
   uninvoicedOnly: boolean;
@@ -259,6 +265,15 @@ function SalesResults({
         description={t("sales.load_failed_desc")}
         icon="error"
         title={t("sales.load_failed")}
+      />
+    );
+  }
+  if (invoicingInactive) {
+    return (
+      <EmptyState
+        description={t("sales.invoice_module_inactive_desc")}
+        icon="receipt_long"
+        title={t("sales.invoicing_inactive")}
       />
     );
   }
@@ -282,6 +297,7 @@ function SalesResults({
         fmt={fmt}
         formatDate={formatDate}
         onChanged={onChanged}
+        onOutcomeUnknown={onOutcomeUnknown}
         sales={sales}
         t={t}
       />
@@ -290,6 +306,7 @@ function SalesResults({
         fmt={fmt}
         formatDate={formatDate}
         onChanged={onChanged}
+        onOutcomeUnknown={onOutcomeUnknown}
         sales={sales}
         t={t}
       />
@@ -310,7 +327,9 @@ export default function SalesPage() {
   const canCreateSales = useCan({ sales: ["create"] });
   const [searchParams, setSearchParams] = useSearchParams();
   const uninvoicedOnly = searchParams.get("invoiced") === "false";
-  const [from, setFrom] = useState(defaultFromDate);
+  const [from, setFrom] = useState("");
+  const [serverDefaultFrom, setServerDefaultFrom] = useState("");
+  const serverDefaultFromRef = useRef("");
   const [to, setTo] = useState("");
   const [sales, setSales] = useState<SaleListItem[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
@@ -319,22 +338,47 @@ export default function SalesPage() {
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState(false);
   const [invoicingActive, setInvoicingActive] = useState(false);
+  const [invoicingInactive, setInvoicingInactive] = useState(false);
+  const [invoicingStatusError, setInvoicingStatusError] = useState(false);
 
-  useEffect(() => {
+  const markSaleOutcomeUnknown = (saleId: string) => {
+    setSales((current) =>
+      current.map((sale) =>
+        sale.id === saleId ? { ...sale, invoiceOutcomeUnknown: true } : sale
+      )
+    );
+  };
+
+  const loadInvoicingStatus = useCallback(() => {
+    setInvoicingStatusError(false);
     fetchInvoicingStatus()
       .then((status) => {
         setInvoicingActive(Boolean(status.enabled && status.module));
       })
-      .catch(() => setInvoicingActive(false));
+      .catch(() => {
+        setInvoicingActive(false);
+        setInvoicingStatusError(true);
+      });
   }, []);
+
+  useEffect(() => {
+    loadInvoicingStatus();
+  }, [loadInvoicingStatus]);
+
+  const effectiveFrom = from || serverDefaultFrom;
+  const invalidDateRange = Boolean(
+    uninvoicedOnly && effectiveFrom && to && effectiveFrom > to
+  );
+  const salesRequestGeneration = useRef(0);
 
   const fetchSales = useCallback(
     async (cursor?: string) => {
       const params = new URLSearchParams({ limit: String(PAGE_SIZE) });
       if (uninvoicedOnly) {
         params.set("invoiced", "false");
-        if (from) {
-          params.set("from", from);
+        const queryFrom = from || serverDefaultFromRef.current;
+        if (queryFrom) {
+          params.set("from", queryFrom);
         }
         if (to) {
           params.set("to", to);
@@ -344,23 +388,46 @@ export default function SalesPage() {
         params.set("cursor", cursor);
       }
       const response = await api.get(`/sales?${params.toString()}`);
-      const data = response.data as SalesListResponse;
-      setSales((current) =>
-        cursor ? [...current, ...data.sales] : data.sales
-      );
-      setNextCursor(data.nextCursor);
-      setTotal(data.total ?? null);
+      return response.data as SalesListResponse;
     },
     [from, to, uninvoicedOnly]
   );
 
   const reload = useCallback(() => {
+    const generation = ++salesRequestGeneration.current;
+    setLoadingMore(false);
+    if (invalidDateRange) {
+      setLoading(false);
+      setError(false);
+      return;
+    }
     setLoading(true);
     setError(false);
     fetchSales()
-      .catch(() => setError(true))
-      .finally(() => setLoading(false));
-  }, [fetchSales]);
+      .then((data) => {
+        if (generation !== salesRequestGeneration.current) {
+          return;
+        }
+        if (data.defaultFrom) {
+          serverDefaultFromRef.current = data.defaultFrom;
+          setServerDefaultFrom(data.defaultFrom);
+        }
+        setInvoicingInactive(Boolean(data.invoicingInactive));
+        setSales(data.sales);
+        setNextCursor(data.nextCursor);
+        setTotal(data.total ?? null);
+      })
+      .catch(() => {
+        if (generation === salesRequestGeneration.current) {
+          setError(true);
+        }
+      })
+      .finally(() => {
+        if (generation === salesRequestGeneration.current) {
+          setLoading(false);
+        }
+      });
+  }, [fetchSales, invalidDateRange]);
 
   useEffect(() => {
     reload();
@@ -370,10 +437,28 @@ export default function SalesPage() {
     if (!nextCursor || loadingMore) {
       return;
     }
+    const generation = salesRequestGeneration.current;
+    const cursor = nextCursor;
     setLoadingMore(true);
-    fetchSales(nextCursor)
-      .catch(() => setError(true))
-      .finally(() => setLoadingMore(false));
+    fetchSales(cursor)
+      .then((data) => {
+        if (generation !== salesRequestGeneration.current) {
+          return;
+        }
+        setSales((current) => [...current, ...data.sales]);
+        setNextCursor(data.nextCursor);
+        setTotal(data.total ?? null);
+      })
+      .catch(() => {
+        if (generation === salesRequestGeneration.current) {
+          setError(true);
+        }
+      })
+      .finally(() => {
+        if (generation === salesRequestGeneration.current) {
+          setLoadingMore(false);
+        }
+      });
   };
 
   const setFilter = (value: string) => {
@@ -426,14 +511,19 @@ export default function SalesPage() {
             <Field label={t("sales.from_date")}>
               <Input
                 id="sales-from-date"
-                onChange={(event) =>
-                  setFrom(event.target.value || defaultFromDate())
-                }
+                onChange={(event) => setFrom(event.target.value)}
                 type="date"
-                value={from}
+                value={effectiveFrom}
               />
             </Field>
-            <Field label={t("sales.to_date")}>
+            <Field
+              error={
+                invalidDateRange
+                  ? t("validations.invalid_date_range")
+                  : undefined
+              }
+              label={t("sales.to_date")}
+            >
               <Input
                 id="sales-to-date"
                 onChange={(event) => setTo(event.target.value)}
@@ -443,6 +533,16 @@ export default function SalesPage() {
             </Field>
           </>
         )}
+        {invoicingStatusError && (
+          <div className="flex flex-wrap items-center gap-3 md:col-span-3">
+            <p className="text-on-surface-variant text-sm">
+              {t("sales.invoice_status_failed")}
+            </p>
+            <Button onClick={loadInvoicingStatus} size="sm" variant="secondary">
+              {t("retry")}
+            </Button>
+          </div>
+        )}
       </div>
 
       <SalesResults
@@ -450,11 +550,13 @@ export default function SalesPage() {
         error={error}
         fmt={fmt}
         formatDate={formatDate}
+        invoicingInactive={invoicingInactive}
         loading={loading}
         loadingMore={loadingMore}
         loadMore={loadMore}
         nextCursor={nextCursor}
         onChanged={reload}
+        onOutcomeUnknown={markSaleOutcomeUnknown}
         sales={sales}
         t={t}
         uninvoicedOnly={uninvoicedOnly}

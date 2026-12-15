@@ -83,7 +83,11 @@ export const saleRoutes: FastifyPluginAsync = async (app) => {
             settings?.invoicingEnabled && isModuleEnabled(settings, "invoicing")
           )
         ) {
-          return reply.send({ nextCursor: null, sales: [], total: 0 });
+          return reply.send({
+            invoicingInactive: true,
+            nextCursor: null,
+            sales: [],
+          });
         }
       }
       const result = await listSales(app.prisma, parsed.data);

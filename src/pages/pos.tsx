@@ -354,6 +354,7 @@ export default function PosPage() {
   const customFormRef = useRef<HTMLDivElement>(null);
   const checkoutRef = useRef<HTMLDivElement>(null);
   const latestCheckout = useRef(0);
+  const uninvoicedSalesCountRequest = useRef(0);
   const checkoutPendingRef = useRef(false);
   const [checkoutPending, setCheckoutPending] = useState(false);
   const cartRef = useRef<HTMLDivElement>(null);
@@ -408,15 +409,19 @@ export default function PosPage() {
   }, []);
 
   const loadUninvoicedSalesCount = useCallback(() => {
+    const requestId = ++uninvoicedSalesCountRequest.current;
     api
       .get("/sales?invoiced=false&limit=1")
       .then((response) => {
+        if (requestId !== uninvoicedSalesCountRequest.current) {
+          return;
+        }
         const data = response.data as { sales: unknown[]; total?: number };
         setUninvoicedSalesCount(
           typeof data.total === "number" ? data.total : data.sales.length
         );
       })
-      .catch(() => setUninvoicedSalesCount(0));
+      .catch(() => undefined);
   }, []);
 
   useEffect(() => {
@@ -428,10 +433,12 @@ export default function PosPage() {
         if (active) {
           loadUninvoicedSalesCount();
         } else {
+          uninvoicedSalesCountRequest.current += 1;
           setUninvoicedSalesCount(0);
         }
       })
       .catch(() => {
+        uninvoicedSalesCountRequest.current += 1;
         setInvoicingReady(false);
         setUninvoicedSalesCount(0);
       });

@@ -1,5 +1,11 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -26,8 +32,14 @@ vi.mock("@/hooks/use-format-currency", () => ({
 }));
 
 vi.mock("@/components/modules/invoicing/sale-invoice-action", () => ({
-  default: ({ outcomeUnknown }: { outcomeUnknown?: boolean }) => (
-    <button type="button">
+  default: ({
+    onOutcomeUnknown,
+    outcomeUnknown,
+  }: {
+    onOutcomeUnknown?: () => void;
+    outcomeUnknown?: boolean;
+  }) => (
+    <button onClick={() => onOutcomeUnknown?.()} type="button">
       {outcomeUnknown ? "sales.verify_invoice" : "sales.issue_invoice"}
     </button>
   ),
@@ -43,7 +55,6 @@ vi.mock("react-i18next", () => ({
 
 import SalesPage from "../sales/index";
 
-const FROM_DATE_QUERY = /from=\d{4}-\d{2}-\d{2}/;
 const ISO_DATE_VALUE = /^\d{4}-\d{2}-\d{2}$/;
 
 function sale(overrides: Record<string, unknown>) {
@@ -113,9 +124,14 @@ describe("Sales list", () => {
     ).toHaveLength(2);
   });
 
-  it("uses the server-side uninvoiced filter with a visible 30-day default", async () => {
+  it("uses the server-side uninvoiced filter with a visible shop-date default", async () => {
     mocks.get.mockResolvedValue({
-      data: { nextCursor: null, sales: [], total: 0 },
+      data: {
+        defaultFrom: "2026-02-14",
+        nextCursor: null,
+        sales: [],
+        total: 0,
+      },
     });
 
     renderPage("/sales?invoiced=false");
@@ -123,17 +139,22 @@ describe("Sales list", () => {
     await waitFor(() => expect(mocks.get).toHaveBeenCalled());
     const url = mocks.get.mock.calls[0][0] as string;
     expect(url).toContain("invoiced=false");
-    expect(url).toMatch(FROM_DATE_QUERY);
+    expect(url).not.toContain("from=");
     expect(await screen.findByLabelText("sales.filter_label")).toHaveValue(
       "uninvoiced"
     );
-    expect(screen.getByLabelText("sales.from_date")).toBeInTheDocument();
+    expect(screen.getByLabelText("sales.from_date")).toHaveValue("2026-02-14");
     expect(screen.getByLabelText("sales.to_date")).toBeInTheDocument();
   });
 
   it("keeps the visible default from-date when the input is cleared", async () => {
     mocks.get.mockResolvedValue({
-      data: { nextCursor: null, sales: [], total: 0 },
+      data: {
+        defaultFrom: "2026-02-14",
+        nextCursor: null,
+        sales: [],
+        total: 0,
+      },
     });
 
     renderPage("/sales?invoiced=false");
@@ -156,6 +177,132 @@ describe("Sales list", () => {
     expect(
       await screen.findByText("sales.empty_uninvoiced")
     ).toBeInTheDocument();
+  });
+
+  it("marks every action and badge as unknown when issuance becomes ambiguous", async () => {
+    mocks.get.mockResolvedValue({
+      data: { nextCursor: null, sales: [sale({})] },
+    });
+
+    renderPage();
+
+    const actions = await screen.findAllByRole("button", {
+      name: "sales.issue_invoice",
+    });
+    fireEvent.click(actions[0]);
+
+    expect(await screen.findAllByText("sales.status_unknown")).not.toHaveLength(
+      0
+    );
+    expect(
+      screen.getAllByRole("button", { name: "sales.verify_invoice" })
+    ).toHaveLength(2);
+  });
+
+  it("shows the date-range error without calling the API", async () => {
+    mocks.get.mockResolvedValue({
+      data: { nextCursor: null, sales: [], total: 0 },
+    });
+
+    renderPage("/sales?invoiced=false");
+
+    const fromInput = await screen.findByLabelText("sales.from_date");
+    const toInput = screen.getByLabelText("sales.to_date");
+    fireEvent.change(fromInput, { target: { value: "2026-03-10" } });
+    await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(2));
+    mocks.get.mockClear();
+
+    fireEvent.change(toInput, { target: { value: "2026-03-01" } });
+
+    expect(
+      await screen.findByText("validations.invalid_date_range")
+    ).toBeInTheDocument();
+    expect(mocks.get).not.toHaveBeenCalled();
+  });
+
+  it("ignores a response from before the current filter", async () => {
+    let resolveFirst: ((value: { data: unknown }) => void) | undefined;
+    let resolveSecond: ((value: { data: unknown }) => void) | undefined;
+    mocks.get
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirst = resolve;
+          })
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSecond = resolve;
+          })
+      );
+
+    renderPage();
+
+    const filter = await screen.findByLabelText("sales.filter_label");
+    fireEvent.change(filter, { target: { value: "uninvoiced" } });
+    await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(2));
+
+    await act(async () => {
+      resolveSecond?.({
+        data: {
+          nextCursor: null,
+          sales: [sale({ id: "s-new", saleCode: "VND-NEW" })],
+          total: 1,
+        },
+      });
+      await Promise.resolve();
+    });
+    expect((await screen.findAllByText("VND-NEW")).length).toBeGreaterThan(0);
+
+    await act(async () => {
+      resolveFirst?.({
+        data: {
+          nextCursor: null,
+          sales: [sale({ id: "s-old", saleCode: "VND-OLD" })],
+        },
+      });
+      await Promise.resolve();
+    });
+
+    expect(screen.queryByText("VND-OLD")).not.toBeInTheDocument();
+    expect((await screen.findAllByText("VND-NEW")).length).toBeGreaterThan(0);
+  });
+
+  it("shows the inactive-module state instead of an empty uninvoiced result", async () => {
+    mocks.get.mockResolvedValue({
+      data: { invoicingInactive: true, nextCursor: null, sales: [] },
+    });
+
+    renderPage("/sales?invoiced=false");
+
+    expect(
+      await screen.findByText("sales.invoicing_inactive")
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("sales.empty_uninvoiced")
+    ).not.toBeInTheDocument();
+  });
+
+  it("keeps a status failure separate and retries it", async () => {
+    mocks.fetchInvoicingStatus.mockRejectedValueOnce(new Error("offline"));
+    mocks.get.mockResolvedValue({
+      data: { nextCursor: null, sales: [sale({})] },
+    });
+
+    renderPage();
+
+    expect(
+      await screen.findByText("sales.invoice_status_failed")
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "retry" }));
+
+    await waitFor(() =>
+      expect(mocks.fetchInvoicingStatus).toHaveBeenCalledTimes(2)
+    );
+    expect(
+      screen.queryByText("sales.invoice_status_failed")
+    ).not.toBeInTheDocument();
   });
 
   it("hides invoice actions when the invoicing module is inactive", async () => {

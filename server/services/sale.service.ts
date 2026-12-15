@@ -18,7 +18,11 @@ import {
   withKeyset,
 } from "../utils/keyset.js";
 import { generateSaleCode } from "../utils/sale-code.js";
-import { addCalendarDays, localDayRange } from "../utils/time-range.js";
+import {
+  addCalendarDays,
+  dayRange,
+  localDayRange,
+} from "../utils/time-range.js";
 import { alertLowStock } from "./low-stock.service.js";
 import { markStoreDirty } from "./storefront.service.js";
 
@@ -380,7 +384,11 @@ interface SaleListQuery {
 async function saleListWhere(
   prisma: PrismaClient,
   query: SaleListQuery
-): Promise<{ filtered: boolean; where: Prisma.SaleWhereInput }> {
+): Promise<{
+  defaultFrom?: string;
+  filtered: boolean;
+  where: Prisma.SaleWhereInput;
+}> {
   const filtered = Boolean(query.invoiced || query.from || query.to);
   const where: Prisma.SaleWhereInput = {};
   if (query.invoiced) {
@@ -396,14 +404,17 @@ async function saleListWhere(
   const settings = await getOrCreateShopSettings(prisma);
   const timezone = resolveShopTimezone(settings);
   const createdAt: { gte?: Date; lt?: Date } = {};
+  let defaultFrom: string | undefined;
   if (query.from) {
     createdAt.gte = localDayRange(timezone, query.from).start;
   } else if (query.invoiced === "false") {
-    createdAt.gte = addCalendarDays(
+    const start = addCalendarDays(
       timezone,
       new Date(),
-      -UNINVOICED_SALES_DEFAULT_DAYS
+      -(UNINVOICED_SALES_DEFAULT_DAYS - 1)
     );
+    createdAt.gte = start;
+    defaultFrom = dayRange(timezone, start).date;
   }
   if (query.to) {
     createdAt.lt = localDayRange(timezone, query.to).end;
@@ -411,12 +422,16 @@ async function saleListWhere(
   if (createdAt.gte || createdAt.lt) {
     where.createdAt = createdAt;
   }
-  return { filtered, where };
+  return { defaultFrom, filtered, where };
 }
 
 export async function list(prisma: PrismaClient, query: SaleListQuery) {
   const limit = query.limit ?? 20;
-  const { filtered, where: baseWhere } = await saleListWhere(prisma, query);
+  const {
+    defaultFrom,
+    filtered,
+    where: baseWhere,
+  } = await saleListWhere(prisma, query);
 
   // Sorted by createdAt, so a page must resume on createdAt too — paging on id
   // alone would re-emit rows the caller already has and skip others.
@@ -455,6 +470,7 @@ export async function list(prisma: PrismaClient, query: SaleListQuery) {
   return {
     nextCursor,
     sales,
+    ...(defaultFrom ? { defaultFrom } : {}),
     ...(total === null ? {} : { total }),
   };
 }

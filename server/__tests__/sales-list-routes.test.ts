@@ -3,6 +3,8 @@ import Fastify from "fastify";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { saleRoutes } from "../routes/sales.js";
 
+const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+
 const mocks = vi.hoisted(() => ({
   isSaleInvoiceOutcomeUnknown: vi.fn(),
   issueInvoiceForSale: vi.fn(),
@@ -102,15 +104,17 @@ describe("GET /api/sales fiscal filters", () => {
 
     expect(response.statusCode).toBe(200);
     const body = response.json() as {
+      defaultFrom?: string;
       sales: Array<{ invoiceOutcomeUnknown: boolean }>;
       total: number;
     };
     expect(body.total).toBe(1);
+    expect(body.defaultFrom).toMatch(ISO_DATE_PATTERN);
     expect(body.sales[0]?.invoiceOutcomeUnknown).toBe(true);
     expect(prisma.sale.findMany).toHaveBeenCalledOnce();
   });
 
-  it("returns an empty list when the invoicing module is not active", async () => {
+  it("returns a distinct inactive state when the invoicing module is not active", async () => {
     const prisma = fakePrisma({ invoicingEnabled: false });
     const app = buildApp(prisma);
 
@@ -121,9 +125,9 @@ describe("GET /api/sales fiscal filters", () => {
 
     expect(response.statusCode).toBe(200);
     expect(response.json()).toEqual({
+      invoicingInactive: true,
       nextCursor: null,
       sales: [],
-      total: 0,
     });
     expect(prisma.sale.findMany).not.toHaveBeenCalled();
   });
@@ -138,7 +142,11 @@ describe("GET /api/sales fiscal filters", () => {
     });
 
     expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({ sales: [], total: 0 });
+    expect(response.json()).toMatchObject({
+      invoicingInactive: true,
+      sales: [],
+    });
+    expect(response.json()).not.toHaveProperty("total");
     expect(prisma.sale.findMany).not.toHaveBeenCalled();
   });
 

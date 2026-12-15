@@ -31,7 +31,9 @@ function makePrisma(
       findMany: vi.fn().mockResolvedValue(catalogParts),
     },
     shopSettings: {
-      findUnique: vi.fn().mockResolvedValue({ fiscalRegion: "ACORES" }),
+      findUnique: vi
+        .fn()
+        .mockResolvedValue({ fiscalRegion: "ACORES", timezone: "UTC" }),
     },
     stockMovement: {
       create: vi.fn().mockResolvedValue({}),
@@ -533,18 +535,41 @@ describe("getById / list", () => {
       expect.objectContaining({
         orderBy: [{ createdAt: "desc" }, { id: "desc" }],
         where: {
-          createdAt: { gte: new Date("2026-02-13T00:00:00Z") },
+          createdAt: { gte: new Date("2026-02-14T00:00:00Z") },
           invoiceDocId: null,
         },
       })
     );
     expect(prisma.sale.count).toHaveBeenCalledWith({
       where: {
-        createdAt: { gte: new Date("2026-02-13T00:00:00Z") },
+        createdAt: { gte: new Date("2026-02-14T00:00:00Z") },
         invoiceDocId: null,
       },
     });
     expect(result.total).toBe(7);
+    expect(result.defaultFrom).toBe("2026-02-14");
+  });
+
+  it("labels the default window with the shop timezone rather than the process date", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-15T00:30:00Z"));
+    const prisma = makePrisma([]);
+    prisma.shopSettings.findUnique.mockResolvedValue({
+      fiscalRegion: "ACORES",
+      timezone: "Atlantic/Azores",
+    });
+
+    const result = await list(prisma, { invoiced: "false", limit: 20 });
+
+    expect(result.defaultFrom).toBe("2026-11-15");
+    expect(prisma.sale.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          createdAt: { gte: new Date("2026-11-15T01:00:00Z") },
+          invoiceDocId: null,
+        },
+      })
+    );
   });
 
   it("applies explicit dates and includes the customer needed by the list", async () => {

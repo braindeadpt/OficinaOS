@@ -3065,9 +3065,11 @@
     "invoice_type": "Type",
     "invoiced_at": "Émis le",
     "open_invoice_document": "Ouvrir le document fiscal",
-    "invoice_unknown_desc": "La dernière tentative a peut-être déjà créé le document fiscal. Utilisez « Vérifier l’émission » — le système adopte le document existant au lieu d’en créer un autre.",
+    "invoice_unknown_desc": "La dernière tentative a peut-être déjà créé le document fiscal. Utilisez « Vérifier l’émission » — le système recherche et adopte le document existant ; s’il n’existe pas, il termine l’émission.",
     "invoice_missing_desc": "Aucun document fiscal n’a encore été émis pour cette vente.",
     "invoice_module_inactive_desc": "Le module de facturation n’est pas actif ; aucun document fiscal ne peut être émis ici.",
+    "invoice_status_failed": "Impossible de vérifier si la facturation est active.",
+    "invoicing_inactive": "La facturation n'est pas active",
     "items_section": "Articles",
     "item_quantity_price": "{{quantity}} × {{price}}",
     "payments_section": "Paiements"

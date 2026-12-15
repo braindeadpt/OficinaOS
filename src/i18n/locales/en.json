@@ -3065,9 +3065,11 @@
     "invoice_type": "Type",
     "invoiced_at": "Issued at",
     "open_invoice_document": "Open invoice",
-    "invoice_unknown_desc": "The last attempt may already have created the fiscal document. Use Check issuance — the system adopts the existing document instead of creating another one.",
+    "invoice_unknown_desc": "The last attempt may already have created the fiscal document. Use Check issuance — the system first looks for and adopts the existing document; if none exists, it completes the issuance.",
     "invoice_missing_desc": "No fiscal document has been issued for this sale yet.",
     "invoice_module_inactive_desc": "The invoicing module is not active, so no fiscal document can be issued from here.",
+    "invoice_status_failed": "Could not check whether invoicing is active.",
+    "invoicing_inactive": "Invoicing is not active",
     "items_section": "Items",
     "item_quantity_price": "{{quantity}} × {{price}}",
     "payments_section": "Payments"

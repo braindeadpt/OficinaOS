@@ -17,6 +17,7 @@ import { invoicingConfigStaleErrorMessage } from "@/lib/invoicing-config-stale";
 
 interface SaleInvoiceActionProps {
   onChanged: () => void;
+  onOutcomeUnknown?: () => void;
   outcomeUnknown?: boolean;
   saleId: string;
   size?: "sm" | "md";
@@ -34,6 +35,7 @@ function errorCode(err: unknown): string | undefined {
  * referência/chave e nunca cria um segundo documento às cegas. */
 export default function SaleInvoiceAction({
   onChanged,
+  onOutcomeUnknown,
   outcomeUnknown = false,
   saleId,
   size = "sm",
@@ -105,6 +107,7 @@ export default function SaleInvoiceAction({
       isResponselessRequestError(err)
     ) {
       setLocalOutcomeUnknown(true);
+      onOutcomeUnknown?.();
       toast.error(t("errors.invoice_outcome_unknown"), {
         duration: Number.POSITIVE_INFINITY,
       });

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -34,8 +34,14 @@ vi.mock("@/components/modules/invoicing/credit-notes-section", () => ({
 }));
 
 vi.mock("@/components/modules/invoicing/sale-invoice-action", () => ({
-  default: ({ outcomeUnknown }: { outcomeUnknown?: boolean }) => (
-    <button type="button">
+  default: ({
+    onOutcomeUnknown,
+    outcomeUnknown,
+  }: {
+    onOutcomeUnknown?: () => void;
+    outcomeUnknown?: boolean;
+  }) => (
+    <button onClick={() => onOutcomeUnknown?.()} type="button">
       {outcomeUnknown ? "sales.verify_invoice" : "sales.issue_invoice"}
     </button>
   ),
@@ -142,5 +148,84 @@ describe("Sale detail", () => {
     expect(
       screen.queryByTestId("credit-notes-section")
     ).not.toBeInTheDocument();
+  });
+
+  it("turns an uninvoiced sale into the unknown state when issuance becomes ambiguous", async () => {
+    mocks.get.mockResolvedValue({
+      data: detail({
+        invoiceDocId: null,
+        invoiceDocType: null,
+        invoiceNumber: null,
+        invoicePermalink: null,
+        invoicedAt: null,
+      }),
+    });
+
+    renderDetail();
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "sales.issue_invoice" })
+    );
+
+    expect(await screen.findByText("sales.status_unknown")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "sales.verify_invoice" })
+    ).toBeInTheDocument();
+  });
+
+  it("keeps an invoicing-status failure separate from an inactive module and retries it", async () => {
+    mocks.fetchInvoicingStatus.mockRejectedValueOnce(new Error("offline"));
+    mocks.get.mockResolvedValue({
+      data: detail({
+        invoiceDocId: null,
+        invoiceDocType: null,
+        invoiceNumber: null,
+        invoicePermalink: null,
+        invoicedAt: null,
+      }),
+    });
+
+    renderDetail();
+
+    expect(
+      await screen.findByText("sales.invoice_status_failed")
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("sales.invoice_module_inactive_desc")
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "retry" }));
+
+    await waitFor(() =>
+      expect(mocks.fetchInvoicingStatus).toHaveBeenCalledTimes(2)
+    );
+    expect(
+      await screen.findByText("sales.invoice_missing_desc")
+    ).toBeInTheDocument();
+  });
+
+  it("shows a retryable load error instead of not-found for request failures", async () => {
+    mocks.get
+      .mockRejectedValueOnce({ code: "NETWORK_ERROR" })
+      .mockResolvedValueOnce({ data: detail({}) });
+
+    renderDetail();
+
+    expect(await screen.findByText("sales.load_failed")).toBeInTheDocument();
+    expect(screen.queryByText("sales.not_found")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "retry" }));
+
+    expect(await screen.findByText("FR 2026/1")).toBeInTheDocument();
+    await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(2));
+  });
+
+  it("keeps SALE_NOT_FOUND mapped to the not-found state", async () => {
+    mocks.get.mockRejectedValue({ code: "SALE_NOT_FOUND" });
+
+    renderDetail();
+
+    expect(await screen.findByText("sales.not_found")).toBeInTheDocument();
+    expect(screen.queryByText("sales.load_failed")).not.toBeInTheDocument();
   });
 });
