@@ -48,6 +48,8 @@ const PontoPage = lazy(() => import("@/pages/ponto"));
 const PontoInfoPage = lazy(() => import("@/pages/ponto/info"));
 const PontoQrPage = lazy(() => import("@/pages/ponto/qr"));
 const PosPage = lazy(() => import("@/pages/pos"));
+const SalesPage = lazy(() => import("@/pages/sales"));
+const SaleDetailPage = lazy(() => import("@/pages/sales/detail"));
 const PreCheckPage = lazy(() => import("@/pages/pre-check"));
 const ProfilePage = lazy(() => import("@/pages/profile"));
 const RepairsPage = lazy(() => import("@/pages/repairs"));
@@ -338,6 +340,22 @@ export default function App() {
                   </DashboardLayout>
                 }
                 path="/pos"
+              />
+              <Route
+                element={
+                  <DashboardLayout>
+                    <SalesPage />
+                  </DashboardLayout>
+                }
+                path="/sales"
+              />
+              <Route
+                element={
+                  <DashboardLayout>
+                    <SaleDetailPage />
+                  </DashboardLayout>
+                }
+                path="/sales/:id"
               />
             </Route>
             <Route

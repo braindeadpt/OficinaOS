@@ -2133,6 +2133,14 @@ function cancelIssuanceHoldTimer(claimKey: string): void {
   }
 }
 
+/** true só quando a última emissão desta venda ficou com resultado incógnito
+ * neste processo — a UI pode oferecer verificação/recuperação, nunca uma nova
+ * emissão cega. A reserva durável da Cloud continua a ser a proteção depois
+ * de um reinício do processo. */
+export function isSaleInvoiceOutcomeUnknown(saleId: string): boolean {
+  return ambiguousIssuingKeys.has(`sale:${saleId}`);
+}
+
 function beginIssuanceClaim(claimKey: string): boolean {
   const recoveryRetry = ambiguousIssuingKeys.has(claimKey);
   if (

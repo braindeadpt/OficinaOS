@@ -1878,6 +1878,28 @@ describe("invoicing.service com fornecedor falso em memória", () => {
     expect(provider.documents[0]?.state).toBe("draft");
   });
 
+  it("rejeita uma segunda emissão simultânea sem chamar outra vez o fornecedor", async () => {
+    const prisma = fakePrisma(
+      saleFor({ id: "s-concurrent", saleCode: "VND-CONCURRENT" })
+    );
+
+    const [first, second] = await Promise.allSettled([
+      issueInvoiceForSale(prisma, "s-concurrent", log),
+      issueInvoiceForSale(prisma, "s-concurrent", log),
+    ]);
+    const outcomes = [first, second];
+
+    expect(
+      outcomes.filter((result) => result.status === "fulfilled")
+    ).toHaveLength(1);
+    expect(
+      outcomes.filter((result) => result.status === "rejected")
+    ).toHaveLength(1);
+    const rejected = outcomes.find((result) => result.status === "rejected");
+    expect(rejected?.reason).toMatchObject({ code: "ALREADY_INVOICED" });
+    expect(provider.createInputs).toHaveLength(1);
+  });
+
   it("recupera uma emissão ambígua pela referência sem repetir o create", async () => {
     const prisma = fakePrisma(
       saleFor({ id: "s-recover", saleCode: "VND-RECOVER-1" })

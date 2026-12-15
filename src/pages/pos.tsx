@@ -2,6 +2,7 @@ import { PAYMENT_METHODS, type PaymentMethodType } from "@shared/constants";
 import type { MarginDetails } from "@shared/types/margin";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { Link } from "react-router";
 import { toast } from "sonner";
 import { Can } from "@/components/modules/can";
 import CreditNotesSection from "@/components/modules/invoicing/credit-notes-section";
@@ -174,7 +175,8 @@ function SaleCompletedDialog({
 function issueInvoiceToast(
   saleId: string,
   t: (key: string, opts?: Record<string, unknown>) => string,
-  canRecheckSettlement: boolean
+  canRecheckSettlement: boolean,
+  onResolved?: () => void
 ) {
   const pendingToastId = `sale-invoice-pending-${saleId}`;
   issueSaleInvoice(saleId)
@@ -191,6 +193,7 @@ function issueInvoiceToast(
             }
           : undefined
       );
+      onResolved?.();
       // A FS finalizada é válida mesmo sem liquidação — mas fica «por
       // pagar» no serviço de faturação até a app confirmar/liquidar.
       if (inv.settled === false) {
@@ -269,7 +272,7 @@ function issueInvoiceToast(
               // Impede o Sonner de fechar o aviso durante o retry; ele só
               // sai quando a emissão fica resolvida ou por escolha do operador.
               event.preventDefault();
-              issueInvoiceToast(saleId, t, canRecheckSettlement);
+              issueInvoiceToast(saleId, t, canRecheckSettlement, onResolved);
             },
           },
           duration: Number.POSITIVE_INFINITY,
@@ -279,6 +282,7 @@ function issueInvoiceToast(
       }
       if (code === "ALREADY_INVOICED") {
         toast.dismiss(pendingToastId);
+        onResolved?.();
       }
       if (isInvoicingCustomerSyncError(e)) {
         // Falha definitiva ANTES de criar documento: a tentativa é segura
@@ -289,7 +293,7 @@ function issueInvoiceToast(
             label: t("invoicing.retry_pending"),
             onClick: (event) => {
               event.preventDefault();
-              issueInvoiceToast(saleId, t, canRecheckSettlement);
+              issueInvoiceToast(saleId, t, canRecheckSettlement, onResolved);
             },
           },
           duration: Number.POSITIVE_INFINITY,
@@ -346,9 +350,11 @@ export default function PosPage() {
     }>
   >([]);
   const [invoicingReady, setInvoicingReady] = useState(false);
+  const [uninvoicedSalesCount, setUninvoicedSalesCount] = useState(0);
   const customFormRef = useRef<HTMLDivElement>(null);
   const checkoutRef = useRef<HTMLDivElement>(null);
   const latestCheckout = useRef(0);
+  const uninvoicedSalesCountRequest = useRef(0);
   const checkoutPendingRef = useRef(false);
   const [checkoutPending, setCheckoutPending] = useState(false);
   const cartRef = useRef<HTMLDivElement>(null);
@@ -402,12 +408,41 @@ export default function PosPage() {
     }
   }, []);
 
+  const loadUninvoicedSalesCount = useCallback(() => {
+    const requestId = ++uninvoicedSalesCountRequest.current;
+    api
+      .get("/sales?invoiced=false&limit=1")
+      .then((response) => {
+        if (requestId !== uninvoicedSalesCountRequest.current) {
+          return;
+        }
+        const data = response.data as { sales: unknown[]; total?: number };
+        setUninvoicedSalesCount(
+          typeof data.total === "number" ? data.total : data.sales.length
+        );
+      })
+      .catch(() => undefined);
+  }, []);
+
   useEffect(() => {
     loadTradeIns();
     fetchInvoicingStatus()
-      .then((s) => setInvoicingReady(s.enabled && s.module))
-      .catch(() => setInvoicingReady(false));
-  }, [loadTradeIns]);
+      .then((s) => {
+        const active = s.enabled && s.module;
+        setInvoicingReady(active);
+        if (active) {
+          loadUninvoicedSalesCount();
+        } else {
+          uninvoicedSalesCountRequest.current += 1;
+          setUninvoicedSalesCount(0);
+        }
+      })
+      .catch(() => {
+        uninvoicedSalesCountRequest.current += 1;
+        setInvoicingReady(false);
+        setUninvoicedSalesCount(0);
+      });
+  }, [loadTradeIns, loadUninvoicedSalesCount]);
 
   useEffect(() => {
     fetchParts({ isActive: true, search: debounced || undefined, limit: 20 });
@@ -528,13 +563,16 @@ export default function PosPage() {
           ? {
               label: t("pos.issue_invoice"),
               onClick: () =>
-                issueInvoiceToast(sale.id, t, canRecheckSettlement),
+                issueInvoiceToast(sale.id, t, canRecheckSettlement, () =>
+                  loadUninvoicedSalesCount()
+                ),
             }
           : undefined,
       });
       setShowCheckout(false);
       setPayments([]);
       loadTradeIns();
+      loadUninvoicedSalesCount();
       if (thermal) {
         printSaleReceipt(sale.id);
       } else if (receiptTab) {
@@ -571,6 +609,7 @@ export default function PosPage() {
     changeDue,
     invoicingReady,
     loadTradeIns,
+    loadUninvoicedSalesCount,
     validateTradeInPrices,
     t,
     canRecheckSettlement,
@@ -584,6 +623,17 @@ export default function PosPage() {
       <p className="mt-1 font-body text-on-surface-variant text-sm">
         {t("pos.subtitle")}
       </p>
+      {invoicingReady && uninvoicedSalesCount > 0 && (
+        <Link
+          className="mt-3 inline-flex min-h-10 items-center gap-2 rounded-xl bg-warning/10 px-3 font-semibold text-sm text-warning hover:bg-warning/15"
+          to="/sales?invoiced=false"
+        >
+          <Icon name="receipt_long" size="sm" />
+          {t("pos.uninvoiced_sales_warning", {
+            count: uninvoicedSalesCount,
+          })}
+        </Link>
+      )}
 
       <div className="mt-6 grid gap-6 lg:grid-cols-3">
         {/* Catalog browser */}

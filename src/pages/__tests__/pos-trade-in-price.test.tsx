@@ -6,6 +6,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { TradeIn } from "@/lib/api-trade-ins";
 
@@ -89,6 +90,7 @@ function translate(key: string, options?: Record<string, unknown>) {
     "pos.add_payment_line": "Adicionar pagamento",
     "pos.checkout": "Finalizar",
     "pos.complete_sale": "Concluir venda",
+    "pos.uninvoiced_sales_warning": "{{count}} vendas por faturar",
     close_modal: "Fechar",
   };
   const template = translations[key] ?? key;
@@ -109,6 +111,14 @@ function tradeIn(resalePrice: string): TradeIn {
     id: "ti-1",
     resalePrice,
   } as TradeIn;
+}
+
+function renderPos() {
+  return render(
+    <MemoryRouter>
+      <PosPage />
+    </MemoryRouter>
+  );
 }
 
 describe("POS trade-in price refresh", () => {
@@ -132,7 +142,7 @@ describe("POS trade-in price refresh", () => {
       });
     });
 
-    render(<PosPage />);
+    renderPos();
     fireEvent.click(await screen.findByRole("button", { name: "Finalizar" }));
     fireEvent.click(
       await screen.findByRole("button", { name: "Adicionar pagamento" })
@@ -168,7 +178,7 @@ describe("POS trade-in price refresh", () => {
       });
     });
 
-    render(<PosPage />);
+    renderPos();
     await waitFor(() => {
       expect(mocks.fetchTradeIns).toHaveBeenCalledTimes(1);
     });
@@ -203,7 +213,7 @@ describe("POS trade-in price refresh", () => {
       });
     });
 
-    render(<PosPage />);
+    renderPos();
     fireEvent.click(await screen.findByRole("button", { name: "Finalizar" }));
     fireEvent.click(
       await screen.findByRole("button", { name: "Adicionar pagamento" })
@@ -255,7 +265,7 @@ describe("POS trade-in price refresh", () => {
       });
     });
 
-    render(<PosPage />);
+    renderPos();
     fireEvent.click(await screen.findByRole("button", { name: "Finalizar" }));
     fireEvent.click(
       await screen.findByRole("button", { name: "Adicionar pagamento" })
@@ -306,7 +316,7 @@ describe("POS trade-in price refresh", () => {
       });
     });
 
-    render(<PosPage />);
+    renderPos();
     fireEvent.click(await screen.findByRole("button", { name: "Finalizar" }));
     fireEvent.click(
       await screen.findByRole("button", { name: "Adicionar pagamento" })
@@ -363,7 +373,7 @@ describe("POS trade-in price refresh", () => {
       });
     });
 
-    render(<PosPage />);
+    renderPos();
     fireEvent.click(await screen.findByRole("button", { name: "Finalizar" }));
     fireEvent.click(
       await screen.findByRole("button", { name: "Adicionar pagamento" })
@@ -396,5 +406,152 @@ describe("POS trade-in price refresh", () => {
     const event = { preventDefault: vi.fn() };
     pendingOptions?.action?.onClick(event);
     expect(event.preventDefault).toHaveBeenCalled();
+  });
+
+  it("mostra o aviso discreto no POS quando há vendas por faturar", async () => {
+    vi.mocked(fetchInvoicingStatus).mockResolvedValue({
+      emailAvailable: true,
+      enabled: true,
+      module: true,
+    });
+    mocks.fetchTradeIns.mockResolvedValue([]);
+    mocks.get.mockImplementation((url: string) => {
+      if (url.includes("invoiced=false")) {
+        return Promise.resolve({ data: { sales: [{}], total: 3 } });
+      }
+      return Promise.resolve({ data: {} });
+    });
+
+    renderPos();
+
+    const warning = await screen.findByText("3 vendas por faturar");
+    expect(warning.closest("a")).toHaveAttribute(
+      "href",
+      "/sales?invoiced=false"
+    );
+  });
+
+  it("ignora uma contagem antiga que chega depois da contagem atual", async () => {
+    vi.mocked(fetchInvoicingStatus).mockResolvedValue({
+      emailAvailable: true,
+      enabled: true,
+      module: true,
+    });
+    mocks.fetchTradeIns.mockResolvedValue([]);
+    mocks.post.mockResolvedValue({
+      data: { id: "sale-1", saleCode: "SALE-2026-000001" },
+    });
+    let countRequests = 0;
+    let resolveFirstCount:
+      | ((value: { data: { sales: unknown[]; total: number } }) => void)
+      | undefined;
+    mocks.get.mockImplementation((url: string) => {
+      if (url.includes("invoiced=false")) {
+        countRequests += 1;
+        if (countRequests === 1) {
+          return new Promise((resolve) => {
+            resolveFirstCount = resolve;
+          });
+        }
+        return Promise.resolve({ data: { sales: [{}], total: 1 } });
+      }
+      return Promise.resolve({
+        data: { id: "sale-1", saleCode: "SALE-2026-000001" },
+      });
+    });
+    act(() => {
+      useSalesStore.getState().addCustomItem({
+        name: "Capa",
+        quantity: 1,
+        unitPrice: 10,
+      });
+    });
+
+    renderPos();
+    await waitFor(() => expect(countRequests).toBe(1));
+    fireEvent.click(await screen.findByRole("button", { name: "Finalizar" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Adicionar pagamento" })
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Concluir venda" }));
+
+    expect(await screen.findByText("1 vendas por faturar")).toBeInTheDocument();
+    expect(countRequests).toBe(2);
+
+    await act(async () => {
+      resolveFirstCount?.({ data: { sales: [], total: 0 } });
+      await Promise.resolve();
+    });
+
+    expect(screen.getByText("1 vendas por faturar")).toBeInTheDocument();
+    expect(screen.queryByText("0 vendas por faturar")).not.toBeInTheDocument();
+  });
+
+  it("mantém a última contagem conhecida quando a atualização falha", async () => {
+    vi.mocked(fetchInvoicingStatus).mockResolvedValue({
+      emailAvailable: true,
+      enabled: true,
+      module: true,
+    });
+    mocks.fetchTradeIns.mockResolvedValue([]);
+    mocks.post.mockResolvedValue({
+      data: { id: "sale-1", saleCode: "SALE-2026-000001" },
+    });
+    let countRequests = 0;
+    mocks.get.mockImplementation((url: string) => {
+      if (url.includes("invoiced=false")) {
+        countRequests += 1;
+        return countRequests === 1
+          ? Promise.resolve({ data: { sales: [{}], total: 3 } })
+          : Promise.reject(new Error("offline"));
+      }
+      return Promise.resolve({
+        data: { id: "sale-1", saleCode: "SALE-2026-000001" },
+      });
+    });
+    act(() => {
+      useSalesStore.getState().addCustomItem({
+        name: "Capa",
+        quantity: 1,
+        unitPrice: 10,
+      });
+    });
+
+    renderPos();
+    expect(await screen.findByText("3 vendas por faturar")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Finalizar" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Adicionar pagamento" })
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Concluir venda" }));
+
+    await waitFor(() => expect(countRequests).toBe(2));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(screen.getByText("3 vendas por faturar")).toBeInTheDocument();
+  });
+
+  it("não mostra aviso no POS quando não há vendas por faturar", async () => {
+    vi.mocked(fetchInvoicingStatus).mockResolvedValue({
+      emailAvailable: true,
+      enabled: true,
+      module: true,
+    });
+    mocks.fetchTradeIns.mockResolvedValue([]);
+    mocks.get.mockImplementation((url: string) => {
+      if (url.includes("invoiced=false")) {
+        return Promise.resolve({ data: { sales: [], total: 0 } });
+      }
+      return Promise.resolve({ data: {} });
+    });
+
+    renderPos();
+
+    await waitFor(() =>
+      expect(mocks.get).toHaveBeenCalledWith("/sales?invoiced=false&limit=1")
+    );
+    expect(screen.queryByText("0 vendas por faturar")).not.toBeInTheDocument();
   });
 });
