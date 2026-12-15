@@ -280,6 +280,65 @@ describe("POS trade-in price refresh", () => {
     await waitFor(() => expect(issueSaleInvoice).toHaveBeenCalledTimes(1));
   });
 
+  it("mostra configuração desatualizada na venda com ação persistente para definições", async () => {
+    vi.mocked(fetchInvoicingStatus).mockResolvedValue({
+      emailAvailable: true,
+      enabled: true,
+      module: true,
+    });
+    vi.mocked(issueSaleInvoice).mockRejectedValue({
+      code: "INVOICING_CONFIG_STALE",
+      details: { fields: ["paymentMethod"] },
+      message: "texto interno do serviço que não pode aparecer",
+    });
+    mocks.fetchTradeIns.mockResolvedValue([]);
+    mocks.post.mockResolvedValue({
+      data: { id: "sale-1", saleCode: "SALE-2026-000001" },
+    });
+    mocks.get.mockResolvedValue({
+      data: { id: "sale-1", saleCode: "SALE-2026-000001" },
+    });
+    act(() => {
+      useSalesStore.getState().addCustomItem({
+        name: "Capa",
+        quantity: 1,
+        unitPrice: 10,
+      });
+    });
+
+    render(<PosPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Finalizar" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Adicionar pagamento" })
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Concluir venda" }));
+
+    await waitFor(() => expect(mocks.toastSuccess).toHaveBeenCalled());
+    const saleToast = mocks.toastSuccess.mock.calls.find(
+      ([message]) => message === "pos.sale_completed"
+    );
+    const options = saleToast?.[1] as {
+      action?: { onClick: (event: { preventDefault: () => void }) => void };
+    };
+    options?.action?.onClick({ preventDefault: vi.fn() });
+
+    await waitFor(() =>
+      expect(mocks.toastError).toHaveBeenCalledWith(
+        "invoicing.config_stale_title invoicing.config_stale_payment_method invoicing.config_stale_retry",
+        expect.objectContaining({
+          action: expect.objectContaining({
+            label: "invoicing.config_stale_open_settings",
+          }),
+          duration: Number.POSITIVE_INFINITY,
+          id: "sale-invoice-pending-sale-1",
+        })
+      )
+    );
+    expect(JSON.stringify(mocks.toastError.mock.calls)).not.toContain(
+      "texto interno do serviço que não pode aparecer"
+    );
+  });
+
   it("mantém o retry de uma fatura pendente sem expiração automática", async () => {
     vi.mocked(fetchInvoicingStatus).mockResolvedValue({
       emailAvailable: true,

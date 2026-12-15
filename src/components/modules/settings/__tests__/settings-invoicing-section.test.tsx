@@ -289,6 +289,220 @@ describe("SettingsInvoicingSection", () => {
     );
   });
 
+  it("mostra aviso explícito de configuração Moloni desatualizada e abre os seletores vazios", async () => {
+    mocks.get.mockImplementation((url: string) => {
+      if (url === "/settings/invoicing/moloni/config-check") {
+        return Promise.resolve({
+          data: {
+            ok: false,
+            stale: ["documentSet", "paymentMethod", "tax"],
+          },
+        });
+      }
+      if (url === "/settings/invoicing/moloni/companies") {
+        return Promise.resolve({
+          data: { companies: [{ id: "10", name: "Empresa" }] },
+        });
+      }
+      if (url === "/settings/invoicing/moloni/options") {
+        return Promise.resolve({
+          data: {
+            documentSets: [{ id: "20", name: "Série A" }],
+            paymentMethods: [{ id: "30", name: "Numerário" }],
+          },
+        });
+      }
+      if (url === "/settings/invoicing/taxes") {
+        return Promise.resolve({
+          data: {
+            taxes: [{ externalId: "101", name: "IVA Normal", value: 23 }],
+          },
+        });
+      }
+      return Promise.resolve({
+        data: {
+          ...moloniStatus("connected"),
+          taxExternalId: "999",
+          taxName: "IVA antiga",
+        },
+      });
+    });
+
+    render(<SettingsInvoicingSection onToast={vi.fn()} />);
+
+    expect(
+      await screen.findByText(
+        "invoicing.config_stale_title invoicing.config_stale_document_set invoicing.config_stale_payment_method invoicing.config_stale_tax invoicing.config_stale_retry"
+      )
+    ).toBeInTheDocument();
+    expect(mocks.get).toHaveBeenCalledWith(
+      "/settings/invoicing/moloni/config-check",
+      { params: { taxId: "999" } }
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "invoicing.config_stale_review" })
+    );
+
+    const company = await screen.findByLabelText("invoicing.moloni_company");
+    await waitFor(() => expect(company).toBeEnabled());
+    expect(company).toHaveValue("");
+    fireEvent.change(company, { target: { value: "10" } });
+
+    await waitFor(() =>
+      expect(
+        screen.getByLabelText("invoicing.moloni_document_set")
+      ).toBeEnabled()
+    );
+    expect(screen.getByLabelText("invoicing.moloni_document_set")).toHaveValue(
+      ""
+    );
+    expect(
+      screen.getByLabelText("invoicing.moloni_payment_method")
+    ).toHaveValue("");
+    expect(screen.getByLabelText("invoicing.tax_name")).toHaveValue("");
+    expect(screen.getAllByText("invoicing.config_stale_field")).toHaveLength(3);
+  });
+
+  it("um segundo clique em Rever seleção não limpa nem bloqueia os seletores", async () => {
+    mocks.get.mockImplementation((url: string) => {
+      if (url === "/settings/invoicing/moloni/config-check") {
+        return Promise.resolve({
+          data: {
+            ok: false,
+            stale: ["documentSet", "paymentMethod", "tax"],
+          },
+        });
+      }
+      if (url === "/settings/invoicing/moloni/companies") {
+        return Promise.resolve({
+          data: { companies: [{ id: "10", name: "Empresa" }] },
+        });
+      }
+      if (url === "/settings/invoicing/moloni/options") {
+        return Promise.resolve({
+          data: {
+            documentSets: [{ id: "20", name: "Série A" }],
+            paymentMethods: [{ id: "30", name: "Numerário" }],
+          },
+        });
+      }
+      if (url === "/settings/invoicing/taxes") {
+        return Promise.resolve({
+          data: {
+            taxes: [{ externalId: "101", name: "IVA Normal", value: 23 }],
+          },
+        });
+      }
+      return Promise.resolve({
+        data: {
+          ...moloniStatus("connected"),
+          taxExternalId: "999",
+          taxName: "IVA antiga",
+        },
+      });
+    });
+
+    render(<SettingsInvoicingSection onToast={vi.fn()} />);
+
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "invoicing.config_stale_review",
+      })
+    );
+    const company = await screen.findByLabelText("invoicing.moloni_company");
+    await waitFor(() => expect(company).toBeEnabled());
+    fireEvent.change(company, { target: { value: "10" } });
+    await waitFor(() =>
+      expect(
+        screen.getByLabelText("invoicing.moloni_document_set")
+      ).toBeEnabled()
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "invoicing.config_stale_review" })
+    );
+
+    // a seleção a meio da correção não pode ser destruída nem ficar inerte
+    await waitFor(() => expect(company).toBeEnabled());
+    expect(company).toHaveValue("10");
+    expect(
+      screen.getByLabelText("invoicing.moloni_document_set")
+    ).toBeEnabled();
+  });
+
+  it.each([
+    ["erro da Cloud", () => Promise.reject(new Error("cloud down"))],
+    [
+      "lista malformed",
+      () => Promise.resolve({ data: { ok: false, stale: ["unknown-field"] } }),
+    ],
+    [
+      "resposta explicitamente atualizada",
+      () => Promise.resolve({ data: { ok: true, stale: [] } }),
+    ],
+  ])("não mostra aviso com %s no config-check", async (_label, response) => {
+    mocks.get.mockImplementation((url: string) => {
+      if (url === "/settings/invoicing/moloni/config-check") {
+        return response();
+      }
+      if (url === "/settings/invoicing/taxes") {
+        return Promise.resolve({ data: { taxes: defaultTaxes() } });
+      }
+      return Promise.resolve({
+        data: { ...moloniStatus("connected"), taxExternalId: "999" },
+      });
+    });
+
+    render(<SettingsInvoicingSection onToast={vi.fn()} />);
+
+    expect(
+      await screen.findByText("invoicing.status_connected")
+    ).toBeInTheDocument();
+    await waitFor(() =>
+      expect(mocks.get).toHaveBeenCalledWith(
+        "/settings/invoicing/moloni/config-check",
+        { params: { taxId: "999" } }
+      )
+    );
+    expect(
+      screen.queryByRole("button", { name: "invoicing.config_stale_review" })
+    ).not.toBeInTheDocument();
+  });
+
+  it("não substitui automaticamente uma taxa Moloni gravada que já não existe", async () => {
+    mocks.get.mockImplementation((url: string) => {
+      if (url === "/settings/invoicing/moloni/config-check") {
+        return Promise.resolve({ data: { ok: false, stale: ["tax"] } });
+      }
+      if (url === "/settings/invoicing/taxes") {
+        return Promise.resolve({
+          data: {
+            taxes: [{ externalId: "101", name: "IVA Normal", value: 23 }],
+          },
+        });
+      }
+      return Promise.resolve({
+        data: {
+          ...moloniStatus("connected"),
+          taxExternalId: "999",
+          taxName: "IVA antiga",
+        },
+      });
+    });
+
+    render(<SettingsInvoicingSection onToast={vi.fn()} />);
+
+    const select = await screen.findByLabelText("invoicing.tax_name");
+    await waitFor(() => expect(select).toBeEnabled());
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "invoicing.config_stale_review" })
+      ).toBeInTheDocument()
+    );
+    expect(select).not.toHaveValue("101");
+  });
+
   it("ignora uma resposta de polling mais antiga que o estado novo", async () => {
     const settingsResponses: Array<{
       resolve: (value: { data: ReturnType<typeof moloniStatus> }) => void;

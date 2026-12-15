@@ -25,6 +25,7 @@ import {
   recheckInvoiceSettlement,
 } from "@/lib/api-invoicing";
 import { fetchAllPurchasedTradeIns, type TradeIn } from "@/lib/api-trade-ins";
+import { invoicingConfigStaleErrorMessage } from "@/lib/invoicing-config-stale";
 import { printSaleReceipt, usesThermalPrinter } from "@/lib/print";
 import { usePartsCatalogStore } from "@/stores/parts-catalog";
 import { useSalesStore } from "@/stores/sales";
@@ -240,6 +241,21 @@ function issueInvoiceToast(
         ALREADY_INVOICED: t("pos.invoice_already"),
         INVOICING_OUTCOME_UNKNOWN: t("errors.invoice_outcome_unknown"),
       };
+      const configStaleMessage = invoicingConfigStaleErrorMessage(e, t);
+      if (configStaleMessage) {
+        // Recusa pré-escrita: a venda continua faturável e a correção é nas
+        // definições, por isso o aviso fica aberto até o operador agir.
+        toast.error(configStaleMessage, {
+          action: {
+            label: t("invoicing.config_stale_open_settings"),
+            onClick: () => window.location.assign("/settings?tab=cloud"),
+          },
+          classNames: { toast: "oos-toast-config-stale" },
+          duration: Number.POSITIVE_INFINITY,
+          id: pendingToastId,
+        });
+        return;
+      }
       if (
         code === "INVOICING_OUTCOME_UNKNOWN" ||
         isResponselessRequestError(e)

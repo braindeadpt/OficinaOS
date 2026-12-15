@@ -1,4 +1,8 @@
 import { AppError, isAppError } from "@shared/errors/app-error.js";
+import {
+  type InvoicingConfigStaleField,
+  parseInvoicingConfigStaleFields,
+} from "@shared/invoicing-config-stale.js";
 import { cloudFetch, cloudFetchBytes } from "../cloud.service.js";
 import type {
   CreateCreditNoteInput,
@@ -45,6 +49,11 @@ export interface CloudMoloniCompany {
 export interface CloudMoloniOptions {
   documentSets: CloudMoloniCompany[];
   paymentMethods: CloudMoloniCompany[];
+}
+
+export interface CloudMoloniConfigCheck {
+  ok: boolean;
+  stale: InvoicingConfigStaleField[];
 }
 
 export interface CloudVendusOptions {
@@ -190,6 +199,16 @@ function appErrorForCloudResponse(
   }
   if (status === 503 && code === "MOLONI_NOT_CONFIGURED") {
     return new AppError("MOLONI_NOT_CONFIGURED");
+  }
+  if (status === 422 && code === "INVOICING_CONFIG_STALE") {
+    const staleFields = parseInvoicingConfigStaleFields(
+      Array.isArray(envelope?.fields)
+        ? envelope.fields.map((field) => asObject(field)?.field)
+        : null
+    );
+    if (staleFields && staleFields.length > 0) {
+      return new AppError("INVOICING_CONFIG_STALE", { fields: staleFields });
+    }
   }
   if (status !== 409) {
     return null;
@@ -445,6 +464,26 @@ export class CloudInvoicingProvider implements InvoicingProvider {
           documentSets: parseNamedRows(row?.documentSets),
           paymentMethods: parseNamedRows(row?.paymentMethods),
         };
+      }
+    );
+  }
+
+  checkMoloniConfig(taxId?: string): Promise<CloudMoloniConfigCheck> {
+    const query = new URLSearchParams();
+    if (taxId) {
+      query.set("taxId", taxId);
+    }
+    const suffix = query.size > 0 ? `?${query.toString()}` : "";
+    return this.request(
+      `/shops/invoicing/moloni/config-check${suffix}`,
+      {},
+      (body) => {
+        const row = asObject(body);
+        const stale = parseInvoicingConfigStaleFields(row?.stale);
+        if (typeof row?.ok !== "boolean" || stale === null) {
+          throw new Error("invalid moloni config check");
+        }
+        return { ok: row.ok, stale };
       }
     );
   }

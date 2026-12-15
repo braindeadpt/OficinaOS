@@ -20,6 +20,7 @@ import {
   openInvoicePdf,
   sendInvoiceEmail,
 } from "@/lib/api-invoicing";
+import { invoicingConfigStaleErrorMessage } from "@/lib/invoicing-config-stale";
 import { openPdfBlankWindow, replacePdfObjectUrl } from "@/lib/open-pdf";
 import { useJobsStore } from "@/stores/jobs";
 import { usePartsCatalogStore } from "@/stores/parts-catalog";
@@ -86,6 +87,80 @@ function extractErrorCode(err: unknown): string | undefined {
   return (
     (err as { response?: { data?: { code?: string } } })?.response?.data
       ?.code ?? (err as { code?: string })?.code
+  );
+}
+
+function classifyInvoiceIssueError(
+  err: unknown,
+  t: (key: string) => string,
+  wasPending: boolean
+) {
+  const configStaleMessage = invoicingConfigStaleErrorMessage(err, t);
+  const found = extractInvoiceFields(err);
+  const code = extractErrorCode(err);
+  const outcomeUnknown = code === "INVOICING_OUTCOME_UNKNOWN";
+  // Um timeout/erro de rede do cliente pode acontecer depois de o servidor
+  // ter recebido a emissão: sem resposta não há prova de falha.
+  const responselessAmbiguous = isResponselessRequestError(err);
+  // Uma recusa pré-escrita validada é definitiva — mesmo depois de uma
+  // tentativa anterior pendente, já não há ambiguidade sobre o resultado.
+  const pending =
+    !configStaleMessage &&
+    (outcomeUnknown || responselessAmbiguous || wasPending);
+  let message = t("faturar.issue_failed");
+  if (pending) {
+    message = t("errors.invoice_outcome_unknown");
+  } else if (code === "INVOICING_TAX_NOT_SELECTED") {
+    message = t("errors.invoicing_tax_not_selected");
+  } else if (configStaleMessage) {
+    message = configStaleMessage;
+  } else if (isInvoicingCustomerSyncError(err)) {
+    message = t("errors.invoice_customer_sync_failed");
+  }
+  return {
+    code,
+    fields: configStaleMessage ? [] : found,
+    message,
+    pending,
+  };
+}
+
+function IssueErrorNotice({
+  error,
+  errorCode,
+  fields,
+  t,
+}: {
+  error: string;
+  errorCode: string | null;
+  fields: string[];
+  t: (key: string) => string;
+}) {
+  return (
+    <div className="mb-3 rounded-lg bg-error-container px-3 py-2 text-on-error-container text-sm">
+      {errorCode === "INVOICING_TAX_NOT_SELECTED" ? (
+        <Link className="underline underline-offset-2" to="/settings?tab=cloud">
+          {error}
+        </Link>
+      ) : (
+        <p>{error}</p>
+      )}
+      {errorCode === "INVOICING_CONFIG_STALE" && (
+        <p className="mt-1">
+          <Link
+            className="font-semibold underline underline-offset-2"
+            to="/settings?tab=cloud"
+          >
+            {t("invoicing.config_stale_open_settings")}
+          </Link>
+        </p>
+      )}
+      {fields.map((field) => (
+        <p className="mt-1 text-xs" key={field}>
+          {t(`invoice_field_error.${field}`)}
+        </p>
+      ))}
+    </div>
   );
 }
 
@@ -872,25 +947,11 @@ export default function FaturarDialog({
       setIssued(result);
       onChanged();
     } catch (err) {
-      const found = extractInvoiceFields(err);
-      setInvoiceFields(found);
-      const code = extractErrorCode(err);
-      setIssueErrorCode(code ?? null);
-      const outcomeUnknown = code === "INVOICING_OUTCOME_UNKNOWN";
-      // Um timeout/erro de rede do cliente pode acontecer depois de o
-      // servidor ter recebido a emissão: sem resposta não há prova de falha.
-      const responselessAmbiguous = isResponselessRequestError(err);
-      const pending = outcomeUnknown || responselessAmbiguous || invoicePending;
-      setInvoicePending(pending);
-      let issueErrorMessage = t("faturar.issue_failed");
-      if (pending) {
-        issueErrorMessage = t("errors.invoice_outcome_unknown");
-      } else if (code === "INVOICING_TAX_NOT_SELECTED") {
-        issueErrorMessage = t("errors.invoicing_tax_not_selected");
-      } else if (isInvoicingCustomerSyncError(err)) {
-        issueErrorMessage = t("errors.invoice_customer_sync_failed");
-      }
-      setIssueError(issueErrorMessage);
+      const issue = classifyInvoiceIssueError(err, t, invoicePending);
+      setInvoiceFields(issue.fields);
+      setIssueErrorCode(issue.code ?? null);
+      setInvoicePending(issue.pending);
+      setIssueError(issue.message);
     } finally {
       setIssueBusy(false);
     }
@@ -1093,23 +1154,12 @@ export default function FaturarDialog({
         {!issued && (
           <div className="mt-6">
             {issueError && (
-              <div className="mb-3 rounded-lg bg-error-container px-3 py-2 text-on-error-container text-sm">
-                {issueErrorCode === "INVOICING_TAX_NOT_SELECTED" ? (
-                  <Link
-                    className="underline underline-offset-2"
-                    to="/settings?tab=cloud"
-                  >
-                    {issueError}
-                  </Link>
-                ) : (
-                  <p>{issueError}</p>
-                )}
-                {invoiceFields.map((field) => (
-                  <p className="mt-1 text-xs" key={field}>
-                    {t(`invoice_field_error.${field}`)}
-                  </p>
-                ))}
-              </div>
+              <IssueErrorNotice
+                error={issueError}
+                errorCode={issueErrorCode}
+                fields={invoiceFields}
+                t={t}
+              />
             )}
             <button
               className="min-h-[48px] w-full rounded-xl bg-primary font-bold text-on-primary transition-opacity disabled:opacity-40"
