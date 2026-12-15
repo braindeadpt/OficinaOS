@@ -325,6 +325,22 @@ h3,
   box-shadow: var(--oos-shadow-lg);
 }
 
+/* Stale invoicing-config toast: the action drops under the message and
+   stretches full-width. The squeeze isn't viewport-dependent — the toast is
+   fixed-width, so the inline action leaves the text a narrow column at any
+   screen size. Scoped to this toast — others keep the inline layout. */
+[data-sonner-toast].oos-toast-config-stale {
+  flex-wrap: wrap;
+}
+
+[data-sonner-toast].oos-toast-config-stale [data-button] {
+  flex-basis: 100%;
+  justify-content: center;
+  margin-top: 8px;
+  margin-right: 0;
+  margin-left: 0;
+}
+
 [data-sonner-toast][data-type="success"] [data-icon] {
   color: var(--oos-status-done-dot);
 }

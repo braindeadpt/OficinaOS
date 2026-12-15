@@ -278,6 +278,7 @@ export default function CreditNoteDialog({
             label: t("invoicing.config_stale_open_settings"),
             onClick: () => window.location.assign("/settings?tab=cloud"),
           },
+          classNames: { toast: "oos-toast-config-stale" },
           duration: Number.POSITIVE_INFINITY,
         });
       } else {
