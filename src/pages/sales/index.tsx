@@ -434,7 +434,7 @@ export default function SalesPage() {
   }, [reload]);
 
   const loadMore = () => {
-    if (!nextCursor || loadingMore) {
+    if (!nextCursor || loadingMore || invalidDateRange) {
       return;
     }
     const generation = salesRequestGeneration.current;

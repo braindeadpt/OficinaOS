@@ -220,6 +220,31 @@ describe("Sales list", () => {
     expect(mocks.get).not.toHaveBeenCalled();
   });
 
+  it("does not paginate while the date range is invalid", async () => {
+    mocks.get.mockResolvedValue({
+      data: { nextCursor: "cursor-1", sales: [sale({})], total: 1 },
+    });
+
+    renderPage("/sales?invoiced=false");
+
+    expect(
+      await screen.findByRole("button", { name: "sales.load_more" })
+    ).toBeInTheDocument();
+    const fromInput = screen.getByLabelText("sales.from_date");
+    const toInput = screen.getByLabelText("sales.to_date");
+    fireEvent.change(fromInput, { target: { value: "2026-03-10" } });
+    await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(2));
+    mocks.get.mockClear();
+
+    fireEvent.change(toInput, { target: { value: "2026-03-01" } });
+    expect(
+      await screen.findByText("validations.invalid_date_range")
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "sales.load_more" }));
+
+    expect(mocks.get).not.toHaveBeenCalled();
+  });
+
   it("ignores a response from before the current filter", async () => {
     let resolveFirst: ((value: { data: unknown }) => void) | undefined;
     let resolveSecond: ((value: { data: unknown }) => void) | undefined;
