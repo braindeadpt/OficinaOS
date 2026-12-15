@@ -273,14 +273,17 @@ function useMoloniConfigCheck(input: {
     []
   );
   const [correctionOpen, setCorrectionOpen] = useState(false);
+  // Geração partilhada por verificações manuais e automáticas: só o
+  // resultado do pedido mais recente se aplica — uma resposta atrasada de
+  // um taxId anterior nunca repõe um aviso obsoleto nem limpa um novo.
+  const generationRef = useRef(0);
 
   const checkConfig = useCallback(
-    async (
-      taxId: string | null | undefined,
-      shouldApply: () => boolean = () => true
-    ) => {
+    async (taxId: string | null | undefined) => {
+      const generation = ++generationRef.current;
+      const isLatest = () => generation === generationRef.current;
       if (!(active && !isDemo)) {
-        if (shouldApply()) {
+        if (isLatest()) {
           setStaleFields([]);
           setCorrectionOpen(false);
         }
@@ -294,7 +297,7 @@ function useMoloniConfigCheck(input: {
         const parsed = parseInvoicingConfigStaleFields(res.data.stale);
         const nextStale =
           typeof res.data.ok === "boolean" && parsed ? parsed : [];
-        if (!shouldApply()) {
+        if (!isLatest()) {
           return;
         }
         setStaleFields(nextStale);
@@ -302,7 +305,7 @@ function useMoloniConfigCheck(input: {
           setCorrectionOpen(false);
         }
       } catch {
-        if (shouldApply()) {
+        if (isLatest()) {
           setStaleFields([]);
           setCorrectionOpen(false);
         }
@@ -314,11 +317,7 @@ function useMoloniConfigCheck(input: {
   // O config-check é a única fonte do aviso: 404, rede, 5xx ou uma Cloud
   // antiga/indisponível limpam o resultado e a secção fica no estado normal.
   useEffect(() => {
-    let cancelled = false;
-    checkConfig(taxExternalId, () => !cancelled).catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
+    checkConfig(taxExternalId).catch(() => undefined);
   }, [checkConfig, taxExternalId]);
 
   return {
@@ -1331,24 +1330,30 @@ export default function SettingsInvoicingSection({
     if (moloniConfigStale.length === 0) {
       return;
     }
-    setMoloniCorrectionOpen(true);
-    if (moloniStaleDocumentConfig) {
-      setMoloniCompanies(null);
-      setMoloniOptions(null);
-      setMoloniCompanyId("");
-      setMoloniDocumentSetId("");
-      setMoloniPaymentMethodId("");
-      focusControlSoon("moloni-company-select");
+    // Cliques repetidos não voltam a limpar: com a correção já aberta o
+    // efeito de carregamento não corre de novo e o operador ficava sem
+    // empresas selecionáveis — e destruía escolhas já feitas a meio.
+    if (!moloniCorrectionOpen) {
+      setMoloniCorrectionOpen(true);
+      if (moloniStaleDocumentConfig) {
+        setMoloniCompanies(null);
+        setMoloniOptions(null);
+        setMoloniCompanyId("");
+        setMoloniDocumentSetId("");
+        setMoloniPaymentMethodId("");
+      }
+      if (moloniConfigStale.includes("tax")) {
+        if (taxExternalId) {
+          onDirtyChange?.(true);
+        }
+        setTaxExternalId("");
+        setTaxName("");
+      }
     }
-    if (moloniConfigStale.includes("tax")) {
-      if (taxExternalId) {
-        onDirtyChange?.(true);
-      }
-      setTaxExternalId("");
-      setTaxName("");
-      if (!moloniStaleDocumentConfig) {
-        focusControlSoon("invoicing-tax-select");
-      }
+    if (moloniStaleDocumentConfig) {
+      focusControlSoon("moloni-company-select");
+    } else if (moloniConfigStale.includes("tax")) {
+      focusControlSoon("invoicing-tax-select");
     }
   }
 
@@ -1364,8 +1369,10 @@ export default function SettingsInvoicingSection({
         documentSetId: moloniDocumentSetId,
         paymentMethodId: moloniPaymentMethodId,
       });
-      await refresh();
-      checkMoloniConfig(status?.taxExternalId).catch(() => undefined);
+      // A gravação da empresa limpa a taxa gravada no servidor — a
+      // verificação tem de usar o estado refrescado, não o deste render.
+      const next = await refresh();
+      checkMoloniConfig(next?.taxExternalId).catch(() => undefined);
       onToast(t("invoicing.moloni_company_saved"), "success");
     } catch (err) {
       await refresh(false);

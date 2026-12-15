@@ -364,6 +364,73 @@ describe("SettingsInvoicingSection", () => {
     expect(screen.getAllByText("invoicing.config_stale_field")).toHaveLength(3);
   });
 
+  it("um segundo clique em Rever seleção não limpa nem bloqueia os seletores", async () => {
+    mocks.get.mockImplementation((url: string) => {
+      if (url === "/settings/invoicing/moloni/config-check") {
+        return Promise.resolve({
+          data: {
+            ok: false,
+            stale: ["documentSet", "paymentMethod", "tax"],
+          },
+        });
+      }
+      if (url === "/settings/invoicing/moloni/companies") {
+        return Promise.resolve({
+          data: { companies: [{ id: "10", name: "Empresa" }] },
+        });
+      }
+      if (url === "/settings/invoicing/moloni/options") {
+        return Promise.resolve({
+          data: {
+            documentSets: [{ id: "20", name: "Série A" }],
+            paymentMethods: [{ id: "30", name: "Numerário" }],
+          },
+        });
+      }
+      if (url === "/settings/invoicing/taxes") {
+        return Promise.resolve({
+          data: {
+            taxes: [{ externalId: "101", name: "IVA Normal", value: 23 }],
+          },
+        });
+      }
+      return Promise.resolve({
+        data: {
+          ...moloniStatus("connected"),
+          taxExternalId: "999",
+          taxName: "IVA antiga",
+        },
+      });
+    });
+
+    render(<SettingsInvoicingSection onToast={vi.fn()} />);
+
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "invoicing.config_stale_review",
+      })
+    );
+    const company = await screen.findByLabelText("invoicing.moloni_company");
+    await waitFor(() => expect(company).toBeEnabled());
+    fireEvent.change(company, { target: { value: "10" } });
+    await waitFor(() =>
+      expect(
+        screen.getByLabelText("invoicing.moloni_document_set")
+      ).toBeEnabled()
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "invoicing.config_stale_review" })
+    );
+
+    // a seleção a meio da correção não pode ser destruída nem ficar inerte
+    await waitFor(() => expect(company).toBeEnabled());
+    expect(company).toHaveValue("10");
+    expect(
+      screen.getByLabelText("invoicing.moloni_document_set")
+    ).toBeEnabled();
+  });
+
   it.each([
     ["erro da Cloud", () => Promise.reject(new Error("cloud down"))],
     [

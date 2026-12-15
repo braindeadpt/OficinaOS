@@ -2897,7 +2897,7 @@
     "config_stale_payment_method": "El método de pago seleccionado ya no existe en Moloni.",
     "config_stale_tax": "El tipo de IVA seleccionado ya no existe en Moloni.",
     "config_stale_retry": "Elija la configuración nuevamente para continuar con la emisión de facturas.",
-    "config_stale_review": "Selección de reseñas",
+    "config_stale_review": "Revisar selección",
     "config_stale_open_settings": "Abrir configuración de facturación",
     "config_stale_field": "Esta selección ya no existe en Moloni.",
     "moloni_consent": "La autorización de Moloni se guarda cifrada en OficinaOS Cloud y no se guarda en esta tienda. Los datos de cada documento (cliente, NIF, líneas, importes) pasan por la Cloud en el momento de la emisión. Para emitir facturas, OficinaOS crea en tu Moloni dos artículos genéricos (“OficinaOS – Serviço” y “OficinaOS – Artigo”, sin stock). El stock permanece en OficinaOS.",

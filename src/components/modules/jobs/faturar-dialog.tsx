@@ -102,7 +102,11 @@ function classifyInvoiceIssueError(
   // Um timeout/erro de rede do cliente pode acontecer depois de o servidor
   // ter recebido a emissão: sem resposta não há prova de falha.
   const responselessAmbiguous = isResponselessRequestError(err);
-  const pending = outcomeUnknown || responselessAmbiguous || wasPending;
+  // Uma recusa pré-escrita validada é definitiva — mesmo depois de uma
+  // tentativa anterior pendente, já não há ambiguidade sobre o resultado.
+  const pending =
+    !configStaleMessage &&
+    (outcomeUnknown || responselessAmbiguous || wasPending);
   let message = t("faturar.issue_failed");
   if (pending) {
     message = t("errors.invoice_outcome_unknown");
