@@ -552,8 +552,6 @@ describe("POS trade-in price refresh", () => {
     await waitFor(() =>
       expect(mocks.get).toHaveBeenCalledWith("/sales?invoiced=false&limit=1")
     );
-    expect(
-      screen.queryByText("pos.uninvoiced_sales_warning")
-    ).not.toBeInTheDocument();
+    expect(screen.queryByText("0 vendas por faturar")).not.toBeInTheDocument();
   });
 });

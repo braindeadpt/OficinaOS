@@ -330,6 +330,36 @@ describe("Sales list", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("reloads sales after a successful status retry", async () => {
+    mocks.fetchInvoicingStatus.mockRejectedValueOnce(new Error("offline"));
+    mocks.get
+      .mockResolvedValueOnce({
+        data: { invoicingInactive: true, nextCursor: null, sales: [] },
+      })
+      .mockResolvedValueOnce({
+        data: {
+          nextCursor: null,
+          sales: [sale({ id: "s-recovered", saleCode: "VND-RECOVERED" })],
+          total: 1,
+        },
+      });
+
+    renderPage("/sales?invoiced=false");
+
+    expect(
+      await screen.findByText("sales.invoicing_inactive")
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "retry" }));
+
+    expect(
+      (await screen.findAllByText("VND-RECOVERED")).length
+    ).toBeGreaterThan(0);
+    expect(
+      screen.queryByText("sales.invoicing_inactive")
+    ).not.toBeInTheDocument();
+    expect(mocks.get).toHaveBeenCalledTimes(2);
+  });
+
   it("hides invoice actions when the invoicing module is inactive", async () => {
     mocks.fetchInvoicingStatus.mockResolvedValue({
       emailAvailable: false,

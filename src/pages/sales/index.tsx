@@ -349,11 +349,12 @@ export default function SalesPage() {
     );
   };
 
-  const loadInvoicingStatus = useCallback(() => {
+  const loadInvoicingStatus = useCallback((onSuccess?: () => void) => {
     setInvoicingStatusError(false);
     fetchInvoicingStatus()
       .then((status) => {
         setInvoicingActive(Boolean(status.enabled && status.module));
+        onSuccess?.();
       })
       .catch(() => {
         setInvoicingActive(false);
@@ -538,7 +539,11 @@ export default function SalesPage() {
             <p className="text-on-surface-variant text-sm">
               {t("sales.invoice_status_failed")}
             </p>
-            <Button onClick={loadInvoicingStatus} size="sm" variant="secondary">
+            <Button
+              onClick={() => loadInvoicingStatus(reload)}
+              size="sm"
+              variant="secondary"
+            >
               {t("retry")}
             </Button>
           </div>
