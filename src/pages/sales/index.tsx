@@ -5,6 +5,7 @@ import SaleInvoiceAction from "@/components/modules/invoicing/sale-invoice-actio
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
+import { Field } from "@/components/ui/field";
 import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
@@ -410,11 +411,7 @@ export default function SalesPage() {
       </div>
 
       <div className="mb-4 grid gap-3 rounded-2xl bg-surface-container-low p-4 md:grid-cols-[220px_1fr_1fr]">
-        <label
-          className="flex flex-col gap-1 font-medium text-on-surface-variant text-sm"
-          htmlFor="sales-filter"
-        >
-          {t("sales.filter_label")}
+        <Field label={t("sales.filter_label")}>
           <Select
             id="sales-filter"
             onChange={(event) => setFilter(event.target.value)}
@@ -423,14 +420,10 @@ export default function SalesPage() {
             <option value="all">{t("sales.filter_all")}</option>
             <option value="uninvoiced">{t("sales.filter_uninvoiced")}</option>
           </Select>
-        </label>
+        </Field>
         {uninvoicedOnly && (
           <>
-            <label
-              className="flex flex-col gap-1 font-medium text-on-surface-variant text-sm"
-              htmlFor="sales-from-date"
-            >
-              {t("sales.from_date")}
+            <Field label={t("sales.from_date")}>
               <Input
                 id="sales-from-date"
                 onChange={(event) =>
@@ -439,19 +432,15 @@ export default function SalesPage() {
                 type="date"
                 value={from}
               />
-            </label>
-            <label
-              className="flex flex-col gap-1 font-medium text-on-surface-variant text-sm"
-              htmlFor="sales-to-date"
-            >
-              {t("sales.to_date")}
+            </Field>
+            <Field label={t("sales.to_date")}>
               <Input
                 id="sales-to-date"
                 onChange={(event) => setTo(event.target.value)}
                 type="date"
                 value={to}
               />
-            </label>
+            </Field>
           </>
         )}
       </div>
