@@ -1,7 +1,8 @@
-import type { PrismaClient } from "@generated/client";
+import type { Prisma, PrismaClient } from "@generated/client";
 import { AppError } from "@shared/errors/app-error.js";
 import { normalVatRatePercent } from "@shared/fiscal.js";
 import type { CreateSaleInput } from "@shared/schemas/sale.schema";
+import { resolveShopTimezone } from "@shared/timezones";
 import type { FastifyInstance } from "fastify";
 import {
   createSale,
@@ -17,6 +18,7 @@ import {
   withKeyset,
 } from "../utils/keyset.js";
 import { generateSaleCode } from "../utils/sale-code.js";
+import { addCalendarDays, localDayRange } from "../utils/time-range.js";
 import { alertLowStock } from "./low-stock.service.js";
 import { markStoreDirty } from "./storefront.service.js";
 
@@ -365,16 +367,62 @@ export function getById(prisma: PrismaClient, id: string) {
   });
 }
 
-export async function list(
+const UNINVOICED_SALES_DEFAULT_DAYS = 30;
+
+interface SaleListQuery {
+  cursor?: string;
+  from?: string;
+  invoiced?: "true" | "false";
+  limit?: number;
+  to?: string;
+}
+
+async function saleListWhere(
   prisma: PrismaClient,
-  query: { cursor?: string; limit?: number }
-) {
+  query: SaleListQuery
+): Promise<{ filtered: boolean; where: Prisma.SaleWhereInput }> {
+  const filtered = Boolean(query.invoiced || query.from || query.to);
+  const where: Prisma.SaleWhereInput = {};
+  if (query.invoiced) {
+    where.invoiceDocId = query.invoiced === "false" ? null : { not: null };
+  }
+  if (!filtered) {
+    return { filtered, where };
+  }
+
+  // Não há data de ativação da faturação em dados antigos. O filtro fiscal
+  // usa 30 dias por defeito para não apresentar como «por faturar» vendas
+  // que a loja emitiu noutro programa antes de ativar este módulo.
+  const settings = await getOrCreateShopSettings(prisma);
+  const timezone = resolveShopTimezone(settings);
+  const createdAt: { gte?: Date; lt?: Date } = {};
+  if (query.from) {
+    createdAt.gte = localDayRange(timezone, query.from).start;
+  } else if (query.invoiced === "false") {
+    createdAt.gte = addCalendarDays(
+      timezone,
+      new Date(),
+      -UNINVOICED_SALES_DEFAULT_DAYS
+    );
+  }
+  if (query.to) {
+    createdAt.lt = localDayRange(timezone, query.to).end;
+  }
+  if (createdAt.gte || createdAt.lt) {
+    where.createdAt = createdAt;
+  }
+  return { filtered, where };
+}
+
+export async function list(prisma: PrismaClient, query: SaleListQuery) {
   const limit = query.limit ?? 20;
+  const { filtered, where: baseWhere } = await saleListWhere(prisma, query);
+
   // Sorted by createdAt, so a page must resume on createdAt too — paging on id
   // alone would re-emit rows the caller already has and skip others.
   const where = query.cursor
     ? withKeyset(
-        {},
+        baseWhere,
         requireKeysetCursor(
           await findSaleSortKey(prisma, query.cursor),
           "createdAt"
@@ -382,25 +430,31 @@ export async function list(
         "createdAt",
         "desc"
       )
-    : {};
+    : baseWhere;
 
-  const sales = await prisma.sale.findMany({
-    orderBy: keysetOrderBy("createdAt", "desc"),
-    take: limit + 1,
-    where,
-    include: {
-      items: { select: { name: true, quantity: true } },
-      payments: true,
-      createdBy: { select: { name: true } },
-    },
-  });
+  const [sales, total] = await Promise.all([
+    prisma.sale.findMany({
+      orderBy: keysetOrderBy("createdAt", "desc"),
+      take: limit + 1,
+      where,
+      include: {
+        customer: { select: { id: true, name: true, phone: true } },
+        items: { select: { name: true, quantity: true } },
+        payments: true,
+        createdBy: { select: { name: true } },
+      },
+    }),
+    filtered ? prisma.sale.count({ where: baseWhere }) : Promise.resolve(null),
+  ]);
 
   let nextCursor: string | null = null;
   if (sales.length > limit) {
-    const last = sales.pop();
-    if (last) {
-      nextCursor = last.id;
-    }
+    sales.pop();
+    nextCursor = sales.at(-1)?.id ?? null;
   }
-  return { nextCursor, sales };
+  return {
+    nextCursor,
+    sales,
+    ...(total === null ? {} : { total }),
+  };
 }

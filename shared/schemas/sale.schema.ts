@@ -79,10 +79,23 @@ export const createSaleSchema = z
     }
   });
 
-export const listSalesQuerySchema = z.object({
-  cursor: z.string().optional(),
-  limit: z.coerce.number().int().min(1).max(100).optional(),
-});
+export const listSalesQuerySchema = z
+  .object({
+    cursor: z.string().optional(),
+    from: z.iso.date().optional(),
+    invoiced: z.enum(["true", "false"]).optional(),
+    limit: z.coerce.number().int().min(1).max(100).optional(),
+    to: z.iso.date().optional(),
+  })
+  .superRefine((val, ctx) => {
+    if (val.from && val.to && val.from > val.to) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["to"],
+        message: "validations.invalid_date_range",
+      });
+    }
+  });
 
 export type CreateSaleInput = z.infer<typeof createSaleSchema>;
 export type ListSalesQueryInput = z.infer<typeof listSalesQuerySchema>;

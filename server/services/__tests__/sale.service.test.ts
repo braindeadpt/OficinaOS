@@ -1,5 +1,5 @@
 import { AppError } from "@shared/errors/app-error.js";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   alertLowStock: vi.fn().mockResolvedValue(true),
@@ -14,6 +14,10 @@ vi.mock("../../utils/sale-code.js", () => ({
 }));
 
 import { create, getById, list } from "../sale.service.js";
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 function makePrisma(
   catalogParts: Array<{
@@ -37,6 +41,7 @@ function makePrisma(
       updateMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
     sale: {
+      count: vi.fn().mockResolvedValue(0),
       create: vi
         .fn()
         .mockImplementation(({ data }) =>
@@ -511,7 +516,82 @@ describe("getById / list", () => {
 
     const result = await list(prisma, { limit: 2 });
     expect(result.sales).toHaveLength(2);
-    // Cursor is the popped overflow item's id (matches jobs list pattern).
-    expect(result.nextCursor).toBe("s3");
+    // The cursor is the last row the caller received; using the overflow row
+    // would skip it on the next keyset page.
+    expect(result.nextCursor).toBe("s2");
+  });
+
+  it("filters uninvoiced sales over the last 30 days by default", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-03-15T12:00:00Z"));
+    const prisma = makePrisma([]);
+    prisma.sale.count.mockResolvedValue(7);
+
+    const result = await list(prisma, { invoiced: "false", limit: 20 });
+
+    expect(prisma.sale.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        where: {
+          createdAt: { gte: new Date("2026-02-13T00:00:00Z") },
+          invoiceDocId: null,
+        },
+      })
+    );
+    expect(prisma.sale.count).toHaveBeenCalledWith({
+      where: {
+        createdAt: { gte: new Date("2026-02-13T00:00:00Z") },
+        invoiceDocId: null,
+      },
+    });
+    expect(result.total).toBe(7);
+  });
+
+  it("applies explicit dates and includes the customer needed by the list", async () => {
+    const prisma = makePrisma([]);
+
+    await list(prisma, {
+      from: "2026-01-01",
+      invoiced: "false",
+      to: "2026-01-31",
+    });
+
+    const call = prisma.sale.findMany.mock.calls[0][0];
+    expect(call.where).toEqual({
+      createdAt: {
+        gte: new Date("2026-01-01T00:00:00Z"),
+        lt: new Date("2026-02-01T00:00:00Z"),
+      },
+      invoiceDocId: null,
+    });
+    expect(call.include.customer).toEqual({
+      select: { id: true, name: true, phone: true },
+    });
+  });
+
+  it("keeps pagination scoped to the same fiscal filters", async () => {
+    const prisma = makePrisma([]);
+    prisma.sale.findUnique.mockResolvedValue({
+      createdAt: new Date("2026-03-10T10:00:00Z"),
+      id: "cursor-1",
+    });
+
+    await list(prisma, {
+      cursor: "cursor-1",
+      invoiced: "false",
+      limit: 2,
+    });
+
+    const where = prisma.sale.findMany.mock.calls[0][0].where;
+    expect(where.invoiceDocId).toBeNull();
+    expect(where.AND?.[0]).toMatchObject({
+      OR: [
+        { createdAt: { lt: new Date("2026-03-10T10:00:00Z") } },
+        {
+          createdAt: new Date("2026-03-10T10:00:00Z"),
+          id: { lt: "cursor-1" },
+        },
+      ],
+    });
   });
 });

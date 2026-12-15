@@ -21,7 +21,10 @@ import {
   buildSaleReceiptEscPos,
   sendEscPos,
 } from "../services/escpos.service.js";
-import { issueInvoiceForSale } from "../services/invoicing.service.js";
+import {
+  isSaleInvoiceOutcomeUnknown,
+  issueInvoiceForSale,
+} from "../services/invoicing.service.js";
 import { saleMargin } from "../services/margin.service.js";
 import { renderSaleReceiptHtml } from "../services/receipt.service.js";
 import {
@@ -29,8 +32,19 @@ import {
   getById as getSaleById,
   list as listSales,
 } from "../services/sale.service.js";
+import { isModuleEnabled } from "../utils/modules.js";
 import { getRole, getUserId } from "../utils/request.js";
 import { resolveZodErrors } from "../utils/resolve-validation-messages.js";
+
+function withInvoiceOutcomeState<
+  T extends { id: string; invoiceDocId?: string | null },
+>(sale: T): T & { invoiceOutcomeUnknown: boolean } {
+  return {
+    ...sale,
+    invoiceOutcomeUnknown:
+      !sale.invoiceDocId && isSaleInvoiceOutcomeUnknown(sale.id),
+  };
+}
 
 // biome-ignore lint/suspicious/useAwait: FastifyPluginAsync requires async
 export const saleRoutes: FastifyPluginAsync = async (app) => {
@@ -55,8 +69,28 @@ export const saleRoutes: FastifyPluginAsync = async (app) => {
           ),
         });
       }
+      if (parsed.data.invoiced) {
+        const settings = await app.prisma.shopSettings.findUnique({
+          select: {
+            cloudEntitlements: true,
+            cloudSyncedAt: true,
+            invoicingEnabled: true,
+          },
+          where: { id: "default" },
+        });
+        if (
+          !(
+            settings?.invoicingEnabled && isModuleEnabled(settings, "invoicing")
+          )
+        ) {
+          return reply.send({ nextCursor: null, sales: [], total: 0 });
+        }
+      }
       const result = await listSales(app.prisma, parsed.data);
-      return reply.send(result);
+      return reply.send({
+        ...result,
+        sales: result.sales.map(withInvoiceOutcomeState),
+      });
     }
   );
 
@@ -119,14 +153,17 @@ export const saleRoutes: FastifyPluginAsync = async (app) => {
           permissions: { parts: ["viewCost"] },
         },
       });
+      const saleWithState = withInvoiceOutcomeState(sale);
       if (!costPerm.success) {
         return reply.send({
-          ...sale,
-          items: sale.items.map(({ unitCostAtUse: _cost, ...item }) => item),
+          ...saleWithState,
+          items: saleWithState.items.map(
+            ({ unitCostAtUse: _cost, ...item }) => item
+          ),
         });
       }
       const margin = await saleMargin(app.prisma, sale);
-      return reply.send({ ...sale, margin });
+      return reply.send({ ...saleWithState, margin });
     }
   );
 

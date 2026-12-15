@@ -6,6 +6,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { TradeIn } from "@/lib/api-trade-ins";
 
@@ -111,6 +112,14 @@ function tradeIn(resalePrice: string): TradeIn {
   } as TradeIn;
 }
 
+function renderPos() {
+  return render(
+    <MemoryRouter>
+      <PosPage />
+    </MemoryRouter>
+  );
+}
+
 describe("POS trade-in price refresh", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -132,7 +141,7 @@ describe("POS trade-in price refresh", () => {
       });
     });
 
-    render(<PosPage />);
+    renderPos();
     fireEvent.click(await screen.findByRole("button", { name: "Finalizar" }));
     fireEvent.click(
       await screen.findByRole("button", { name: "Adicionar pagamento" })
@@ -168,7 +177,7 @@ describe("POS trade-in price refresh", () => {
       });
     });
 
-    render(<PosPage />);
+    renderPos();
     await waitFor(() => {
       expect(mocks.fetchTradeIns).toHaveBeenCalledTimes(1);
     });
@@ -203,7 +212,7 @@ describe("POS trade-in price refresh", () => {
       });
     });
 
-    render(<PosPage />);
+    renderPos();
     fireEvent.click(await screen.findByRole("button", { name: "Finalizar" }));
     fireEvent.click(
       await screen.findByRole("button", { name: "Adicionar pagamento" })
@@ -255,7 +264,7 @@ describe("POS trade-in price refresh", () => {
       });
     });
 
-    render(<PosPage />);
+    renderPos();
     fireEvent.click(await screen.findByRole("button", { name: "Finalizar" }));
     fireEvent.click(
       await screen.findByRole("button", { name: "Adicionar pagamento" })
@@ -306,7 +315,7 @@ describe("POS trade-in price refresh", () => {
       });
     });
 
-    render(<PosPage />);
+    renderPos();
     fireEvent.click(await screen.findByRole("button", { name: "Finalizar" }));
     fireEvent.click(
       await screen.findByRole("button", { name: "Adicionar pagamento" })
@@ -363,7 +372,7 @@ describe("POS trade-in price refresh", () => {
       });
     });
 
-    render(<PosPage />);
+    renderPos();
     fireEvent.click(await screen.findByRole("button", { name: "Finalizar" }));
     fireEvent.click(
       await screen.findByRole("button", { name: "Adicionar pagamento" })
@@ -396,5 +405,52 @@ describe("POS trade-in price refresh", () => {
     const event = { preventDefault: vi.fn() };
     pendingOptions?.action?.onClick(event);
     expect(event.preventDefault).toHaveBeenCalled();
+  });
+
+  it("mostra o aviso discreto no POS quando há vendas por faturar", async () => {
+    vi.mocked(fetchInvoicingStatus).mockResolvedValue({
+      emailAvailable: true,
+      enabled: true,
+      module: true,
+    });
+    mocks.fetchTradeIns.mockResolvedValue([]);
+    mocks.get.mockImplementation((url: string) => {
+      if (url.includes("invoiced=false")) {
+        return Promise.resolve({ data: { sales: [{}], total: 3 } });
+      }
+      return Promise.resolve({ data: {} });
+    });
+
+    renderPos();
+
+    const warning = await screen.findByText("pos.uninvoiced_sales_warning");
+    expect(warning.closest("a")).toHaveAttribute(
+      "href",
+      "/sales?invoiced=false"
+    );
+  });
+
+  it("não mostra aviso no POS quando não há vendas por faturar", async () => {
+    vi.mocked(fetchInvoicingStatus).mockResolvedValue({
+      emailAvailable: true,
+      enabled: true,
+      module: true,
+    });
+    mocks.fetchTradeIns.mockResolvedValue([]);
+    mocks.get.mockImplementation((url: string) => {
+      if (url.includes("invoiced=false")) {
+        return Promise.resolve({ data: { sales: [], total: 0 } });
+      }
+      return Promise.resolve({ data: {} });
+    });
+
+    renderPos();
+
+    await waitFor(() =>
+      expect(mocks.get).toHaveBeenCalledWith("/sales?invoiced=false&limit=1")
+    );
+    expect(
+      screen.queryByText("pos.uninvoiced_sales_warning")
+    ).not.toBeInTheDocument();
   });
 });

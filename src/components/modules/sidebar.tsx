@@ -34,7 +34,7 @@ const NAV_GROUPS: { labelKey: string; paths: string[] }[] = [
   },
   {
     labelKey: "nav_group_sales",
-    paths: ["/customers", "/pos", "/trade-ins"],
+    paths: ["/customers", "/pos", "/sales", "/trade-ins"],
   },
   {
     labelKey: "nav_group_management",

@@ -120,6 +120,12 @@ export const NAV_ITEMS: NavItem[] = [
     perm: { sales: ["view"] },
   },
   {
+    icon: "receipt_long",
+    labelKey: "sales.nav_label",
+    to: "/sales",
+    perm: { sales: ["view"] },
+  },
+  {
     icon: "menu_book",
     labelKey: "repair_services",
     to: "/repairs",
