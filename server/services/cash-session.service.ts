@@ -178,18 +178,20 @@ export async function closeCashSession(
   now: Date = new Date()
 ): Promise<CashSessionDTO> {
   const range = todayRange(scope.shopTz, now);
-  const session = await getSessionForDay(prisma, scope, now);
-
-  if (session.status === "CLOSED") {
-    throw new AppError("CASH_SESSION_ALREADY_CLOSED");
-  }
+  // Ensure the day row exists (auto-open). The authoritative close gate is
+  // the conditional updateMany below — a pre-read status check would race.
+  await getSessionForDay(prisma, scope, now);
 
   const report = await computeCashReport(prisma, scope, scope.shopTz, now);
   const cashDivergence = toMoney(data.countedCash - report.summary.cashTotal);
 
   const db = prisma as unknown as Db;
-  const updated = await db.cashSession.update({
-    where: { day_timezone: { day: range.start, timezone: scope.shopTz } },
+  const closed = await db.cashSession.updateMany({
+    where: {
+      day: range.start,
+      timezone: scope.shopTz,
+      status: CashSessionStatus.OPEN,
+    },
     data: {
       status: CashSessionStatus.CLOSED,
       report: report as unknown as Prisma.InputJsonValue,
@@ -202,11 +204,14 @@ export async function closeCashSession(
       closedById: scope.userId,
       closedAt: now,
     },
-    include: {
-      openedBy: { select: { id: true, name: true, username: true } },
-      closedBy: { select: { id: true, name: true, username: true } },
-    },
   });
+  if (closed.count === 0) {
+    throw new AppError("CASH_SESSION_ALREADY_CLOSED");
+  }
+  const updated = await findForDay(db, range.start, scope.shopTz);
+  if (!updated) {
+    throw new AppError("NOT_FOUND");
+  }
   return toSessionDTO(updated);
 }
 
@@ -221,15 +226,15 @@ export async function reopenCashSession(
   now: Date = new Date()
 ): Promise<CashSessionDTO> {
   const range = todayRange(scope.shopTz, now);
-  const session = await getSessionForDay(prisma, scope, now);
-
-  if (session.status === "OPEN") {
-    throw new AppError("CASH_SESSION_NOT_CLOSED");
-  }
+  await getSessionForDay(prisma, scope, now);
 
   const db = prisma as unknown as Db;
-  const updated = await db.cashSession.update({
-    where: { day_timezone: { day: range.start, timezone: scope.shopTz } },
+  const reopened = await db.cashSession.updateMany({
+    where: {
+      day: range.start,
+      timezone: scope.shopTz,
+      status: CashSessionStatus.CLOSED,
+    },
     data: {
       status: CashSessionStatus.OPEN,
       reopenCount: { increment: 1 },
@@ -242,11 +247,14 @@ export async function reopenCashSession(
       closedById: null,
       closedAt: null,
     },
-    include: {
-      openedBy: { select: { id: true, name: true, username: true } },
-      closedBy: { select: { id: true, name: true, username: true } },
-    },
   });
+  if (reopened.count === 0) {
+    throw new AppError("CASH_SESSION_NOT_CLOSED");
+  }
+  const updated = await findForDay(db, range.start, scope.shopTz);
+  if (!updated) {
+    throw new AppError("NOT_FOUND");
+  }
   return toSessionDTO(updated);
 }
 

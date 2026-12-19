@@ -213,17 +213,17 @@ export async function update(
     await assertPartCodeAvailable(prisma, normalizedInput.code, id);
   }
 
-  const stockDelta =
-    input.stockQuantity === undefined
-      ? 0
-      : input.stockQuantity - (part.stockQuantity ?? 0);
   const markDirty = async (listedBefore: boolean, listedAfter?: boolean) => {
     if (listedBefore || listedAfter) {
       await markStoreDirty(prisma).catch(() => null);
     }
   };
 
-  if (stockDelta === 0) {
+  // Absolute stock edits must lock the row, re-read the live quantity, then
+  // set the target. Computing the delta from a pre-transaction snapshot let
+  // concurrent POS/job consumption drift the final balance away from the
+  // operator's count (and could drive stock negative via a stale delta).
+  if (input.stockQuantity === undefined) {
     const updated =
       input.costPrice === undefined
         ? await updatePart(prisma, id, normalizedInput)
@@ -247,26 +247,38 @@ export async function update(
     return updated;
   }
 
-  // A direct stock edit still goes through the movement ledger: record the
-  // signed delta as an ADJUSTMENT so physical count and history stay in
-  // sync. The increment is applied atomically inside the transaction — a
-  // concurrent POS sale between the read above and this write must not be
-  // overwritten by an absolute value.
+  const targetStock = input.stockQuantity;
   const { stockQuantity: _target, ...rest } = normalizedInput;
   const updated = await prisma.$transaction(async (tx) => {
+    const lockedStock = await tx.$queryRaw<
+      Array<{ stockQuantity: number | string }>
+    >`
+      SELECT "stockQuantity" FROM "parts_catalog" WHERE "id" = ${id} FOR UPDATE
+    `;
+    if (lockedStock.length === 0) {
+      throw new AppError("NOT_FOUND");
+    }
+    const currentRaw = lockedStock[0]?.stockQuantity;
+    const currentStock =
+      typeof currentRaw === "string"
+        ? Number.parseInt(currentRaw, 10)
+        : Number(currentRaw ?? 0);
+    const stockDelta = targetStock - currentStock;
     const lockedCost =
       input.costPrice === undefined ? null : await readLockedCost(tx, id);
     const part2 = await updatePart(tx, id, {
       ...rest,
-      stockQuantity: { increment: stockDelta },
+      stockQuantity: targetStock,
     });
-    await createStockMovement(tx, {
-      balanceAfter: part2.stockQuantity,
-      createdById: userId,
-      partId: id,
-      quantity: stockDelta,
-      type: "ADJUSTMENT",
-    });
+    if (stockDelta !== 0) {
+      await createStockMovement(tx, {
+        balanceAfter: part2.stockQuantity,
+        createdById: userId,
+        partId: id,
+        quantity: stockDelta,
+        type: "ADJUSTMENT",
+      });
+    }
     if (costInputChanged(lockedCost, input.costPrice)) {
       await createAuditLog(tx, {
         action: AuditAction.COST_UPDATED,

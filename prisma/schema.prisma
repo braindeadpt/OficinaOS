@@ -1080,6 +1080,7 @@ model JobPart {
   returnClaims ReturnClaim[]
 
   @@index([jobId])
+  @@index([partId])
   @@index([tradeInId])
   @@map("job_parts")
 }

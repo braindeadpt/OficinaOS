@@ -6,6 +6,7 @@ import { resolveShopTimezone } from "../../shared/timezones";
 import { assertNotDemoMode } from "../lib/demo.js";
 import { resolveDocumentLocale } from "../lib/document-locale.js";
 import { addCalendarDays } from "../utils/time-range.js";
+import { computeReceiptMoney } from "./balance.service.js";
 import {
   fmtMoneyPlain,
   phone4Of,
@@ -185,18 +186,23 @@ function jobCostsSection(
     0
   );
   const repairsTotal = job.repairs.reduce((sum, r) => sum + toNum(r.price), 0);
-  const finalCost = partsTotal + repairsTotal;
-  const displayCost = finalCost > 0 ? finalCost : toNum(job.estimatedCost);
-  const deposit = job.depositAmount ? toNum(job.depositAmount) : 0;
-  const paidTotal =
-    payments.reduce((sum, p) => sum + toNum(p.amount), 0) + deposit;
+  const paymentsTotal = payments.reduce((sum, p) => sum + toNum(p.amount), 0);
+  const money = computeReceiptMoney({
+    creditNotes: job.creditNotes,
+    depositAmount: job.depositAmount ? toNum(job.depositAmount) : 0,
+    estimatedCost: toNum(job.estimatedCost),
+    invoiceDiscountCents: job.invoiceDiscountCents,
+    partsTotal,
+    paymentsTotal,
+    repairsTotal,
+  });
 
   t.sep();
   t.segments.push(BOLD_ON);
-  t.row(s.total, fmtMoneyPlain(displayCost, currency, s.dateLocale));
+  t.row(s.total, fmtMoneyPlain(money.displayCost, currency, s.dateLocale));
   t.segments.push(BOLD_OFF);
-  if (deposit > 0) {
-    t.row(s.paidDeposit, fmtMoneyPlain(deposit, currency, s.dateLocale));
+  if (money.deposit > 0) {
+    t.row(s.paidDeposit, fmtMoneyPlain(money.deposit, currency, s.dateLocale));
   }
   for (const p of payments) {
     const method = s.paymentMethods[p.method] ?? p.method;
@@ -205,15 +211,11 @@ function jobCostsSection(
       fmtMoneyPlain(p.amount, currency, s.dateLocale)
     );
   }
-  if (paidTotal > 0) {
+  if (money.paidWithDeposit > 0) {
     t.segments.push(BOLD_ON);
     t.row(
       s.balanceDue,
-      fmtMoneyPlain(
-        Math.max(0, displayCost - paidTotal),
-        currency,
-        s.dateLocale
-      )
+      fmtMoneyPlain(money.balanceDue, currency, s.dateLocale)
     );
     t.segments.push(BOLD_OFF);
   }

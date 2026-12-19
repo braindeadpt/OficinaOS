@@ -1,10 +1,22 @@
 import { describe, expect, it } from "vitest";
-import { commissionGross, orderMargin } from "./business-finance";
+import { cents, commissionGross, orderMargin } from "./business-finance";
 import {
   agreementFields,
   messageFields,
   orderFields,
 } from "./schemas/business";
+
+describe("cents", () => {
+  it("parses amounts with up to two decimal places", () => {
+    expect(cents("10")).toBe(1000n);
+    expect(cents("10.5")).toBe(1050n);
+    expect(cents("10.99")).toBe(1099n);
+  });
+
+  it("rejects more than two decimal places", () => {
+    expect(() => cents("10.999")).toThrow(RangeError);
+  });
+});
 
 const base = {
   costGross: "123",

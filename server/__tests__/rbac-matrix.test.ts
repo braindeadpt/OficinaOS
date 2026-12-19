@@ -368,6 +368,7 @@ const rolePermissions: Record<RoleType, Record<string, string[]>> = {
   FRONT_DESK: {
     jobs: ["view", "create", "edit", "cancel"],
     jobStatus: ["DELIVERED", "RETURNED", "CANCELLED"],
+    parts: ["viewCatalog"],
     customers: ["view", "create", "edit"],
     payments: ["view", "create", "delete"],
     sales: ["view", "create"],
@@ -635,10 +636,10 @@ describe("RBAC Matrix", () => {
         expect(res.statusCode).toBe(200);
       });
 
-      it("FRONT_DESK cannot view parts catalog", async () => {
+      it("FRONT_DESK can view parts catalog for POS (no costs)", async () => {
         const app = buildApp("user-1", Role.FRONT_DESK);
         const res = await app.inject({ method: "GET", url: "/api/parts" });
-        expect(res.statusCode).toBe(403);
+        expect(res.statusCode).toBe(200);
       });
     });
 

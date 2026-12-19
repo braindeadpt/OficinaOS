@@ -263,8 +263,20 @@ describe("FRONT_DESK role", () => {
     expect(jobStatus).not.toContain("ON_HOLD");
   });
 
-  it("has NO parts access", () => {
-    expect(frontDeskRole.statements).not.toHaveProperty("parts");
+  it("can view the parts catalog (POS) but not manage costs or catalog writes", () => {
+    const { parts } = frontDeskRole.statements as {
+      parts: readonly string[];
+    };
+    expect(parts).toEqual(["viewCatalog"]);
+    expect(frontDeskRole.authorize({ parts: ["viewCatalog"] }).success).toBe(
+      true
+    );
+    expect(frontDeskRole.authorize({ parts: ["viewCost"] }).success).toBe(
+      false
+    );
+    expect(frontDeskRole.authorize({ parts: ["manageCatalog"] }).success).toBe(
+      false
+    );
   });
 
   it("has NO reports access", () => {

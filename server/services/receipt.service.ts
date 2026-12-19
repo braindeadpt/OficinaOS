@@ -15,6 +15,7 @@ import { findShopSettingsUnique } from "../repositories/settings.repository.js";
 import type { DbClient } from "../repositories/types.js";
 import { deliveryDateFromTerminalTransitions } from "../utils/job-delivery-date.js";
 import { addCalendarDays } from "../utils/time-range.js";
+import { computeReceiptMoney } from "./balance.service.js";
 import { bundledIntakeTermsText } from "./intake-terms.service.js";
 
 export async function generateTrackingQr(
@@ -615,6 +616,7 @@ export async function renderReceiptHtml(
     reportedProblem: string;
     estimatedCost: number | { toNumber: () => number } | null;
     depositAmount?: number | { toNumber: () => number } | null;
+    invoiceDiscountCents?: number | null;
     hasLoanerDevice?: boolean | null;
     loanerNote?: string | null;
     intakeSignatureDataUrl?: string | null;
@@ -624,6 +626,7 @@ export async function renderReceiptHtml(
     intakeTermsVersion?: number | null;
     signedAt?: Date | null;
     createdAt: Date;
+    creditNotes?: Array<{ creditTotalCents: number; status: string }>;
     payments?: Array<{
       amount: number | { toNumber: () => number };
       method: string;
@@ -674,12 +677,20 @@ export async function renderReceiptHtml(
 
   const partsTotal = partsUsed.reduce((sum, p) => sum + toNum(p.totalCost), 0);
   const repairsTotal = repairs.reduce((sum, r) => sum + toNum(r.price), 0);
-  const finalCost = partsTotal + repairsTotal;
-  const displayCost = finalCost > 0 ? finalCost : toNum(job.estimatedCost);
-  const deposit = job.depositAmount ? toNum(job.depositAmount) : 0;
-  const paidTotal =
-    payments.reduce((sum, p) => sum + toNum(p.amount), 0) + deposit;
-  const balanceDue = Math.max(0, displayCost - paidTotal);
+  const paymentsTotal = payments.reduce((sum, p) => sum + toNum(p.amount), 0);
+  const money = computeReceiptMoney({
+    creditNotes: job.creditNotes,
+    depositAmount: job.depositAmount ? toNum(job.depositAmount) : 0,
+    estimatedCost: toNum(job.estimatedCost),
+    invoiceDiscountCents: job.invoiceDiscountCents,
+    partsTotal,
+    paymentsTotal,
+    repairsTotal,
+  });
+  const displayCost = money.displayCost;
+  const deposit = money.deposit;
+  const paidTotal = money.paidWithDeposit;
+  const balanceDue = money.balanceDue;
   const hasPayments = paidTotal > 0;
 
   const methodLabel = (m: string) => esc(s.paymentMethods[m] ?? m);

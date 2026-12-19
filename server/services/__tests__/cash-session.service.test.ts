@@ -52,32 +52,38 @@ function makeRow(over: Partial<SessionRow> = {}): SessionRow {
 }
 
 function makePrisma(row: SessionRow | null) {
+  let current = row;
   return {
     cashSession: {
-      create: vi.fn().mockImplementation(({ data }) =>
-        Promise.resolve(
-          makeRow({
-            day: data.day,
-            timezone: data.timezone,
-            report: data.report,
-          })
-        )
-      ),
-      findUnique: vi.fn().mockResolvedValue(row),
-      update: vi.fn().mockImplementation(({ data }) => {
+      create: vi.fn().mockImplementation(({ data }) => {
+        current = makeRow({
+          day: data.day,
+          timezone: data.timezone,
+          report: data.report,
+        });
+        return Promise.resolve(current);
+      }),
+      findUnique: vi.fn().mockImplementation(() => Promise.resolve(current)),
+      updateMany: vi.fn().mockImplementation(({ where, data }) => {
+        if (!current || current.status !== where.status) {
+          return Promise.resolve({ count: 0 });
+        }
         const d = { ...data };
         if (d.reopenCount && typeof d.reopenCount === "object") {
-          d.reopenCount = (row?.reopenCount ?? 0) + d.reopenCount.increment;
+          d.reopenCount = (current.reopenCount ?? 0) + d.reopenCount.increment;
         }
-        return Promise.resolve(
-          makeRow({
-            ...row,
-            ...d,
-            closedBy: d.closedById
-              ? { id: d.closedById, name: "Owner", username: "owner" }
-              : null,
-          })
-        );
+        let closedBy = current.closedBy;
+        if (d.closedById) {
+          closedBy = { id: d.closedById, name: "Owner", username: "owner" };
+        } else if (d.closedById === null) {
+          closedBy = null;
+        }
+        current = makeRow({
+          ...current,
+          ...d,
+          closedBy,
+        });
+        return Promise.resolve({ count: 1 });
       }),
     },
   } as unknown as any;
@@ -179,8 +185,11 @@ describe("closeCashSession", () => {
     expect(dto.status).toBe("CLOSED");
     expect(dto.counted.cash).toBe(100.5);
     expect(dto.divergence.cash).toBe(-12);
-    expect(prisma.cashSession.update).toHaveBeenCalledWith(
+    expect(prisma.cashSession.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
+        where: expect.objectContaining({
+          status: CashSessionStatus.OPEN,
+        }),
         data: expect.objectContaining({
           cashDivergence: -12,
           countedCash: 100.5,
@@ -194,8 +203,23 @@ describe("closeCashSession", () => {
     spy.mockRestore();
   });
 
-  it("rejects closing an already closed day", async () => {
+  it("rejects closing an already closed day via conditional update", async () => {
     const prisma = makePrisma(makeRow({ status: CashSessionStatus.CLOSED }));
+    const spy = vi
+      .spyOn(await import("../cash-report.service.js"), "computeCashReport")
+      .mockResolvedValue({
+        byMethod: [],
+        byUser: [],
+        date: NOW.toISOString(),
+        largestPayment: null,
+        summary: {
+          cashTotal: 10,
+          paymentCount: 1,
+          totalCollected: 10,
+          transferTotal: 0,
+          userCount: 1,
+        },
+      } as never);
     await expect(
       closeCashSession(
         prisma as unknown as PrismaClient,
@@ -204,6 +228,7 @@ describe("closeCashSession", () => {
         NOW
       )
     ).rejects.toMatchObject({ code: "CASH_SESSION_ALREADY_CLOSED" });
+    spy.mockRestore();
   });
 });
 
@@ -269,8 +294,11 @@ describe("reopenCashSession", () => {
 
     expect(dto.status).toBe("OPEN");
     expect(dto.reopenCount).toBe(1);
-    expect(prisma.cashSession.update).toHaveBeenCalledWith(
+    expect(prisma.cashSession.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
+        where: expect.objectContaining({
+          status: CashSessionStatus.CLOSED,
+        }),
         data: expect.objectContaining({
           cashDivergence: null,
           countedCash: null,
@@ -287,7 +315,7 @@ describe("reopenCashSession", () => {
     );
   });
 
-  it("rejects reopening a day that is still open", async () => {
+  it("rejects reopening a day that is still open via conditional update", async () => {
     const prisma = makePrisma(makeRow());
     await expect(
       reopenCashSession(prisma as unknown as PrismaClient, ownerScope, NOW)

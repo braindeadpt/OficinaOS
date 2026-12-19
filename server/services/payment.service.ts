@@ -110,7 +110,8 @@ export async function add(
   // é retirar/alterar pagamentos já registados e marcar PD.
 
   const { balanceDue } = computeJobBalance(job);
-  if (input.amount > balanceDue) {
+  // Compare in integer cents — float euros can reject/accept by ±0.01.
+  if (Math.round(input.amount * 100) > Math.round(balanceDue * 100)) {
     return { error: "PAYMENT_EXCEEDS_BALANCE" as const, balanceDue };
   }
 
@@ -136,7 +137,7 @@ export async function add(
         throw new AppError("JOB_NOT_FOUND");
       }
       const { balanceDue: current } = computeJobBalance(fresh);
-      if (input.amount > current) {
+      if (Math.round(input.amount * 100) > Math.round(current * 100)) {
         throw new AppError("PAYMENT_EXCEEDS_BALANCE", { balanceDue: current });
       }
 

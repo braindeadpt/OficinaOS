@@ -29,3 +29,41 @@ export function confirmedCreditedCents(
     0
   );
 }
+
+/**
+ * Totais de recibo / tracking / ESC-POS: mesmo collectible que
+ * `computeJobBalance`, com fallback para `estimatedCost` quando ainda não
+ * há linhas de peças/reparações.
+ */
+export function computeReceiptMoney(input: {
+  creditNotes?: readonly { creditTotalCents: number; status: string }[];
+  depositAmount?: number;
+  estimatedCost?: number;
+  invoiceDiscountCents?: number | null;
+  partsTotal: number;
+  paymentsTotal: number;
+  repairsTotal: number;
+}): {
+  balanceDue: number;
+  deposit: number;
+  displayCost: number;
+  paidWithDeposit: number;
+} {
+  const lineTotal = input.partsTotal + input.repairsTotal;
+  const displayCost = lineTotal > 0 ? lineTotal : (input.estimatedCost ?? 0);
+  const deposit = input.depositAmount ?? 0;
+  const balanceDue =
+    computeCollectibleBalanceDueCents({
+      creditedCents: confirmedCreditedCents(input.creditNotes),
+      depositCents: Math.round(deposit * 100),
+      invoiceDiscountCents: input.invoiceDiscountCents ?? 0,
+      paidCents: Math.round(input.paymentsTotal * 100),
+      totalCents: Math.round(displayCost * 100),
+    }) / 100;
+  return {
+    balanceDue,
+    deposit,
+    displayCost,
+    paidWithDeposit: input.paymentsTotal + deposit,
+  };
+}
