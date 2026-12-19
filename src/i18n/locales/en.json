@@ -2083,6 +2083,7 @@
   "tracking_quote_rejected": "You declined this quote",
   "tracking_quote_responded_at": "Answered {{time}}",
   "tracking_quote_awaiting": "This quote is awaiting your response. Track your repair with your phone digits to answer it.",
+  "tracking_quote_link_required": "This quote is awaiting your response. Open the link from the shop's message (WhatsApp, SMS or email) to approve or decline it here.",
   "tracking_receipt_balance": "Balance due",
   "tracking_receipt_deposit": "Deposit",
   "tracking_receipt_paid": "Paid ({{method}})",

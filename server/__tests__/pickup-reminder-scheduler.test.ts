@@ -38,7 +38,7 @@ const mockFindShopSettings = vi.fn().mockResolvedValue({
   cloudSyncedAt: new Date(),
   whatsappEnabled: true,
 });
-const mockLog = { error: vi.fn(), warn: vi.fn() };
+const mockLog = { debug: vi.fn(), error: vi.fn(), warn: vi.fn() };
 
 const mockApp = {
   log: mockLog,
@@ -60,6 +60,18 @@ const jobSelectSql = (): string | undefined =>
     .map((call) => sqlOf(call))
     .find((sql) => sql.includes("j.status = 'DONE'"));
 
+/** Resolve advisory-lock probes with acquired=true; other SQL uses `rows`. */
+function mockQueryRawSequence(rows: unknown[] | (() => unknown[])) {
+  mockQueryRaw.mockImplementation((strings: TemplateStringsArray) => {
+    const sql = strings.join("");
+    if (sql.includes("pg_try_advisory_lock")) {
+      return Promise.resolve([{ locked: true }]);
+    }
+    const value = typeof rows === "function" ? rows() : rows;
+    return Promise.resolve(value);
+  });
+}
+
 describe("startPickupReminderScheduler", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -72,7 +84,7 @@ describe("startPickupReminderScheduler", () => {
   });
 
   it("selects only jobs still in DONE status (delivered/returned/cancelled are excluded by the status predicate)", async () => {
-    mockQueryRaw.mockResolvedValue([]);
+    mockQueryRawSequence([]);
 
     const stop = startPickupReminderScheduler(mockApp);
     await vi.advanceTimersByTimeAsync(50);
@@ -87,7 +99,7 @@ describe("startPickupReminderScheduler", () => {
   });
 
   it("reads 'entered DONE' from the STATUS_CHANGED audit trail, not updatedAt alone", async () => {
-    mockQueryRaw.mockResolvedValue([]);
+    mockQueryRawSequence([]);
 
     const stop = startPickupReminderScheduler(mockApp);
     await vi.advanceTimersByTimeAsync(50);
@@ -105,7 +117,7 @@ describe("startPickupReminderScheduler", () => {
   });
 
   it("notifies the customer with name, phone and job code", async () => {
-    mockQueryRaw.mockResolvedValue([
+    mockQueryRawSequence([
       {
         id: "j1",
         jobCode: "RPR-001",
@@ -133,7 +145,7 @@ describe("startPickupReminderScheduler", () => {
   });
 
   it("tolerates a job without a linked customer", async () => {
-    mockQueryRaw.mockResolvedValue([
+    mockQueryRawSequence([
       { id: "j1", jobCode: "RPR-001", customerName: null, customerPhone: null },
     ]);
 
@@ -155,7 +167,7 @@ describe("startPickupReminderScheduler", () => {
   });
 
   it("re-checks DONE status in the atomic claim so a job delivered between scan and claim is not reminded", async () => {
-    mockQueryRaw.mockResolvedValue([
+    mockQueryRawSequence([
       {
         id: "j1",
         jobCode: "RPR-001",
@@ -176,7 +188,7 @@ describe("startPickupReminderScheduler", () => {
   });
 
   it("does not notify when the atomic claim was lost to another run", async () => {
-    mockQueryRaw.mockResolvedValue([
+    mockQueryRawSequence([
       {
         id: "j1",
         jobCode: "RPR-001",
@@ -203,11 +215,11 @@ describe("startPickupReminderScheduler", () => {
         customerPhone: "+351",
       },
     ];
-    // Each tick: advisory-lock probe (unrelated row → fallback) then select.
+    // Each tick: advisory lock acquired, then job select.
     mockQueryRaw
-      .mockResolvedValueOnce([{ id: "lock-probe" }])
+      .mockResolvedValueOnce([{ locked: true }])
       .mockResolvedValueOnce(candidate)
-      .mockResolvedValueOnce([{ id: "lock-probe" }])
+      .mockResolvedValueOnce([{ locked: true }])
       .mockResolvedValueOnce([]);
 
     const stop = startPickupReminderScheduler(mockApp);
@@ -222,7 +234,7 @@ describe("startPickupReminderScheduler", () => {
   });
 
   it("logs a rejected notification and keeps processing the rest of the batch", async () => {
-    mockQueryRaw.mockResolvedValue([
+    mockQueryRawSequence([
       {
         id: "j1",
         jobCode: "RPR-001",
@@ -252,8 +264,30 @@ describe("startPickupReminderScheduler", () => {
     stop();
   });
 
-  it("logs a failing tick without crashing the scheduler", async () => {
+  it("skips the tick fail-closed when the advisory lock query fails", async () => {
     mockQueryRaw.mockRejectedValue(new Error("db gone"));
+
+    const stop = startPickupReminderScheduler(mockApp);
+    await vi.advanceTimersByTimeAsync(50);
+
+    expect(mocks.notify).not.toHaveBeenCalled();
+    // Lock failure is logged by advisory-lock; the tick itself does not crash.
+    expect(mockLog.error).not.toHaveBeenCalledWith(
+      expect.any(Error),
+      "pickup reminder scheduler tick failed"
+    );
+
+    stop();
+  });
+
+  it("logs a failing tick without crashing the scheduler", async () => {
+    mockQueryRaw.mockImplementation((strings: TemplateStringsArray) => {
+      const sql = strings.join("");
+      if (sql.includes("pg_try_advisory_lock")) {
+        return Promise.resolve([{ locked: true }]);
+      }
+      return Promise.reject(new Error("db gone"));
+    });
 
     const stop = startPickupReminderScheduler(mockApp);
     await vi.advanceTimersByTimeAsync(50);
@@ -267,7 +301,7 @@ describe("startPickupReminderScheduler", () => {
   });
 
   it("requires consent and a phone in the eligibility query so claims map to a sendable channel", async () => {
-    mockQueryRaw.mockResolvedValue([]);
+    mockQueryRawSequence([]);
 
     const stop = startPickupReminderScheduler(mockApp);
     await vi.advanceTimersByTimeAsync(50);
@@ -285,12 +319,12 @@ describe("startPickupReminderScheduler", () => {
       smsEnabled: false,
       whatsappEnabled: false,
     });
-    mockQueryRaw.mockResolvedValue([{ id: "lock-probe" }]);
+    mockQueryRawSequence([{ locked: true }]);
 
     const stop = startPickupReminderScheduler(mockApp);
     await vi.advanceTimersByTimeAsync(50);
 
-    // Advisory lock may probe once; the job eligibility SELECT must not run.
+    // Channel gate skips before job eligibility SELECT.
     const jobSql = mockQueryRaw.mock.calls
       .map((call) => sqlOf(call))
       .find((sql) => sql.includes("j.status = 'DONE'"));
@@ -313,7 +347,7 @@ describe("startPickupReminderScheduler", () => {
     });
     mocks.resolveWhatsAppChannel.mockReturnValueOnce(null);
     mocks.getSmsDeviceStatus.mockResolvedValueOnce({ sendable: false });
-    mockQueryRaw.mockResolvedValue([{ id: "lock-probe" }]);
+    mockQueryRawSequence([{ locked: true }]);
 
     const stop = startPickupReminderScheduler(mockApp);
     await vi.advanceTimersByTimeAsync(50);
@@ -328,7 +362,7 @@ describe("startPickupReminderScheduler", () => {
   });
 
   it("clears the interval on stop", () => {
-    mockQueryRaw.mockResolvedValue([]);
+    mockQueryRawSequence([]);
     const stop = startPickupReminderScheduler(mockApp);
     stop();
     expect(true).toBe(true);

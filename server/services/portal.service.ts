@@ -235,6 +235,9 @@ async function applyReply(ctx: SyncCtx, reply: CloudReply): Promise<void> {
       note: reply.data.note,
       phone4: digits.slice(-4),
       quoteId: reply.data.quoteId,
+      // Portal sync already authenticated the cloud reply — consume the
+      // stored token without requiring the customer deep-link secret.
+      trustStoredRespondToken: true,
     },
     ctx.notifyCtx ?? { prisma: ctx.prisma }
   );

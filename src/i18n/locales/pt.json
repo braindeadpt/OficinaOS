@@ -2083,6 +2083,7 @@
   "tracking_quote_rejected": "Recusou este orçamento",
   "tracking_quote_responded_at": "Respondido {{time}}",
   "tracking_quote_awaiting": "Este orçamento aguarda a sua resposta. Continue a acompanhar a reparação com os últimos 4 dígitos do seu telefone.",
+  "tracking_quote_link_required": "Esta citação aguarda a sua resposta. Abra o link da mensagem da loja (WhatsApp, SMS ou email) para aprovar ou recusar aqui.",
   "tracking_receipt_balance": "Por pagar",
   "tracking_receipt_deposit": "Sinal",
   "tracking_receipt_paid": "Pago ({{method}})",

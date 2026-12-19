@@ -73,6 +73,8 @@ vi.mock("better-auth/node", () => ({
 
 // Mock all services to return success (we're testing auth, not services)
 vi.mock("../services/job.service.js", () => ({
+  assertJobViewerAccess: vi.fn().mockResolvedValue(undefined),
+
   list: vi.fn().mockResolvedValue({
     jobs: [{ ...JOB_ROW }],
     nextCursor: null,

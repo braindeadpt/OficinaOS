@@ -285,21 +285,29 @@ const NON_DIGIT_RE = /\D/g;
 const TRAILING_SLASH_RE = /\/+$/;
 
 /**
- * Deep link into the public tracking page: /tracking/<code>?phone4=<last4>
- * opens the job view straight from the WhatsApp message. Only built when
- * the shop configured a public base URL — LAN-only installs simply omit it.
+ * Deep link into the public tracking page:
+ * /tracking/<code>?phone4=<last4>[&respondToken=<token>]
+ * opens the job view straight from the WhatsApp/SMS/email message.
+ * The respondToken is a capability secret for quote replies — only
+ * included when the notify context carries one (quote_sent).
+ * Only built when the shop configured a public base URL.
  */
 function buildTrackingUrl(
   trackingBaseUrl: string,
   jobCode: string,
-  recipientPhone: string
+  recipientPhone: string,
+  respondToken?: string
 ): string | null {
   const phone4 = recipientPhone.replace(NON_DIGIT_RE, "").slice(-4);
   if (phone4.length !== 4) {
     return null;
   }
   const base = trackingBaseUrl.replace(TRAILING_SLASH_RE, "");
-  return `${base}/tracking/${encodeURIComponent(jobCode)}?phone4=${phone4}`;
+  const params = new URLSearchParams({ phone4 });
+  if (respondToken) {
+    params.set("respondToken", respondToken);
+  }
+  return `${base}/tracking/${encodeURIComponent(jobCode)}?${params.toString()}`;
 }
 
 function buildTemplateVars(
@@ -342,7 +350,10 @@ export async function notify(
   );
 
   const shop = await resolveShopNotificationConfig(app.prisma);
-  const templateVars = buildTemplateVars(event.context, shop.shopName);
+  // Pull respondToken out before template vars — capability secret belongs
+  // only in the tracking deep link, never as a standalone placeholder.
+  const { respondToken: quoteRespondToken, ...notifyContext } = event.context;
+  const templateVars = buildTemplateVars(notifyContext, shop.shopName);
   if (templateVars.currency === undefined) {
     templateVars.currency = shop.currency;
   }
@@ -354,7 +365,8 @@ export async function notify(
     const trackingUrl = buildTrackingUrl(
       shop.trackingBaseUrl,
       templateVars.jobCode,
-      event.context.recipientPhone
+      event.context.recipientPhone,
+      quoteRespondToken
     );
     if (trackingUrl) {
       templateVars.trackingUrl = trackingUrl;

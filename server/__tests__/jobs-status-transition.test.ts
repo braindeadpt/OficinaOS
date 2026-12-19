@@ -36,6 +36,8 @@ vi.mock("better-auth/crypto", () => ({
 }));
 
 vi.mock("../services/job.service.js", () => ({
+  assertJobViewerAccess: vi.fn().mockResolvedValue(undefined),
+
   transitionStatus: mocks.transitionStatus,
   getById: mocks.getById,
   create: mocks.createJob,
@@ -404,5 +406,23 @@ describe("GET /api/jobs/:id/history", () => {
     expect(body).toHaveLength(2);
     expect(body[0].id).toBe("log-2");
     expect(mocks.auditLogFindMany).toHaveBeenCalledWith(app.prisma, "job-1");
+  });
+
+  it("hides history of another technician's job", async () => {
+    mocks.getById.mockResolvedValue(null);
+
+    const app = buildApp("tech-1", "TECHNICIAN");
+    const res = await app.inject({
+      method: "GET",
+      url: "/api/jobs/job-other/history",
+    });
+
+    expect(res.statusCode).toBe(404);
+    expect(mocks.auditLogFindMany).not.toHaveBeenCalled();
+    expect(mocks.getById).toHaveBeenCalledWith(
+      app.prisma,
+      "job-other",
+      expect.objectContaining({ role: "TECHNICIAN", userId: "tech-1" })
+    );
   });
 });

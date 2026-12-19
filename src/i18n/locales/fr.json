@@ -2083,6 +2083,7 @@
   "tracking_quote_rejected": "Vous avez refusé ce devis",
   "tracking_quote_responded_at": "A répondu {{time}}",
   "tracking_quote_awaiting": "Ce devis attend votre réponse. Suivez votre réparation avec votre numéro de téléphone pour y répondre.",
+  "tracking_quote_link_required": "Ce devis attend votre réponse. ",
   "tracking_receipt_balance": "Solde dû",
   "tracking_receipt_deposit": "Acompte",
   "tracking_receipt_paid": "Payé ({{method}})",

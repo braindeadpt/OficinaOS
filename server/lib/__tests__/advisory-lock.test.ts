@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AdvisoryLockKey, withAdvisoryLock } from "../advisory-lock";
 
+vi.mock("../../utils/logger.js", () => ({
+  logger: { error: vi.fn(), warn: vi.fn(), info: vi.fn() },
+}));
+
 describe("withAdvisoryLock", () => {
   const queryRaw = vi.fn();
   const executeRaw = vi.fn();
@@ -45,8 +49,8 @@ describe("withAdvisoryLock", () => {
     expect(executeRaw).not.toHaveBeenCalled();
   });
 
-  it("falls back to running work when advisory locks are unavailable", async () => {
-    queryRaw.mockRejectedValueOnce(new Error("no postgres"));
+  it("fails closed when PostgreSQL rejects the lock query", async () => {
+    queryRaw.mockRejectedValueOnce(new Error("connection refused"));
     const work = vi.fn().mockResolvedValue(42);
 
     const result = await withAdvisoryLock(
@@ -55,12 +59,12 @@ describe("withAdvisoryLock", () => {
       work
     );
 
-    expect(result).toEqual({ acquired: true, result: 42 });
-    expect(work).toHaveBeenCalledOnce();
+    expect(result).toEqual({ acquired: false });
+    expect(work).not.toHaveBeenCalled();
     expect(executeRaw).not.toHaveBeenCalled();
   });
 
-  it("falls back when $queryRaw returns unrelated rows (test mocks)", async () => {
+  it("fails closed when $queryRaw returns an unexpected shape", async () => {
     queryRaw.mockResolvedValueOnce([{ id: "job-1" }]);
     const work = vi.fn().mockResolvedValue("ran");
 
@@ -70,7 +74,21 @@ describe("withAdvisoryLock", () => {
       work
     );
 
-    expect(result).toEqual({ acquired: true, result: "ran" });
+    expect(result).toEqual({ acquired: false });
+    expect(work).not.toHaveBeenCalled();
+    expect(executeRaw).not.toHaveBeenCalled();
+  });
+
+  it("fails open only when $queryRaw is missing (unit-test mocks)", async () => {
+    const work = vi.fn().mockResolvedValue("solo");
+    const result = await withAdvisoryLock(
+      { $executeRaw: executeRaw },
+      AdvisoryLockKey.OVERDUE_ALERTS,
+      work
+    );
+
+    expect(result).toEqual({ acquired: true, result: "solo" });
+    expect(work).toHaveBeenCalledOnce();
     expect(executeRaw).not.toHaveBeenCalled();
   });
 

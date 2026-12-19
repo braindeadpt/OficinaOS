@@ -62,15 +62,13 @@ async function taskScope(req: FastifyRequest) {
       });
   const role = getRole(req);
   const userId = getUserId(req);
-  // TECHNICIAN: only tasks for jobs assigned to them (or non-JOB entities
-  // already filtered above for returns). OWNER / FRONT_DESK see the shop.
+  // TECHNICIAN: only unlinked tasks (no jobId) or tasks whose job is
+  // assigned to them — covers entityType !== JOB when jobId still points
+  // at another technician's repair. OWNER / FRONT_DESK see the shop.
   const technicianJobScope =
     role === "TECHNICIAN"
       ? {
-          OR: [
-            { entityType: { not: "JOB" } },
-            { entityType: "JOB", job: { technicianId: userId } },
-          ],
+          OR: [{ jobId: null }, { job: { technicianId: userId } }],
         }
       : {};
   const returnScope = scopedReturns

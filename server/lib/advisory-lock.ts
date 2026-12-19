@@ -1,14 +1,19 @@
 import type { PrismaClient } from "@generated/client";
+import { logger } from "../utils/logger.js";
 
 /**
  * PostgreSQL session-level advisory locks for multi-instance schedulers.
  *
  * Uses `pg_try_advisory_lock` so a second instance skips cleanly instead of
- * blocking. Falls back to "acquired" when the DB cannot run advisory locks
- * (unit-test mocks / non-Postgres), so single-process runs keep working.
+ * blocking. The only fail-open path is when `$queryRaw` is missing (unit-test
+ * mocks). Real PostgreSQL errors fail closed so duplicate scheduler runs
+ * never proceed without a lock.
  */
 
-type LockClient = Pick<PrismaClient, "$queryRaw" | "$executeRaw">;
+interface LockClient {
+  $executeRaw?: PrismaClient["$executeRaw"];
+  $queryRaw?: PrismaClient["$queryRaw"];
+}
 
 export type AdvisoryLockResult<T> =
   | { acquired: false; result?: undefined }
@@ -30,25 +35,36 @@ export type AdvisoryLockKeyId =
 async function tryAcquire(
   prisma: LockClient,
   key: number
-): Promise<"acquired" | "busy" | "unavailable"> {
+): Promise<"acquired" | "busy" | "unsupported" | "error"> {
+  if (typeof prisma.$queryRaw !== "function") {
+    // Unit-test mocks without raw SQL — single-process mode is fine.
+    return "unsupported";
+  }
   try {
     const rows = await prisma.$queryRaw<Array<{ locked: boolean }>>`
       SELECT pg_try_advisory_lock(${key}) AS locked
     `;
     const locked = rows[0]?.locked;
-    // Non-boolean rows (unit-test mocks that reuse $queryRaw for other SQL)
-    // fall through to single-process mode instead of spuriously skipping work.
     if (typeof locked !== "boolean") {
-      return "unavailable";
+      // Unexpected shape from a live client — treat as lock failure.
+      logger.error(
+        { key, row: rows[0] },
+        "advisory lock: unexpected pg_try_advisory_lock result"
+      );
+      return "error";
     }
     return locked ? "acquired" : "busy";
-  } catch {
-    // Mocks / SQLite / missing function — proceed without cross-instance mutex.
-    return "unavailable";
+  } catch (err) {
+    // Real connection/query failures must fail closed (no duplicate work).
+    logger.error({ err, key }, "advisory lock acquire failed");
+    return "error";
   }
 }
 
 async function release(prisma: LockClient, key: number): Promise<void> {
+  if (typeof prisma.$executeRaw !== "function") {
+    return;
+  }
   try {
     await prisma.$executeRaw`SELECT pg_advisory_unlock(${key})`;
   } catch {
@@ -58,7 +74,8 @@ async function release(prisma: LockClient, key: number): Promise<void> {
 
 /**
  * Run `fn` only if this process acquires the named advisory lock.
- * Returns `{ acquired: false }` when another instance holds it.
+ * Returns `{ acquired: false }` when another instance holds it, or when
+ * the lock query fails (fail-closed).
  */
 export async function withAdvisoryLock<T>(
   prisma: LockClient,
@@ -66,10 +83,10 @@ export async function withAdvisoryLock<T>(
   fn: () => Promise<T>
 ): Promise<AdvisoryLockResult<T>> {
   const state = await tryAcquire(prisma, key);
-  if (state === "busy") {
+  if (state === "busy" || state === "error") {
     return { acquired: false };
   }
-  if (state === "unavailable") {
+  if (state === "unsupported") {
     return { acquired: true, result: await fn() };
   }
   try {

@@ -75,4 +75,22 @@ describe("task routes", () => {
     );
     await app.close();
   });
+
+  it("scopes TECHNICIAN tasks to unlinked or own-job rows", async () => {
+    const { app, findMany } = buildApp(false);
+    const res = await app.inject({ method: "GET", url: "/api/tasks" });
+    expect(res.statusCode).toBe(200);
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          AND: expect.arrayContaining([
+            {
+              OR: [{ jobId: null }, { job: { technicianId: "u1" } }],
+            },
+          ]),
+        }),
+      })
+    );
+    await app.close();
+  });
 });

@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import type { JobQuote, PrismaClient } from "@generated/client";
 import { AuditAction } from "@generated/client";
 import { QuoteStatus } from "@shared/constants/quote-statuses";
@@ -90,6 +90,8 @@ export async function createAndSendQuote(
         maximumFractionDigits: 2,
       }).format(quote.amount.toNumber()),
       recipientPhone: job.customer?.phone,
+      // Carried only in the customer deep link — never via public lookup.
+      respondToken: quote.respondToken ?? undefined,
     },
     eventName: "quote_sent",
     jobId,
@@ -116,10 +118,10 @@ export interface QuoteRespondInput {
   phone4: string;
   quoteId: string;
   /**
-   * Single-use capability token from the public lookup payload. Required for
-   * quotes that still have a live token (all newly sent quotes). Staff/bot
-   * paths that already proved identity via phone4 may omit it — the service
-   * then consumes the stored token atomically.
+   * Single-use capability token from the customer deep link. Required for
+   * the public reply path whenever the quote still has a live token.
+   * Trusted internal callers (bot/portal) set `trustStoredRespondToken`
+   * instead of supplying this value.
    */
   respondToken?: string;
   /** Posse da geração diferida no momento da gravação. A decisão só é
@@ -130,6 +132,18 @@ export interface QuoteRespondInput {
     generation: number;
     sequenceId: string;
   };
+  /**
+   * Explicit trusted-path flag for authenticated/internal callers that
+   * already proved identity (WhatsApp bot, cloud portal sync). Never set
+   * this from the public HTTP quote-respond route.
+   */
+  trustStoredRespondToken?: boolean;
+}
+
+function respondTokenMatches(stored: string, provided: string): boolean {
+  const a = Buffer.from(stored);
+  const b = Buffer.from(provided);
+  return a.length === b.length && timingSafeEqual(a, b);
 }
 
 export interface QuoteRespondResult {
@@ -157,10 +171,18 @@ function validateQuoteReply(
     return "QUOTE_ALREADY_RESPONDED";
   }
   const storedToken = quote.respondToken ?? null;
+  // Trusted bot/portal path: identity already proved; consume stored token.
+  if (input.trustStoredRespondToken) {
+    return;
+  }
   if (storedToken !== null) {
+    // Public path: respondToken is mandatory and must match (timing-safe).
+    // Omitting it must never succeed — undefined is not a match.
     if (
-      input.respondToken !== undefined &&
-      input.respondToken !== storedToken
+      !(
+        typeof input.respondToken === "string" &&
+        respondTokenMatches(storedToken, input.respondToken)
+      )
     ) {
       return "QUOTE_TOKEN_INVALID";
     }
@@ -216,11 +238,12 @@ export async function respondToQuote(
   const newStatus =
     input.decision === "approve" ? QuoteStatus.APPROVED : QuoteStatus.REJECTED;
 
-  // Token to pin in the CAS where-clause: prefer the client-supplied value
-  // (public page); otherwise consume whatever is still stored (bot/portal).
+  // Token to pin in the CAS where-clause: trusted callers consume the
+  // stored value; the public path always pins the client-supplied token.
   const storedToken = quote.respondToken ?? null;
-  const consumeToken =
-    input.respondToken === undefined ? storedToken : input.respondToken;
+  const consumeToken = input.trustStoredRespondToken
+    ? storedToken
+    : (input.respondToken ?? null);
 
   // Guard against a concurrent resend/response: only flip the row if it is
   // still SENT with the expected respondToken. A zero count means we lost

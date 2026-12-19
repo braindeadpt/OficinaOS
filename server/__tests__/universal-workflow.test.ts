@@ -158,8 +158,8 @@ describe("multi-module workflow permissions", () => {
             },
             {
               OR: [
-                { entityType: { not: "JOB" } },
-                { entityType: "JOB", job: { technicianId: "u1" } },
+                { jobId: null },
+                { job: { technicianId: "u1" } },
               ],
             },
           ],

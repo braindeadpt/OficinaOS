@@ -4,6 +4,7 @@ import { Role } from "@shared/constants";
 import { canonicalize } from "@shared/intake-document.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  assertJobViewerAccess,
   computeFinalCost,
   computeMargin,
   create,
@@ -252,6 +253,51 @@ describe("lookupByCode", () => {
     expect(result.job?.jobCode).toBe("ABC123");
     // Public tracking masks the name — first name + last initial only.
     expect(result.job?.customer).toEqual({ name: "John D." });
+  });
+
+  it("omits respondToken from the public lookup quote payload", async () => {
+    (prisma.job.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue({
+      createdAt: new Date("2024-01-01"),
+      customer: { name: "John Doe", phone: "+1-555-123-4567" },
+      device: { brand: { name: "Apple" }, model: "iPhone 14" },
+      estimatedDate: null,
+      jobCode: "ABC123",
+      notes: [],
+      quotes: [
+        {
+          id: "quote-1",
+          version: 1,
+          amount: { toNumber: () => 120 },
+          note: null,
+          status: "SENT",
+          respondToken: "secret-capability-token-xxxxxxxxxxxx",
+          sentAt: new Date("2024-01-02"),
+          respondedAt: null,
+          responseNote: null,
+        },
+      ],
+      repairs: [],
+      reportedProblem: "Screen broken",
+      status: "WAITING_QUOTE",
+      partsUsed: [],
+      payments: [],
+      creditNotes: [],
+    });
+    (
+      prisma.shopSettings.findUnique as ReturnType<typeof vi.fn>
+    ).mockResolvedValue(null);
+    (prisma.auditLog.findMany as ReturnType<typeof vi.fn>).mockResolvedValue(
+      []
+    );
+
+    const result = await lookupByCode(prisma, "ABC123", "4567");
+
+    expect(result.job?.quote).toMatchObject({
+      id: "quote-1",
+      status: "SENT",
+      amount: 120,
+    });
+    expect(result.job?.quote).not.toHaveProperty("respondToken");
   });
 
   it("normalizes phone by stripping non-digits before comparison", async () => {
@@ -739,6 +785,46 @@ describe("list", () => {
 
     expect(result.totalCount).toBeNull();
     expect(prisma.job.count).not.toHaveBeenCalled();
+  });
+});
+
+describe("assertJobViewerAccess", () => {
+  let prisma: ReturnType<typeof mockPrisma>;
+
+  beforeEach(() => {
+    prisma = mockPrisma();
+  });
+
+  it("allows OWNER without querying assignment", async () => {
+    await expect(
+      assertJobViewerAccess(prisma, "job-1", {
+        role: "OWNER",
+        userId: "owner-1",
+      })
+    ).resolves.toBeUndefined();
+    expect(prisma.job.findFirst).not.toHaveBeenCalled();
+  });
+
+  it("throws JOB_NOT_FOUND when TECHNICIAN does not own the job", async () => {
+    (prisma.job.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue(null);
+    await expect(
+      assertJobViewerAccess(prisma, "job-1", {
+        role: "TECHNICIAN",
+        userId: "tech-1",
+      })
+    ).rejects.toMatchObject({ code: "JOB_NOT_FOUND" });
+  });
+
+  it("passes when TECHNICIAN owns the job", async () => {
+    (prisma.job.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue({
+      id: "job-1",
+    });
+    await expect(
+      assertJobViewerAccess(prisma, "job-1", {
+        role: "TECHNICIAN",
+        userId: "tech-1",
+      })
+    ).resolves.toBeUndefined();
   });
 });
 

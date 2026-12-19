@@ -264,6 +264,7 @@ describe("composeReply — transporte WP0.4 (regras na Cloud)", () => {
         decision: "approve",
         phone4: PHONE.slice(-4),
         quoteId: "q1",
+        trustStoredRespondToken: true,
       }),
       expect.anything()
     );

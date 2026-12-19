@@ -2083,6 +2083,7 @@
   "tracking_quote_rejected": "Has rechazado este presupuesto",
   "tracking_quote_responded_at": "Respondido {{time}}",
   "tracking_quote_awaiting": "Este presupuesto está a la espera de tu respuesta. Sigue tu reparación con los dígitos de tu teléfono para responder.",
+  "tracking_quote_link_required": "Esta cotización está esperando su respuesta. ",
   "tracking_receipt_balance": "Pendiente de pago",
   "tracking_receipt_deposit": "Anticipo",
   "tracking_receipt_paid": "Pagado ({{method}})",

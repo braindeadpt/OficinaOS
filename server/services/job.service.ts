@@ -251,6 +251,27 @@ export function canViewJobAsTechnician(
   return job.technicianId === scope.userId;
 }
 
+/**
+ * Light visibility guard for /jobs/:id/* sub-routes that do not load the
+ * full job via getById. TECHNICIAN must own the assignment; others pass.
+ */
+export async function assertJobViewerAccess(
+  prisma: PrismaClient,
+  id: string,
+  scope: JobViewerScope
+): Promise<void> {
+  if (scope.role !== Role.TECHNICIAN) {
+    return;
+  }
+  const job = await prisma.job.findFirst({
+    where: { id, technicianId: scope.userId },
+    select: { id: true },
+  });
+  if (!job) {
+    throw new AppError("JOB_NOT_FOUND");
+  }
+}
+
 function buildJobListWhere(
   query: JobListQueryInput,
   scope?: JobViewerScope
@@ -1686,7 +1707,6 @@ const LOOKUP_INCLUDE_QUOTES = {
     amount: true,
     note: true,
     status: true,
-    respondToken: true,
     sentAt: true,
     respondedAt: true,
     responseNote: true,
@@ -1777,7 +1797,6 @@ async function buildJobLookupPayload(
       amount: { toNumber: () => number };
       note: string | null;
       status: string;
-      respondToken?: string | null;
       sentAt: Date;
       respondedAt: Date | null;
       responseNote: string | null;
@@ -1878,11 +1897,9 @@ async function buildJobLookupPayload(
           amount: latestQuote.amount.toNumber(),
           note: latestQuote.note,
           status: latestQuote.status,
-          // Only expose the single-use token while the quote is still
-          // answerable — after a reply it is null and omitted.
-          ...(latestQuote.status === "SENT" && latestQuote.respondToken
-            ? { respondToken: latestQuote.respondToken }
-            : {}),
+          // respondToken is a capability secret — never expose it via
+          // public lookup (code + phone4). Customers receive it only in
+          // the quote deep link (?respondToken=…).
           sentAt: latestQuote.sentAt,
           respondedAt: latestQuote.respondedAt,
           responseNote: latestQuote.responseNote,
