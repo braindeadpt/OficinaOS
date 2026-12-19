@@ -157,10 +157,7 @@ describe("multi-module workflow permissions", () => {
               ],
             },
             {
-              OR: [
-                { jobId: null },
-                { job: { technicianId: "u1" } },
-              ],
+              OR: [{ jobId: null }, { job: { technicianId: "u1" } }],
             },
           ],
         }),
