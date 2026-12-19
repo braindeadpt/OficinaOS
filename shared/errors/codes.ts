@@ -206,6 +206,10 @@ export const ERRORS = {
     message: "errors.quote_already_responded",
   },
   QUOTE_SUPERSEDED: { status: 409, message: "errors.quote_superseded" },
+  QUOTE_TOKEN_INVALID: {
+    status: 409,
+    message: "errors.quote_token_invalid",
+  },
 
   // ── Server ─────────────────────────────────────────────────────────────
   INTERNAL_ERROR: { status: 500, message: "errors.internal_error" },

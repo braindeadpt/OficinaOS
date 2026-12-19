@@ -614,6 +614,7 @@
     "quote_not_found": "Orçamento não encontrado",
     "quote_already_responded": "Este orçamento já foi respondido",
     "quote_superseded": "Este orçamento já não é atual — foi enviada uma versão mais recente",
+    "quote_token_invalid": "Este link de orçamento já não é válido – solicite um novo orçamento na loja",
     "send_quote": "Falha ao enviar o orçamento",
     "fetch_quotes": "Falha ao carregar os orçamentos",
     "respond_quote": "Não foi possível enviar a sua resposta. Por favor, tente novamente.",

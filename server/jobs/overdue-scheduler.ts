@@ -1,6 +1,7 @@
 import { INACTIVE_STATUSES } from "@shared/constants/job-statuses";
 import { Role } from "@shared/constants/roles";
 import type { FastifyInstance } from "fastify";
+import { AdvisoryLockKey, withAdvisoryLock } from "../lib/advisory-lock.js";
 import { notify } from "../services/notification-dispatch.js";
 
 const INTERVAL_MS = 15 * 60 * 1000;
@@ -74,7 +75,16 @@ async function processOverdueJobs(app: FastifyInstance): Promise<void> {
 export function startOverdueScheduler(app: FastifyInstance): () => void {
   const tick = async (): Promise<void> => {
     try {
-      await processOverdueJobs(app);
+      const lock = await withAdvisoryLock(
+        app.prisma,
+        AdvisoryLockKey.OVERDUE_ALERTS,
+        () => processOverdueJobs(app)
+      );
+      if (!lock.acquired) {
+        app.log.debug(
+          "Overdue scheduler skipped — another instance holds the lock"
+        );
+      }
     } catch (err) {
       app.log.error(err, "overdue scheduler tick failed");
     }

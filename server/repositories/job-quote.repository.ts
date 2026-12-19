@@ -46,7 +46,8 @@ export function findQuoteForJob(prisma: DbClient, jobId: string, id: string) {
 export function supersedeSentQuotes(prisma: DbClient, jobId: string) {
   return prisma.jobQuote.updateMany({
     where: { jobId, status: "SENT" },
-    data: { status: "SUPERSEDED" },
+    // Invalidate any unused respondToken so an old deep-link cannot reply.
+    data: { status: "SUPERSEDED", respondToken: null },
   });
 }
 
@@ -57,16 +58,27 @@ export function createQuote(
   return prisma.jobQuote.create({ data });
 }
 
-// Conditional update: the where clause still requires SENT, so a concurrent
-// response or supersession turns this into a no-op instead of overwriting.
+// Conditional update: status must still be SENT and the single-use
+// respondToken (when present) must match — first writer wins and clears the
+// token so reuse fails even if status were somehow reset.
 export function recordQuoteResponse(
   prisma: DbClient,
   quoteId: string,
   status: QuoteStatus,
-  responseNote: string | null
+  responseNote: string | null,
+  respondToken: string | null
 ) {
   return prisma.jobQuote.updateMany({
-    where: { id: quoteId, status: "SENT" },
-    data: { status, respondedAt: new Date(), responseNote },
+    where: {
+      id: quoteId,
+      status: "SENT",
+      ...(respondToken === null ? { respondToken: null } : { respondToken }),
+    },
+    data: {
+      status,
+      respondedAt: new Date(),
+      responseNote,
+      respondToken: null,
+    },
   });
 }

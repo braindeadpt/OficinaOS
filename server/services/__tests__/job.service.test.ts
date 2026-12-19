@@ -642,6 +642,48 @@ describe("list", () => {
     expect(findManyCall[0].where.technicianId).toBe("tech-1");
   });
 
+  it("forces TECHNICIAN scope to their own jobs even if another technicianId is requested", async () => {
+    (prisma.job.findMany as ReturnType<typeof vi.fn>).mockResolvedValue([]);
+    (prisma.job.count as ReturnType<typeof vi.fn>).mockResolvedValue(0);
+
+    await list(
+      prisma,
+      {
+        cursor: undefined,
+        limit: 10,
+        search: undefined,
+        status: undefined,
+        technicianId: "other-tech",
+      },
+      { role: "TECHNICIAN", userId: "tech-1" }
+    );
+
+    const findManyCall = (prisma.job.findMany as ReturnType<typeof vi.fn>).mock
+      .calls[0];
+    expect(findManyCall[0].where.technicianId).toBe("tech-1");
+  });
+
+  it("lets OWNER list the whole shop without technician filter", async () => {
+    (prisma.job.findMany as ReturnType<typeof vi.fn>).mockResolvedValue([]);
+    (prisma.job.count as ReturnType<typeof vi.fn>).mockResolvedValue(0);
+
+    await list(
+      prisma,
+      {
+        cursor: undefined,
+        limit: 10,
+        search: undefined,
+        status: undefined,
+        technicianId: undefined,
+      },
+      { role: "OWNER", userId: "owner-1" }
+    );
+
+    const findManyCall = (prisma.job.findMany as ReturnType<typeof vi.fn>).mock
+      .calls[0];
+    expect(findManyCall[0].where.technicianId).toBeUndefined();
+  });
+
   it("searches across job code, customer name, and device info", async () => {
     (prisma.job.findMany as ReturnType<typeof vi.fn>).mockResolvedValue([]);
     (prisma.job.count as ReturnType<typeof vi.fn>).mockResolvedValue(0);
@@ -697,6 +739,57 @@ describe("list", () => {
 
     expect(result.totalCount).toBeNull();
     expect(prisma.job.count).not.toHaveBeenCalled();
+  });
+});
+
+describe("getById visibility", () => {
+  let prisma: ReturnType<typeof mockPrisma>;
+
+  beforeEach(() => {
+    prisma = mockPrisma();
+  });
+
+  it("hides jobs from TECHNICIAN when assigned to someone else", async () => {
+    (prisma.job.findUnique as ReturnType<typeof vi.fn>).mockResolvedValue({
+      id: "job-1",
+      technicianId: "other-tech",
+      partsUsed: [],
+      repairs: [],
+      payments: [],
+      creditNotes: [],
+    });
+    (prisma.auditLog.findMany as ReturnType<typeof vi.fn>).mockResolvedValue(
+      []
+    );
+
+    const result = await getById(prisma, "job-1", {
+      role: "TECHNICIAN",
+      userId: "tech-1",
+    });
+    expect(result).toBeNull();
+  });
+
+  it("returns the job for TECHNICIAN when it is assigned to them", async () => {
+    (prisma.job.findUnique as ReturnType<typeof vi.fn>).mockResolvedValue({
+      id: "job-1",
+      technicianId: "tech-1",
+      partsUsed: [],
+      repairs: [],
+      payments: [],
+      creditNotes: [],
+      estimatedCost: null,
+      depositAmount: null,
+      invoiceDiscountCents: null,
+    });
+    (prisma.auditLog.findMany as ReturnType<typeof vi.fn>).mockResolvedValue(
+      []
+    );
+
+    const result = await getById(prisma, "job-1", {
+      role: "TECHNICIAN",
+      userId: "tech-1",
+    });
+    expect(result?.id).toBe("job-1");
   });
 });
 

@@ -321,13 +321,13 @@ services:
     image: postgres:16-alpine
     restart: unless-stopped
     environment:
-      POSTGRES_USER: reparilo
+      POSTGRES_USER: oficinaos
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      POSTGRES_DB: reparilo
+      POSTGRES_DB: oficinaos
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U reparilo -d reparilo"]
+      test: ["CMD-SHELL", "pg_isready -U oficinaos -d oficinaos"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -339,7 +339,7 @@ services:
       db:
         condition: service_healthy
     environment:
-      DATABASE_URL: postgresql://reparilo:${POSTGRES_PASSWORD}@db:5432/reparilo
+      DATABASE_URL: postgresql://oficinaos:${POSTGRES_PASSWORD}@db:5432/oficinaos
       BACKUP_DIR: /app/backups
       BACKUP_HEARTBEAT_DIR: /app/backups-status
       NODE_ENV: production
@@ -377,9 +377,9 @@ services:
     environment:
       PGHOST: db
       PGPORT: "5432"
-      PGUSER: reparilo
+      PGUSER: oficinaos
       PGPASSWORD: ${POSTGRES_PASSWORD}
-      PGDATABASE: reparilo
+      PGDATABASE: oficinaos
       BACKUP_DIR: /backups
       RETENTION_DAYS: "30"
       BACKUP_ONCE_PER_DAY: "true"

@@ -31,6 +31,7 @@ import {
   getById as getJobById,
   getJobHistory,
   getMetrics,
+  type JobViewerScope,
   list as listJobs,
   lookupByCode,
   lookupByCodeAuth,
@@ -85,6 +86,10 @@ import {
 } from "../utils/customer-personal-data.js";
 import { getRole, getUserId } from "../utils/request.js";
 import { resolveZodErrors } from "../utils/resolve-validation-messages.js";
+
+function jobViewerScope(req: FastifyRequest): JobViewerScope {
+  return { role: getRole(req), userId: getUserId(req) };
+}
 
 const JOB_CODE_RE = /^[A-Za-z0-9-]+$/;
 const PHONE4_RE = /^\d{4}$/;
@@ -326,7 +331,11 @@ export const jobRoutes: FastifyPluginAsync = async (app) => {
           ),
         });
       }
-      const result = await listJobs(app.prisma, parsed.data);
+      const result = await listJobs(
+        app.prisma,
+        parsed.data,
+        jobViewerScope(req)
+      );
       const canViewPersonal = await canViewCustomerPersonalData(req);
       return reply.send({
         ...result,
@@ -352,7 +361,7 @@ export const jobRoutes: FastifyPluginAsync = async (app) => {
     },
     async (req, reply) => {
       const { id } = req.params as { id: string };
-      const job = await getJobById(app.prisma, id);
+      const job = await getJobById(app.prisma, id, jobViewerScope(req));
       if (!job) {
         throw new AppError("JOB_NOT_FOUND");
       }
@@ -408,7 +417,7 @@ export const jobRoutes: FastifyPluginAsync = async (app) => {
     },
     async (req, reply) => {
       const { id } = req.params as { id: string };
-      const job = await getJobById(app.prisma, id);
+      const job = await getJobById(app.prisma, id, jobViewerScope(req));
       if (!job) {
         throw new AppError("JOB_NOT_FOUND");
       }

@@ -288,16 +288,16 @@ describe("first-run setup routes", () => {
       expect(res.json()).toEqual({ needsSetup: true, allowed: false });
     });
 
-    it("reports allowed=true from another device with the token", async () => {
+    it("rejects query-string tokens on the API (header only)", async () => {
       const res = await buildApp().inject({
         method: "GET",
         url: `/api/setup/status?token=${SETUP_TOKEN}`,
         remoteAddress: "192.168.1.50",
       });
-      expect(res.json()).toEqual({ needsSetup: true, allowed: true });
+      expect(res.json()).toEqual({ needsSetup: true, allowed: false });
     });
 
-    it("reports allowed=true with x-setup-token header (preferred over query)", async () => {
+    it("reports allowed=true with x-setup-token header", async () => {
       const res = await buildApp().inject({
         method: "GET",
         url: "/api/setup/status",
@@ -305,6 +305,24 @@ describe("first-run setup routes", () => {
         headers: { "x-setup-token": SETUP_TOKEN },
       });
       expect(res.json()).toEqual({ needsSetup: true, allowed: true });
+    });
+
+    it("does not fall back to body when x-setup-token header is empty", async () => {
+      const res = await buildApp().inject({
+        method: "POST",
+        url: "/api/setup",
+        remoteAddress: "192.168.1.50",
+        headers: { "x-setup-token": "", "content-type": "application/json" },
+        payload: {
+          shopName: "Loja",
+          name: "Dono",
+          login: "dono",
+          password: "password-long-enough",
+          confirmPassword: "password-long-enough",
+          token: SETUP_TOKEN,
+        },
+      });
+      expect(res.statusCode).toBe(403);
     });
 
     it("reports needsSetup=false once a user exists", async () => {
@@ -338,7 +356,7 @@ describe("setup.service helpers", () => {
     expect(setupTokenMatches("", undefined)).toBe(false);
   });
 
-  it("prefers x-setup-token header over body/query token", () => {
+  it("prefers x-setup-token header over body and never falls back from empty header", () => {
     expect(
       resolveSetupToken(
         { headers: { "x-setup-token": "from-header" } },
@@ -347,6 +365,9 @@ describe("setup.service helpers", () => {
     ).toBe("from-header");
     expect(resolveSetupToken({ headers: {} }, "from-body")).toBe("from-body");
     expect(resolveSetupToken({ headers: {} })).toBeUndefined();
+    expect(
+      resolveSetupToken({ headers: { "x-setup-token": "" } }, "from-body")
+    ).toBeUndefined();
   });
 
   it("derives username/email from either form of login", () => {

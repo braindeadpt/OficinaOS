@@ -12,7 +12,7 @@
  * do compose de CI — nunca contra uma base de dados real ou partilhada.
  *
  *   BASE_URL=http://localhost:4000 \
- *   DATABASE_URL=postgresql://reparilo:reparilo@localhost:5432/reparilo \
+ *   DATABASE_URL=postgresql://oficinaos:oficinaos@localhost:5432/oficinaos \
  *   SEED_ADMIN_PASSWORD=… bun scripts/e2e-pos-invoice-click.ts
  */
 

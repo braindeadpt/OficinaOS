@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import type { JobQuote, PrismaClient } from "@generated/client";
 import { AuditAction } from "@generated/client";
 import { QuoteStatus } from "@shared/constants/quote-statuses";
@@ -19,6 +20,11 @@ import { logger } from "../utils/logger.js";
 import { createAuditLog } from "./audit.service.js";
 import type { NotifyContext } from "./job.service.js";
 import { notify } from "./notification-dispatch.js";
+
+/** Cryptographically random single-use token for public quote replies. */
+export function generateRespondToken(): string {
+  return randomBytes(24).toString("base64url");
+}
 
 export async function listQuotes(prisma: DbClient, jobId: string) {
   const job = await findJobForQuote(prisma, jobId);
@@ -58,6 +64,7 @@ export async function createAndSendQuote(
       amount,
       note: input.note ?? null,
       status: QuoteStatus.SENT,
+      respondToken: generateRespondToken(),
     });
   });
 
@@ -108,6 +115,13 @@ export interface QuoteRespondInput {
   note?: string;
   phone4: string;
   quoteId: string;
+  /**
+   * Single-use capability token from the public lookup payload. Required for
+   * quotes that still have a live token (all newly sent quotes). Staff/bot
+   * paths that already proved identity via phone4 may omit it — the service
+   * then consumes the stored token atomically.
+   */
+  respondToken?: string;
   /** Posse da geração diferida no momento da gravação. A decisão só é
    *  commitada se a sequência ainda pertencer ao worker que a compôs. */
   sequenceAuthority?: {
@@ -123,11 +137,52 @@ export interface QuoteRespondResult {
     | "PHONE_MISMATCH"
     | "QUOTE_NOT_FOUND"
     | "QUOTE_SUPERSEDED"
-    | "QUOTE_ALREADY_RESPONDED";
+    | "QUOTE_ALREADY_RESPONDED"
+    | "QUOTE_TOKEN_INVALID";
   jobExists: boolean;
   quote?: JobQuote;
   /** A geração diferida perdeu autoridade antes da gravação; nada foi aplicado. */
   sequenceAuthorityLost?: boolean;
+}
+
+/** Validates phone4 / status / respondToken before the transactional write. */
+function validateQuoteReply(
+  quote: JobQuote,
+  input: QuoteRespondInput
+): QuoteRespondResult["error"] | undefined {
+  if (quote.status === QuoteStatus.SUPERSEDED) {
+    return "QUOTE_SUPERSEDED";
+  }
+  if (quote.status !== QuoteStatus.SENT) {
+    return "QUOTE_ALREADY_RESPONDED";
+  }
+  const storedToken = quote.respondToken ?? null;
+  if (storedToken !== null) {
+    if (
+      input.respondToken !== undefined &&
+      input.respondToken !== storedToken
+    ) {
+      return "QUOTE_TOKEN_INVALID";
+    }
+    return;
+  }
+  // Legacy row without a token — a client-supplied token cannot match.
+  if (input.respondToken) {
+    return "QUOTE_TOKEN_INVALID";
+  }
+}
+
+function resolveFailedReply(
+  current: JobQuote | null,
+  consumeToken: string | null
+): QuoteRespondResult["error"] {
+  if (current?.status === QuoteStatus.SUPERSEDED) {
+    return "QUOTE_SUPERSEDED";
+  }
+  if (current?.status === QuoteStatus.SENT && consumeToken) {
+    return "QUOTE_TOKEN_INVALID";
+  }
+  return "QUOTE_ALREADY_RESPONDED";
 }
 
 export async function respondToQuote(
@@ -153,23 +208,24 @@ export async function respondToQuote(
   if (!quote) {
     return { error: "QUOTE_NOT_FOUND", jobExists: true };
   }
-  if (quote.status === QuoteStatus.SUPERSEDED) {
-    return { error: "QUOTE_SUPERSEDED", jobExists: true };
-  }
-  if (quote.status !== QuoteStatus.SENT) {
-    return { error: "QUOTE_ALREADY_RESPONDED", jobExists: true };
+  const validationError = validateQuoteReply(quote, input);
+  if (validationError) {
+    return { error: validationError, jobExists: true };
   }
 
   const newStatus =
     input.decision === "approve" ? QuoteStatus.APPROVED : QuoteStatus.REJECTED;
 
+  // Token to pin in the CAS where-clause: prefer the client-supplied value
+  // (public page); otherwise consume whatever is still stored (bot/portal).
+  const storedToken = quote.respondToken ?? null;
+  const consumeToken =
+    input.respondToken === undefined ? storedToken : input.respondToken;
+
   // Guard against a concurrent resend/response: only flip the row if it is
-  // still SENT. A zero count means we lost the race — re-read to report the
-  // real outcome instead of double-recording. Update + re-read + audit são
-  // UMA transação: se a auditoria falhar a decisão não fica gravada sem
-  // registo — quem chamou vê o erro e pode tentar de novo com o orçamento
-  // ainda SENT (antes, o update commitava sozinho e o retry encontrava
-  // ALREADY_RESPONDED sem a auditoria nem a confirmação terem saído).
+  // still SENT with the expected respondToken. A zero count means we lost
+  // the race — re-read to report the real outcome instead of double-
+  // recording. Update + re-read + audit são UMA transação.
   const txResult = await prisma.$transaction(async (tx) => {
     if (input.sequenceAuthority) {
       const authority = input.sequenceAuthority;
@@ -194,7 +250,8 @@ export async function respondToQuote(
       tx,
       quote.id,
       newStatus,
-      input.note ?? null
+      input.note ?? null,
+      consumeToken
     );
     if (count === 0) {
       return { applied: false as const };
@@ -231,10 +288,10 @@ export async function respondToQuote(
       return { jobExists: true, sequenceAuthorityLost: true };
     }
     const current = await findQuoteForJob(prisma, job.id, quote.id);
-    if (current?.status === QuoteStatus.SUPERSEDED) {
-      return { error: "QUOTE_SUPERSEDED", jobExists: true };
-    }
-    return { error: "QUOTE_ALREADY_RESPONDED", jobExists: true };
+    return {
+      error: resolveFailedReply(current, consumeToken),
+      jobExists: true,
+    };
   }
 
   const updated = txResult.updatedQuote;

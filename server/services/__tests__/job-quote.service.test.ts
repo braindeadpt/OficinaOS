@@ -54,6 +54,9 @@ const baseJob = {
   customer: { name: "Maria", phone: "+351 912 345 678" },
 };
 
+const RESPOND_TOKEN = "test-respond-token-abcdefghijklmnopqrstuv";
+const RESPOND_TOKEN_SHAPE = /^[A-Za-z0-9_-]{20,}$/;
+
 const sentQuote = {
   id: "quote-1",
   jobId: "job-1",
@@ -61,6 +64,7 @@ const sentQuote = {
   amount: { toNumber: () => 120 },
   note: null,
   status: "SENT",
+  respondToken: RESPOND_TOKEN,
   sentAt: new Date("2026-09-29T10:00:00Z"),
   respondedAt: null,
   responseNote: null,
@@ -134,7 +138,11 @@ describe("createAndSendQuote", () => {
 
     expect(prisma.jobQuote.create).toHaveBeenCalledWith(
       expect.objectContaining({
-        data: expect.objectContaining({ version: 1, status: "SENT" }),
+        data: expect.objectContaining({
+          version: 1,
+          status: "SENT",
+          respondToken: expect.stringMatching(RESPOND_TOKEN_SHAPE),
+        }),
       })
     );
     expect(result).toEqual(sentQuote);
@@ -182,7 +190,7 @@ describe("createAndSendQuote", () => {
 
     expect(prisma.jobQuote.updateMany).toHaveBeenCalledWith({
       where: { jobId: "job-1", status: "SENT" },
-      data: { status: "SUPERSEDED" },
+      data: { status: "SUPERSEDED", respondToken: null },
     });
     expect(prisma.jobQuote.create).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -314,7 +322,8 @@ describe("respondToQuote", () => {
     expect(result.quote?.status).toBe("APPROVED");
     expect(prisma.jobQuote.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: "quote-1", status: "SENT" },
+        where: { id: "quote-1", status: "SENT", respondToken: RESPOND_TOKEN },
+        data: expect.objectContaining({ respondToken: null }),
       })
     );
     expect(mockCreateAuditLog).toHaveBeenCalledWith(
@@ -548,6 +557,95 @@ describe("respondToQuote", () => {
     );
 
     expect(result).toEqual({
+      error: "QUOTE_ALREADY_RESPONDED",
+      jobExists: true,
+    });
+  });
+
+  it("rejects a wrong respondToken without mutating the quote", async () => {
+    (prisma.job.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue(
+      baseJob
+    );
+    (prisma.jobQuote.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue(
+      sentQuote
+    );
+
+    const result = await respondToQuote(
+      prisma,
+      {
+        code: "JOB-2026-0001",
+        phone4: "5678",
+        quoteId: "quote-1",
+        decision: "approve",
+        respondToken: "wrong-token-value-xxxxxxxxxxxxxxxx",
+      },
+      notifyCtx
+    );
+
+    expect(result).toEqual({
+      error: "QUOTE_TOKEN_INVALID",
+      jobExists: true,
+    });
+    expect(prisma.jobQuote.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("consumes respondToken atomically so a reused token fails", async () => {
+    (prisma.job.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue(
+      baseJob
+    );
+    const findFirst = prisma.jobQuote.findFirst as ReturnType<typeof vi.fn>;
+    findFirst
+      .mockResolvedValueOnce(sentQuote)
+      .mockResolvedValueOnce({
+        ...sentQuote,
+        status: "APPROVED",
+        respondToken: null,
+      })
+      // Second attempt: quote already answered, token burned
+      .mockResolvedValueOnce({
+        ...sentQuote,
+        status: "APPROVED",
+        respondToken: null,
+      });
+    (prisma.jobQuote.updateMany as ReturnType<typeof vi.fn>).mockResolvedValue({
+      count: 1,
+    });
+
+    const first = await respondToQuote(
+      prisma,
+      {
+        code: "JOB-2026-0001",
+        phone4: "5678",
+        quoteId: "quote-1",
+        decision: "approve",
+        respondToken: RESPOND_TOKEN,
+      },
+      notifyCtx
+    );
+    expect(first.error).toBeUndefined();
+    expect(prisma.jobQuote.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          id: "quote-1",
+          status: "SENT",
+          respondToken: RESPOND_TOKEN,
+        },
+        data: expect.objectContaining({ respondToken: null }),
+      })
+    );
+
+    const reused = await respondToQuote(
+      prisma,
+      {
+        code: "JOB-2026-0001",
+        phone4: "5678",
+        quoteId: "quote-1",
+        decision: "approve",
+        respondToken: RESPOND_TOKEN,
+      },
+      notifyCtx
+    );
+    expect(reused).toEqual({
       error: "QUOTE_ALREADY_RESPONDED",
       jobExists: true,
     });

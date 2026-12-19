@@ -95,8 +95,8 @@ export default function SetupPage() {
 
   const loadStatus = useCallback(async () => {
     try {
-      // Prefer header so SETUP_TOKEN stays out of query strings / access logs.
-      // Query `?token=` is still read into memory for Docker bookmarks.
+      // Bookmark `/setup?token=` is read into memory and sent as header —
+      // the API no longer accepts `?token=` on /api/setup/*.
       const res = await api.get<SetupStatus>("/setup/status", {
         headers: token ? { "x-setup-token": token } : undefined,
       });

@@ -614,6 +614,7 @@
     "quote_not_found": "Presupuesto no encontrado",
     "quote_already_responded": "Este presupuesto ya tiene respuesta.",
     "quote_superseded": "Este presupuesto ya no está vigente: se envió una versión más reciente",
+    "quote_token_invalid": "Este enlace de cotización ya no es válido: solicite una nueva cotización en la tienda",
     "send_quote": "No se ha podido enviar el presupuesto",
     "fetch_quotes": "No se han podido cargar los presupuestos",
     "respond_quote": "No se pudo enviar tu respuesta. Inténtelo de nuevo.",

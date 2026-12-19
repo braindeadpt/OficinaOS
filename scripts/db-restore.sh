@@ -8,9 +8,9 @@ set -euo pipefail
 BACKUP_DIR="${BACKUP_DIR:-/backups}"
 PGHOST="${PGHOST:-db}"
 PGPORT="${PGPORT:-5432}"
-PGUSER="${PGUSER:-reparilo}"
-PGDATABASE="${PGDATABASE:-reparilo}"
-export PGPASSWORD="${PGPASSWORD:-reparilo}"
+PGUSER="${PGUSER:-oficinaos}"
+PGDATABASE="${PGDATABASE:-oficinaos}"
+export PGPASSWORD="${PGPASSWORD:-oficinaos}"
 
 FILE="${1:-}"
 if [ -z "$FILE" ]; then

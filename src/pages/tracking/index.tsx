@@ -71,6 +71,7 @@ interface QuoteInfo {
   id: string;
   note: string | null;
   respondedAt: string | null;
+  respondToken?: string;
   responseNote: string | null;
   sentAt: string;
   status: string;
@@ -1164,13 +1165,20 @@ export default function TrackingPage() {
 
   const respondQuote = useCallback(
     async (decision: "approve" | "reject", note?: string) => {
-      if (!(lastSearchParams?.phone4 && trackedJob?.quote)) {
+      if (
+        !(
+          lastSearchParams?.phone4 &&
+          trackedJob?.quote?.respondToken &&
+          trackedJob.quote
+        )
+      ) {
         return;
       }
       const res = await api.post("/public/quote-respond", {
         code: lastSearchParams.code,
         phone4: lastSearchParams.phone4,
         quoteId: trackedJob.quote.id,
+        respondToken: trackedJob.quote.respondToken,
         decision,
         ...(note ? { note } : {}),
       });

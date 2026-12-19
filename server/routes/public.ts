@@ -113,10 +113,14 @@ function parseQuoteRespondBody(body: unknown) {
   }
 
   const parsed = quoteRespondSchema
-    .pick({ quoteId: true, decision: true, note: true })
+    .pick({ quoteId: true, decision: true, note: true, respondToken: true })
     .safeParse(raw);
   if (!parsed.success) {
     throw new AppError("VALIDATION_ERROR");
+  }
+  // Public page must send the single-use token from the lookup payload.
+  if (!parsed.data.respondToken) {
+    throw new AppError("QUOTE_TOKEN_INVALID");
   }
 
   return { code, phone4, ...parsed.data };
@@ -141,9 +145,11 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
   app.post("/quote-respond", {
     schema: {
       tags: ["jobs"],
-      summary: "Public quote response by code + phone4",
+      summary: "Public quote response by code + phone4 + respondToken",
       body: {
         type: "object",
+        // respondToken validated in the handler so missing/empty returns
+        // QUOTE_TOKEN_INVALID (409) rather than a generic schema 400.
         required: ["code", "phone4", "quoteId", "decision"],
         properties: {
           code: { type: "string" },
@@ -151,6 +157,7 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
           quoteId: { type: "string" },
           decision: { type: "string" },
           note: { type: "string" },
+          respondToken: { type: "string" },
         },
       },
     },

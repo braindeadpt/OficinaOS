@@ -173,7 +173,7 @@ cp .env.example .env    # no secrets needed for this test
 docker compose up -d db db-backup
 
 # Probe table with known data
-docker compose exec db psql -U reparilo -d reparilo \
+docker compose exec db psql -U oficinaos -d oficinaos \
   -c "CREATE TABLE restore_probe (id serial primary key, marker text);" \
   -c "INSERT INTO restore_probe (marker) VALUES ('pre-backup-marker');"
 
@@ -181,13 +181,13 @@ docker compose exec db psql -U reparilo -d reparilo \
 docker compose exec db-backup /scripts/run-backup.sh
 
 # Destroy the data (DROP SCHEMA) and restore the dump
-docker compose exec db psql -U reparilo -d reparilo \
+docker compose exec db psql -U oficinaos -d oficinaos \
   -c "DROP SCHEMA public CASCADE; CREATE SCHEMA public;"
 docker compose exec db-backup /scripts/run-restore.sh \
   "$(docker compose exec -T db-backup sh -c 'ls -1t /backups/oficinaos-*.sql.gz | head -1')"
 
 # Confirm the marker survived the cycle
-docker compose exec db psql -U reparilo -d reparilo \
+docker compose exec db psql -U oficinaos -d oficinaos \
   -c "SELECT count(*) FROM restore_probe WHERE marker = 'pre-backup-marker';"
 # → must return 1
 ```
@@ -233,7 +233,7 @@ Every environment variable is documented in [`.env.example`](./.env.example). In
 | `APP_URL` | Public app URL (e.g. `http://192.168.1.33:4000`) |
 | `DATABASE_URL` | PostgreSQL connection (set by compose) |
 | `BETTER_AUTH_SECRET` | Session secret (generate randomly) |
-| `SETUP_TOKEN` | Optional — one-time code for the "Create your workshop" screen from another device (Docker/server). Without it, only works on `localhost` |
+| `SETUP_TOKEN` | Optional — one-time code for the "Create your workshop" screen from another device (Docker/server). Sent as `x-setup-token` (SPA `/setup?token=` reads the bookmark). Without it, only works on `localhost` |
 | `SEED_ADMIN_PASSWORD` | Dev/CI/E2E only — when set, `db:seed` creates the `admin` user (with forced password change) when the database has no users |
 | `SEED_ADMIN_EMAIL` | Optional, with the above — seeded admin email (defaults to `admin@oficinaos.local`) |
 | `AI_ENCRYPTION_KEY` | AES-256 key for storing the OpenAI key |

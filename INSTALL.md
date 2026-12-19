@@ -70,7 +70,7 @@ For NAS, servers or existing Docker users.
 
 There is no default user or password. The first time the app opens (in any install mode: Setup.exe, Docker or portable), the **"Create your workshop"** screen appears: you type the shop name, your name, the username (or email) you'll sign in with and your password. The app creates the **owner** account and lands straight on the dashboard. Team accounts are created later in **Settings → Users**.
 
-For security, this screen **only works on the PC where OficinaOS is installed** (`http://localhost:4000`) — the installer and `INICIAR.bat` already open the browser there. In the Docker install, the browser opens with a single-use setup link (`/setup?token=…`, also written in `PRIMEIRO-LOGIN.txt`); the code comes from the `SETUP_TOKEN` variable in `.env`. Once the shop is created, the screen ceases to exist and the normal login appears.
+For security, this screen **only works on the PC where OficinaOS is installed** (`http://localhost:4000`) — the installer and `INICIAR.bat` already open the browser there. In the Docker install, the browser opens with a single-use setup link (`/setup?token=…`, also written in `PRIMEIRO-LOGIN.txt`); the SPA reads that bookmark and sends `x-setup-token` to the API (query-string tokens on `/api/setup/*` are not accepted). The code comes from the `SETUP_TOKEN` variable in `.env`. Once the shop is created, the screen ceases to exist and the normal login appears.
 
 ## 4. Daily use
 

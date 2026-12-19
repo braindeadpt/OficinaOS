@@ -17,9 +17,9 @@ jobs:
       postgres:
         image: postgres:16
         env:
-          POSTGRES_USER: reparilo
-          POSTGRES_PASSWORD: reparilo_test
-          POSTGRES_DB: reparilo_test
+          POSTGRES_USER: oficinaos
+          POSTGRES_PASSWORD: oficinaos_test
+          POSTGRES_DB: oficinaos_test
         ports:
           - 5434:5432
         options: >-
@@ -29,7 +29,7 @@ jobs:
           --health-retries 10
 
     env:
-      DATABASE_URL: postgresql://reparilo:reparilo_test@localhost:5434/reparilo_test
+      DATABASE_URL: postgresql://oficinaos:oficinaos_test@localhost:5434/oficinaos_test
       BETTER_AUTH_SECRET: test-secret-at-least-thirty-two-chars-long-aaaa
       AI_ENCRYPTION_KEY: test-aes-key-at-least-thirty-two-chars-ok-bbbb
       NODE_ENV: test
@@ -136,6 +136,8 @@ jobs:
           AI_ENCRYPTION_KEY=ci-smoke-aes-key-at-least-32-chars-cccc
           SEED_ADMIN_PASSWORD=ci-smoke-admin-password-123
           LOG_LEVEL=warn
+          # Smoke has no age key — consciously allow legacy dumps for the sidecar.
+          BACKUP_REQUIRE_ENCRYPTION=false
           EOF
 
       - name: docker compose up
@@ -168,7 +170,7 @@ jobs:
       - name: Browser test — first click on «Emitir fatura» toast (#268)
         env:
           BASE_URL: http://oficinaos.test:4000
-          DATABASE_URL: postgresql://reparilo:reparilo@localhost:5432/reparilo
+          DATABASE_URL: postgresql://oficinaos:oficinaos@localhost:5432/oficinaos
           SEED_ADMIN_PASSWORD: ci-smoke-admin-password-123
           E2E_DISPOSABLE: "1"
         run: bun scripts/e2e-pos-invoice-click.ts
@@ -176,7 +178,7 @@ jobs:
       - name: Browser test — ai-inbox conversation controls (#316)
         env:
           BASE_URL: http://oficinaos.test:4000
-          DATABASE_URL: postgresql://reparilo:reparilo@localhost:5432/reparilo
+          DATABASE_URL: postgresql://oficinaos:oficinaos@localhost:5432/oficinaos
           SEED_ADMIN_PASSWORD: ci-smoke-admin-password-123
           E2E_DISPOSABLE: "1"
         run: bun scripts/e2e-inbox-conversation.ts
@@ -205,9 +207,9 @@ jobs:
       postgres:
         image: postgres:16-alpine
         env:
-          POSTGRES_USER: reparilo
-          POSTGRES_PASSWORD: reparilo_test
-          POSTGRES_DB: reparilo_test
+          POSTGRES_USER: oficinaos
+          POSTGRES_PASSWORD: oficinaos_test
+          POSTGRES_DB: oficinaos_test
         ports:
           - 5432:5432
         options: >-
@@ -216,7 +218,7 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     env:
-      PGPASSWORD: reparilo_test
+      PGPASSWORD: oficinaos_test
     steps:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
@@ -227,10 +229,10 @@ jobs:
       - name: Apply migrations
         run: bun run db:migrate-deploy
         env:
-          DATABASE_URL: postgresql://reparilo:reparilo_test@localhost:5432/reparilo_test
+          DATABASE_URL: postgresql://oficinaos:oficinaos_test@localhost:5432/oficinaos_test
       - name: Seed data to verify on restore
         run: |
-          psql --host=localhost --username=reparilo --dbname=reparilo_test \
+          psql --host=localhost --username=oficinaos --dbname=oficinaos_test \
             --command="CREATE TABLE backup_probe (id serial primary key, marker text);" \
             --command="INSERT INTO backup_probe (marker) VALUES ('round-trip-marker');" \
             --command="INSERT INTO users(id, username, email, password, role, \"isActive\", \"createdAt\", \"updatedAt\") VALUES ('backup-user', 'backupuser', 'backup@example.invalid', 'not-a-real-password', 'TECHNICIAN', true, now(), now());" \
@@ -301,7 +303,7 @@ jobs:
           BACKUP_DIR=/tmp/backups HEARTBEAT_DIR=/tmp/heartbeat \
             BACKUP_REMOTE_ENABLED=true BACKUP_REQUIRE_ENCRYPTION=true \
             BACKUP_ONCE_PER_DAY=true \
-            PGHOST=localhost PGUSER=reparilo PGDATABASE=reparilo_test \
+            PGHOST=localhost PGUSER=oficinaos PGDATABASE=oficinaos_test \
             bash scripts/db-backup.sh
           test -f /tmp/heartbeat/last-backup.txt
           echo "heartbeat: $(cat /tmp/heartbeat/last-backup.txt)"
@@ -319,20 +321,20 @@ jobs:
           BACKUP_DIR=/tmp/backups HEARTBEAT_DIR=/tmp/heartbeat \
             BACKUP_REMOTE_ENABLED=true BACKUP_REQUIRE_ENCRYPTION=true \
             BACKUP_ONCE_PER_DAY=true \
-            PGHOST=localhost PGUSER=reparilo PGDATABASE=reparilo_test \
+            PGHOST=localhost PGUSER=oficinaos PGDATABASE=oficinaos_test \
             bash scripts/db-backup.sh | tee /tmp/backup-second.log
           grep -q 'já existe um backup concluído hoje' /tmp/backup-second.log
           after="$(rclone lsf pontobackup:oficinaos-backups --include 'oficinaos-*.dump.age' | wc -l)"
           echo "objects before/after idempotent rerun: $before/$after"
           [ "$before" = "$after" ]
           BACKUP_DIR=/tmp/restore-check HEARTBEAT_DIR=/tmp/restore-check-heartbeat \
-            PGHOST=localhost PGUSER=reparilo \
+            PGHOST=localhost PGUSER=oficinaos \
             bash scripts/db-restore-check.sh
           test -f /tmp/restore-check-heartbeat/last-restore-check.txt
           echo "restore check: $(cat /tmp/restore-check-heartbeat/last-restore-check.txt)"
       - name: Wipe the database
         run: |
-          psql --host=localhost --username=reparilo --dbname=reparilo_test \
+          psql --host=localhost --username=oficinaos --dbname=oficinaos_test \
             --set=ON_ERROR_STOP=1 \
             --command="DROP SCHEMA public CASCADE; CREATE SCHEMA public;"
       - name: Restore from the encrypted off-site copy and verify
@@ -344,9 +346,9 @@ jobs:
           age -d -i /tmp/ponto-backup-age-key.txt -o /tmp/offsite/backup.dump /tmp/offsite/backup.dump.age
           chmod 600 /tmp/offsite/backup.dump
           RESTORE_AUTO_CONFIRM=1 BACKUP_DIR=/tmp/backups \
-            PGHOST=localhost PGUSER=reparilo PGDATABASE=reparilo_test \
+            PGHOST=localhost PGUSER=oficinaos PGDATABASE=oficinaos_test \
             bash scripts/db-restore.sh /tmp/offsite/backup.dump
-          COUNT=$(psql --host=localhost --username=reparilo --dbname=reparilo_test \
+          COUNT=$(psql --host=localhost --username=oficinaos --dbname=oficinaos_test \
             --tuples-only --no-align \
             --command="SELECT count(*) FROM backup_probe WHERE marker = 'round-trip-marker';")
           echo "probe rows after encrypted off-site restore: $COUNT"
@@ -356,7 +358,7 @@ jobs:
         # arranque que os repõe. Sem este passo a purga ficava morta
         # depois de qualquer restore.
         env:
-          DATABASE_URL: postgresql://reparilo:reparilo_test@localhost:5432/reparilo_test
+          DATABASE_URL: postgresql://oficinaos:oficinaos_test@localhost:5432/oficinaos_test
         run: |
           # Derrubar o papel primeiro: os papéis são cluster-level e
           # sobrevivem ao DROP SCHEMA — sem isto a criação do papel no
@@ -364,7 +366,7 @@ jobs:
           # Sem || true: se o DROP falhar (objetos dependentes) o passo
           # falha — senão o provisioning reutilizava o papel existente e
           # a criação continuava por testar em silêncio.
-          psql --host=localhost --username=reparilo --dbname=reparilo_test \
+          psql --host=localhost --username=oficinaos --dbname=oficinaos_test \
             --set=ON_ERROR_STOP=1 \
             --command="DROP ROLE IF EXISTS oficinaos_ponto_purge;"
           bun run provision:ponto-purge

@@ -826,6 +826,8 @@ model JobQuote {
   amount       Decimal     @db.Decimal(10, 2)
   note         String?     @db.Text
   status       QuoteStatus @default(SENT)
+  /// Single-use capability token for public quote responses. Cleared atomically on reply.
+  respondToken String?     @unique
   sentAt       DateTime    @default(now()) @db.Timestamptz
   respondedAt  DateTime?   @db.Timestamptz
   responseNote String?     @db.Text

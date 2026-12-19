@@ -216,15 +216,51 @@ async function seedJobRepairs(
   }
 }
 
-function buildJobListWhere(query: JobListQueryInput): Prisma.JobWhereInput {
+/** Viewer scope for job list/detail visibility (TECHNICIAN = own jobs only). */
+export interface JobViewerScope {
+  role: RoleType;
+  userId: string;
+}
+
+/**
+ * TECHNICIAN sees only jobs assigned to them. OWNER / FRONT_DESK see the
+ * whole shop queue and may optionally filter with `technicianId`.
+ */
+export function applyJobViewerScope(
+  where: Prisma.JobWhereInput,
+  scope: JobViewerScope | undefined,
+  queryTechnicianId?: string
+): Prisma.JobWhereInput {
+  if (scope?.role === Role.TECHNICIAN) {
+    where.technicianId = scope.userId;
+    return where;
+  }
+  if (queryTechnicianId) {
+    where.technicianId = queryTechnicianId;
+  }
+  return where;
+}
+
+export function canViewJobAsTechnician(
+  job: { technicianId: string | null },
+  scope: JobViewerScope | undefined
+): boolean {
+  if (!scope || scope.role !== Role.TECHNICIAN) {
+    return true;
+  }
+  return job.technicianId === scope.userId;
+}
+
+function buildJobListWhere(
+  query: JobListQueryInput,
+  scope?: JobViewerScope
+): Prisma.JobWhereInput {
   const { imei, search, status, technicianId } = query;
   const where: Prisma.JobWhereInput = {};
   if (status) {
     where.status = status as Prisma.EnumJobStatusFilter<"Job">;
   }
-  if (technicianId) {
-    where.technicianId = technicianId;
-  }
+  applyJobViewerScope(where, scope, technicianId);
   if (search) {
     where.OR = [
       { jobCode: { contains: search, mode: "insensitive" } },
@@ -243,10 +279,14 @@ function buildJobListWhere(query: JobListQueryInput): Prisma.JobWhereInput {
   return where;
 }
 
-export async function list(prisma: PrismaClient, query: JobListQueryInput) {
+export async function list(
+  prisma: PrismaClient,
+  query: JobListQueryInput,
+  scope?: JobViewerScope
+) {
   const { cursor, limit } = query;
 
-  const where = buildJobListWhere(query);
+  const where = buildJobListWhere(query, scope);
   if (cursor) {
     where.id = { lt: cursor };
   }
@@ -298,7 +338,11 @@ export async function list(prisma: PrismaClient, query: JobListQueryInput) {
   return { jobs, nextCursor, totalCount };
 }
 
-export async function getById(prisma: PrismaClient, id: string) {
+export async function getById(
+  prisma: PrismaClient,
+  id: string,
+  scope?: JobViewerScope
+) {
   const [job, deliveredTransitions] = await Promise.all([
     jobFindUnique(prisma, id, JOB_INCLUDE),
     auditFindMany(
@@ -313,6 +357,9 @@ export async function getById(prisma: PrismaClient, id: string) {
     ),
   ]);
   if (!job) {
+    return null;
+  }
+  if (!canViewJobAsTechnician(job, scope)) {
     return null;
   }
 
@@ -1639,6 +1686,7 @@ const LOOKUP_INCLUDE_QUOTES = {
     amount: true,
     note: true,
     status: true,
+    respondToken: true,
     sentAt: true,
     respondedAt: true,
     responseNote: true,
@@ -1729,6 +1777,7 @@ async function buildJobLookupPayload(
       amount: { toNumber: () => number };
       note: string | null;
       status: string;
+      respondToken?: string | null;
       sentAt: Date;
       respondedAt: Date | null;
       responseNote: string | null;
@@ -1829,6 +1878,11 @@ async function buildJobLookupPayload(
           amount: latestQuote.amount.toNumber(),
           note: latestQuote.note,
           status: latestQuote.status,
+          // Only expose the single-use token while the quote is still
+          // answerable — after a reply it is null and omitted.
+          ...(latestQuote.status === "SENT" && latestQuote.respondToken
+            ? { respondToken: latestQuote.respondToken }
+            : {}),
           sentAt: latestQuote.sentAt,
           respondedAt: latestQuote.respondedAt,
           responseNote: latestQuote.responseNote,

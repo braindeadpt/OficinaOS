@@ -17,6 +17,7 @@ import { startOverdueScheduler } from "./jobs/overdue-scheduler.js";
 import { startPickupReminderScheduler } from "./jobs/pickup-reminder-scheduler.js";
 import { startPontoPurgeScheduler } from "./jobs/ponto-purge-scheduler.js";
 import { startPontoReminderScheduler } from "./jobs/ponto-reminder-scheduler.js";
+import { AdvisoryLockKey, withAdvisoryLock } from "./lib/advisory-lock.js";
 import { startMdnsResponder } from "./lib/mdns.js";
 import { isFileRequestPath } from "./lib/spa-fallback.js";
 import { cacheControlFor } from "./lib/static-cache.js";
@@ -223,23 +224,29 @@ syncDeviceCatalogIfStale(app.prisma).catch((err) => {
 });
 const CLEANUP_INTERVAL_MS = 15 * 60 * 1000;
 const runCleanup = () =>
-  Promise.all([
-    cleanupReadNotifications(app.prisma).catch((err) => {
-      app.log.error(err, "Notification cleanup error");
-    }),
-    cleanupOldAuditLogs(app.prisma).catch((err) => {
-      app.log.error(err, "Audit log cleanup error");
-    }),
-    cleanupBotInboundReceipts(app.prisma, app.log).catch((err) => {
-      app.log.error(err, "Bot receipt cleanup error");
-    }),
-    purgeExpiredTradeInDocuments(app.prisma).catch((err) => {
-      app.log.error(err, "Trade-in document purge error");
-    }),
-    cleanupExpiredImportLineage(app.prisma).catch((err) => {
-      app.log.error(err, "Import lineage cleanup error");
-    }),
-  ]);
+  withAdvisoryLock(app.prisma, AdvisoryLockKey.CLEANUP, () =>
+    Promise.all([
+      cleanupReadNotifications(app.prisma).catch((err) => {
+        app.log.error(err, "Notification cleanup error");
+      }),
+      cleanupOldAuditLogs(app.prisma).catch((err) => {
+        app.log.error(err, "Audit log cleanup error");
+      }),
+      cleanupBotInboundReceipts(app.prisma, app.log).catch((err) => {
+        app.log.error(err, "Bot receipt cleanup error");
+      }),
+      purgeExpiredTradeInDocuments(app.prisma).catch((err) => {
+        app.log.error(err, "Trade-in document purge error");
+      }),
+      cleanupExpiredImportLineage(app.prisma).catch((err) => {
+        app.log.error(err, "Import lineage cleanup error");
+      }),
+    ])
+  ).then((lock) => {
+    if (!lock.acquired) {
+      app.log.debug("Cleanup skipped — another instance holds the lock");
+    }
+  });
 const cleanupHandle = setInterval(runCleanup, CLEANUP_INTERVAL_MS);
 if (cleanupHandle.unref) {
   cleanupHandle.unref();
@@ -250,9 +257,19 @@ runCleanup();
 // de 24 h são apagados e registos sem ficheiro produzem aviso no log.
 const RECONCILE_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const runDocumentReconcile = () =>
-  reconcileTradeInDocuments(app.prisma, app.log).catch((err) => {
-    app.log.error(err, "Trade-in document reconcile error");
-  });
+  withAdvisoryLock(app.prisma, AdvisoryLockKey.TRADE_IN_DOC_RECONCILE, () =>
+    reconcileTradeInDocuments(app.prisma, app.log)
+  )
+    .then((lock) => {
+      if (!lock.acquired) {
+        app.log.debug(
+          "Trade-in document reconcile skipped — another instance holds the lock"
+        );
+      }
+    })
+    .catch((err) => {
+      app.log.error(err, "Trade-in document reconcile error");
+    });
 const reconcileHandle = setInterval(
   runDocumentReconcile,
   RECONCILE_INTERVAL_MS
@@ -275,7 +292,14 @@ const reconcileTasks = async () => {
   }
   tasksRunning = true;
   try {
-    await applyTaskRules(app.prisma);
+    const lock = await withAdvisoryLock(
+      app.prisma,
+      AdvisoryLockKey.TASK_RECONCILE,
+      () => applyTaskRules(app.prisma)
+    );
+    if (!lock.acquired) {
+      app.log.debug("Task reconcile skipped — another instance holds the lock");
+    }
   } catch (err) {
     app.log.error({ err }, "Task automation failed; will retry");
   } finally {

@@ -1,4 +1,5 @@
 import type { PrismaClient } from "@generated/client";
+import { Role } from "@shared/constants/roles";
 import {
   WORKFLOW_PERMISSIONS,
   type WorkflowType,
@@ -69,6 +70,15 @@ export async function authorizeWorkflow(
     throw new AppError("FORBIDDEN");
   }
   await findWorkflowRecord(req.server.prisma, type, id);
+  if (type === "JOB" && id && getRole(req) === Role.TECHNICIAN) {
+    const job = await req.server.prisma.job.findFirst({
+      where: { id, technicianId: getUserId(req) },
+      select: { id: true },
+    });
+    if (!job) {
+      throw new AppError("NOT_FOUND");
+    }
+  }
   if (type === "RETURN") {
     const shop = await req.server.auth.api.userHasPermission({
       body: { role: getRole(req), permissions: { returns: ["viewShop"] } },

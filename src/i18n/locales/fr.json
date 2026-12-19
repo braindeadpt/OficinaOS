@@ -614,6 +614,7 @@
     "quote_not_found": "Citation introuvable",
     "quote_already_responded": "Cette citation a déjà reçu une réponse",
     "quote_superseded": "Ce devis n'est plus d'actualité — une version plus récente a été envoyée",
+    "quote_token_invalid": "Ce lien de devis n'est plus valide — demandez un nouveau devis à la boutique",
     "send_quote": "Échec de l'envoi du devis",
     "fetch_quotes": "Échec du chargement des devis",
     "respond_quote": "Impossible d'envoyer votre réponse. Veuillez réessayer.",

@@ -7,7 +7,11 @@ function buildApp(canEditSettings: boolean) {
   const app = Fastify();
   const findMany = vi.fn(async () => []);
   app.decorate("prisma", {
-    job: { findUnique: vi.fn(async () => ({ id: "j1" })) },
+    job: {
+      findUnique: vi.fn(async () => ({ id: "j1" })),
+      findFirst: vi.fn(async () => ({ id: "j1" })),
+    },
+    returnClaim: { findMany: vi.fn(async () => []) },
     taskRule: { findMany },
     workshopTask: { findMany },
   } as never);

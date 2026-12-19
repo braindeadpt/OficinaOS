@@ -12,7 +12,10 @@ function buildApp({
   catalog = true,
 } = {}) {
   const prisma = {
-    job: { findUnique: vi.fn(async () => ({ id: "j1" })) },
+    job: {
+      findUnique: vi.fn(async () => ({ id: "j1" })),
+      findFirst: vi.fn(async () => ({ id: "j1" })),
+    },
     supplier: { findUnique: vi.fn(async () => ({ id: "s1" })) },
     returnClaim: {
       findMany: vi.fn(async () => [{ id: "visible-claim" }]),
@@ -143,9 +146,22 @@ describe("multi-module workflow permissions", () => {
               "CUSTOMER",
             ],
           },
-          OR: [
-            { entityType: { not: "RETURN" } },
-            { entityType: "RETURN", entityId: { in: ["visible-claim"] } },
+          AND: [
+            {
+              OR: [
+                { entityType: { not: "RETURN" } },
+                {
+                  entityType: "RETURN",
+                  entityId: { in: ["visible-claim"] },
+                },
+              ],
+            },
+            {
+              OR: [
+                { entityType: { not: "JOB" } },
+                { entityType: "JOB", job: { technicianId: "u1" } },
+              ],
+            },
           ],
         }),
       })

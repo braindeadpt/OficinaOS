@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { NotifyChannel, OutboxStatus } from "@generated/client";
 import { AppError } from "@shared/errors/app-error.js";
 import { resolveShopTimezone } from "../../shared/timezones";
+import { AdvisoryLockKey, withAdvisoryLock } from "../lib/advisory-lock.js";
 import { decryptSecret } from "../lib/crypto.js";
 import { findCustomerByPhone } from "../repositories/customer.repository.js";
 import {
@@ -1093,39 +1094,50 @@ export async function processOutbox(prisma: DbClient): Promise<void> {
   }
   isProcessing = true;
   try {
-    const pending = await findManyOutboxEntries(
+    const lock = await withAdvisoryLock(
       prisma,
-      {
-        status: OutboxStatus.QUEUED,
-        OR: [{ nextRetryAt: null }, { nextRetryAt: { lte: new Date() } }],
-      },
-      { createdAt: "asc" },
-      10
+      AdvisoryLockKey.NOTIFICATION_OUTBOX,
+      async () => {
+        const pending = await findManyOutboxEntries(
+          prisma,
+          {
+            status: OutboxStatus.QUEUED,
+            OR: [{ nextRetryAt: null }, { nextRetryAt: { lte: new Date() } }],
+          },
+          { createdAt: "asc" },
+          10
+        );
+
+        if (pending.length === 0) {
+          return;
+        }
+
+        const shopSettings = await findShopSettingsUnique(prisma);
+        const configs: ChannelConfigs = {
+          sms: getSmsConfig(shopSettings),
+          whatsapp: shopSettings ? resolveWhatsAppChannel(shopSettings) : null,
+        };
+        // Sem canal disponível (não configurado OU sem entitlement) não há
+        // early return: as entradas passam pelo processEntry e são
+        // canceladas definitivamente — re-selecioná-las QUEUED a cada poll
+        // mantinha-as vivas para sempre após uma revogação do módulo.
+        const countryCode = shopSettings?.countryCode ?? "PT";
+
+        for (const entry of pending) {
+          await processEntry(
+            prisma,
+            entry,
+            configs,
+            countryCode,
+            shopSettings?.phone ?? null,
+            shopSettings
+          );
+        }
+      }
     );
-
-    if (pending.length === 0) {
-      return;
-    }
-
-    const shopSettings = await findShopSettingsUnique(prisma);
-    const configs: ChannelConfigs = {
-      sms: getSmsConfig(shopSettings),
-      whatsapp: shopSettings ? resolveWhatsAppChannel(shopSettings) : null,
-    };
-    // Sem canal disponível (não configurado OU sem entitlement) não há
-    // early return: as entradas passam pelo processEntry e são
-    // canceladas definitivamente — re-selecioná-las QUEUED a cada poll
-    // mantinha-as vivas para sempre após uma revogação do módulo.
-    const countryCode = shopSettings?.countryCode ?? "PT";
-
-    for (const entry of pending) {
-      await processEntry(
-        prisma,
-        entry,
-        configs,
-        countryCode,
-        shopSettings?.phone ?? null,
-        shopSettings
+    if (!lock.acquired) {
+      logger.debug(
+        "Outbox poll skipped — another instance holds the advisory lock"
       );
     }
   } finally {
