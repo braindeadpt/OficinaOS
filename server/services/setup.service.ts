@@ -71,6 +71,21 @@ export function isSetupAllowed(
   return isLoopbackRequest(req) || setupTokenMatches(token, expectedToken);
 }
 
+/** Prefer `x-setup-token` over body/query so the secret stays out of URLs/logs. */
+export function resolveSetupToken(
+  req: Pick<SetupRequestInfo, "headers">,
+  bodyOrQueryToken?: string
+): string | undefined {
+  const header = req.headers["x-setup-token"];
+  if (typeof header === "string" && header.length > 0) {
+    return header;
+  }
+  if (Array.isArray(header) && typeof header[0] === "string") {
+    return header[0];
+  }
+  return bodyOrQueryToken;
+}
+
 export async function isSetupNeeded(
   prisma: Pick<PrismaClient, "user">
 ): Promise<boolean> {

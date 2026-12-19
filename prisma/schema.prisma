@@ -806,6 +806,7 @@ model IntakeRequest {
   updatedAt     DateTime            @updatedAt @db.Timestamptz
 
   @@index([status, createdAt])
+  @@index([jobId])
   @@map("intake_requests")
 }
 
@@ -1403,6 +1404,7 @@ model NotificationOutbox {
 
   @@index([status, createdAt])
   @@index([status, nextRetryAt])
+  @@index([jobId])
   @@map("notification_outbox")
 }
 
@@ -1984,6 +1986,8 @@ model TradeIn {
   stockMovements StockMovement[]
 
   @@index([status, createdAt])
+  @@index([customerId])
+  @@index([createdById])
   @@map("trade_ins")
 }
 
@@ -2310,6 +2314,8 @@ model WorkshopTask {
   @@index([jobId])
   @@index([completedAt, scheduledAt])
   @@index([entityType, entityId])
+  @@index([assigneeId])
+  @@index([createdById])
   @@map("workshop_tasks")
 }
 
@@ -2673,6 +2679,7 @@ model InboxConversation {
   @@index([status, lastMessageAt])
   @@index([assignedToId])
   @@index([channel, lastMessageAt])
+  @@index([customerId])
   @@map("inbox_conversations")
 }
 

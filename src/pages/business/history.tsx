@@ -55,7 +55,7 @@ function HistoryContent({
         setMessages((old) => (cursor ? [...old, ...data.data] : data.data));
         setNext(data.nextCursor);
       } catch {
-        toast.error(t("tasks.failed"));
+        toast.error(t("business.failed"));
       }
     },
     [entityType, entityId, t]
@@ -119,7 +119,7 @@ function IdentityEditor({ supplierId }: { supplierId: string }) {
             ?.customerId ?? ""
         );
       })
-      .catch(() => toast.error(t("tasks.failed")));
+      .catch(() => toast.error(t("business.failed")));
   }, [supplierId, t]);
   return (
     <section className="my-4 space-y-2 rounded-xl bg-surface-container-low p-4">
@@ -147,7 +147,7 @@ function IdentityEditor({ supplierId }: { supplierId: string }) {
             });
             toast.success(t("business.saved"));
           } catch {
-            toast.error(t("tasks.failed"));
+            toast.error(t("business.failed"));
           } finally {
             setBusy(false);
           }

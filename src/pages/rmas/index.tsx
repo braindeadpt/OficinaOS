@@ -94,27 +94,34 @@ function RmaModal({
 
   return (
     <div
+      aria-labelledby="rma-dialog-title"
       aria-modal="true"
       className="fixed inset-0 z-[60] flex items-end sm:items-center sm:justify-center"
       role="dialog"
     >
       <button
-        aria-label={t("close_modal")}
+        aria-label={t("common.close")}
         className="absolute inset-0 bg-overlay"
         onClick={onClose}
         type="button"
       />
       <div className="modal-surface relative z-10 flex max-h-[85vh] w-full flex-col overflow-hidden rounded-b-none bg-surface-container-lowest shadow-2xl sm:max-h-[80vh] sm:max-w-md sm:rounded-xl">
         <div className="flex items-center justify-between px-6 py-4">
-          <h2 className="font-bold font-headline text-lg text-on-surface">
+          <h2
+            className="font-bold font-headline text-lg text-on-surface"
+            id="rma-dialog-title"
+          >
             {t("rmas.add")}
           </h2>
           <button
+            aria-label={t("common.close")}
             className="flex h-10 w-10 items-center justify-center rounded-full text-outline hover:bg-surface-container-high"
             onClick={onClose}
             type="button"
           >
-            <span className="material-symbols-outlined">close</span>
+            <span aria-hidden="true" className="material-symbols-outlined">
+              close
+            </span>
           </button>
         </div>
         <form

@@ -18,16 +18,20 @@ import { addCalendarDays } from "../utils/time-range.js";
 import { computeReceiptMoney } from "./balance.service.js";
 import { bundledIntakeTermsText } from "./intake-terms.service.js";
 
+/**
+ * Tracking QR for receipts/labels. New codes omit `?phone4=` so a scanned
+ * ticket alone cannot skip the last-4 proof on the public form. Legacy
+ * tickets that already embed phone4 remain valid via the tracking page.
+ */
 export async function generateTrackingQr(
   jobCode: string,
   baseUrl: string,
-  phone4?: string
+  _phone4?: string
 ): Promise<Buffer | null> {
   if (!baseUrl) {
     return null;
   }
-  const query = phone4 ? `?phone4=${encodeURIComponent(phone4)}` : "";
-  return await QRCode.toBuffer(`${baseUrl}/tracking/${jobCode}${query}`, {
+  return await QRCode.toBuffer(`${baseUrl}/tracking/${jobCode}`, {
     type: "png",
     width: 200,
   });

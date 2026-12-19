@@ -84,33 +84,39 @@ async function writeSaleStockMovements(
   items: PreparedSaleItem[],
   userId: string
 ): Promise<void> {
-  for (const item of items) {
-    if (!item.partId) {
-      continue;
-    }
-    await createStockMovement(tx, {
-      balanceAfter: item.balanceAfter,
-      createdById: userId,
-      partId: item.partId,
-      quantity: -item.quantity,
-      type: "CONSUMPTION",
-    });
-  }
+  // Parallel creates after sequential decrements — each line already has
+  // its balanceAfter; createMany is avoided so partLifetimeId stays via
+  // the repository helper and existing unit mocks keep working.
+  await Promise.all(
+    items
+      .filter((item) => item.partId)
+      .map((item) =>
+        createStockMovement(tx, {
+          balanceAfter: item.balanceAfter,
+          createdById: userId,
+          partId: item.partId as string,
+          quantity: -item.quantity,
+          type: "CONSUMPTION",
+        })
+      )
+  );
 }
 
 async function claimTradeInsForSale(
   tx: Parameters<Parameters<PrismaClient["$transaction"]>[0]>[0],
   tradeInIds: string[]
 ): Promise<void> {
-  for (const tradeInId of tradeInIds) {
-    const claimed = await tx.tradeIn.updateMany({
-      data: { status: "SOLD" },
-      where: { id: tradeInId, status: "PURCHASED" },
-    });
-    if (claimed.count === 0) {
-      throw new AppError("TRADE_IN_INVALID_STATE");
-    }
-  }
+  await Promise.all(
+    tradeInIds.map(async (tradeInId) => {
+      const claimed = await tx.tradeIn.updateMany({
+        data: { status: "SOLD" },
+        where: { id: tradeInId, status: "PURCHASED" },
+      });
+      if (claimed.count === 0) {
+        throw new AppError("TRADE_IN_INVALID_STATE");
+      }
+    })
+  );
 }
 
 function resalePriceCents(value: unknown): number | null {

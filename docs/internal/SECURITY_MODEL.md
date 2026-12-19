@@ -67,6 +67,10 @@ Cloud/Market atrás de Cloudflare Tunnel + Caddy (o Caddy publica 80/443 — `do
 - **[utilizador — SECURITY.md OficinaOS]** Problemas que exigem acesso físico ao servidor self-hosted; instâncias self-hosted mal configuradas pelo operador (passwords fracas, BD exposta, falta de TLS); sugestões sem vulnerabilidade concreta.
 - **[utilizador — resposta 16/11]** A LAN da loja é de confiança: risco aceite, e ataques que exigem estar na LAN/Wi-Fi da loja (Shop App, página de teste do Diag) são baixa prioridade.
 - **[utilizador — SECURITY.md OficinaOS]** Relaxamento HTTP para LAN de confiança (sem HSTS, cookies não-`Secure`) é intencional (`CLAUDE.md`).
+- **Shop App — staff de confiança:** a instância é single-location; técnicos e balcão autenticados vêem a fila/trabalhos da loja inteira. Filtrar por `technicianId` (isolamento multi-técnico) é uma decisão de produto futura — não faz parte do modelo actual. O RBAC limita *acções* (ex.: catálogo, caixa), não a visibilidade por técnico.
+- **Cookies Secure / CSRF:** Better Auth liga `useSecureCookies` a `APP_URL` (process-global; prefixo `__Secure-`). Em LAN HTTPS o rewrite `secureCookieForHttps` no `onSend` marca cookies Secure quando o pedido chegou por TLS, sem inverter Better Auth por pedido. `APP_URL` deve reflectir o esquema público permanente da loja.
+- **QR de tracking:** recibos/etiquetas novos omitem `?phone4=` no QR; o cliente introduz os últimos 4 dígitos no formulário. Links WhatsApp/SMS para o próprio telefone do cliente podem continuar a incluir phone4. Um `respondToken` single-use por orçamento fica para decisão de produto/schema.
+- **Backups:** `BACKUP_REQUIRE_ENCRYPTION` não deve ser forçado em instalações existentes sem chave `age` — preferir em *novas* instalações e documentar no guia de ops.
 
 ## 8. Questões em aberto
 

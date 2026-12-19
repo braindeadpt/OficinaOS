@@ -42,11 +42,9 @@ export async function generateJobCode(prisma: PrismaClient): Promise<{
   const seq = String(
     typeof allocated === "string" ? Number.parseInt(allocated, 10) : allocated
   ).padStart(6, "0");
-  const suffix = crypto
-    .randomBytes(2)
-    .toString("hex")
-    .slice(0, 3)
-    .toUpperCase();
+  // 8 hex chars (~32 bits) after the public year+sequence. Older codes used
+  // a 3-char suffix; lookups still accept both via flexible JOB_CODE_RE.
+  const suffix = crypto.randomBytes(4).toString("hex").toUpperCase();
   const jobCode = `REP-${year}-${seq}-${suffix}`;
 
   return { jobCode, accessCode };

@@ -149,7 +149,7 @@ export default function BusinessPage({ module }: { module: Module }) {
         setEntries((old) => (next ? [...old, ...data.data] : data.data));
         setCursor(data.nextCursor);
       } catch {
-        toast.error(t("tasks.failed"));
+        toast.error(t("business.failed"));
       }
     },
     [module, customerId, supplierId, recordId, t]
@@ -165,7 +165,7 @@ export default function BusinessPage({ module }: { module: Module }) {
     api
       .get("/business/parties")
       .then(({ data }) => setParties(data))
-      .catch(() => toast.error(t("tasks.failed")));
+      .catch(() => toast.error(t("business.failed")));
   }, [load, module, customerId, supplierId, t]);
   const save = async (event: FormEvent) => {
     event.preventDefault();
@@ -192,7 +192,7 @@ export default function BusinessPage({ module }: { module: Module }) {
       });
       await load();
     } catch {
-      toast.error(t("tasks.failed"));
+      toast.error(t("business.failed"));
     } finally {
       setBusy(false);
     }

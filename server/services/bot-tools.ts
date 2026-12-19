@@ -84,7 +84,8 @@ export interface BotToolResult {
   result: unknown;
 }
 
-const JOB_CODE_RE = /^REP-\d{4}-\d{6}-[A-Z0-9]{3}$/i;
+// Suffix length grew from 3 → 8 hex; keep accepting legacy 3-char codes.
+const JOB_CODE_RE = /^REP-\d{4}-\d{6}-[A-Z0-9]{3,8}$/i;
 
 function notFound(): BotToolResult {
   // Same shape for "doesn't exist" and "belongs to another customer" —

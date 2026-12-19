@@ -3421,12 +3421,16 @@
   "ai_provider_hint": "Changing provider requires its own API key. You can also configure an OpenAI-compatible endpoint.",
   "ai_custom_provider": "Other compatible provider",
   "ai_gemini_hint": "Gemini has a limited free tier for eligible models and accounts. Requires your own API key; quotas and terms apply. Review Google’s data-use terms before sending customer data.",
+  "purchase_orders": {
+    "failed": "Could not save or load purchase orders."
+  },
   "business": {
     "manage_states": "Manage statuses",
     "tickets": "Support tickets",
     "messages": "Messages",
     "agreements": "Commissions, licences and retainers",
     "add": "Add record",
+    "failed": "Could not save or load business data.",
     "empty": "No records found.",
     "manual_channels": "Manual message capture and drafts. Saving does not send a message. Email, Facebook, Instagram, Messenger, WhatsApp and SMS accounts are not connected to this inbox yet.",
     "agreement_hint": "Track agreements and renewal dates. This does not bill customers, renew subscriptions or store licence secrets.",

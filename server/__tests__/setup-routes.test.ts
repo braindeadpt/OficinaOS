@@ -6,6 +6,7 @@ import { setupRoutes } from "../routes/setup.js";
 import {
   deriveIdentity,
   isLoopbackRequest,
+  resolveSetupToken,
   setupTokenMatches,
 } from "../services/setup.service.js";
 
@@ -296,6 +297,16 @@ describe("first-run setup routes", () => {
       expect(res.json()).toEqual({ needsSetup: true, allowed: true });
     });
 
+    it("reports allowed=true with x-setup-token header (preferred over query)", async () => {
+      const res = await buildApp().inject({
+        method: "GET",
+        url: "/api/setup/status",
+        remoteAddress: "192.168.1.50",
+        headers: { "x-setup-token": SETUP_TOKEN },
+      });
+      expect(res.json()).toEqual({ needsSetup: true, allowed: true });
+    });
+
     it("reports needsSetup=false once a user exists", async () => {
       mocks.userCount.mockResolvedValue(1);
       const res = await buildApp().inject({
@@ -325,6 +336,17 @@ describe("setup.service helpers", () => {
     expect(setupTokenMatches(`${SETUP_TOKEN}x`, SETUP_TOKEN)).toBe(false);
     expect(setupTokenMatches(undefined, SETUP_TOKEN)).toBe(false);
     expect(setupTokenMatches("", undefined)).toBe(false);
+  });
+
+  it("prefers x-setup-token header over body/query token", () => {
+    expect(
+      resolveSetupToken(
+        { headers: { "x-setup-token": "from-header" } },
+        "from-body"
+      )
+    ).toBe("from-header");
+    expect(resolveSetupToken({ headers: {} }, "from-body")).toBe("from-body");
+    expect(resolveSetupToken({ headers: {} })).toBeUndefined();
   });
 
   it("derives username/email from either form of login", () => {

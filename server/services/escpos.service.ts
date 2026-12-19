@@ -9,7 +9,6 @@ import { addCalendarDays } from "../utils/time-range.js";
 import { computeReceiptMoney } from "./balance.service.js";
 import {
   fmtMoneyPlain,
-  phone4Of,
   type ReceiptStrings,
   receiptStrings,
   receiptTermsText,
@@ -112,16 +111,12 @@ class Ticket {
   }
 }
 
-function trackingUrl(
-  jobCode: string,
-  baseUrl: string,
-  phone?: string
-): string | null {
+/** ESC/POS tracking URL — job code only; customer types last-4 on the form. */
+function trackingUrl(jobCode: string, baseUrl: string): string | null {
   if (!baseUrl) {
     return null;
   }
-  const query = phone ? `?phone4=${encodeURIComponent(phone)}` : "";
-  return `${baseUrl}/tracking/${jobCode}${query}`;
+  return `${baseUrl}/tracking/${jobCode}`;
 }
 
 function shopHeader(t: Ticket, settings: ShopSettings | null): void {
@@ -319,11 +314,7 @@ export async function buildJobReceiptEscPos(
       await termsProvenanceLine(job, s)
     );
   }
-  const url = trackingUrl(
-    job.jobCode,
-    settings?.trackingBaseUrl || baseUrl,
-    phone4Of(job.customer.phone)
-  );
+  const url = trackingUrl(job.jobCode, settings?.trackingBaseUrl || baseUrl);
   if (prefs.showQr && url) {
     t.segments.push(ALIGN_CENTER);
     t.text(`\n${s.scanQr}\n`);

@@ -82,19 +82,37 @@ export const businessRoutes: FastifyPluginAsync = (app) => {
           permissions: { parts: ["viewCatalog"] },
         },
       });
-      const customers = await app.prisma.customer.findMany({
-        select: { id: true, name: true },
-        orderBy: { name: "asc" },
-        take: 1000,
-      });
-      const suppliers = allowed.success
-        ? await app.prisma.supplier.findMany({
-            select: { id: true, name: true, customerId: true },
-            orderBy: { name: "asc" },
-            take: 1000,
-          })
-        : [];
-      return { customers, suppliers };
+      const PARTIES_TAKE = 1000;
+      const [customerRows, supplierRows] = await Promise.all([
+        app.prisma.customer.findMany({
+          select: { id: true, name: true },
+          orderBy: { name: "asc" },
+          take: PARTIES_TAKE + 1,
+        }),
+        allowed.success
+          ? app.prisma.supplier.findMany({
+              select: { id: true, name: true, customerId: true },
+              orderBy: { name: "asc" },
+              take: PARTIES_TAKE + 1,
+            })
+          : Promise.resolve([]),
+      ]);
+      const customersTruncated = customerRows.length > PARTIES_TAKE;
+      const suppliersTruncated = supplierRows.length > PARTIES_TAKE;
+      const customers = customersTruncated
+        ? customerRows.slice(0, PARTIES_TAKE)
+        : customerRows;
+      const suppliers = suppliersTruncated
+        ? supplierRows.slice(0, PARTIES_TAKE)
+        : supplierRows;
+      return {
+        customers,
+        suppliers,
+        truncated: {
+          customers: customersTruncated,
+          suppliers: suppliersTruncated,
+        },
+      };
     }
   );
   app.put(

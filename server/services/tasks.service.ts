@@ -251,29 +251,29 @@ async function reconcileStatusRule(prisma: PrismaClient, rule: RuleData) {
     take: SCAN_PAGE,
     select: { id: true, jobId: true, createdAt: true },
   });
-  for (const log of logs) {
-    if (!log.jobId) {
-      continue;
-    }
-    await prisma.workshopTask.upsert({
-      where: { triggerKey: `${rule.id}:${log.jobId}` },
-      update: {},
-      create: {
-        triggerKey: `${rule.id}:${log.jobId}`,
-        title: rule.title,
-        notes: rule.notes,
-        jobId: log.jobId,
-        entityType: "JOB",
-        entityId: log.jobId,
-        assigneeId: rule.assigneeId,
-        priority: rule.priority,
-        nextTitle: rule.nextTitle,
-        nextDelayHours: rule.nextDelayHours,
-        createdById: rule.createdById,
-        scheduledAt: new Date(Date.now() + rule.delayHours * 3_600_000),
-      },
-    });
-  }
+  const withJob = logs.filter((log) => log.jobId);
+  await Promise.all(
+    withJob.map((log) =>
+      prisma.workshopTask.upsert({
+        where: { triggerKey: `${rule.id}:${log.jobId}` },
+        update: {},
+        create: {
+          triggerKey: `${rule.id}:${log.jobId}`,
+          title: rule.title,
+          notes: rule.notes,
+          jobId: log.jobId,
+          entityType: "JOB",
+          entityId: log.jobId,
+          assigneeId: rule.assigneeId,
+          priority: rule.priority,
+          nextTitle: rule.nextTitle,
+          nextDelayHours: rule.nextDelayHours,
+          createdById: rule.createdById,
+          scheduledAt: new Date(Date.now() + rule.delayHours * 3_600_000),
+        },
+      })
+    )
+  );
   const last = logs.at(-1);
   if (last) {
     await saveCursor(prisma, rule, last.createdAt, last.id);
@@ -324,9 +324,9 @@ async function reconcileWorkflowRule(prisma: PrismaClient, rule: RuleData) {
     orderBy: [{ updatedAt: "asc" }, { id: "asc" }],
     take: SCAN_PAGE,
   });
-  for (const record of records) {
-    await createWorkflowTask(prisma, rule, record);
-  }
+  await Promise.all(
+    records.map((record) => createWorkflowTask(prisma, rule, record))
+  );
   const last = records.at(-1);
   if (last) {
     await saveCursor(prisma, rule, last.updatedAt, last.id);

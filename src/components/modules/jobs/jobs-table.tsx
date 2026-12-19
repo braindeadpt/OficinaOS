@@ -28,7 +28,7 @@ export default function JobsTable({
 
   return (
     <div className="overflow-hidden rounded-lg border border-outline-variant bg-surface-container-lowest">
-      <div className="overflow-x-auto">
+      <div className="oos-scrollbar touch-pan-x overflow-x-auto overscroll-x-contain">
         <table className="w-full min-w-[640px] border-collapse text-start">
           <thead>
             <tr className="sticky top-0 z-[1] border-outline-variant border-b bg-surface-container-low">

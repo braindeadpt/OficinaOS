@@ -295,11 +295,12 @@ describe("changePassword session revocation", () => {
 });
 
 describe("WS origin guard", () => {
-  it("allows same-origin, configured and absent origins", () => {
-    // trustedOrigins derives from .env: APP_URL/API_URL/EXTRA_TRUSTED_ORIGINS.
-    // Whatever the env resolves to, an absent Origin (non-browser client)
-    // is allowed and a blatantly foreign origin is rejected.
+  it("allows absent Origin only without cookies; rejects foreign origins", () => {
+    // Non-browser tooling without a session cookie may omit Origin.
     expect(originAllowed(undefined)).toBe(true);
+    expect(originAllowed(undefined, undefined, false)).toBe(true);
+    // A stolen cookie + a client that omits Origin must not pass.
+    expect(originAllowed(undefined, undefined, true)).toBe(false);
     expect(originAllowed("https://evil.example.com")).toBe(false);
   });
 

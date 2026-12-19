@@ -13,21 +13,32 @@ type UpdateSupplierInput = z.infer<typeof updateSupplierSchema>;
 type CreateRmaInput = z.infer<typeof createSupplierRmaSchema>;
 type UpdateRmaInput = z.infer<typeof updateSupplierRmaSchema>;
 
-export function listSuppliers(
+const SUPPLIER_LIST_TAKE = 500;
+
+export async function listSuppliers(
   prisma: PrismaClient,
   opts: { search?: string; includeInactive?: boolean }
 ) {
-  return prisma.supplier.findMany({
-    where: {
-      ...(opts.includeInactive ? {} : { isActive: true }),
-      ...(opts.search
-        ? { name: { contains: opts.search, mode: "insensitive" } }
-        : {}),
-    },
+  const where = {
+    ...(opts.includeInactive ? {} : { isActive: true }),
+    ...(opts.search
+      ? { name: { contains: opts.search, mode: "insensitive" as const } }
+      : {}),
+  };
+  // Fetch one extra row to detect truncation without a separate COUNT.
+  const rows = await prisma.supplier.findMany({
+    where,
     orderBy: { name: "asc" },
     include: { _count: { select: { rmas: true } } },
-    take: 500,
+    take: SUPPLIER_LIST_TAKE + 1,
   });
+  const truncated = rows.length > SUPPLIER_LIST_TAKE;
+  const data = truncated ? rows.slice(0, SUPPLIER_LIST_TAKE) : rows;
+  return {
+    data,
+    total: truncated ? null : data.length,
+    truncated,
+  };
 }
 
 export function createSupplier(
@@ -82,16 +93,19 @@ export async function getSupplierDetail(prisma: PrismaClient, id: string) {
   return supplier;
 }
 
-export function listRmas(
+const RMA_LIST_TAKE = 500;
+
+export async function listRmas(
   prisma: PrismaClient,
   opts: { supplierId?: string; status?: string; jobId?: string }
 ) {
-  return prisma.supplierRma.findMany({
-    where: {
-      ...(opts.supplierId ? { supplierId: opts.supplierId } : {}),
-      ...(opts.jobId ? { jobId: opts.jobId } : {}),
-      ...(opts.status ? { status: opts.status as never } : {}),
-    },
+  const where = {
+    ...(opts.supplierId ? { supplierId: opts.supplierId } : {}),
+    ...(opts.jobId ? { jobId: opts.jobId } : {}),
+    ...(opts.status ? { status: opts.status as never } : {}),
+  };
+  const rows = await prisma.supplierRma.findMany({
+    where,
     orderBy: { createdAt: "desc" },
     include: {
       supplier: { select: { id: true, name: true } },
@@ -99,8 +113,11 @@ export function listRmas(
       part: { select: { id: true, name: true } },
       createdBy: { select: { id: true, name: true, username: true } },
     },
-    take: 500,
+    take: RMA_LIST_TAKE + 1,
   });
+  const truncated = rows.length > RMA_LIST_TAKE;
+  const data = truncated ? rows.slice(0, RMA_LIST_TAKE) : rows;
+  return { data, total: truncated ? null : data.length, truncated };
 }
 
 export async function createRma(

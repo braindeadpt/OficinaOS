@@ -284,6 +284,19 @@ export const routeSecurity: [string, RouteSecurityOverride][] = [
       },
     },
   ],
+  // LAN access-info (mDNS/IPs for /help QR). Useful on the shop LAN, but
+  // cheap recon from the public internet — tighter than the 300/min default.
+  [
+    "/api/public/access-info",
+    {
+      csrf: false,
+      rateLimit: {
+        keyGenerator: lookupKeyGenerator,
+        max: 30,
+        timeWindow: "1 minute",
+      },
+    },
+  ],
   // Public remote signature (/sign/:token) — anonymous customer page; the
   // bearer token is the secret, the IP budget just caps probing/retries.
   [

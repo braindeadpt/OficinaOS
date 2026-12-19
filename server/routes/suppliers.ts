@@ -44,11 +44,11 @@ export const suppliersRoutes: FastifyPluginAsync = async (app) => {
 
   app.get("/", async (req, reply) => {
     const q = parse(listSuppliersQuerySchema, req.query, req.locale);
-    const suppliers = await listSuppliers(app.prisma, {
+    const { data, total, truncated } = await listSuppliers(app.prisma, {
       search: q.search,
       includeInactive: q.includeInactive === "true",
     });
-    return reply.send({ data: suppliers });
+    return reply.send({ data, total, truncated });
   });
 
   app.get("/:id", async (req, reply) => {
@@ -85,8 +85,8 @@ export const supplierRmasRoutes: FastifyPluginAsync = async (app) => {
 
   app.get("/", async (req, reply) => {
     const q = parse(listSupplierRmasQuerySchema, req.query, req.locale);
-    const rmas = await listRmas(app.prisma, q);
-    return reply.send({ data: rmas });
+    const { data, total, truncated } = await listRmas(app.prisma, q);
+    return reply.send({ data, total, truncated });
   });
 
   app.post(

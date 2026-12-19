@@ -3421,12 +3421,16 @@
   "ai_provider_hint": "Al cambiar de proveedor, introduzca su propia clave API. También puede configurar un servicio compatible con OpenAI.",
   "ai_custom_provider": "Otro proveedor compatible",
   "ai_gemini_hint": "Gemini ofrece un nivel gratuito limitado para modelos y cuentas elegibles. Requiere su propia clave API; se aplican cuotas y condiciones. Consulte las condiciones de uso de datos de Google antes de enviar datos de clientes.",
+  "purchase_orders": {
+    "failed": "No se pudieron guardar o cargar los pedidos de compra."
+  },
   "business": {
     "manage_states": "Gestionar estados",
     "tickets": "Tickets de soporte",
     "messages": "Mensajes",
     "agreements": "Comisiones, licencias y contratos recurrentes",
     "add": "Añadir registro",
+    "failed": "No se pudieron guardar o cargar los datos de negocio.",
     "empty": "No se encontraron registros.",
     "manual_channels": "Captura manual de mensajes y borradores. Guardar no envía el mensaje. Las cuentas de correo electrónico, Facebook, Instagram, Messenger, WhatsApp y SMS aún no están conectadas a esta bandeja de entrada.",
     "agreement_hint": "Realice el seguimiento de acuerdos y fechas de renovación. Esto no factura a los clientes, no renueva suscripciones ni guarda secretos de licencias.",

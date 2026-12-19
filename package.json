@@ -144,7 +144,9 @@
     "fflate": "^0.8.3",
     "follow-redirects": "^1.16.1",
     "form-data": "^4.0.6",
+    "glob": "^14.0.9",
     "hono": "^4.13.16",
+    "minimatch": "^11.0.19",
     "mysql2": "^3.24.5",
     "nanoid": "^3.3.16",
     "postcss": "^8.5.12",
@@ -156,6 +158,7 @@
     "zod": "^4.6.7"
   },
   "x-override-comments": {
+    "glob": "Força glob 14.x (traz minimatch 11) em toda a árvore; não misturar minimatch 11 em cima de glob 13.",
     "tar": "@capacitor/cli 8.x ainda exige tar ^7.5.3; o override força tar 8 corrigido e pode ser removido quando o Capacitor passar a depender de tar ^8."
   },
   "engines": {
