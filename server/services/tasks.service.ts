@@ -252,13 +252,22 @@ async function reconcileStatusRule(prisma: PrismaClient, rule: RuleData) {
     select: { id: true, jobId: true, createdAt: true },
   });
   const withJob = logs.filter((log) => log.jobId);
+  // One upsert per triggerKey — parallel upserts on the same key race to
+  // P2002 instead of staying idempotent when a page has two logs for one job.
+  const uniqueByTriggerKey = new Map<string, (typeof withJob)[number]>();
+  for (const log of withJob) {
+    const triggerKey = `${rule.id}:${log.jobId}`;
+    if (!uniqueByTriggerKey.has(triggerKey)) {
+      uniqueByTriggerKey.set(triggerKey, log);
+    }
+  }
   await Promise.all(
-    withJob.map((log) =>
+    [...uniqueByTriggerKey.entries()].map(([triggerKey, log]) =>
       prisma.workshopTask.upsert({
-        where: { triggerKey: `${rule.id}:${log.jobId}` },
+        where: { triggerKey },
         update: {},
         create: {
-          triggerKey: `${rule.id}:${log.jobId}`,
+          triggerKey,
           title: rule.title,
           notes: rule.notes,
           jobId: log.jobId,
@@ -324,8 +333,23 @@ async function reconcileWorkflowRule(prisma: PrismaClient, rule: RuleData) {
     orderBy: [{ updatedAt: "asc" }, { id: "asc" }],
     take: SCAN_PAGE,
   });
+  // Dedupe by triggerKey so parallel upserts never collide on P2002 when a
+  // page somehow repeats the same entity for this rule.
+  const uniqueByTriggerKey = new Map<string, (typeof records)[number]>();
+  for (const record of records) {
+    const triggerKey = `${rule.id}:${record.entityType}:${record.entityId}`;
+    if (!uniqueByTriggerKey.has(triggerKey)) {
+      uniqueByTriggerKey.set(triggerKey, record);
+    }
+  }
   await Promise.all(
-    records.map((record) => createWorkflowTask(prisma, rule, record))
+    [...uniqueByTriggerKey.values()].map((record) =>
+      createWorkflowTask(prisma, rule, {
+        entityId: record.entityId,
+        entityType: record.entityType,
+        stateId: record.stateId,
+      })
+    )
   );
   const last = records.at(-1);
   if (last) {

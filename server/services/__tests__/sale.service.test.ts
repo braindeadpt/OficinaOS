@@ -388,6 +388,94 @@ describe("create sale", () => {
     });
   });
 
+  it("writes stock movements sequentially when two lines share a partId", async () => {
+    const prisma = makePrisma([
+      { id: "part-1", stockQuantity: 10, defaultPrice: 3500 },
+    ]);
+    let stock = 10;
+    prisma.$queryRaw.mockImplementation(() => {
+      stock -= 1;
+      return Promise.resolve([{ stockQuantity: stock, costPrice: 1000 }]);
+    });
+    const callOrder: number[] = [];
+    prisma.stockMovement.create.mockImplementation(
+      (args: { data: { balanceAfter: number } }) => {
+        callOrder.push(args.data.balanceAfter);
+        return Promise.resolve({});
+      }
+    );
+
+    await create(
+      prisma,
+      makeApp(),
+      {
+        items: [
+          {
+            category: "SCREEN" as const,
+            name: "Line A",
+            partId: "part-1",
+            quantity: 1,
+            unitPrice: 3500,
+          },
+          {
+            category: "SCREEN" as const,
+            name: "Line B",
+            partId: "part-1",
+            quantity: 1,
+            unitPrice: 3500,
+          },
+        ],
+        payments: [{ amount: 7000, method: "CASH" as const }],
+      },
+      "user-1"
+    );
+
+    expect(callOrder).toEqual([9, 8]);
+    expect(prisma.stockMovement.create).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects duplicate trade-in ids on the same sale", async () => {
+    const prisma = makePrisma([]);
+    prisma.tradeIn.findMany.mockResolvedValue([
+      {
+        code: "RET-2026-000001",
+        id: "ti-1",
+        purchasePrice: 10_000,
+        status: "PURCHASED",
+      },
+    ]);
+
+    await expect(
+      create(
+        prisma,
+        makeApp(),
+        {
+          items: [
+            {
+              category: "OTHER" as const,
+              name: "Used phone",
+              quantity: 1,
+              tradeInId: "ti-1",
+              unitPrice: 15_000,
+            },
+            {
+              category: "OTHER" as const,
+              name: "Used phone again",
+              quantity: 1,
+              tradeInId: "ti-1",
+              unitPrice: 15_000,
+            },
+          ],
+          payments: [{ amount: 30_000, method: "CASH" as const }],
+        },
+        "user-1",
+        { canOverridePrice: true }
+      )
+    ).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+    expect(prisma.tradeIn.updateMany).not.toHaveBeenCalled();
+    expect(prisma.sale.create).not.toHaveBeenCalled();
+  });
+
   it("rejects a catalog price override without the permission", async () => {
     const prisma = makePrisma([
       { id: "part-1", stockQuantity: 10, defaultPrice: 3500 },

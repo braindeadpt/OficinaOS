@@ -186,7 +186,7 @@ describe("task automation", () => {
     });
   });
 
-  it("keeps deduping a JOB_CREATED + STATUS_CHANGED pair on the same job", async () => {
+  it("collapses duplicate jobIds in one page to a single upsert", async () => {
     const upsert = vi.fn();
     const findLogs = vi.fn((_args: { where: Record<string, unknown> }) => [
       {
@@ -198,6 +198,11 @@ describe("task automation", () => {
         id: "log2",
         jobId: "job1",
         createdAt: new Date("2026-11-09T12:00:00Z"),
+      },
+      {
+        id: "log3",
+        jobId: "job2",
+        createdAt: new Date("2026-11-09T12:30:00Z"),
       },
     ]);
     const prisma = {
@@ -220,11 +225,10 @@ describe("task automation", () => {
       workshopTask: { upsert },
     } as unknown as PrismaClient;
     await applyTaskRules(prisma);
-    // Both stream rows upsert under the same unique triggerKey — the
-    // DB collapses them to one task.
+    // Same triggerKey only once — avoids parallel P2002 on unique(triggerKey).
     expect(upsert.mock.calls.map(([arg]) => arg.where.triggerKey)).toEqual([
       "rule1:job1",
-      "rule1:job1",
+      "rule1:job2",
     ]);
   });
 });
@@ -266,5 +270,59 @@ describe("custom status task rules", () => {
         }),
       })
     );
+  });
+
+  it("dedupes repeated workflow entities in one reconcile page before upsert", async () => {
+    const upsert = vi.fn();
+    const prisma = {
+      taskRule: {
+        findMany: vi.fn(() => [
+          {
+            id: "rule1",
+            title: "Await part",
+            priority: "NORMAL",
+            delayHours: 0,
+            nextDelayHours: 0,
+            createdById: "u1",
+            createdAt: new Date("2026-11-09T10:00:00Z"),
+            workflowStateId: "state1",
+            scanCursor: null,
+            isActive: true,
+          },
+        ]),
+        update: vi.fn(),
+      },
+      recordWorkflow: {
+        findMany: vi.fn(() => [
+          {
+            id: "rw1",
+            entityType: "ORDER",
+            entityId: "o1",
+            stateId: "state1",
+            updatedAt: new Date("2026-11-09T11:00:00Z"),
+          },
+          {
+            id: "rw2",
+            entityType: "ORDER",
+            entityId: "o1",
+            stateId: "state1",
+            updatedAt: new Date("2026-11-09T11:30:00Z"),
+          },
+          {
+            id: "rw3",
+            entityType: "ORDER",
+            entityId: "o2",
+            stateId: "state1",
+            updatedAt: new Date("2026-11-09T12:00:00Z"),
+          },
+        ]),
+      },
+      workshopTask: { upsert },
+    } as unknown as PrismaClient;
+    await applyTaskRules(prisma);
+    expect(upsert.mock.calls.map(([arg]) => arg.where.triggerKey)).toEqual([
+      "rule1:ORDER:o1",
+      "rule1:ORDER:o2",
+    ]);
   });
 });

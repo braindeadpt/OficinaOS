@@ -84,39 +84,38 @@ async function writeSaleStockMovements(
   items: PreparedSaleItem[],
   userId: string
 ): Promise<void> {
-  // Parallel creates after sequential decrements — each line already has
-  // its balanceAfter; createMany is avoided so partLifetimeId stays via
-  // the repository helper and existing unit mocks keep working.
-  await Promise.all(
-    items
-      .filter((item) => item.partId)
-      .map((item) =>
-        createStockMovement(tx, {
-          balanceAfter: item.balanceAfter,
-          createdById: userId,
-          partId: item.partId as string,
-          quantity: -item.quantity,
-          type: "CONSUMPTION",
-        })
-      )
-  );
+  // Sequential writes preserve balanceAfter order when two lines share a
+  // partId — parallel creates in one transaction can interleave out of order.
+  for (const item of items) {
+    if (!item.partId) {
+      continue;
+    }
+    await createStockMovement(tx, {
+      balanceAfter: item.balanceAfter,
+      createdById: userId,
+      partId: item.partId,
+      quantity: -item.quantity,
+      type: "CONSUMPTION",
+    });
+  }
 }
 
 async function claimTradeInsForSale(
   tx: Parameters<Parameters<PrismaClient["$transaction"]>[0]>[0],
   tradeInIds: string[]
 ): Promise<void> {
-  await Promise.all(
-    tradeInIds.map(async (tradeInId) => {
-      const claimed = await tx.tradeIn.updateMany({
-        data: { status: "SOLD" },
-        where: { id: tradeInId, status: "PURCHASED" },
-      });
-      if (claimed.count === 0) {
-        throw new AppError("TRADE_IN_INVALID_STATE");
-      }
-    })
-  );
+  // Dedupe first — a repeated id would make the second updateMany see SOLD
+  // and throw TRADE_IN_INVALID_STATE non-deterministically under Promise.all.
+  const uniqueIds = [...new Set(tradeInIds)];
+  for (const tradeInId of uniqueIds) {
+    const claimed = await tx.tradeIn.updateMany({
+      data: { status: "SOLD" },
+      where: { id: tradeInId, status: "PURCHASED" },
+    });
+    if (claimed.count === 0) {
+      throw new AppError("TRADE_IN_INVALID_STATE");
+    }
+  }
 }
 
 function resalePriceCents(value: unknown): number | null {
