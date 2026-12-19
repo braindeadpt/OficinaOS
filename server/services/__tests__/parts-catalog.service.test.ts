@@ -475,6 +475,21 @@ describe("update", () => {
     expect(result).toHaveProperty("defaultPrice", 200);
   });
 
+  it("rejects a negative absolute stock target", async () => {
+    (
+      prisma.partsCatalog.findUnique as ReturnType<typeof vi.fn>
+    ).mockResolvedValue({
+      id: "part-1",
+      name: "Part",
+      stockQuantity: 10,
+    });
+
+    await expect(
+      update(prisma, "part-1", { stockQuantity: -5 }, "user-1")
+    ).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
   it("records an ADJUSTMENT movement when stockQuantity changes", async () => {
     (
       prisma.partsCatalog.findUnique as ReturnType<typeof vi.fn>

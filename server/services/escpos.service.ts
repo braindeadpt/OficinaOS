@@ -206,7 +206,7 @@ function jobCostsSection(
       fmtMoneyPlain(p.amount, currency, s.dateLocale)
     );
   }
-  if (money.paidWithDeposit > 0) {
+  if (money.paidWithDeposit > 0 || money.balanceDue > 0) {
     t.segments.push(BOLD_ON);
     t.row(
       s.balanceDue,

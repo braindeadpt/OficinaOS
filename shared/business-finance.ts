@@ -1,12 +1,16 @@
 /** EUR amounts use integer cents; VAT rates use hundredths of a percent. */
 export function cents(value: string): bigint {
-  const [whole, fraction = ""] = value.split(".");
+  const negative = value.startsWith("-");
+  const unsigned = negative ? value.slice(1) : value;
+  const [whole, fraction = ""] = unsigned.split(".");
   if (fraction.length > 2) {
     throw new RangeError(
       `cents() expects at most 2 decimal places, got "${value}"`
     );
   }
-  return BigInt(whole || "0") * 100n + BigInt(fraction.padEnd(2, "0") || "0");
+  const result =
+    BigInt(whole || "0") * 100n + BigInt(fraction.padEnd(2, "0") || "0");
+  return negative ? -result : result;
 }
 export function money(value: bigint): string {
   const sign = value < 0n ? "-" : "";

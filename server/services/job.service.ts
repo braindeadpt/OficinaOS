@@ -1311,6 +1311,7 @@ async function assertHandover(
     select: {
       creditNotes: { select: { creditTotalCents: true, status: true } },
       depositAmount: true,
+      estimatedCost: true,
       invoiceDiscountCents: true,
       payments: { select: { amount: true } },
       partsUsed: { select: { totalCost: true } },

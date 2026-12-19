@@ -248,6 +248,9 @@ export async function update(
   }
 
   const targetStock = input.stockQuantity;
+  if (targetStock < 0) {
+    throw new AppError("VALIDATION_ERROR");
+  }
   const { stockQuantity: _target, ...rest } = normalizedInput;
   const updated = await prisma.$transaction(async (tx) => {
     const lockedStock = await tx.$queryRaw<

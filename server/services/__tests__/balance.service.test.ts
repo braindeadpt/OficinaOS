@@ -4,6 +4,7 @@ import {
   computeReceiptMoney,
   confirmedCreditedCents,
 } from "../balance.service.js";
+import { computeJobBalance } from "../payment.service.js";
 
 describe("confirmedCreditedCents", () => {
   it("sums only issued credit notes", () => {
@@ -59,5 +60,55 @@ describe("computeReceiptMoney", () => {
         totalCents: 10_000,
       })
     ).toBe(0);
+  });
+
+  it("matches computeJobBalance on estimatedCost + discount + credit notes", () => {
+    const receipt = computeReceiptMoney({
+      creditNotes: [{ creditTotalCents: 2000, status: "issued" }],
+      depositAmount: 20,
+      estimatedCost: 200,
+      invoiceDiscountCents: 1500,
+      partsTotal: 0,
+      paymentsTotal: 10,
+      repairsTotal: 0,
+    });
+    const job = computeJobBalance({
+      creditNotes: [{ creditTotalCents: 2000, status: "issued" }],
+      depositAmount: { toNumber: () => 20 },
+      estimatedCost: { toNumber: () => 200 },
+      invoiceDiscountCents: 1500,
+      payments: [{ amount: { toNumber: () => 10 } }],
+      partsUsed: [],
+      repairs: [],
+    });
+    // 200 − 15 − 20 − 20 − 10 = 135
+    expect(receipt.balanceDue).toBe(135);
+    expect(job.balanceDue).toBe(receipt.balanceDue);
+    expect(job.paidTotal).toBe(10);
+  });
+
+  it("matches computeJobBalance when line items are present", () => {
+    const receipt = computeReceiptMoney({
+      creditNotes: [{ creditTotalCents: 500, status: "issued" }],
+      depositAmount: 0,
+      estimatedCost: 999,
+      invoiceDiscountCents: 0,
+      partsTotal: 40,
+      paymentsTotal: 10,
+      repairsTotal: 60,
+    });
+    const job = computeJobBalance({
+      creditNotes: [{ creditTotalCents: 500, status: "issued" }],
+      depositAmount: null,
+      estimatedCost: { toNumber: () => 999 },
+      invoiceDiscountCents: 0,
+      payments: [{ amount: { toNumber: () => 10 } }],
+      partsUsed: [{ totalCost: { toNumber: () => 40 } }],
+      repairs: [{ price: { toNumber: () => 60 } }],
+    });
+    // Lines win over estimatedCost: 100 − 5 − 10 = 85
+    expect(receipt.displayCost).toBe(100);
+    expect(receipt.balanceDue).toBe(85);
+    expect(job.balanceDue).toBe(receipt.balanceDue);
   });
 });

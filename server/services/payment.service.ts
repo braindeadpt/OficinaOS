@@ -15,10 +15,7 @@ import {
 } from "../repositories/payment.repository.js";
 import { isJobInvoiceLocked } from "../utils/job-mutations.js";
 import { createAuditLog } from "./audit.service.js";
-import {
-  computeCollectibleBalanceDueCents,
-  confirmedCreditedCents,
-} from "./balance.service.js";
+import { computeReceiptMoney } from "./balance.service.js";
 import { resettleJobIssuanceLock } from "./invoicing.service.js";
 
 export interface JobBalance {
@@ -26,14 +23,26 @@ export interface JobBalance {
   paidTotal: number;
 }
 
+function decimalOrNumber(
+  value: { toNumber: () => number } | number | null | undefined
+): number {
+  if (value == null) {
+    return 0;
+  }
+  return typeof value === "number" ? value : value.toNumber();
+}
+
 /**
- * Balance due = (parts + repairs) − desconto faturado − créditos − sinal −
- * pagamentos líquidos. Negative totals (e.g. refund lines) are floored at
- * zero for display.
+ * Balance due = (parts + repairs | estimatedCost) − desconto faturado −
+ * créditos − sinal − pagamentos líquidos. Partilha a base com
+ * `computeReceiptMoney` para o saldo público nunca divergir do aceite.
  */
 export function computeJobBalance(job: {
   creditNotes?: { creditTotalCents: number; status: string }[];
-  depositAmount?: { toNumber: () => number } | null;
+  depositAmount?: { toNumber: () => number } | number | null;
+  /** Estimativa usada quando ainda não há linhas de peças/reparações —
+   * mesma base que `computeReceiptMoney` / recibo público. */
+  estimatedCost?: { toNumber: () => number } | number | null;
   /** Desconto global aplicado no documento fiscal (cêntimos) — o saldo
    * mede-se contra o total faturado, não contra a soma das linhas. */
   invoiceDiscountCents?: number | null;
@@ -50,15 +59,18 @@ export function computeJobBalance(job: {
     (s, p) => s + p.amount.toNumber(),
     0
   );
-  const balanceDue =
-    computeCollectibleBalanceDueCents({
-      creditedCents: confirmedCreditedCents(job.creditNotes),
-      depositCents: Math.round((job.depositAmount?.toNumber() ?? 0) * 100),
-      invoiceDiscountCents: job.invoiceDiscountCents ?? 0,
-      paidCents: Math.round(paidTotal * 100),
-      totalCents: Math.round((partsSum + repairsSum) * 100),
-    }) / 100;
-  return { balanceDue, paidTotal };
+  // Uma única base com o recibo/tracking/ESC-POS — evita divergência quando
+  // ainda só existe estimatedCost (linhas a zero).
+  const money = computeReceiptMoney({
+    creditNotes: job.creditNotes,
+    depositAmount: decimalOrNumber(job.depositAmount),
+    estimatedCost: decimalOrNumber(job.estimatedCost),
+    invoiceDiscountCents: job.invoiceDiscountCents,
+    partsTotal: partsSum,
+    paymentsTotal: paidTotal,
+    repairsTotal: repairsSum,
+  });
+  return { balanceDue: money.balanceDue, paidTotal };
 }
 
 // Payments are allowed on delivered jobs (customers often pay on pickup),
