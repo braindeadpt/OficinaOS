@@ -7,8 +7,12 @@ import { assertNotDemoMode } from "../lib/demo.js";
 import { resolveDocumentLocale } from "../lib/document-locale.js";
 import { addCalendarDays } from "../utils/time-range.js";
 import {
+  computeReceiptMoney,
+  eurosToCents,
+  sumEurosToCents,
+} from "./balance.service.js";
+import {
   fmtMoneyPlain,
-  phone4Of,
   type ReceiptStrings,
   receiptStrings,
   receiptTermsText,
@@ -111,16 +115,12 @@ class Ticket {
   }
 }
 
-function trackingUrl(
-  jobCode: string,
-  baseUrl: string,
-  phone?: string
-): string | null {
+/** ESC/POS tracking URL — job code only; customer types last-4 on the form. */
+function trackingUrl(jobCode: string, baseUrl: string): string | null {
   if (!baseUrl) {
     return null;
   }
-  const query = phone ? `?phone4=${encodeURIComponent(phone)}` : "";
-  return `${baseUrl}/tracking/${jobCode}${query}`;
+  return `${baseUrl}/tracking/${jobCode}`;
 }
 
 function shopHeader(t: Ticket, settings: ShopSettings | null): void {
@@ -180,23 +180,26 @@ function jobCostsSection(
     return;
   }
   const payments = job.payments ?? [];
-  const partsTotal = (job.partsUsed ?? []).reduce(
-    (sum, p) => sum + toNum(p.totalCost),
-    0
-  );
-  const repairsTotal = job.repairs.reduce((sum, r) => sum + toNum(r.price), 0);
-  const finalCost = partsTotal + repairsTotal;
-  const displayCost = finalCost > 0 ? finalCost : toNum(job.estimatedCost);
-  const deposit = job.depositAmount ? toNum(job.depositAmount) : 0;
-  const paidTotal =
-    payments.reduce((sum, p) => sum + toNum(p.amount), 0) + deposit;
+  const money = computeReceiptMoney({
+    creditNotes: job.creditNotes,
+    depositCents: eurosToCents(
+      job.depositAmount ? toNum(job.depositAmount) : 0
+    ),
+    estimatedCostCents: eurosToCents(toNum(job.estimatedCost)),
+    invoiceDiscountCents: job.invoiceDiscountCents,
+    partsTotalCents: sumEurosToCents(
+      (job.partsUsed ?? []).map((p) => toNum(p.totalCost))
+    ),
+    paymentsTotalCents: sumEurosToCents(payments.map((p) => toNum(p.amount))),
+    repairsTotalCents: sumEurosToCents(job.repairs.map((r) => toNum(r.price))),
+  });
 
   t.sep();
   t.segments.push(BOLD_ON);
-  t.row(s.total, fmtMoneyPlain(displayCost, currency, s.dateLocale));
+  t.row(s.total, fmtMoneyPlain(money.displayCost, currency, s.dateLocale));
   t.segments.push(BOLD_OFF);
-  if (deposit > 0) {
-    t.row(s.paidDeposit, fmtMoneyPlain(deposit, currency, s.dateLocale));
+  if (money.deposit > 0) {
+    t.row(s.paidDeposit, fmtMoneyPlain(money.deposit, currency, s.dateLocale));
   }
   for (const p of payments) {
     const method = s.paymentMethods[p.method] ?? p.method;
@@ -205,15 +208,11 @@ function jobCostsSection(
       fmtMoneyPlain(p.amount, currency, s.dateLocale)
     );
   }
-  if (paidTotal > 0) {
+  if (money.paidWithDeposit > 0 || money.balanceDue > 0) {
     t.segments.push(BOLD_ON);
     t.row(
       s.balanceDue,
-      fmtMoneyPlain(
-        Math.max(0, displayCost - paidTotal),
-        currency,
-        s.dateLocale
-      )
+      fmtMoneyPlain(money.balanceDue, currency, s.dateLocale)
     );
     t.segments.push(BOLD_OFF);
   }
@@ -317,11 +316,7 @@ export async function buildJobReceiptEscPos(
       await termsProvenanceLine(job, s)
     );
   }
-  const url = trackingUrl(
-    job.jobCode,
-    settings?.trackingBaseUrl || baseUrl,
-    phone4Of(job.customer.phone)
-  );
+  const url = trackingUrl(job.jobCode, settings?.trackingBaseUrl || baseUrl);
   if (prefs.showQr && url) {
     t.segments.push(ALIGN_CENTER);
     t.text(`\n${s.scanQr}\n`);

@@ -13,7 +13,10 @@ export const addPaymentSchema = z.object({
   amount: z
     .number()
     .min(0.01, { error: "validations.valid_payment_amount" })
-    .max(99_999_999.99, { error: "validations.valid_payment_amount" }),
+    .max(99_999_999.99, { error: "validations.valid_payment_amount" })
+    .refine((n) => Math.abs(n * 100 - Math.round(n * 100)) < 1e-6, {
+      error: "validations.valid_payment_amount",
+    }),
   reference: z.string().trim().max(100).optional(),
   note: z.string().trim().max(500).optional(),
 });

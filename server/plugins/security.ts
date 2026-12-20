@@ -214,7 +214,7 @@ const securityPlugin: FastifyPluginAsync = async (app: FastifyInstance) => {
   // frame-ancestors for /embed/* comes from the shop's embedAllowedOrigins
   // setting — a DB read per request would be wasteful, so cache it briefly.
   // The cache is only ever written on success; a DB error falls back to the
-  // last good value (or '*' uncached if we never read one).
+  // last good value (or "'none'" uncached if we never read one — never '*').
   let embedOriginsCache: { at: number; value: string } | null = null;
   app.decorate("resetEmbedOriginsCache", () => {
     embedOriginsCache = null;
@@ -238,9 +238,11 @@ const securityPlugin: FastifyPluginAsync = async (app: FastifyInstance) => {
         { err },
         "embedAllowedOrigins lookup failed — reusing last good value"
       );
-      return embedOriginsCache?.value ?? "*";
+      return embedOriginsCache?.value ?? "'none'";
     }
-    const value = origins.length > 0 ? origins.join(" ") : "*";
+    // Unconfigured embeds stay clickjacking-proof until the shop lists
+    // allowed origins explicitly. Never default to '*'.
+    const value = origins.length > 0 ? origins.join(" ") : "'none'";
     embedOriginsCache = { at: Date.now(), value };
     return value;
   }

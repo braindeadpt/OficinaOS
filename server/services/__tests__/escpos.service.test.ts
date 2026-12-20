@@ -57,6 +57,8 @@ const SALE = {
 
 const decode = (buf: Buffer) => iconv.decode(buf, "cp850");
 const DASHES_RE = /^-+$/;
+const BALANCE_DUE_80_RE = /Por pagar[\s\S]*80,00 EUR/;
+const BALANCE_DUE_185_RE = /Por pagar[\s\S]*185,00 EUR/;
 
 describe("buildJobReceiptEscPos", () => {
   it("starts with init+codepage and ends with feed+cut", async () => {
@@ -93,6 +95,33 @@ describe("buildJobReceiptEscPos", () => {
       hideCosts: true,
     });
     expect(decode(buf)).not.toContain("80,00 EUR");
+  });
+
+  it("prints balance due with no prior payments when the remainder is positive", async () => {
+    const buf = await buildJobReceiptEscPos(SETTINGS, JOB, "https://app.test");
+    const text = decode(buf);
+    expect(text).toContain("Por pagar");
+    expect(text).toMatch(BALANCE_DUE_80_RE);
+  });
+
+  it("prints balance due for estimatedCost with discount and no payments", async () => {
+    const unpaidEstimate = {
+      ...JOB,
+      estimatedCost: 200,
+      invoiceDiscountCents: 1500,
+      partsUsed: [],
+      payments: [],
+      repairs: [],
+    };
+    const buf = await buildJobReceiptEscPos(
+      SETTINGS,
+      unpaidEstimate,
+      "https://app.test"
+    );
+    const text = decode(buf);
+    expect(text).toContain("Por pagar");
+    // 200 − 15 = 185
+    expect(text).toMatch(BALANCE_DUE_185_RE);
   });
 
   it("emits the native QR command when tracking URL exists", async () => {

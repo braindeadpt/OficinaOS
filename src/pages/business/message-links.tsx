@@ -36,7 +36,7 @@ export function MessageLinks({
           setChoices(data.data);
         }
       })
-      .catch(() => toast.error(t("tasks.failed")));
+      .catch(() => toast.error(t("business.failed")));
     return () => {
       active = false;
     };
@@ -50,7 +50,7 @@ export function MessageLinks({
       });
       onChanged();
     } catch {
-      toast.error(t("tasks.failed"));
+      toast.error(t("business.failed"));
     } finally {
       setBusy(false);
     }
@@ -86,7 +86,7 @@ export function MessageLinks({
                   );
                   onChanged();
                 } catch {
-                  toast.error(t("tasks.failed"));
+                  toast.error(t("business.failed"));
                 }
               }}
               size="sm"

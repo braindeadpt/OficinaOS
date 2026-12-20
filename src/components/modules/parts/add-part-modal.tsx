@@ -50,6 +50,8 @@ export type AddPartSubmitData = Omit<
   defaultPrice: number;
   reorderLevel: number;
   stockQuantity?: number;
+  /** Stock observed when the edit form opened — required with stockQuantity. */
+  expectedStock?: number;
   /** null clears the supplier link on update. */
   supplierId: string | null;
 };
@@ -100,7 +102,8 @@ function isDirty(
       form.supplierId !== (editingPart.supplierId ?? "") ||
       form.isActive !== editingPart.isActive ||
       form.listedOnline !== editingPart.listedOnline ||
-      form.reorderLevel !== String(editingPart.reorderLevel ?? 0)
+      form.reorderLevel !== String(editingPart.reorderLevel ?? 0) ||
+      form.stockQuantity !== String(editingPart.stockQuantity ?? 0)
     );
   }
   return (
@@ -243,9 +246,8 @@ export default function AddPartModal({
       isActive: form.isActive,
       listedOnline: form.listedOnline,
       reorderLevel: Number.parseInt(form.reorderLevel, 10) || 0,
-      stockQuantity: isEditing
-        ? undefined
-        : Number.parseInt(form.stockQuantity, 10) || 0,
+      stockQuantity: Number.parseInt(form.stockQuantity, 10) || 0,
+      expectedStock: isEditing ? (editingPart?.stockQuantity ?? 0) : undefined,
     });
   }
 
@@ -508,26 +510,26 @@ export default function AddPartModal({
             </div>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              {!isEditing && (
-                <div>
-                  <Label className="mb-2 block" htmlFor="part-stock">
-                    {t("add_part_modal.initial_stock")}
-                  </Label>
-                  <Input
-                    autoComplete="off"
-                    className="font-mono"
-                    id="part-stock"
-                    inputMode="numeric"
-                    onChange={(e) => {
-                      if (INT_REGEX.test(e.target.value)) {
-                        update("stockQuantity", e.target.value);
-                      }
-                    }}
-                    placeholder="0"
-                    value={form.stockQuantity}
-                  />
-                </div>
-              )}
+              <div>
+                <Label className="mb-2 block" htmlFor="part-stock">
+                  {isEditing
+                    ? t("add_part_modal.counted_stock")
+                    : t("add_part_modal.initial_stock")}
+                </Label>
+                <Input
+                  autoComplete="off"
+                  className="font-mono"
+                  id="part-stock"
+                  inputMode="numeric"
+                  onChange={(e) => {
+                    if (INT_REGEX.test(e.target.value)) {
+                      update("stockQuantity", e.target.value);
+                    }
+                  }}
+                  placeholder="0"
+                  value={form.stockQuantity}
+                />
+              </div>
               <div>
                 <Label className="mb-2 block" htmlFor="part-reorder">
                   {t("add_part_modal.reorder_level")}

@@ -15,18 +15,27 @@ import { findShopSettingsUnique } from "../repositories/settings.repository.js";
 import type { DbClient } from "../repositories/types.js";
 import { deliveryDateFromTerminalTransitions } from "../utils/job-delivery-date.js";
 import { addCalendarDays } from "../utils/time-range.js";
+import {
+  computeReceiptMoney,
+  eurosToCents,
+  sumEurosToCents,
+} from "./balance.service.js";
 import { bundledIntakeTermsText } from "./intake-terms.service.js";
 
+/**
+ * Tracking QR for receipts/labels. New codes omit `?phone4=` so a scanned
+ * ticket alone cannot skip the last-4 proof on the public form. Legacy
+ * tickets that already embed phone4 remain valid via the tracking page.
+ */
 export async function generateTrackingQr(
   jobCode: string,
   baseUrl: string,
-  phone4?: string
+  _phone4?: string
 ): Promise<Buffer | null> {
   if (!baseUrl) {
     return null;
   }
-  const query = phone4 ? `?phone4=${encodeURIComponent(phone4)}` : "";
-  return await QRCode.toBuffer(`${baseUrl}/tracking/${jobCode}${query}`, {
+  return await QRCode.toBuffer(`${baseUrl}/tracking/${jobCode}`, {
     type: "png",
     width: 200,
   });
@@ -615,6 +624,7 @@ export async function renderReceiptHtml(
     reportedProblem: string;
     estimatedCost: number | { toNumber: () => number } | null;
     depositAmount?: number | { toNumber: () => number } | null;
+    invoiceDiscountCents?: number | null;
     hasLoanerDevice?: boolean | null;
     loanerNote?: string | null;
     intakeSignatureDataUrl?: string | null;
@@ -624,6 +634,7 @@ export async function renderReceiptHtml(
     intakeTermsVersion?: number | null;
     signedAt?: Date | null;
     createdAt: Date;
+    creditNotes?: Array<{ creditTotalCents: number; status: string }>;
     payments?: Array<{
       amount: number | { toNumber: () => number };
       method: string;
@@ -672,14 +683,21 @@ export async function renderReceiptHtml(
   const repairs = job.repairs ?? [];
   const payments = job.payments ?? [];
 
-  const partsTotal = partsUsed.reduce((sum, p) => sum + toNum(p.totalCost), 0);
-  const repairsTotal = repairs.reduce((sum, r) => sum + toNum(r.price), 0);
-  const finalCost = partsTotal + repairsTotal;
-  const displayCost = finalCost > 0 ? finalCost : toNum(job.estimatedCost);
-  const deposit = job.depositAmount ? toNum(job.depositAmount) : 0;
-  const paidTotal =
-    payments.reduce((sum, p) => sum + toNum(p.amount), 0) + deposit;
-  const balanceDue = Math.max(0, displayCost - paidTotal);
+  const money = computeReceiptMoney({
+    creditNotes: job.creditNotes,
+    depositCents: eurosToCents(
+      job.depositAmount ? toNum(job.depositAmount) : 0
+    ),
+    estimatedCostCents: eurosToCents(toNum(job.estimatedCost)),
+    invoiceDiscountCents: job.invoiceDiscountCents,
+    partsTotalCents: sumEurosToCents(partsUsed.map((p) => toNum(p.totalCost))),
+    paymentsTotalCents: sumEurosToCents(payments.map((p) => toNum(p.amount))),
+    repairsTotalCents: sumEurosToCents(repairs.map((r) => toNum(r.price))),
+  });
+  const displayCost = money.displayCost;
+  const deposit = money.deposit;
+  const paidTotal = money.paidWithDeposit;
+  const balanceDue = money.balanceDue;
   const hasPayments = paidTotal > 0;
 
   const methodLabel = (m: string) => esc(s.paymentMethods[m] ?? m);

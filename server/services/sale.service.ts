@@ -84,6 +84,8 @@ async function writeSaleStockMovements(
   items: PreparedSaleItem[],
   userId: string
 ): Promise<void> {
+  // Sequential writes preserve balanceAfter order when two lines share a
+  // partId — parallel creates in one transaction can interleave out of order.
   for (const item of items) {
     if (!item.partId) {
       continue;
@@ -102,7 +104,10 @@ async function claimTradeInsForSale(
   tx: Parameters<Parameters<PrismaClient["$transaction"]>[0]>[0],
   tradeInIds: string[]
 ): Promise<void> {
-  for (const tradeInId of tradeInIds) {
+  // Dedupe first — a repeated id would make the second updateMany see SOLD
+  // and throw TRADE_IN_INVALID_STATE non-deterministically under Promise.all.
+  const uniqueIds = [...new Set(tradeInIds)];
+  for (const tradeInId of uniqueIds) {
     const claimed = await tx.tradeIn.updateMany({
       data: { status: "SOLD" },
       where: { id: tradeInId, status: "PURCHASED" },

@@ -16,8 +16,9 @@ import {
 import { isJobInvoiceLocked } from "../utils/job-mutations.js";
 import { createAuditLog } from "./audit.service.js";
 import {
-  computeCollectibleBalanceDueCents,
-  confirmedCreditedCents,
+  computeReceiptMoney,
+  eurosToCents,
+  sumEurosToCents,
 } from "./balance.service.js";
 import { resettleJobIssuanceLock } from "./invoicing.service.js";
 
@@ -26,14 +27,26 @@ export interface JobBalance {
   paidTotal: number;
 }
 
+function decimalOrNumber(
+  value: { toNumber: () => number } | number | null | undefined
+): number {
+  if (value == null) {
+    return 0;
+  }
+  return typeof value === "number" ? value : value.toNumber();
+}
+
 /**
- * Balance due = (parts + repairs) − desconto faturado − créditos − sinal −
- * pagamentos líquidos. Negative totals (e.g. refund lines) are floored at
- * zero for display.
+ * Balance due = (parts + repairs | estimatedCost) − desconto faturado −
+ * créditos − sinal − pagamentos líquidos. Partilha a base com
+ * `computeReceiptMoney` para o saldo público nunca divergir do aceite.
  */
 export function computeJobBalance(job: {
   creditNotes?: { creditTotalCents: number; status: string }[];
-  depositAmount?: { toNumber: () => number } | null;
+  depositAmount?: { toNumber: () => number } | number | null;
+  /** Estimativa usada quando ainda não há linhas de peças/reparações —
+   * mesma base que `computeReceiptMoney` / recibo público. */
+  estimatedCost?: { toNumber: () => number } | number | null;
   /** Desconto global aplicado no documento fiscal (cêntimos) — o saldo
    * mede-se contra o total faturado, não contra a soma das linhas. */
   invoiceDiscountCents?: number | null;
@@ -41,24 +54,28 @@ export function computeJobBalance(job: {
   partsUsed: { totalCost: { toNumber: () => number } }[];
   repairs: { price: { toNumber: () => number } }[];
 }): JobBalance {
-  const partsSum = job.partsUsed.reduce(
-    (s, p) => s + p.totalCost.toNumber(),
-    0
+  // Somar em cêntimos desde a origem — nunca acumular floats em euros.
+  const partsTotalCents = sumEurosToCents(
+    job.partsUsed.map((p) => p.totalCost.toNumber())
   );
-  const repairsSum = job.repairs.reduce((s, r) => s + r.price.toNumber(), 0);
-  const paidTotal = (job.payments ?? []).reduce(
-    (s, p) => s + p.amount.toNumber(),
-    0
+  const repairsTotalCents = sumEurosToCents(
+    job.repairs.map((r) => r.price.toNumber())
   );
-  const balanceDue =
-    computeCollectibleBalanceDueCents({
-      creditedCents: confirmedCreditedCents(job.creditNotes),
-      depositCents: Math.round((job.depositAmount?.toNumber() ?? 0) * 100),
-      invoiceDiscountCents: job.invoiceDiscountCents ?? 0,
-      paidCents: Math.round(paidTotal * 100),
-      totalCents: Math.round((partsSum + repairsSum) * 100),
-    }) / 100;
-  return { balanceDue, paidTotal };
+  const paymentsTotalCents = sumEurosToCents(
+    (job.payments ?? []).map((p) => p.amount.toNumber())
+  );
+  // Uma única base com o recibo/tracking/ESC-POS — evita divergência quando
+  // ainda só existe estimatedCost (linhas a zero).
+  const money = computeReceiptMoney({
+    creditNotes: job.creditNotes,
+    depositCents: eurosToCents(decimalOrNumber(job.depositAmount)),
+    estimatedCostCents: eurosToCents(decimalOrNumber(job.estimatedCost)),
+    invoiceDiscountCents: job.invoiceDiscountCents,
+    partsTotalCents,
+    paymentsTotalCents,
+    repairsTotalCents,
+  });
+  return { balanceDue: money.balanceDue, paidTotal: paymentsTotalCents / 100 };
 }
 
 // Payments are allowed on delivered jobs (customers often pay on pickup),
@@ -110,7 +127,8 @@ export async function add(
   // é retirar/alterar pagamentos já registados e marcar PD.
 
   const { balanceDue } = computeJobBalance(job);
-  if (input.amount > balanceDue) {
+  // Compare in integer cents — float euros can reject/accept by ±0.01.
+  if (Math.round(input.amount * 100) > Math.round(balanceDue * 100)) {
     return { error: "PAYMENT_EXCEEDS_BALANCE" as const, balanceDue };
   }
 
@@ -136,7 +154,7 @@ export async function add(
         throw new AppError("JOB_NOT_FOUND");
       }
       const { balanceDue: current } = computeJobBalance(fresh);
-      if (input.amount > current) {
+      if (Math.round(input.amount * 100) > Math.round(current * 100)) {
         throw new AppError("PAYMENT_EXCEEDS_BALANCE", { balanceDue: current });
       }
 

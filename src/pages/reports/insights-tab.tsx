@@ -78,7 +78,7 @@ export default function InsightsTab() {
           <h2 className="mb-3 font-bold text-on-surface text-sm uppercase tracking-wide">
             {t("reports.topCustomers")}
           </h2>
-          <div className="oos-scrollbar overflow-x-auto rounded-xl bg-surface-container-low">
+          <div className="oos-scrollbar -mx-1 touch-pan-x overflow-x-auto overscroll-x-contain rounded-xl bg-surface-container-low px-1">
             <table className="w-full min-w-[640px] text-left text-sm">
               <thead>
                 <tr className="border-outline-variant border-b text-on-surface-variant text-xs uppercase tracking-wide">

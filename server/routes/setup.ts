@@ -6,6 +6,7 @@ import {
   createFirstOwner,
   isSetupAllowed,
   isSetupNeeded,
+  resolveSetupToken,
 } from "../services/setup.service.js";
 import { resolveZodErrors } from "../utils/resolve-validation-messages.js";
 
@@ -32,7 +33,11 @@ export const setupRoutes: FastifyPluginAsync = async (app) => {
       if (!needsSetup) {
         return reply.send({ needsSetup: false, allowed: false });
       }
-      const { token } = (request.query ?? {}) as { token?: string };
+      const { token: queryToken } = (request.query ?? {}) as {
+        token?: string;
+      };
+      // Header preferred; query kept for bookmarks/docs during transition.
+      const token = resolveSetupToken(request, queryToken);
       const allowed = isSetupAllowed(request, token, loadEnv().SETUP_TOKEN);
       return reply.send({ needsSetup: true, allowed });
     }
@@ -54,7 +59,8 @@ export const setupRoutes: FastifyPluginAsync = async (app) => {
       }
 
       const body = (request.body ?? {}) as { token?: unknown };
-      const token = typeof body.token === "string" ? body.token : undefined;
+      const bodyToken = typeof body.token === "string" ? body.token : undefined;
+      const token = resolveSetupToken(request, bodyToken);
       if (!isSetupAllowed(request, token, loadEnv().SETUP_TOKEN)) {
         request.log.warn(
           { ip: request.ip },

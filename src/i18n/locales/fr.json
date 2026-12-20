@@ -52,6 +52,7 @@
     "listed_online": "Afficher dans la boutique en ligne",
     "listed_online_desc": "Affiche cet article sur la page publique de votre boutique en ligne",
     "initial_stock": "Stock initial",
+    "counted_stock": "Stock compté",
     "reorder_level": "Seuil de réapprovisionnement",
     "reorder_level_hint": "Vous avertit lorsque le stock atteint ce nombre."
   },
@@ -524,6 +525,7 @@
     "generic": "Quelque chose s'est mal passé",
     "instruction_not_found": "Instruction introuvable",
     "insufficient_stock": "Stock insuffisant pour cette pièce",
+    "stock_changed": "Le stock a changé depuis le début de ce comptage. Actualisez et comptez à nouveau.",
     "import_preview_stale": "Les données ont changé après cet aperçu. Préparez un nouvel aperçu avant d'importer.",
     "import_write_failed": "Impossible d'écrire la ligne {{row}} ; l'importation a été arrêtée avant de modifier des décisions non vérifiées. Corrigez la cause et préparez un nouvel aperçu.",
     "import_undo_newer_first": "Un lot d’importation plus récent contrôle encore des modifications de cet enregistrement. Annulez d’abord le lot le plus récent.",
@@ -2424,6 +2426,7 @@
     "invalid_integer": "Entrez un nombre entier",
     "model_too_long": "Le nom du modèle doit comporter au maximum 200 caractères",
     "part_name_required": "Le nom de la pièce est requis",
+    "expected_stock_required": "Envoyez le stock observé au début du comptage",
     "price_positive": "Le prix doit être un nombre positif",
     "invalid_signature": "Données de signature invalides",
     "range_or_dates_required": "Une plage prédéfinie ou des dates personnalisées sont requises",
@@ -3421,12 +3424,16 @@
   "ai_provider_hint": "Un changement de fournisseur nécessite sa propre clé API. Vous pouvez aussi configurer un service compatible avec OpenAI.",
   "ai_custom_provider": "Autre fournisseur compatible",
   "ai_gemini_hint": "Gemini propose un accès gratuit limité pour les modèles et comptes éligibles. Votre propre clé API est nécessaire ; des quotas et conditions s’appliquent. Consultez les conditions d’utilisation des données de Google avant d’envoyer des données clients.",
+  "purchase_orders": {
+    "failed": "Impossible d'enregistrer ou de charger les bons de commande."
+  },
   "business": {
     "manage_states": "Gérer les statuts",
     "tickets": "Tickets de support",
     "messages": "Messages",
     "agreements": "Commissions, licences et contrats récurrents",
     "add": "Ajouter un enregistrement",
+    "failed": "Impossible d'enregistrer ou de charger les données métier.",
     "empty": "Aucun enregistrement trouvé.",
     "manual_channels": "Saisie manuelle de messages et brouillons. Enregistrer n'envoie pas de message. Les comptes e-mail, Facebook, Instagram, Messenger, WhatsApp et SMS ne sont pas encore connectés à cette boîte de réception.",
     "agreement_hint": "Suivez les accords et les dates de renouvellement. Cela ne facture pas les clients, ne renouvelle pas les abonnements et ne stocke pas les secrets de licence.",

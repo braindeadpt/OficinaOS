@@ -67,12 +67,13 @@ async function buildApp(
 }
 
 describe("embed CSP / X-Frame-Options", () => {
-  it("allows any site to frame /embed/* when no origins are configured", async () => {
+  it("blocks framing of /embed/* when no origins are configured", async () => {
     const app = await buildApp();
     const res = await app.inject({ method: "GET", url: "/embed/pre-check" });
     expect(res.headers["content-security-policy"]).toContain(
-      "frame-ancestors *"
+      "frame-ancestors 'none'"
     );
+    // XFO is stripped on /embed/* — CSP frame-ancestors governs.
     expect(res.headers["x-frame-options"]).toBeUndefined();
   });
 
@@ -126,7 +127,7 @@ describe("embed CSP / X-Frame-Options", () => {
     );
   });
 
-  it("falls back to '*' without caching it when the first lookup fails", async () => {
+  it("falls back to 'none' without caching it when the first lookup fails", async () => {
     const findUnique = vi
       .fn()
       .mockRejectedValueOnce(new Error("db down"))
@@ -134,7 +135,7 @@ describe("embed CSP / X-Frame-Options", () => {
     const app = await buildApp(undefined, findUnique);
     const first = await app.inject({ method: "GET", url: "/embed/pre-check" });
     expect(first.headers["content-security-policy"]).toContain(
-      "frame-ancestors *"
+      "frame-ancestors 'none'"
     );
     // Nothing was cached, so the very next request retries the DB read.
     const second = await app.inject({ method: "GET", url: "/embed/pre-check" });

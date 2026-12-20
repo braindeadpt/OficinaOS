@@ -95,8 +95,10 @@ export default function SetupPage() {
 
   const loadStatus = useCallback(async () => {
     try {
+      // Prefer header so SETUP_TOKEN stays out of query strings / access logs.
+      // Query `?token=` is still read into memory for Docker bookmarks.
       const res = await api.get<SetupStatus>("/setup/status", {
-        params: token ? { token } : undefined,
+        headers: token ? { "x-setup-token": token } : undefined,
       });
       setStatus(res.data);
     } catch {
@@ -161,7 +163,11 @@ export default function SetupPage() {
 
     setSubmitting(true);
     try {
-      await api.post("/setup", { ...form, token });
+      await api.post(
+        "/setup",
+        { ...form },
+        { headers: token ? { "x-setup-token": token } : undefined }
+      );
     } catch (err) {
       setSubmitting(false);
       handleSetupError(err);

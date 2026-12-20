@@ -52,6 +52,7 @@
     "listed_online": "List in online store",
     "listed_online_desc": "Shows this part on your public online store page",
     "initial_stock": "Opening stock",
+    "counted_stock": "Counted stock",
     "reorder_level": "Reorder level",
     "reorder_level_hint": "Warns you when stock reaches this number."
   },
@@ -524,6 +525,7 @@
     "generic": "Something went wrong",
     "instruction_not_found": "Instruction not found",
     "insufficient_stock": "Not enough stock for this part",
+    "stock_changed": "Stock changed since this count started. Refresh and count again.",
     "import_preview_stale": "The data changed after this preview. Prepare a new preview before importing.",
     "import_write_failed": "Row {{row}} could not be written, so the import was stopped before changing unreviewed decisions. Correct the cause and prepare a new preview.",
     "import_undo_newer_first": "A newer import batch still owns changes to this record. Undo the newer batch first.",
@@ -2424,6 +2426,7 @@
     "invalid_integer": "Enter a whole number",
     "model_too_long": "Model name must be at most 200 characters",
     "part_name_required": "Part name is required",
+    "expected_stock_required": "Send the stock observed when the count started",
     "price_positive": "Price must be a positive number",
     "invalid_signature": "Invalid signature data",
     "range_or_dates_required": "Either a predefined range or custom dates are required",
@@ -3421,12 +3424,16 @@
   "ai_provider_hint": "Changing provider requires its own API key. You can also configure an OpenAI-compatible endpoint.",
   "ai_custom_provider": "Other compatible provider",
   "ai_gemini_hint": "Gemini has a limited free tier for eligible models and accounts. Requires your own API key; quotas and terms apply. Review Google’s data-use terms before sending customer data.",
+  "purchase_orders": {
+    "failed": "Could not save or load purchase orders."
+  },
   "business": {
     "manage_states": "Manage statuses",
     "tickets": "Support tickets",
     "messages": "Messages",
     "agreements": "Commissions, licences and retainers",
     "add": "Add record",
+    "failed": "Could not save or load business data.",
     "empty": "No records found.",
     "manual_channels": "Manual message capture and drafts. Saving does not send a message. Email, Facebook, Instagram, Messenger, WhatsApp and SMS accounts are not connected to this inbox yet.",
     "agreement_hint": "Track agreements and renewal dates. This does not bill customers, renew subscriptions or store licence secrets.",

@@ -109,6 +109,19 @@ describe("computeJobBalance", () => {
     });
     expect(balanceDue).toBe(5000);
   });
+
+  it("falls back to estimatedCost when line totals are zero", () => {
+    const { balanceDue } = computeJobBalance({
+      depositAmount: { toNumber: () => 20 },
+      estimatedCost: { toNumber: () => 200 },
+      invoiceDiscountCents: 1500,
+      payments: [],
+      partsUsed: [],
+      repairs: [],
+    });
+    // 200 − 15 − 20 = 165
+    expect(balanceDue).toBe(165);
+  });
 });
 
 describe("add payment", () => {

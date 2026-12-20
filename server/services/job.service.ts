@@ -65,6 +65,11 @@ import {
 import { logger } from "../utils/logger.js";
 import { toPublicShop } from "../utils/public-shop.js";
 import { createAuditLog } from "./audit.service.js";
+import {
+  computeReceiptMoney,
+  eurosToCents,
+  sumEurosToCents,
+} from "./balance.service.js";
 import type { ImportLineageRecordInput } from "./import-lineage.js";
 import { IMPORTED_TERMINAL_AUDIT_KEY } from "./import-utils.js";
 import { resolveIntakeTerms } from "./intake-terms.service.js";
@@ -1310,6 +1315,7 @@ async function assertHandover(
     select: {
       creditNotes: { select: { creditTotalCents: true, status: true } },
       depositAmount: true,
+      estimatedCost: true,
       invoiceDiscountCents: true,
       payments: { select: { amount: true } },
       partsUsed: { select: { totalCost: true } },
@@ -1643,6 +1649,12 @@ const LOOKUP_INCLUDE_QUOTES = {
   },
 } as const;
 
+const LOOKUP_INCLUDE_BALANCE = {
+  creditNotes: { select: { creditTotalCents: true, status: true } },
+  partsUsed: { select: { partName: true, quantity: true, totalCost: true } },
+  payments: { select: { amount: true, method: true, createdAt: true } },
+} as const;
+
 const LOOKUP_INCLUDE_PUBLIC = {
   customer: { select: { name: true, phone: true } },
   device: { select: { model: true, brand: { select: { name: true } } } },
@@ -1653,8 +1665,7 @@ const LOOKUP_INCLUDE_PUBLIC = {
       repair: { select: { warrantyDays: true } },
     },
   },
-  partsUsed: { select: { partName: true, quantity: true, totalCost: true } },
-  payments: { select: { amount: true, method: true, createdAt: true } },
+  ...LOOKUP_INCLUDE_BALANCE,
   notes: {
     where: { isCustomerVisible: true },
     select: { content: true, createdAt: true },
@@ -1673,8 +1684,7 @@ const LOOKUP_INCLUDE_AUTH = {
       repair: { select: { warrantyDays: true } },
     },
   },
-  partsUsed: { select: { partName: true, quantity: true, totalCost: true } },
-  payments: { select: { amount: true, method: true, createdAt: true } },
+  ...LOOKUP_INCLUDE_BALANCE,
   notes: {
     where: { isCustomerVisible: true },
     select: { content: true, createdAt: true },
@@ -1695,9 +1705,11 @@ async function buildJobLookupPayload(
     reportedProblem: string;
     estimatedCost?: number | { toNumber: () => number } | null;
     depositAmount?: number | { toNumber: () => number } | null;
+    invoiceDiscountCents?: number | null;
     estimatedDate: Date | null;
     createdAt: Date;
     customer: { name: string };
+    creditNotes?: Array<{ creditTotalCents: number; status: string }>;
     device: { brand: { name: string }; model: string };
     notes: Array<{ content: string; createdAt: Date }>;
     repairs: Array<{
@@ -1778,15 +1790,23 @@ async function buildJobLookupPayload(
       quantity: p.quantity,
     })),
   ];
-  let receiptTotal = 0;
-  if (receiptItems.length > 0) {
-    receiptTotal = receiptItems.reduce((s, i) => s + i.price, 0);
-  } else if (job.estimatedCost) {
-    receiptTotal = num(job.estimatedCost);
-  }
-  const receiptDeposit = job.depositAmount ? num(job.depositAmount) : 0;
-  const receiptPaid =
-    payments.reduce((s, p) => s + p.amount.toNumber(), 0) + receiptDeposit;
+  const money = computeReceiptMoney({
+    creditNotes: job.creditNotes,
+    depositCents: eurosToCents(job.depositAmount ? num(job.depositAmount) : 0),
+    estimatedCostCents: eurosToCents(
+      job.estimatedCost ? num(job.estimatedCost) : 0
+    ),
+    invoiceDiscountCents: job.invoiceDiscountCents,
+    partsTotalCents: sumEurosToCents(
+      partsUsed.map((p) => p.totalCost.toNumber())
+    ),
+    paymentsTotalCents: sumEurosToCents(
+      payments.map((p) => p.amount.toNumber())
+    ),
+    repairsTotalCents: sumEurosToCents(
+      job.repairs.map((r) => r.price.toNumber())
+    ),
+  });
 
   return {
     createdAt: job.createdAt,
@@ -1798,17 +1818,17 @@ async function buildJobLookupPayload(
         : job.customer.name,
     },
     receipt: {
-      balanceDue: Math.max(0, receiptTotal - receiptPaid),
+      balanceDue: money.balanceDue,
       currency: shopSettings?.currency ?? "EUR",
-      deposit: receiptDeposit,
+      deposit: money.deposit,
       items: receiptItems,
-      paid: receiptPaid,
+      paid: money.paidWithDeposit,
       payments: payments.map((p) => ({
         amount: p.amount.toNumber(),
         createdAt: p.createdAt,
         method: p.method,
       })),
-      total: receiptTotal,
+      total: money.displayCost,
     },
     warranty,
     quote: latestQuote

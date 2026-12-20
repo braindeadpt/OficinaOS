@@ -173,6 +173,7 @@ export default function CustomersPage() {
   const {
     consentSummary,
     customers,
+    error,
     isLoading,
     isLoadingMore,
     nextCursor,
@@ -251,9 +252,14 @@ export default function CustomersPage() {
   const showSearchEmpty =
     customers.length === 0 &&
     !isLoading &&
+    !error &&
     (search !== "" || consentFilter !== "");
   const showEmptyCatalog =
-    totalCount === 0 && !isLoading && search === "" && consentFilter === "";
+    totalCount === 0 &&
+    !isLoading &&
+    !error &&
+    search === "" &&
+    consentFilter === "";
 
   return (
     <>
@@ -278,6 +284,27 @@ export default function CustomersPage() {
           </Button>
         </Can>
       </div>
+
+      {error && (
+        <div className="mb-4 flex items-center justify-between gap-3 rounded-2xl bg-error-container px-4 py-3 text-on-error-container">
+          <p className="font-medium text-sm" role="alert">
+            {error}
+          </p>
+          <Button
+            className="min-h-11"
+            onClick={() =>
+              fetchCustomers(
+                debouncedSearch.trim() || undefined,
+                consentFilter || undefined
+              )
+            }
+            size="sm"
+            variant="ghost"
+          >
+            {t("retry")}
+          </Button>
+        </div>
+      )}
 
       {!showEmptyCatalog && (
         <section aria-label={t("customers")}>

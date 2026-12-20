@@ -144,6 +144,8 @@ interface JobsState {
   updateJob: (id: string, data: Record<string, unknown>) => Promise<Job>;
 }
 
+let fetchJobsSeq = 0;
+
 export const useJobsStore = create<JobsState>((set) => ({
   jobs: [],
   metrics: null,
@@ -156,9 +158,14 @@ export const useJobsStore = create<JobsState>((set) => ({
   error: null,
 
   fetchJobs: async (params) => {
+    fetchJobsSeq += 1;
+    const mySeq = fetchJobsSeq;
     set({ isLoadingJobs: true, error: null });
     try {
       const res = await api.get("/jobs", { params });
+      if (mySeq !== fetchJobsSeq) {
+        return;
+      }
       set({
         jobs: res.data.jobs,
         nextCursor: res.data.nextCursor ?? null,
@@ -166,6 +173,9 @@ export const useJobsStore = create<JobsState>((set) => ({
         isLoadingJobs: false,
       });
     } catch (err: unknown) {
+      if (mySeq !== fetchJobsSeq) {
+        return;
+      }
       const message = getErrorMessage(err, i18n.t("errors.fetch_jobs"));
       set({ isLoadingJobs: false, error: message });
     }
@@ -176,9 +186,13 @@ export const useJobsStore = create<JobsState>((set) => ({
     if (!cursor) {
       return;
     }
+    const seqAtStart = fetchJobsSeq;
     set({ isLoadingMore: true, error: null });
     try {
       const res = await api.get("/jobs", { params: { ...params, cursor } });
+      if (seqAtStart !== fetchJobsSeq) {
+        return;
+      }
       set((state) => ({
         jobs: [...state.jobs, ...(res.data.jobs as Job[])],
         nextCursor: res.data.nextCursor ?? null,
@@ -186,6 +200,9 @@ export const useJobsStore = create<JobsState>((set) => ({
         isLoadingMore: false,
       }));
     } catch (err: unknown) {
+      if (seqAtStart !== fetchJobsSeq) {
+        return;
+      }
       const message = getErrorMessage(err, i18n.t("errors.fetch_jobs"));
       set({ isLoadingMore: false, error: message });
     }

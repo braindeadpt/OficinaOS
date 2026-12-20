@@ -214,7 +214,9 @@ export const frontDeskRole = ac.newRole({
   // Business resources
   jobs: ["view", "create", "edit", "cancel"],
   jobStatus: ["DELIVERED", "RETURNED", "CANCELLED"],
-  // No parts
+  // Counter POS needs the sellable catalog (prices/stock). Costs, catalog
+  // edits and purchase flows stay OWNER/TECHNICIAN via manageCatalog/viewCost.
+  parts: ["viewCatalog"],
   customers: ["view", "create", "edit"],
   payments: ["view", "create", "delete"],
   sales: ["view", "create"],

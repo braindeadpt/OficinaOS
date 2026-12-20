@@ -97,7 +97,7 @@ export default function PurchaseOrdersPage() {
       setOrders(data.data);
       setCursor(data.nextCursor);
     } catch {
-      toast.error(t("tasks.failed"));
+      toast.error(t("purchase_orders.failed"));
     }
   }, [supplierId, customerId, recordId, t]);
   useEffect(() => {
@@ -107,21 +107,21 @@ export default function PurchaseOrdersPage() {
       .then(({ data }) => {
         setCustomers(data.customers);
       })
-      .catch(() => toast.error(t("tasks.failed")));
+      .catch(() => toast.error(t("purchase_orders.failed")));
     if (edit) {
       api
         .get("/business/targets", { params: { entityType: "JOB" } })
         .then(({ data }) => setJobs(data.data))
-        .catch(() => toast.error(t("tasks.failed")));
+        .catch(() => toast.error(t("purchase_orders.failed")));
       api
         .get("/parts", { params: { limit: 100 } })
         .then(({ data }) => setParts(data.data ?? data.parts ?? []))
-        .catch(() => toast.error(t("tasks.failed")));
+        .catch(() => toast.error(t("purchase_orders.failed")));
     }
     api
       .get("/suppliers")
       .then(({ data }) => setSuppliers(data.data))
-      .catch(() => toast.error(t("tasks.failed")));
+      .catch(() => toast.error(t("purchase_orders.failed")));
   }, [load, t, edit]);
   const save = async (event: FormEvent) => {
     event.preventDefault();
@@ -147,7 +147,7 @@ export default function PurchaseOrdersPage() {
       });
       await load();
     } catch {
-      toast.error(t("tasks.failed"));
+      toast.error(t("purchase_orders.failed"));
     } finally {
       setBusy(false);
     }
@@ -432,7 +432,7 @@ export default function PurchaseOrdersPage() {
               setOrders((old) => [...old, ...data.data]);
               setCursor(data.nextCursor);
             } catch {
-              toast.error(t("tasks.failed"));
+              toast.error(t("purchase_orders.failed"));
             }
           }}
         >

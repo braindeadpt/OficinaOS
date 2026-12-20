@@ -42,20 +42,25 @@ function Modal({
   onClose: () => void;
   title: string;
 }) {
+  const { t } = useTranslation();
   return (
     <div
+      aria-labelledby="part-request-dialog-title"
       aria-modal="true"
       className="fixed inset-0 z-[60] flex items-end sm:items-center sm:justify-center"
       role="dialog"
     >
       <button
-        aria-label="close"
+        aria-label={t("common.close")}
         className="absolute inset-0 bg-overlay"
         onClick={onClose}
         type="button"
       />
       <div className="relative z-10 max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-t-2xl bg-surface-container-low p-6 shadow-2xl sm:rounded-2xl">
-        <h2 className="mb-4 font-bold font-headline text-lg text-on-surface">
+        <h2
+          className="mb-4 font-bold font-headline text-lg text-on-surface"
+          id="part-request-dialog-title"
+        >
           {title}
         </h2>
         {children}

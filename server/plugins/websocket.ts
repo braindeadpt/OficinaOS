@@ -24,15 +24,19 @@ const trustedOrigins = new Set(
 /**
  * Cross-site WebSocket hijacking guard. On HTTPS deployments the session
  * cookie is SameSite=None, so any web page could open an authenticated
- * /ws — the Origin header must match a trusted origin when present
- * (browsers always send it; non-browser clients may omit it).
+ * /ws — the Origin header must match a trusted origin.
+ *
+ * An omitted Origin is only allowed when the request carries no Cookie
+ * header (non-browser tooling without session cookies). Browsers always
+ * send Origin; a stolen cookie + a client that omits Origin must not pass.
  */
 export function originAllowed(
   origin: string | undefined,
-  requestHost?: string
+  requestHost?: string,
+  hasCookieHeader = false
 ): boolean {
   if (!origin) {
-    return true;
+    return !hasCookieHeader;
   }
   // Same-origin websocket: aceita o hostname LAN HTTPS exato mesmo antes de
   // qualquer configuração extra. Comparar com Host impede usar isto como um
@@ -126,7 +130,10 @@ export const websocketPlugin: FastifyPluginAsync = async (app) => {
   });
 
   app.get("/ws", { websocket: true }, async (socket, req) => {
-    if (!originAllowed(req.headers.origin, req.headers.host)) {
+    const cookieHeader = req.headers.cookie;
+    const hasCookie =
+      typeof cookieHeader === "string" && cookieHeader.length > 0;
+    if (!originAllowed(req.headers.origin, req.headers.host, hasCookie)) {
       app.log.warn({ origin: req.headers.origin }, "WS rejected — origin");
       socket.close(4003, "Forbidden origin");
       return;

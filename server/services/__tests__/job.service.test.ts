@@ -531,6 +531,29 @@ describe("lookupByCode — warranty & receipt", () => {
     expect(receipt.balanceDue).toBe(180);
   });
 
+  it("applies invoice discount and issued credit notes to the public balance", async () => {
+    (prisma.job.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue({
+      ...baseJob,
+      creditNotes: [
+        { creditTotalCents: 3000, status: "issued" },
+        { creditTotalCents: 9999, status: "issuing" },
+      ],
+      invoiceDiscountCents: 2000,
+    });
+
+    const result = await lookupByCode(prisma, "ABC123", "4567");
+    const receipt = result.job?.receipt as {
+      balanceDue: number;
+      paid: number;
+      total: number;
+    };
+
+    // 230 − 20 (discount) − 30 (NC) − 50 (paid) = 130
+    expect(receipt.total).toBe(230);
+    expect(receipt.paid).toBe(50);
+    expect(receipt.balanceDue).toBe(130);
+  });
+
   it("exposes the shop reviewUrl so delivered customers can leave a review", async () => {
     const result = await lookupByCode(prisma, "ABC123", "4567");
     const shop = result.job?.shop as { reviewUrl: string | null };

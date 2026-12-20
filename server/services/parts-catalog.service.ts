@@ -213,23 +213,24 @@ export async function update(
     await assertPartCodeAvailable(prisma, normalizedInput.code, id);
   }
 
-  const stockDelta =
-    input.stockQuantity === undefined
-      ? 0
-      : input.stockQuantity - (part.stockQuantity ?? 0);
   const markDirty = async (listedBefore: boolean, listedAfter?: boolean) => {
     if (listedBefore || listedAfter) {
       await markStoreDirty(prisma).catch(() => null);
     }
   };
 
-  if (stockDelta === 0) {
+  // Physical count: absolute `stockQuantity` plus `expectedStock` (qty when
+  // counting started). Lock the row, refuse if live stock drifted (e.g. a
+  // concurrent POS sale), then write the counted target. Never overwrite a
+  // concurrent sale by applying a stale absolute count onto a moved balance.
+  if (input.stockQuantity === undefined) {
+    const { expectedStock: _ignoredExpected, ...fieldsOnly } = normalizedInput;
     const updated =
       input.costPrice === undefined
-        ? await updatePart(prisma, id, normalizedInput)
+        ? await updatePart(prisma, id, fieldsOnly)
         : await prisma.$transaction(async (tx) => {
             const lockedCost = await readLockedCost(tx, id);
-            const row = await updatePart(tx, id, normalizedInput);
+            const row = await updatePart(tx, id, fieldsOnly);
             if (costInputChanged(lockedCost, input.costPrice)) {
               await createAuditLog(tx, {
                 action: AuditAction.COST_UPDATED,
@@ -247,26 +248,52 @@ export async function update(
     return updated;
   }
 
-  // A direct stock edit still goes through the movement ledger: record the
-  // signed delta as an ADJUSTMENT so physical count and history stay in
-  // sync. The increment is applied atomically inside the transaction — a
-  // concurrent POS sale between the read above and this write must not be
-  // overwritten by an absolute value.
-  const { stockQuantity: _target, ...rest } = normalizedInput;
+  const targetStock = input.stockQuantity;
+  if (targetStock < 0) {
+    throw new AppError("VALIDATION_ERROR");
+  }
+  if (input.expectedStock === undefined) {
+    throw new AppError("VALIDATION_ERROR");
+  }
+  const expectedStock = input.expectedStock;
+  const {
+    stockQuantity: _target,
+    expectedStock: _expected,
+    ...rest
+  } = normalizedInput;
   const updated = await prisma.$transaction(async (tx) => {
+    const lockedStock = await tx.$queryRaw<
+      Array<{ stockQuantity: number | string }>
+    >`
+      SELECT "stockQuantity" FROM "parts_catalog" WHERE "id" = ${id} FOR UPDATE
+    `;
+    if (lockedStock.length === 0) {
+      throw new AppError("NOT_FOUND");
+    }
+    const currentRaw = lockedStock[0]?.stockQuantity;
+    const currentStock =
+      typeof currentRaw === "string"
+        ? Number.parseInt(currentRaw, 10)
+        : Number(currentRaw ?? 0);
+    if (currentStock !== expectedStock) {
+      throw new AppError("STOCK_CHANGED");
+    }
+    const stockDelta = targetStock - currentStock;
     const lockedCost =
       input.costPrice === undefined ? null : await readLockedCost(tx, id);
     const part2 = await updatePart(tx, id, {
       ...rest,
-      stockQuantity: { increment: stockDelta },
+      stockQuantity: targetStock,
     });
-    await createStockMovement(tx, {
-      balanceAfter: part2.stockQuantity,
-      createdById: userId,
-      partId: id,
-      quantity: stockDelta,
-      type: "ADJUSTMENT",
-    });
+    if (stockDelta !== 0) {
+      await createStockMovement(tx, {
+        balanceAfter: part2.stockQuantity,
+        createdById: userId,
+        partId: id,
+        quantity: stockDelta,
+        type: "ADJUSTMENT",
+      });
+    }
     if (costInputChanged(lockedCost, input.costPrice)) {
       await createAuditLog(tx, {
         action: AuditAction.COST_UPDATED,

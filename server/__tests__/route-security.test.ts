@@ -89,6 +89,16 @@ describe("matchRoute", () => {
       matchRoute("/api/auth/sign-up/email", routeSecurity)?.allowSensitiveKeys
     ).toBe(true);
   });
+
+  it("tightens rate limit on public access-info (LAN recon)", () => {
+    expect(
+      matchRoute("/api/public/access-info", routeSecurity)?.rateLimit
+    ).toEqual({
+      keyGenerator: expect.any(Function),
+      max: 30,
+      timeWindow: "1 minute",
+    });
+  });
 });
 
 describe("mergeRouteConfig", () => {

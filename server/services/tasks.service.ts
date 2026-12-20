@@ -251,29 +251,38 @@ async function reconcileStatusRule(prisma: PrismaClient, rule: RuleData) {
     take: SCAN_PAGE,
     select: { id: true, jobId: true, createdAt: true },
   });
-  for (const log of logs) {
-    if (!log.jobId) {
-      continue;
+  const withJob = logs.filter((log) => log.jobId);
+  // One upsert per triggerKey — parallel upserts on the same key race to
+  // P2002 instead of staying idempotent when a page has two logs for one job.
+  const uniqueByTriggerKey = new Map<string, (typeof withJob)[number]>();
+  for (const log of withJob) {
+    const triggerKey = `${rule.id}:${log.jobId}`;
+    if (!uniqueByTriggerKey.has(triggerKey)) {
+      uniqueByTriggerKey.set(triggerKey, log);
     }
-    await prisma.workshopTask.upsert({
-      where: { triggerKey: `${rule.id}:${log.jobId}` },
-      update: {},
-      create: {
-        triggerKey: `${rule.id}:${log.jobId}`,
-        title: rule.title,
-        notes: rule.notes,
-        jobId: log.jobId,
-        entityType: "JOB",
-        entityId: log.jobId,
-        assigneeId: rule.assigneeId,
-        priority: rule.priority,
-        nextTitle: rule.nextTitle,
-        nextDelayHours: rule.nextDelayHours,
-        createdById: rule.createdById,
-        scheduledAt: new Date(Date.now() + rule.delayHours * 3_600_000),
-      },
-    });
   }
+  await Promise.all(
+    [...uniqueByTriggerKey.entries()].map(([triggerKey, log]) =>
+      prisma.workshopTask.upsert({
+        where: { triggerKey },
+        update: {},
+        create: {
+          triggerKey,
+          title: rule.title,
+          notes: rule.notes,
+          jobId: log.jobId,
+          entityType: "JOB",
+          entityId: log.jobId,
+          assigneeId: rule.assigneeId,
+          priority: rule.priority,
+          nextTitle: rule.nextTitle,
+          nextDelayHours: rule.nextDelayHours,
+          createdById: rule.createdById,
+          scheduledAt: new Date(Date.now() + rule.delayHours * 3_600_000),
+        },
+      })
+    )
+  );
   const last = logs.at(-1);
   if (last) {
     await saveCursor(prisma, rule, last.createdAt, last.id);
@@ -324,9 +333,24 @@ async function reconcileWorkflowRule(prisma: PrismaClient, rule: RuleData) {
     orderBy: [{ updatedAt: "asc" }, { id: "asc" }],
     take: SCAN_PAGE,
   });
+  // Dedupe by triggerKey so parallel upserts never collide on P2002 when a
+  // page somehow repeats the same entity for this rule.
+  const uniqueByTriggerKey = new Map<string, (typeof records)[number]>();
   for (const record of records) {
-    await createWorkflowTask(prisma, rule, record);
+    const triggerKey = `${rule.id}:${record.entityType}:${record.entityId}`;
+    if (!uniqueByTriggerKey.has(triggerKey)) {
+      uniqueByTriggerKey.set(triggerKey, record);
+    }
   }
+  await Promise.all(
+    [...uniqueByTriggerKey.values()].map((record) =>
+      createWorkflowTask(prisma, rule, {
+        entityId: record.entityId,
+        entityType: record.entityType,
+        stateId: record.stateId,
+      })
+    )
+  );
   const last = records.at(-1);
   if (last) {
     await saveCursor(prisma, rule, last.updatedAt, last.id);

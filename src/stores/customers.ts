@@ -76,6 +76,8 @@ interface CustomersState {
   ) => Promise<Customer>;
 }
 
+let fetchSeq = 0;
+
 export const useCustomersStore = create<CustomersState>((set) => ({
   consentSummary: { optedIn: 0, optedOut: 0 },
   customers: [],
@@ -125,6 +127,8 @@ export const useCustomersStore = create<CustomersState>((set) => ({
   },
 
   fetchCustomers: async (search, consent) => {
+    fetchSeq += 1;
+    const mySeq = fetchSeq;
     set({ isLoading: true });
     try {
       const params: Record<string, unknown> = { limit: 50 };
@@ -135,6 +139,9 @@ export const useCustomersStore = create<CustomersState>((set) => ({
         params.consent = consent;
       }
       const res = await api.get("/customers", { params });
+      if (mySeq !== fetchSeq) {
+        return;
+      }
       const data = res.data as {
         consentSummary?: ConsentSummary;
         customers: CustomerListItem[];
@@ -149,6 +156,9 @@ export const useCustomersStore = create<CustomersState>((set) => ({
         isLoading: false,
       });
     } catch (err: unknown) {
+      if (mySeq !== fetchSeq) {
+        return;
+      }
       set({
         isLoading: false,
         error: getErrorMessage(err, i18n.t("errors.fetch_customers")),
@@ -192,14 +202,10 @@ export const useCustomersStore = create<CustomersState>((set) => ({
   },
 
   searchCustomers: async (query) => {
-    try {
-      const res = await api.get("/customers/search", {
-        params: { q: query, limit: 20 },
-      });
-      return res.data as CustomerListItem[];
-    } catch {
-      return [];
-    }
+    const res = await api.get("/customers/search", {
+      params: { q: query, limit: 20 },
+    });
+    return res.data as CustomerListItem[];
   },
 
   fetchCustomer: async (id) => {

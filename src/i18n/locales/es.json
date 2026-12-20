@@ -52,6 +52,7 @@
     "listed_online": "Listar en tienda online",
     "listed_online_desc": "Muestra este artículo en la página pública de tu tienda online",
     "initial_stock": "Stock inicial",
+    "counted_stock": "Stock contado",
     "reorder_level": "Nivel de pedido",
     "reorder_level_hint": "Avisa cuando el stock llegue a este valor."
   },
@@ -524,6 +525,7 @@
     "generic": "Algo salió mal",
     "instruction_not_found": "Instrucción no encontrada",
     "insufficient_stock": "No hay suficientes existencias para esta pieza",
+    "stock_changed": "El stock cambió desde que empezó este conteo. Actualice y cuente de nuevo.",
     "import_preview_stale": "Los datos cambiaron después de esta vista previa. Prepare una nueva vista previa antes de importar.",
     "import_write_failed": "No se pudo escribir la fila {{row}}, por lo que la importación se detuvo antes de cambiar decisiones no revisadas. Corrija la causa y prepare una nueva vista previa.",
     "import_undo_newer_first": "Un lote de importación más reciente todavía controla cambios en este registro. Deshaga primero el lote más reciente.",
@@ -2424,6 +2426,7 @@
     "invalid_integer": "Introduce un número entero",
     "model_too_long": "El nombre del modelo debe tener como máximo 200 caracteres.",
     "part_name_required": "El nombre de la pieza es obligatorio",
+    "expected_stock_required": "Envíe el stock observado al inicio del conteo",
     "price_positive": "El precio debe ser un número positivo.",
     "invalid_signature": "Datos de firma no válidos",
     "range_or_dates_required": "Se requiere un rango predefinido o fechas personalizadas",
@@ -3421,12 +3424,16 @@
   "ai_provider_hint": "Al cambiar de proveedor, introduzca su propia clave API. También puede configurar un servicio compatible con OpenAI.",
   "ai_custom_provider": "Otro proveedor compatible",
   "ai_gemini_hint": "Gemini ofrece un nivel gratuito limitado para modelos y cuentas elegibles. Requiere su propia clave API; se aplican cuotas y condiciones. Consulte las condiciones de uso de datos de Google antes de enviar datos de clientes.",
+  "purchase_orders": {
+    "failed": "No se pudieron guardar o cargar los pedidos de compra."
+  },
   "business": {
     "manage_states": "Gestionar estados",
     "tickets": "Tickets de soporte",
     "messages": "Mensajes",
     "agreements": "Comisiones, licencias y contratos recurrentes",
     "add": "Añadir registro",
+    "failed": "No se pudieron guardar o cargar los datos de negocio.",
     "empty": "No se encontraron registros.",
     "manual_channels": "Captura manual de mensajes y borradores. Guardar no envía el mensaje. Las cuentas de correo electrónico, Facebook, Instagram, Messenger, WhatsApp y SMS aún no están conectadas a esta bandeja de entrada.",
     "agreement_hint": "Realice el seguimiento de acuerdos y fechas de renovación. Esto no factura a los clientes, no renueva suscripciones ni guarda secretos de licencias.",

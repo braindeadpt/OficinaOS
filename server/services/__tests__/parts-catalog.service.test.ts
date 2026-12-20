@@ -23,7 +23,7 @@ function mockPrisma() {
     jobPart: { count: vi.fn(async () => 0) },
     stockMovement: { count: vi.fn(async () => 0), create: vi.fn() },
     supplier: { findUnique: vi.fn() },
-    $queryRaw: vi.fn(async () => [{ costPrice: null }]),
+    $queryRaw: vi.fn(async () => [{ costPrice: null, stockQuantity: 10 }]),
     $transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn(mock)),
   };
   return mock as unknown as PrismaClient;
@@ -475,6 +475,41 @@ describe("update", () => {
     expect(result).toHaveProperty("defaultPrice", 200);
   });
 
+  it("rejects a negative absolute stock target", async () => {
+    (
+      prisma.partsCatalog.findUnique as ReturnType<typeof vi.fn>
+    ).mockResolvedValue({
+      id: "part-1",
+      name: "Part",
+      stockQuantity: 10,
+    });
+
+    await expect(
+      update(
+        prisma,
+        "part-1",
+        { expectedStock: 10, stockQuantity: -5 },
+        "user-1"
+      )
+    ).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it("rejects a stock count without expectedStock", async () => {
+    (
+      prisma.partsCatalog.findUnique as ReturnType<typeof vi.fn>
+    ).mockResolvedValue({
+      id: "part-1",
+      name: "Part",
+      stockQuantity: 10,
+    });
+
+    await expect(
+      update(prisma, "part-1", { stockQuantity: 4 }, "user-1")
+    ).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
   it("records an ADJUSTMENT movement when stockQuantity changes", async () => {
     (
       prisma.partsCatalog.findUnique as ReturnType<typeof vi.fn>
@@ -487,9 +522,22 @@ describe("update", () => {
       id: "part-1",
       stockQuantity: 4,
     });
+    (prisma.$queryRaw as ReturnType<typeof vi.fn>).mockResolvedValue([
+      { stockQuantity: 10 },
+    ]);
 
-    await update(prisma, "part-1", { stockQuantity: 4 }, "user-1");
+    await update(
+      prisma,
+      "part-1",
+      { expectedStock: 10, stockQuantity: 4 },
+      "user-1"
+    );
 
+    expect(prisma.partsCatalog.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ stockQuantity: 4 }),
+      })
+    );
     expect(
       (prisma as unknown as { stockMovement: { create: unknown } })
         .stockMovement.create
@@ -502,6 +550,73 @@ describe("update", () => {
         quantity: -6,
         type: "ADJUSTMENT",
       },
+    });
+  });
+
+  it("refuses a count when a concurrent sale moved stock since expectedStock", async () => {
+    (
+      prisma.partsCatalog.findUnique as ReturnType<typeof vi.fn>
+    ).mockResolvedValue({
+      id: "part-1",
+      name: "Part",
+      stockQuantity: 10,
+    });
+    // Count started at 10; a POS sale reduced live stock to 7 before save.
+    (prisma.$queryRaw as ReturnType<typeof vi.fn>).mockResolvedValue([
+      { stockQuantity: 7 },
+    ]);
+
+    await expect(
+      update(
+        prisma,
+        "part-1",
+        { expectedStock: 10, stockQuantity: 4 },
+        "user-1"
+      )
+    ).rejects.toMatchObject({ code: "STOCK_CHANGED" });
+    expect(prisma.partsCatalog.update).not.toHaveBeenCalled();
+    expect(
+      (prisma as unknown as { stockMovement: { create: unknown } })
+        .stockMovement.create
+    ).not.toHaveBeenCalled();
+  });
+
+  it("locks the part row and applies the count when live stock matches expectedStock", async () => {
+    (
+      prisma.partsCatalog.findUnique as ReturnType<typeof vi.fn>
+    ).mockResolvedValue({
+      id: "part-1",
+      name: "Part",
+      stockQuantity: 10,
+    });
+    (prisma.$queryRaw as ReturnType<typeof vi.fn>).mockResolvedValue([
+      { stockQuantity: 10 },
+    ]);
+    (prisma.partsCatalog.update as ReturnType<typeof vi.fn>).mockResolvedValue({
+      id: "part-1",
+      stockQuantity: 4,
+    });
+
+    await update(
+      prisma,
+      "part-1",
+      { expectedStock: 10, stockQuantity: 4 },
+      "user-1"
+    );
+
+    const [strings, ...values] = (prisma.$queryRaw as ReturnType<typeof vi.fn>)
+      .mock.calls[0] as [readonly string[], ...unknown[]];
+    expect(strings.join(" ")).toContain("FOR UPDATE");
+    expect(values).toContain("part-1");
+    expect(
+      (prisma as unknown as { stockMovement: { create: unknown } })
+        .stockMovement.create
+    ).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        balanceAfter: 4,
+        quantity: -6,
+        type: "ADJUSTMENT",
+      }),
     });
   });
 
@@ -521,7 +636,7 @@ describe("update", () => {
     );
   });
 
-  it("does not write a movement when stockQuantity is unchanged", async () => {
+  it("does not write a movement when stockQuantity is omitted", async () => {
     (
       prisma.partsCatalog.findUnique as ReturnType<typeof vi.fn>
     ).mockResolvedValue({
@@ -534,6 +649,34 @@ describe("update", () => {
     });
 
     await update(prisma, "part-1", { name: "Renamed" }, "user-1");
+
+    expect(
+      (prisma as unknown as { stockMovement: { create: unknown } })
+        .stockMovement.create
+    ).not.toHaveBeenCalled();
+  });
+
+  it("does not write a movement when the locked stock already matches the target", async () => {
+    (
+      prisma.partsCatalog.findUnique as ReturnType<typeof vi.fn>
+    ).mockResolvedValue({
+      id: "part-1",
+      stockQuantity: 10,
+    });
+    (prisma.$queryRaw as ReturnType<typeof vi.fn>).mockResolvedValue([
+      { stockQuantity: 10 },
+    ]);
+    (prisma.partsCatalog.update as ReturnType<typeof vi.fn>).mockResolvedValue({
+      id: "part-1",
+      stockQuantity: 10,
+    });
+
+    await update(
+      prisma,
+      "part-1",
+      { expectedStock: 10, stockQuantity: 10 },
+      "user-1"
+    );
 
     expect(
       (prisma as unknown as { stockMovement: { create: unknown } })

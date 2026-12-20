@@ -365,7 +365,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 30s
+      start_period: 120s
 
   db-backup:
     image: postgres:16-alpine
