@@ -175,21 +175,15 @@ function validateQuoteReply(
   if (input.trustStoredRespondToken) {
     return;
   }
-  if (storedToken !== null) {
-    // Public path: respondToken is mandatory and must match (timing-safe).
-    // Omitting it must never succeed — undefined is not a match.
-    if (
-      !(
-        typeof input.respondToken === "string" &&
-        respondTokenMatches(storedToken, input.respondToken)
-      )
-    ) {
-      return "QUOTE_TOKEN_INVALID";
-    }
-    return;
-  }
-  // Legacy row without a token — a client-supplied token cannot match.
-  if (input.respondToken) {
+  // Public path: a live capability token is mandatory. No pre-launch legacy
+  // fallback — SENT rows without respondToken cannot be answered publicly.
+  if (
+    !(
+      typeof storedToken === "string" &&
+      typeof input.respondToken === "string" &&
+      respondTokenMatches(storedToken, input.respondToken)
+    )
+  ) {
     return "QUOTE_TOKEN_INVALID";
   }
 }

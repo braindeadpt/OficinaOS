@@ -621,6 +621,48 @@ describe("respondToQuote", () => {
     expect(prisma.jobQuote.updateMany).not.toHaveBeenCalled();
   });
 
+  it("rejects a public reply when the quote has no respondToken stored", async () => {
+    (prisma.job.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue(
+      baseJob
+    );
+    (prisma.jobQuote.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue({
+      ...sentQuote,
+      respondToken: null,
+    });
+
+    const omitted = await respondToQuote(
+      prisma,
+      {
+        code: "JOB-2026-0001",
+        phone4: "5678",
+        quoteId: "quote-1",
+        decision: "approve",
+      },
+      notifyCtx
+    );
+    expect(omitted).toEqual({
+      error: "QUOTE_TOKEN_INVALID",
+      jobExists: true,
+    });
+
+    const withClientToken = await respondToQuote(
+      prisma,
+      {
+        code: "JOB-2026-0001",
+        phone4: "5678",
+        quoteId: "quote-1",
+        decision: "approve",
+        respondToken: RESPOND_TOKEN,
+      },
+      notifyCtx
+    );
+    expect(withClientToken).toEqual({
+      error: "QUOTE_TOKEN_INVALID",
+      jobExists: true,
+    });
+    expect(prisma.jobQuote.updateMany).not.toHaveBeenCalled();
+  });
+
   it("lets trusted internal callers reply without a client respondToken", async () => {
     (prisma.job.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue(
       baseJob
