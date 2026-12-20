@@ -1,4 +1,5 @@
 import {
+  AuditAction,
   CashSessionStatus,
   type Prisma,
   type PrismaClient,
@@ -13,6 +14,7 @@ import type {
 import type { DbClient } from "../repositories/types.js";
 import { isUniqueViolation } from "../utils/prisma-errors.js";
 import { todayRange, toMoney } from "../utils/time-range.js";
+import { createAuditLog } from "./audit.service.js";
 import {
   computeCashReport,
   enrichWithCashSession,
@@ -217,8 +219,8 @@ export async function closeCashSession(
 
 /**
  * Reopens a closed day so late corrections can be entered. The previous
- * signature is wiped (it no longer reflects the ledger) and the reopen is
- * counter-marked on the session — permanently visible in the audit trail.
+ * close payload is archived to AuditLog in the same transaction before the
+ * close fields are cleared; reopenCount stays on the session row.
  */
 export async function reopenCashSession(
   prisma: PrismaClient,
@@ -229,28 +231,83 @@ export async function reopenCashSession(
   await getSessionForDay(prisma, scope, now);
 
   const db = prisma as unknown as Db;
-  const reopened = await db.cashSession.updateMany({
-    where: {
-      day: range.start,
-      timezone: scope.shopTz,
-      status: CashSessionStatus.CLOSED,
-    },
-    data: {
-      status: CashSessionStatus.OPEN,
-      reopenCount: { increment: 1 },
-      countedCash: null,
-      countedNonCash: null,
-      countedTotalCollected: null,
-      cashDivergence: null,
-      note: null,
-      signatureDataUrl: null,
-      closedById: null,
-      closedAt: null,
-    },
+  await db.$transaction(async (tx) => {
+    const locked = await tx.$queryRaw<
+      Array<{
+        cashDivergence: Prisma.Decimal | null;
+        closedAt: Date | null;
+        closedById: string | null;
+        countedCash: Prisma.Decimal | null;
+        countedNonCash: Prisma.Decimal | null;
+        countedTotalCollected: Prisma.Decimal | null;
+        id: string;
+        note: string | null;
+        reopenCount: number;
+        report: unknown;
+        signatureDataUrl: string | null;
+        status: string;
+      }>
+    >`
+      SELECT id, status, report, "countedCash", "countedNonCash",
+             "countedTotalCollected", "cashDivergence", note,
+             "signatureDataUrl", "closedById", "closedAt", "reopenCount"
+      FROM "cash_sessions"
+      WHERE "day" = ${range.start} AND "timezone" = ${scope.shopTz}
+      FOR UPDATE
+    `;
+    const row = locked[0];
+    if (!row || row.status !== CashSessionStatus.CLOSED) {
+      throw new AppError("CASH_SESSION_NOT_CLOSED");
+    }
+
+    await createAuditLog(tx, {
+      action: AuditAction.CASH_SESSION_REOPENED,
+      fromValue: CashSessionStatus.CLOSED,
+      jobId: null,
+      metadata: {
+        cashSessionId: row.id,
+        day: range.start.toISOString(),
+        previousClose: {
+          cashDivergence: toNumber(row.cashDivergence),
+          closedAt: row.closedAt?.toISOString() ?? null,
+          closedById: row.closedById,
+          countedCash: toNumber(row.countedCash),
+          countedNonCash: toNumber(row.countedNonCash),
+          countedTotalCollected: toNumber(row.countedTotalCollected),
+          note: row.note,
+          reopenCountBefore: row.reopenCount,
+          report: row.report,
+          signatureDataUrl: row.signatureDataUrl,
+        },
+        timezone: scope.shopTz,
+      },
+      toValue: CashSessionStatus.OPEN,
+      userId: scope.userId,
+    });
+
+    const reopened = await tx.cashSession.updateMany({
+      where: {
+        id: row.id,
+        status: CashSessionStatus.CLOSED,
+      },
+      data: {
+        status: CashSessionStatus.OPEN,
+        reopenCount: { increment: 1 },
+        countedCash: null,
+        countedNonCash: null,
+        countedTotalCollected: null,
+        cashDivergence: null,
+        note: null,
+        signatureDataUrl: null,
+        closedById: null,
+        closedAt: null,
+      },
+    });
+    if (reopened.count === 0) {
+      throw new AppError("CASH_SESSION_NOT_CLOSED");
+    }
   });
-  if (reopened.count === 0) {
-    throw new AppError("CASH_SESSION_NOT_CLOSED");
-  }
+
   const updated = await findForDay(db, range.start, scope.shopTz);
   if (!updated) {
     throw new AppError("NOT_FOUND");

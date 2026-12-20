@@ -65,7 +65,11 @@ import {
 import { logger } from "../utils/logger.js";
 import { toPublicShop } from "../utils/public-shop.js";
 import { createAuditLog } from "./audit.service.js";
-import { computeReceiptMoney } from "./balance.service.js";
+import {
+  computeReceiptMoney,
+  eurosToCents,
+  sumEurosToCents,
+} from "./balance.service.js";
 import type { ImportLineageRecordInput } from "./import-lineage.js";
 import { IMPORTED_TERMINAL_AUDIT_KEY } from "./import-utils.js";
 import { resolveIntakeTerms } from "./intake-terms.service.js";
@@ -1786,17 +1790,22 @@ async function buildJobLookupPayload(
       quantity: p.quantity,
     })),
   ];
-  const partsTotal = partsUsed.reduce((s, p) => s + p.totalCost.toNumber(), 0);
-  const repairsTotal = job.repairs.reduce((s, r) => s + r.price.toNumber(), 0);
-  const paymentsTotal = payments.reduce((s, p) => s + p.amount.toNumber(), 0);
   const money = computeReceiptMoney({
     creditNotes: job.creditNotes,
-    depositAmount: job.depositAmount ? num(job.depositAmount) : 0,
-    estimatedCost: job.estimatedCost ? num(job.estimatedCost) : 0,
+    depositCents: eurosToCents(job.depositAmount ? num(job.depositAmount) : 0),
+    estimatedCostCents: eurosToCents(
+      job.estimatedCost ? num(job.estimatedCost) : 0
+    ),
     invoiceDiscountCents: job.invoiceDiscountCents,
-    partsTotal,
-    paymentsTotal,
-    repairsTotal,
+    partsTotalCents: sumEurosToCents(
+      partsUsed.map((p) => p.totalCost.toNumber())
+    ),
+    paymentsTotalCents: sumEurosToCents(
+      payments.map((p) => p.amount.toNumber())
+    ),
+    repairsTotalCents: sumEurosToCents(
+      job.repairs.map((r) => r.price.toNumber())
+    ),
   });
 
   return {

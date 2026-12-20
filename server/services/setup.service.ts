@@ -71,17 +71,23 @@ export function isSetupAllowed(
   return isLoopbackRequest(req) || setupTokenMatches(token, expectedToken);
 }
 
-/** Prefer `x-setup-token` over body/query so the secret stays out of URLs/logs. */
+/** Prefer `x-setup-token` over body/query so the secret stays out of URLs/logs.
+ * A present-but-empty header does not fall through to query/body — that would
+ * reintroduce the secret into URLs when the client already chose the header. */
 export function resolveSetupToken(
   req: Pick<SetupRequestInfo, "headers">,
   bodyOrQueryToken?: string
 ): string | undefined {
   const header = req.headers["x-setup-token"];
-  if (typeof header === "string" && header.length > 0) {
-    return header;
+  if (header === undefined) {
+    return bodyOrQueryToken;
   }
-  if (Array.isArray(header) && typeof header[0] === "string") {
-    return header[0];
+  if (typeof header === "string") {
+    return header.length > 0 ? header : undefined;
+  }
+  if (Array.isArray(header)) {
+    const first = header[0];
+    return typeof first === "string" && first.length > 0 ? first : undefined;
   }
   return bodyOrQueryToken;
 }

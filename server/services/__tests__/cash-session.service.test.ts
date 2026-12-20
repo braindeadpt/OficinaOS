@@ -53,7 +53,10 @@ function makeRow(over: Partial<SessionRow> = {}): SessionRow {
 
 function makePrisma(row: SessionRow | null) {
   let current = row;
-  return {
+  const prisma = {
+    auditLog: {
+      create: vi.fn().mockResolvedValue({}),
+    },
     cashSession: {
       create: vi.fn().mockImplementation(({ data }) => {
         current = makeRow({
@@ -65,7 +68,11 @@ function makePrisma(row: SessionRow | null) {
       }),
       findUnique: vi.fn().mockImplementation(() => Promise.resolve(current)),
       updateMany: vi.fn().mockImplementation(({ where, data }) => {
-        if (!current || current.status !== where.status) {
+        if (
+          !current ||
+          current.status !== where.status ||
+          (where.id && where.id !== current.id)
+        ) {
           return Promise.resolve({ count: 0 });
         }
         const d = { ...data };
@@ -86,7 +93,30 @@ function makePrisma(row: SessionRow | null) {
         return Promise.resolve({ count: 1 });
       }),
     },
-  } as unknown as any;
+    $queryRaw: vi.fn().mockImplementation(() => {
+      if (!current) {
+        return Promise.resolve([]);
+      }
+      return Promise.resolve([
+        {
+          cashDivergence: current.cashDivergence,
+          closedAt: current.closedAt,
+          closedById: current.closedBy?.id ?? null,
+          countedCash: current.countedCash,
+          countedNonCash: current.countedNonCash,
+          countedTotalCollected: current.countedTotalCollected,
+          id: current.id,
+          note: current.note,
+          reopenCount: current.reopenCount,
+          report: current.report,
+          signatureDataUrl: current.signatureDataUrl,
+          status: current.status,
+        },
+      ]);
+    }),
+    $transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn(prisma)),
+  };
+  return prisma as unknown as any;
 }
 
 const ownerScope = { role: "OWNER", shopTz: "UTC", userId: "u1" } as any;
@@ -274,13 +304,14 @@ it("sessão aberta em Lisboa fecha e reporta em Lisboa", async () => {
 });
 
 describe("reopenCashSession", () => {
-  it("clears the count and signature, increments reopenCount", async () => {
+  it("archives the previous close to audit then clears fields", async () => {
     const prisma = makePrisma(
       makeRow({
         closedAt: new Date("2026-09-29T18:00:00.000Z"),
         closedBy: { id: "u1", name: "Owner", username: "owner" },
         countedCash: 100,
         cashDivergence: -12.5,
+        note: "end of day",
         signatureDataUrl: "data:image/png;base64,AAA",
         status: CashSessionStatus.CLOSED,
       })
@@ -294,6 +325,26 @@ describe("reopenCashSession", () => {
 
     expect(dto.status).toBe("OPEN");
     expect(dto.reopenCount).toBe(1);
+    expect(prisma.auditLog.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          action: "CASH_SESSION_REOPENED",
+          fromValue: CashSessionStatus.CLOSED,
+          toValue: CashSessionStatus.OPEN,
+          userId: "u1",
+          metadata: expect.objectContaining({
+            cashSessionId: "cs-1",
+            previousClose: expect.objectContaining({
+              cashDivergence: -12.5,
+              countedCash: 100,
+              note: "end of day",
+              signatureDataUrl: "data:image/png;base64,AAA",
+              closedById: "u1",
+            }),
+          }),
+        }),
+      })
+    );
     expect(prisma.cashSession.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({
@@ -315,10 +366,28 @@ describe("reopenCashSession", () => {
     );
   });
 
-  it("rejects reopening a day that is still open via conditional update", async () => {
+  it("rejects reopening a day that is still open without writing audit", async () => {
     const prisma = makePrisma(makeRow());
     await expect(
       reopenCashSession(prisma as unknown as PrismaClient, ownerScope, NOW)
     ).rejects.toMatchObject({ code: "CASH_SESSION_NOT_CLOSED" });
+    expect(prisma.auditLog.create).not.toHaveBeenCalled();
+  });
+
+  it("lets only the first concurrent reopen archive and succeed", async () => {
+    const prisma = makePrisma(
+      makeRow({
+        closedAt: new Date("2026-09-29T18:00:00.000Z"),
+        closedBy: { id: "u1", name: "Owner", username: "owner" },
+        countedCash: 50,
+        status: CashSessionStatus.CLOSED,
+      })
+    );
+
+    await reopenCashSession(prisma as unknown as PrismaClient, ownerScope, NOW);
+    await expect(
+      reopenCashSession(prisma as unknown as PrismaClient, ownerScope, NOW)
+    ).rejects.toMatchObject({ code: "CASH_SESSION_NOT_CLOSED" });
+    expect(prisma.auditLog.create).toHaveBeenCalledTimes(1);
   });
 });

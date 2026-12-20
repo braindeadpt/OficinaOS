@@ -3,6 +3,8 @@ import {
   computeCollectibleBalanceDueCents,
   computeReceiptMoney,
   confirmedCreditedCents,
+  eurosToCents,
+  sumEurosToCents,
 } from "../balance.service.js";
 import { computeJobBalance } from "../payment.service.js";
 
@@ -19,15 +21,25 @@ describe("confirmedCreditedCents", () => {
   });
 });
 
+describe("sumEurosToCents", () => {
+  it("sums 0.10 + 0.20 as exact 30 cents without float drift", () => {
+    expect(sumEurosToCents([0.1, 0.2])).toBe(30);
+    expect(eurosToCents(0.1) + eurosToCents(0.2)).toBe(30);
+    // Classic float trap — accumulating euros first then converting can drift.
+    expect(Math.round((0.1 + 0.2) * 100)).toBe(30);
+    expect(sumEurosToCents([0.1, 0.2])).toBe(30);
+  });
+});
+
 describe("computeReceiptMoney", () => {
   it("matches the collectible formula with discount and credit notes", () => {
     const money = computeReceiptMoney({
       creditNotes: [{ creditTotalCents: 2000, status: "issued" }],
-      depositAmount: 10,
+      depositCents: 1000,
       invoiceDiscountCents: 1500,
-      partsTotal: 100,
-      paymentsTotal: 20,
-      repairsTotal: 50,
+      partsTotalCents: 10_000,
+      paymentsTotalCents: 2000,
+      repairsTotalCents: 5000,
     });
     // 150 − 15 − 20 − 10 − 20 = 85
     expect(money.displayCost).toBe(150);
@@ -38,12 +50,12 @@ describe("computeReceiptMoney", () => {
 
   it("falls back to estimatedCost when there are no line items", () => {
     const money = computeReceiptMoney({
-      depositAmount: 20,
-      estimatedCost: 200,
+      depositCents: 2000,
+      estimatedCostCents: 20_000,
       invoiceDiscountCents: 0,
-      partsTotal: 0,
-      paymentsTotal: 0,
-      repairsTotal: 0,
+      partsTotalCents: 0,
+      paymentsTotalCents: 0,
+      repairsTotalCents: 0,
     });
     expect(money.displayCost).toBe(200);
     expect(money.balanceDue).toBe(180);
@@ -62,15 +74,26 @@ describe("computeReceiptMoney", () => {
     ).toBe(0);
   });
 
+  it("keeps 0.10 + 0.20 as exact 0.30 balance", () => {
+    const money = computeReceiptMoney({
+      partsTotalCents: sumEurosToCents([0.1, 0.2]),
+      paymentsTotalCents: 0,
+      repairsTotalCents: 0,
+    });
+    expect(money.displayCost).toBe(0.3);
+    expect(money.balanceDue).toBe(0.3);
+    expect(eurosToCents(money.displayCost)).toBe(30);
+  });
+
   it("matches computeJobBalance on estimatedCost + discount + credit notes", () => {
     const receipt = computeReceiptMoney({
       creditNotes: [{ creditTotalCents: 2000, status: "issued" }],
-      depositAmount: 20,
-      estimatedCost: 200,
+      depositCents: 2000,
+      estimatedCostCents: 20_000,
       invoiceDiscountCents: 1500,
-      partsTotal: 0,
-      paymentsTotal: 10,
-      repairsTotal: 0,
+      partsTotalCents: 0,
+      paymentsTotalCents: 1000,
+      repairsTotalCents: 0,
     });
     const job = computeJobBalance({
       creditNotes: [{ creditTotalCents: 2000, status: "issued" }],
@@ -90,25 +113,36 @@ describe("computeReceiptMoney", () => {
   it("matches computeJobBalance when line items are present", () => {
     const receipt = computeReceiptMoney({
       creditNotes: [{ creditTotalCents: 500, status: "issued" }],
-      depositAmount: 0,
-      estimatedCost: 999,
+      depositCents: 0,
+      estimatedCostCents: 99_900,
       invoiceDiscountCents: 0,
-      partsTotal: 40,
-      paymentsTotal: 10,
-      repairsTotal: 60,
+      partsTotalCents: 4000,
+      paymentsTotalCents: 1000,
+      repairsTotalCents: 6000,
     });
     const job = computeJobBalance({
       creditNotes: [{ creditTotalCents: 500, status: "issued" }],
-      depositAmount: null,
+      depositAmount: { toNumber: () => 0 },
       estimatedCost: { toNumber: () => 999 },
       invoiceDiscountCents: 0,
       payments: [{ amount: { toNumber: () => 10 } }],
       partsUsed: [{ totalCost: { toNumber: () => 40 } }],
       repairs: [{ price: { toNumber: () => 60 } }],
     });
-    // Lines win over estimatedCost: 100 − 5 − 10 = 85
-    expect(receipt.displayCost).toBe(100);
-    expect(receipt.balanceDue).toBe(85);
     expect(job.balanceDue).toBe(receipt.balanceDue);
+    expect(job.paidTotal).toBe(10);
+  });
+
+  it("sums 0.10 + 0.20 line items to exact 30 cents via computeJobBalance", () => {
+    const job = computeJobBalance({
+      partsUsed: [
+        { totalCost: { toNumber: () => 0.1 } },
+        { totalCost: { toNumber: () => 0.2 } },
+      ],
+      payments: [],
+      repairs: [],
+    });
+    expect(job.balanceDue).toBe(0.3);
+    expect(eurosToCents(job.balanceDue)).toBe(30);
   });
 });

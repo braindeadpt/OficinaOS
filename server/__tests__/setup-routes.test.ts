@@ -349,6 +349,15 @@ describe("setup.service helpers", () => {
     expect(resolveSetupToken({ headers: {} })).toBeUndefined();
   });
 
+  it("does not fall through to query when x-setup-token is present but empty", () => {
+    expect(
+      resolveSetupToken({ headers: { "x-setup-token": "" } }, "from-query")
+    ).toBeUndefined();
+    expect(
+      resolveSetupToken({ headers: { "x-setup-token": [""] } }, "from-query")
+    ).toBeUndefined();
+  });
+
   it("derives username/email from either form of login", () => {
     expect(deriveIdentity("Pedro_1")).toEqual({
       username: "pedro_1",
