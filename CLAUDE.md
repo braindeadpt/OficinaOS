@@ -102,7 +102,7 @@ Strong success criteria let you loop independently. Weak criteria ("make it work
 - Production deployment target: `docker compose up -d` (Postgres 16 + Bun app on port 4000). See `README.md`.
 - This fork relaxes upstream's HTTPS-only assumptions for trusted-LAN HTTP use: no `upgrade-insecure-requests` in CSP, no HSTS, non-`Secure` session cookies, `localhost` added to allowed origins. Relevant files: `server/plugins/security.ts`, `server/lib/auth.ts`.
 - If you pull from `upstream` (`git pull upstream main`), re-check those files — upstream may reintroduce HTTPS-only headers that blank the page on LAN HTTP.
-- The DB credentials inside `docker-compose.yml` (`reparilo` user/db) are internal-only and intentionally unchanged — renaming them would orphan the existing Docker volume.
+- Docker Compose defaults are `oficinaos` / `oficinaos` for Postgres user/db/password. Existing volumes created with the legacy `reparilo` credentials must keep `POSTGRES_USER`/`POSTGRES_PASSWORD`/`POSTGRES_DB` (and matching `DATABASE_URL`) in `.env`, or migrate the volume — renaming the role on an existing data directory orphans the volume.
 - Never give users a `raw.githubusercontent.com` link to a `.bat`/`.cmd`/`.ps1` — raw serves the LF blob and `cmd.exe` misparses LF scripts (`'x' is not recognized` cascade). Distribute Windows scripts only inside release zips or as release assets (which preserve CRLF bytes).
 
 ## QA & Dev

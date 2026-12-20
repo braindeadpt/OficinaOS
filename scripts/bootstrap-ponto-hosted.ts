@@ -99,9 +99,13 @@ export async function bootstrapPontoHosted(
 
   async function api(
     path: string,
-    init: { body?: unknown; method?: string } = {}
+    init: {
+      body?: unknown;
+      headers?: Record<string, string>;
+      method?: string;
+    } = {}
   ): Promise<ApiResult> {
-    const headers: Record<string, string> = {};
+    const headers: Record<string, string> = { ...init.headers };
     const cookie = jar.header();
     if (cookie) {
       headers.cookie = cookie;
@@ -132,9 +136,9 @@ export async function bootstrapPontoHosted(
 
   await refreshCsrf();
 
-  const setupStatus = await api(
-    `/api/setup/status?token=${encodeURIComponent(options.setupToken)}`
-  );
+  const setupStatus = await api("/api/setup/status", {
+    headers: { "x-setup-token": options.setupToken },
+  });
   const setup = setupStatus.body as {
     allowed?: boolean;
     needsSetup?: boolean;

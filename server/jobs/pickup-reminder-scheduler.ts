@@ -1,5 +1,6 @@
 import { Role } from "@shared/constants/roles";
 import type { FastifyInstance } from "fastify";
+import { AdvisoryLockKey, withAdvisoryLock } from "../lib/advisory-lock.js";
 import { findShopSettingsUnique } from "../repositories/settings.repository.js";
 import { notify } from "../services/notification-dispatch.js";
 import { decryptSmsConfig } from "../services/sms.service.js";
@@ -204,7 +205,16 @@ async function processPickupReminders(app: FastifyInstance): Promise<void> {
 export function startPickupReminderScheduler(app: FastifyInstance): () => void {
   const tick = async (): Promise<void> => {
     try {
-      await processPickupReminders(app);
+      const lock = await withAdvisoryLock(
+        app.prisma,
+        AdvisoryLockKey.PICKUP_REMINDERS,
+        () => processPickupReminders(app)
+      );
+      if (!lock.acquired) {
+        app.log.debug(
+          "Pickup reminder skipped — another instance holds the lock"
+        );
+      }
     } catch (err) {
       app.log.error(err, "pickup reminder scheduler tick failed");
     }

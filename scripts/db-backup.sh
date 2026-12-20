@@ -5,9 +5,9 @@
 # diretamente com age antes de qualquer escrita final ou envio remoto. A
 # chave privada nunca é necessária neste servidor.
 #
-# BACKUP_REQUIRE_ENCRYPTION=true torna a chave pública obrigatória. Sem esse
-# requisito explícito, o formato legado .sql.gz continua disponível para
-# instalações antigas que ainda não migraram.
+# Por omissão BACKUP_REQUIRE_ENCRYPTION=true — a chave pública age é
+# obrigatória. Defina BACKUP_REQUIRE_ENCRYPTION=false apenas em instalações
+# legadas que ainda usam .sql.gz sem cifragem (não recomendado).
 set -euo pipefail
 
 BACKUP_DIR="${BACKUP_DIR:-/backups}"
@@ -15,12 +15,12 @@ RETENTION_DAYS="${RETENTION_DAYS:-30}"
 HEARTBEAT_DIR="${HEARTBEAT_DIR:-/heartbeat}"
 PGHOST="${PGHOST:-db}"
 PGPORT="${PGPORT:-5432}"
-PGUSER="${PGUSER:-reparilo}"
-PGDATABASE="${PGDATABASE:-reparilo}"
-export PGPASSWORD="${PGPASSWORD:-reparilo}"
+PGUSER="${PGUSER:-oficinaos}"
+PGDATABASE="${PGDATABASE:-oficinaos}"
+export PGPASSWORD="${PGPASSWORD:-oficinaos}"
 
 BACKUP_REMOTE_ENABLED="${BACKUP_REMOTE_ENABLED:-false}"
-BACKUP_REQUIRE_ENCRYPTION="${BACKUP_REQUIRE_ENCRYPTION:-false}"
+BACKUP_REQUIRE_ENCRYPTION="${BACKUP_REQUIRE_ENCRYPTION:-true}"
 BACKUP_AGE_PUBLIC_KEY="${BACKUP_AGE_PUBLIC_KEY:-}"
 BACKUP_ALERT_WEBHOOK_URL="${BACKUP_ALERT_WEBHOOK_URL:-}"
 BACKUP_ALERT_LABEL="${BACKUP_ALERT_LABEL:-oficinaos}"

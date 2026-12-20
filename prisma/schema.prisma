@@ -827,6 +827,8 @@ model JobQuote {
   amount       Decimal     @db.Decimal(10, 2)
   note         String?     @db.Text
   status       QuoteStatus @default(SENT)
+  /// Single-use capability token for public quote responses. Cleared atomically on reply.
+  respondToken String?     @unique
   sentAt       DateTime    @default(now()) @db.Timestamptz
   respondedAt  DateTime?   @db.Timestamptz
   responseNote String?     @db.Text
@@ -2873,4 +2875,20 @@ model TimeEntryValidation {
   @@index([entryId])
   @@index([byUserId])
   @@map("time_entry_validations")
+}
+
+// ─────────────────────────────────────────────
+// SCHEDULER LEASE — multi-instance periodic jobs
+// (tasks, outbox, overdue, pickup, cleanup, …).
+// Atomic claim via INSERT…ON CONFLICT; expires so a
+// crashed owner cannot block forever. Work runs
+// outside any open transaction.
+// ─────────────────────────────────────────────
+model SchedulerLease {
+  key        Int      @id
+  ownerId    String   @map("owner_id") @db.VarChar(64)
+  acquiredAt DateTime @map("acquired_at") @db.Timestamptz
+  expiresAt  DateTime @map("expires_at") @db.Timestamptz
+
+  @@map("scheduler_leases")
 }

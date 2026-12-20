@@ -429,7 +429,7 @@ function QuoteCard({
   } else {
     actionArea = (
       <p className="mt-4 text-on-surface-variant text-sm">
-        {t("tracking_quote_awaiting")}
+        {t("tracking_quote_link_required")}
       </p>
     );
   }
@@ -1092,6 +1092,11 @@ export default function TrackingPage() {
     code: string;
     phone4: string;
   } | null>(null);
+  /** Capability token from the quote deep link (?respondToken=) — never
+   *  from public lookup. Absent when the customer opened tracking manually. */
+  const [quoteRespondToken, setQuoteRespondToken] = useState<string | null>(
+    null
+  );
   const pollingRef = useRef<ReturnType<typeof setInterval>>(null);
   const tRef = useRef(t);
   tRef.current = t;
@@ -1164,21 +1169,25 @@ export default function TrackingPage() {
 
   const respondQuote = useCallback(
     async (decision: "approve" | "reject", note?: string) => {
-      if (!(lastSearchParams?.phone4 && trackedJob?.quote)) {
+      if (
+        !(lastSearchParams?.phone4 && quoteRespondToken && trackedJob?.quote)
+      ) {
         return;
       }
       const res = await api.post("/public/quote-respond", {
         code: lastSearchParams.code,
         phone4: lastSearchParams.phone4,
         quoteId: trackedJob.quote.id,
+        respondToken: quoteRespondToken,
         decision,
         ...(note ? { note } : {}),
       });
+      setQuoteRespondToken(null);
       setTrackedJob((prev) =>
         prev ? { ...prev, quote: res.data as QuoteInfo } : prev
       );
     },
-    [lastSearchParams, trackedJob?.quote]
+    [lastSearchParams, quoteRespondToken, trackedJob?.quote]
   );
 
   const refreshJob = useCallback(() => {
@@ -1201,6 +1210,10 @@ export default function TrackingPage() {
     } else {
       const params = new URLSearchParams(window.location.search);
       const phone4 = params.get("phone4");
+      const respondToken = params.get("respondToken");
+      if (respondToken) {
+        setQuoteRespondToken(respondToken);
+      }
       if (phone4) {
         fetchJob(jobCode, phone4);
       }
@@ -1291,10 +1304,11 @@ export default function TrackingPage() {
   if (trackedJob) {
     return (
       <StatusView
-        canRespondQuote={Boolean(lastSearchParams?.phone4)}
+        canRespondQuote={Boolean(lastSearchParams?.phone4 && quoteRespondToken)}
         data={trackedJob}
         onBack={() => {
           setTrackedJob(null);
+          setQuoteRespondToken(null);
         }}
         onRefresh={refreshJob}
         onRespondQuote={respondQuote}

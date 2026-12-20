@@ -18,10 +18,6 @@ export const setupRoutes: FastifyPluginAsync = async (app) => {
       schema: {
         tags: ["auth"],
         summary: "First-run setup status",
-        querystring: {
-          type: "object",
-          properties: { token: { type: "string", maxLength: 256 } },
-        },
       },
     },
     async (request, reply) => {
@@ -33,11 +29,9 @@ export const setupRoutes: FastifyPluginAsync = async (app) => {
       if (!needsSetup) {
         return reply.send({ needsSetup: false, allowed: false });
       }
-      const { token: queryToken } = (request.query ?? {}) as {
-        token?: string;
-      };
-      // Header preferred; query kept for bookmarks/docs during transition.
-      const token = resolveSetupToken(request, queryToken);
+      // Header only — SPA `/setup?token=` reads the bookmark and sends
+      // `x-setup-token`. Query-string tokens on the API are rejected.
+      const token = resolveSetupToken(request);
       const allowed = isSetupAllowed(request, token, loadEnv().SETUP_TOKEN);
       return reply.send({ needsSetup: true, allowed });
     }

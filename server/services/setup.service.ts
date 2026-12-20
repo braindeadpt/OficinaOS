@@ -71,25 +71,30 @@ export function isSetupAllowed(
   return isLoopbackRequest(req) || setupTokenMatches(token, expectedToken);
 }
 
-/** Prefer `x-setup-token` over body/query so the secret stays out of URLs/logs.
- * A present-but-empty header does not fall through to query/body — that would
- * reintroduce the secret into URLs when the client already chose the header. */
+/**
+ * Resolve SETUP_TOKEN from the `x-setup-token` header, falling back to the
+ * POST body only when the header is absent. Query-string tokens are no longer
+ * accepted (bookmarks must use the SPA `/setup?token=` which sends the header).
+ *
+ * An empty header is treated as present-but-invalid — never falls back to body,
+ * so `x-setup-token: ` cannot smuggle a body token past a reverse proxy.
+ */
 export function resolveSetupToken(
   req: Pick<SetupRequestInfo, "headers">,
-  bodyOrQueryToken?: string
+  bodyToken?: string
 ): string | undefined {
-  const header = req.headers["x-setup-token"];
-  if (header === undefined) {
-    return bodyOrQueryToken;
+  const raw = req.headers["x-setup-token"];
+  if (raw !== undefined) {
+    if (typeof raw === "string") {
+      return raw.length > 0 ? raw : undefined;
+    }
+    if (Array.isArray(raw)) {
+      const first = raw[0];
+      return typeof first === "string" && first.length > 0 ? first : undefined;
+    }
+    return;
   }
-  if (typeof header === "string") {
-    return header.length > 0 ? header : undefined;
-  }
-  if (Array.isArray(header)) {
-    const first = header[0];
-    return typeof first === "string" && first.length > 0 ? first : undefined;
-  }
-  return bodyOrQueryToken;
+  return bodyToken;
 }
 
 export async function isSetupNeeded(

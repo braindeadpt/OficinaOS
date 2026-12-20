@@ -13,8 +13,8 @@ MAX_ENTRY_AGE_DAYS="${RESTORE_CHECK_MAX_ENTRY_AGE_DAYS:-35}"
 
 PGHOST="${PGHOST:-db}"
 PGPORT="${PGPORT:-5432}"
-PGUSER="${PGUSER:-reparilo}"
-export PGPASSWORD="${PGPASSWORD:-reparilo}"
+PGUSER="${PGUSER:-oficinaos}"
+export PGPASSWORD="${PGPASSWORD:-oficinaos}"
 
 case "$CHECK_DB" in
   ''|*[!a-zA-Z0-9_]*) echo "[restore-check] ERROR: RESTORE_CHECK_DB só pode ter letras, dígitos e underscore" >&2; exit 2 ;;

@@ -7,13 +7,13 @@ services:
     image: postgres:16-alpine
     restart: unless-stopped
     environment:
-      POSTGRES_USER: reparilo
-      POSTGRES_PASSWORD: reparilo
-      POSTGRES_DB: reparilo
+      POSTGRES_USER: oficinaos
+      POSTGRES_PASSWORD: oficinaos
+      POSTGRES_DB: oficinaos
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U reparilo -d reparilo"]
+      test: ["CMD-SHELL", "pg_isready -U oficinaos -d oficinaos"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -47,7 +47,7 @@ services:
       # certificado configurado. O overlay repõe a porta pública real.
       HTTPS_PORT: "4443"
       LAN_HTTPS_PUBLIC_PORT: "0"
-      DATABASE_URL: postgresql://reparilo:reparilo@db:5432/reparilo
+      DATABASE_URL: postgresql://oficinaos:oficinaos@db:5432/oficinaos
       BACKUP_DIR: /app/backups
       BACKUP_HEARTBEAT_DIR: /app/backups-status
       LAN_HTTPS_DIR: /app/lan-https
@@ -70,12 +70,15 @@ services:
     environment:
       PGHOST: db
       PGPORT: "5432"
-      PGUSER: reparilo
-      PGPASSWORD: reparilo
-      PGDATABASE: reparilo
+      PGUSER: oficinaos
+      PGPASSWORD: oficinaos
+      PGDATABASE: oficinaos
       BACKUP_DIR: /backups
       RETENTION_DAYS: "14"
       HEARTBEAT_DIR: /backups-status
+      # Encryption required by default; set false in .env only for legacy
+      # unencrypted .sql.gz installs (not recommended).
+      BACKUP_REQUIRE_ENCRYPTION: "${BACKUP_REQUIRE_ENCRYPTION:-true}"
       # Off-site second destination (rclone). Leave DISABLED without
       # credentials configured; see .env.example.
       BACKUP_REMOTE_ENABLED: "${BACKUP_REMOTE_ENABLED:-false}"

@@ -27,10 +27,12 @@ import {
 import { issueInvoiceForJob } from "../services/invoicing.service.js";
 import {
   type AssignAccess,
+  assertJobViewerAccess,
   create as createJob,
   getById as getJobById,
   getJobHistory,
   getMetrics,
+  type JobViewerScope,
   list as listJobs,
   lookupByCode,
   lookupByCodeAuth,
@@ -85,6 +87,18 @@ import {
 } from "../utils/customer-personal-data.js";
 import { getRole, getUserId } from "../utils/request.js";
 import { resolveZodErrors } from "../utils/resolve-validation-messages.js";
+
+function jobViewerScope(req: FastifyRequest): JobViewerScope {
+  return { role: getRole(req), userId: getUserId(req) };
+}
+
+/** Guard every /:id/* mutation/read that does not go through getJobById. */
+async function ensureJobVisible(
+  req: FastifyRequest,
+  id: string
+): Promise<void> {
+  await assertJobViewerAccess(req.server.prisma, id, jobViewerScope(req));
+}
 
 const JOB_CODE_RE = /^[A-Za-z0-9-]+$/;
 const PHONE4_RE = /^\d{4}$/;
@@ -326,7 +340,11 @@ export const jobRoutes: FastifyPluginAsync = async (app) => {
           ),
         });
       }
-      const result = await listJobs(app.prisma, parsed.data);
+      const result = await listJobs(
+        app.prisma,
+        parsed.data,
+        jobViewerScope(req)
+      );
       const canViewPersonal = await canViewCustomerPersonalData(req);
       return reply.send({
         ...result,
@@ -352,7 +370,7 @@ export const jobRoutes: FastifyPluginAsync = async (app) => {
     },
     async (req, reply) => {
       const { id } = req.params as { id: string };
-      const job = await getJobById(app.prisma, id);
+      const job = await getJobById(app.prisma, id, jobViewerScope(req));
       if (!job) {
         throw new AppError("JOB_NOT_FOUND");
       }
@@ -408,7 +426,7 @@ export const jobRoutes: FastifyPluginAsync = async (app) => {
     },
     async (req, reply) => {
       const { id } = req.params as { id: string };
-      const job = await getJobById(app.prisma, id);
+      const job = await getJobById(app.prisma, id, jobViewerScope(req));
       if (!job) {
         throw new AppError("JOB_NOT_FOUND");
       }
@@ -503,6 +521,7 @@ export const jobRoutes: FastifyPluginAsync = async (app) => {
     },
     async (req, reply) => {
       const { id } = req.params as { id: string };
+      await ensureJobVisible(req, id);
       const parsed = updateJobSchema.safeParse(req.body);
       if (!parsed.success) {
         throw new AppError("VALIDATION_ERROR", {
@@ -553,6 +572,7 @@ export const jobRoutes: FastifyPluginAsync = async (app) => {
     },
     async (req, reply) => {
       const { id } = req.params as { id: string };
+      await ensureJobVisible(req, id);
       const parsed = transitionStatusSchema.safeParse(req.body);
       if (!parsed.success) {
         throw new AppError("VALIDATION_ERROR", {
@@ -641,6 +661,7 @@ export const jobRoutes: FastifyPluginAsync = async (app) => {
     },
     async (req, reply) => {
       const { id } = req.params as { id: string };
+      await ensureJobVisible(req, id);
       const parsed = paymentOnDeliverySchema.safeParse(req.body);
       if (!parsed.success) {
         throw new AppError("VALIDATION_ERROR", {
@@ -682,6 +703,7 @@ export const jobRoutes: FastifyPluginAsync = async (app) => {
     },
     async (req, reply) => {
       const { id } = req.params as { id: string };
+      await ensureJobVisible(req, id);
       const parsed = issueInvoiceSchema.safeParse(req.body ?? {});
       if (!parsed.success) {
         throw new AppError("VALIDATION_ERROR");
@@ -714,6 +736,7 @@ export const jobRoutes: FastifyPluginAsync = async (app) => {
     },
     async (req, reply) => {
       const { id } = req.params as { id: string };
+      await ensureJobVisible(req, id);
       const parsed = createCreditNoteSchema.safeParse(req.body ?? {});
       if (!parsed.success) {
         throw new AppError("VALIDATION_ERROR", {
@@ -755,6 +778,7 @@ export const jobRoutes: FastifyPluginAsync = async (app) => {
     },
     async (req, reply) => {
       const { id } = req.params as { id: string };
+      await ensureJobVisible(req, id);
       const result = await listCreditNotesForEntity(app.prisma, {
         jobId: id,
       } as never);
@@ -778,6 +802,7 @@ export const jobRoutes: FastifyPluginAsync = async (app) => {
     },
     async (req, reply) => {
       const { id } = req.params as { id: string };
+      await ensureJobVisible(req, id);
       const userId = getUserId(req);
       const result = await clearPaymentOnDelivery(app.prisma, id, userId);
       if (!result) {
@@ -804,6 +829,7 @@ export const jobRoutes: FastifyPluginAsync = async (app) => {
     },
     async (req, reply) => {
       const { id } = req.params as { id: string };
+      await ensureJobVisible(req, id);
       const quotes = await listQuotes(app.prisma, id);
       if (!quotes) {
         throw new AppError("JOB_NOT_FOUND");
@@ -829,6 +855,7 @@ export const jobRoutes: FastifyPluginAsync = async (app) => {
     },
     async (req, reply) => {
       const { id } = req.params as { id: string };
+      await ensureJobVisible(req, id);
       const parsed = sendQuoteSchema.safeParse(req.body);
       if (!parsed.success) {
         throw new AppError("VALIDATION_ERROR", {
@@ -868,6 +895,7 @@ export const jobRoutes: FastifyPluginAsync = async (app) => {
     },
     async (req, reply) => {
       const { id } = req.params as { id: string };
+      await ensureJobVisible(req, id);
       const notes = await listNotes(app.prisma, id);
       if (!notes) {
         throw new AppError("JOB_NOT_FOUND");
@@ -893,6 +921,7 @@ export const jobRoutes: FastifyPluginAsync = async (app) => {
     },
     async (req, reply) => {
       const { id } = req.params as { id: string };
+      await ensureJobVisible(req, id);
       const parsed = addJobNoteSchema.safeParse(req.body);
       if (!parsed.success) {
         throw new AppError("VALIDATION_ERROR", {
@@ -929,6 +958,7 @@ export const jobRoutes: FastifyPluginAsync = async (app) => {
     },
     async (req, reply) => {
       const { id } = req.params as { id: string };
+      await ensureJobVisible(req, id);
       const parsed = addJobPartSchema.safeParse(req.body);
       if (!parsed.success) {
         throw new AppError("VALIDATION_ERROR", {
@@ -992,6 +1022,7 @@ export const jobRoutes: FastifyPluginAsync = async (app) => {
     },
     async (req, reply) => {
       const { id } = req.params as { id: string };
+      await ensureJobVisible(req, id);
       const parsed = addJobRepairSchema.safeParse(req.body);
       if (!parsed.success) {
         throw new AppError("VALIDATION_ERROR", {
@@ -1053,6 +1084,7 @@ export const jobRoutes: FastifyPluginAsync = async (app) => {
     },
     async (req, reply) => {
       const { id } = req.params as { id: string };
+      await ensureJobVisible(req, id);
       const data = await req.file();
       if (!data) {
         throw new AppError("NO_FILE_UPLOADED");
@@ -1119,6 +1151,7 @@ export const jobRoutes: FastifyPluginAsync = async (app) => {
     },
     async (req, reply) => {
       const { id } = req.params as { id: string };
+      await ensureJobVisible(req, id);
       const parsed = addWaitingPartSchema.safeParse(req.body);
       if (!parsed.success) {
         throw new AppError("VALIDATION_ERROR", {
@@ -1186,6 +1219,7 @@ export const jobRoutes: FastifyPluginAsync = async (app) => {
     },
     async (req, reply) => {
       const { id } = req.params as { id: string };
+      await ensureJobVisible(req, id);
       const result = await publishJobPortal(app.prisma, id, req.log);
       return reply.send(result);
     }
@@ -1207,6 +1241,7 @@ export const jobRoutes: FastifyPluginAsync = async (app) => {
     },
     async (req, reply) => {
       const { id } = req.params as { id: string };
+      await ensureJobVisible(req, id);
       await unpublishJobPortal(app.prisma, id, req.log);
       return reply.status(204).send();
     }
@@ -1233,6 +1268,7 @@ export const jobRoutes: FastifyPluginAsync = async (app) => {
     },
     async (req, reply) => {
       const { id } = req.params as { id: string };
+      await ensureJobVisible(req, id);
       // The app language wins over the browser's Accept-Language — staff
       // serve customers in the shop's language, not their own.
       const locale = requestedLocale(req.body);
@@ -1264,6 +1300,7 @@ export const jobRoutes: FastifyPluginAsync = async (app) => {
     },
     async (req, reply) => {
       const { id } = req.params as { id: string };
+      await ensureJobVisible(req, id);
       const locale = requestedLocale(req.query);
       const preview = await getLoanerAgreementPreview(app.prisma, id, locale);
       return reply.send(preview);
@@ -1286,6 +1323,7 @@ export const jobRoutes: FastifyPluginAsync = async (app) => {
     },
     async (req, reply) => {
       const { id } = req.params as { id: string };
+      await ensureJobVisible(req, id);
       const body = req.body as
         | { locale?: unknown; signatureDataUrl?: unknown; token?: unknown }
         | undefined;

@@ -60,21 +60,36 @@ async function taskScope(req: FastifyRequest) {
         },
         select: { id: true },
       });
+  const role = getRole(req);
+  const userId = getUserId(req);
+  // TECHNICIAN: only unlinked tasks (no jobId) or tasks whose job is
+  // assigned to them — covers entityType !== JOB when jobId still points
+  // at another technician's repair. OWNER / FRONT_DESK see the shop.
+  const technicianJobScope =
+    role === "TECHNICIAN"
+      ? {
+          OR: [{ jobId: null }, { job: { technicianId: userId } }],
+        }
+      : {};
+  const returnScope = scopedReturns
+    ? {
+        OR: [
+          { entityType: { not: "RETURN" } },
+          {
+            entityType: "RETURN",
+            entityId: { in: scopedReturns.map((claim) => claim.id) },
+          },
+        ],
+      }
+    : {};
+  const andFilters = [returnScope, technicianJobScope].filter(
+    (clause) => Object.keys(clause).length > 0
+  );
   return {
     editableTypes,
     where: {
       entityType: { in: allowedTypes },
-      ...(scopedReturns
-        ? {
-            OR: [
-              { entityType: { not: "RETURN" } },
-              {
-                entityType: "RETURN",
-                entityId: { in: scopedReturns.map((claim) => claim.id) },
-              },
-            ],
-          }
-        : {}),
+      ...(andFilters.length > 0 ? { AND: andFilters } : {}),
     },
   };
 }

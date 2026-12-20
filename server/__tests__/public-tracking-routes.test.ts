@@ -138,6 +138,7 @@ describe("public tracking endpoints", () => {
         phone4: "1234",
         quoteId: "q-1",
         decision: "approve",
+        respondToken: "test-respond-token-abcdefghijklmnopqrstuv",
       },
     });
 
@@ -216,10 +217,30 @@ describe("public tracking endpoints", () => {
         phone4: "1234",
         quoteId: "q-1",
         decision: "approve",
+        respondToken: "test-respond-token-abcdefghijklmnopqrstuv",
       },
     });
 
     expect(res.statusCode).toBe(400);
+    expect(mocks.respondToQuote).not.toHaveBeenCalled();
+  });
+
+  it("rejects public quote replies without respondToken", async () => {
+    const app = buildApp();
+
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/public/quote-respond",
+      payload: {
+        code: "ABC123",
+        phone4: "1234",
+        quoteId: "q-1",
+        decision: "approve",
+      },
+    });
+
+    expect(res.statusCode).toBe(409);
+    expect(res.json().code).toBe("QUOTE_TOKEN_INVALID");
     expect(mocks.respondToQuote).not.toHaveBeenCalled();
   });
 });
@@ -364,6 +385,7 @@ describe("public signature endpoints", () => {
           phone4: "1234",
           quoteId: "q-1",
           decision: "approve",
+          respondToken: "test-respond-token-abcdefghijklmnopqrstuv",
         },
       });
 

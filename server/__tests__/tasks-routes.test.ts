@@ -7,7 +7,11 @@ function buildApp(canEditSettings: boolean) {
   const app = Fastify();
   const findMany = vi.fn(async () => []);
   app.decorate("prisma", {
-    job: { findUnique: vi.fn(async () => ({ id: "j1" })) },
+    job: {
+      findUnique: vi.fn(async () => ({ id: "j1" })),
+      findFirst: vi.fn(async () => ({ id: "j1" })),
+    },
+    returnClaim: { findMany: vi.fn(async () => []) },
     taskRule: { findMany },
     workshopTask: { findMany },
   } as never);
@@ -67,6 +71,24 @@ describe("task routes", () => {
     expect(findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({ jobId: "j1", completedAt: null }),
+      })
+    );
+    await app.close();
+  });
+
+  it("scopes TECHNICIAN tasks to unlinked or own-job rows", async () => {
+    const { app, findMany } = buildApp(false);
+    const res = await app.inject({ method: "GET", url: "/api/tasks" });
+    expect(res.statusCode).toBe(200);
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          AND: expect.arrayContaining([
+            {
+              OR: [{ jobId: null }, { job: { technicianId: "u1" } }],
+            },
+          ]),
+        }),
       })
     );
     await app.close();

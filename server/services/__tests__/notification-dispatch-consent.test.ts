@@ -291,6 +291,45 @@ describe("notify: WHATSAPP enqueue consent gate", () => {
     );
   });
 
+  it("embeds respondToken in the tracking deep link without exposing it as a template var", async () => {
+    mocks.findManyNotificationTemplatesByName.mockResolvedValue([
+      { body: "hi {{customerName}}", channel: "WHATSAPP" },
+    ]);
+    mocks.findShopSettingsUnique.mockResolvedValue({
+      ...PRO_SHOP,
+      shopName: "Loja Teste",
+      trackingBaseUrl: "https://loja.example.com/",
+      whatsappEnabled: true,
+    });
+    mocks.findCustomerByPhone.mockResolvedValue({
+      phone: "+351 910 000 001",
+      whatsappConsent: true,
+    });
+
+    await notify(app, {
+      context: {
+        customerName: "Ana",
+        jobCode: "RPR-2026-0001",
+        recipientPhone: "+351 910 000 001",
+        respondToken: "tok-capability-secret-abcdefgh",
+      },
+      eventName: "quote_sent",
+      recipients: {},
+    });
+
+    expect(mocks.queueNotification).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        templateVars: expect.objectContaining({
+          trackingUrl:
+            "https://loja.example.com/tracking/RPR-2026-0001?phone4=0001&respondToken=tok-capability-secret-abcdefgh",
+        }),
+      })
+    );
+    const vars = mocks.queueNotification.mock.calls[0][1].templateVars;
+    expect(vars).not.toHaveProperty("respondToken");
+  });
+
   it("omits trackingUrl when no tracking base URL is configured", async () => {
     mocks.findManyNotificationTemplatesByName.mockResolvedValue([
       { body: "hi {{customerName}}", channel: "WHATSAPP" },

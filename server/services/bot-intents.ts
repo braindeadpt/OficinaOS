@@ -872,6 +872,9 @@ async function executeCloudAction(
         inboundMessageId: msg.id,
         phone4: msg.fromPhone.slice(-4),
         quoteId: action.quoteId,
+        // Bot already proved the customer via inbound WhatsApp/SMS —
+        // consume the stored token without requiring the deep-link secret.
+        trustStoredRespondToken: true,
         ...(sequenceAuthority ? { sequenceAuthority } : {}),
       },
       ctx.notifyCtx ?? { prisma: ctx.prisma }

@@ -36,6 +36,8 @@ vi.mock("better-auth/crypto", () => ({
 }));
 
 vi.mock("../services/job.service.js", () => ({
+  assertJobViewerAccess: vi.fn().mockResolvedValue(undefined),
+
   transitionStatus: mocks.transitionStatus,
   getById: mocks.getById,
   create: mocks.createJob,
