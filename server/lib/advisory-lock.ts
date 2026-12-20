@@ -2,17 +2,28 @@ import type { PrismaClient } from "@generated/client";
 import { logger } from "../utils/logger.js";
 
 /**
- * PostgreSQL session-level advisory locks for multi-instance schedulers.
+ * PostgreSQL transaction-scoped advisory locks for multi-instance schedulers.
  *
- * Uses `pg_try_advisory_lock` so a second instance skips cleanly instead of
- * blocking. The only fail-open path is when `$queryRaw` is missing (unit-test
- * mocks). Real PostgreSQL errors fail closed so duplicate scheduler runs
- * never proceed without a lock.
+ * Uses `pg_try_advisory_xact_lock` inside an interactive `$transaction` so
+ * acquire + work share one pooled connection and the lock releases on
+ * commit/rollback. Session-level `pg_try_advisory_lock` + a separate unlock
+ * would race Prisma's pool (unlock on a different connection leaves the lock
+ * stuck until that session drops).
+ *
+ * The only fail-open path is when `$queryRaw` is missing (unit-test mocks).
+ * Real PostgreSQL errors fail closed so duplicate scheduler runs never
+ * proceed without a lock.
  */
 
-interface LockClient {
+export interface LockClient {
   $executeRaw?: PrismaClient["$executeRaw"];
   $queryRaw?: PrismaClient["$queryRaw"];
+  // Loose shape: Prisma's interactive `$transaction` overload is heavy; we
+  // only need a callback that receives a client with `$queryRaw`.
+  $transaction?: (
+    fn: (tx: LockClient) => Promise<unknown>,
+    options?: { maxWait?: number; timeout?: number }
+  ) => Promise<unknown>;
 }
 
 export type AdvisoryLockResult<T> =
@@ -32,43 +43,33 @@ export const AdvisoryLockKey = {
 export type AdvisoryLockKeyId =
   (typeof AdvisoryLockKey)[keyof typeof AdvisoryLockKey];
 
-async function tryAcquire(
-  prisma: LockClient,
+/** Interactive tx must outlive the longest periodic job tick. */
+const LOCK_TX_MAX_WAIT_MS = 5000;
+const LOCK_TX_TIMEOUT_MS = 600_000;
+
+async function tryAcquireXact(
+  tx: LockClient,
   key: number
-): Promise<"acquired" | "busy" | "unsupported" | "error"> {
-  if (typeof prisma.$queryRaw !== "function") {
-    // Unit-test mocks without raw SQL — single-process mode is fine.
-    return "unsupported";
+): Promise<"acquired" | "busy" | "error"> {
+  if (typeof tx.$queryRaw !== "function") {
+    return "error";
   }
   try {
-    const rows = await prisma.$queryRaw<Array<{ locked: boolean }>>`
-      SELECT pg_try_advisory_lock(${key}) AS locked
+    const rows = await tx.$queryRaw<Array<{ locked: boolean }>>`
+      SELECT pg_try_advisory_xact_lock(${key}) AS locked
     `;
     const locked = rows[0]?.locked;
     if (typeof locked !== "boolean") {
-      // Unexpected shape from a live client — treat as lock failure.
       logger.error(
         { key, row: rows[0] },
-        "advisory lock: unexpected pg_try_advisory_lock result"
+        "advisory lock: unexpected pg_try_advisory_xact_lock result"
       );
       return "error";
     }
     return locked ? "acquired" : "busy";
   } catch (err) {
-    // Real connection/query failures must fail closed (no duplicate work).
     logger.error({ err, key }, "advisory lock acquire failed");
     return "error";
-  }
-}
-
-async function release(prisma: LockClient, key: number): Promise<void> {
-  if (typeof prisma.$executeRaw !== "function") {
-    return;
-  }
-  try {
-    await prisma.$executeRaw`SELECT pg_advisory_unlock(${key})`;
-  } catch {
-    // Best-effort; session end also drops session locks.
   }
 }
 
@@ -82,16 +83,29 @@ export async function withAdvisoryLock<T>(
   key: number,
   fn: () => Promise<T>
 ): Promise<AdvisoryLockResult<T>> {
-  const state = await tryAcquire(prisma, key);
-  if (state === "busy" || state === "error") {
+  if (typeof prisma.$queryRaw !== "function") {
+    // Unit-test mocks without raw SQL — single-process mode is fine.
+    return { acquired: true, result: await fn() };
+  }
+
+  if (typeof prisma.$transaction !== "function") {
+    // Cannot pin a pooled connection — refuse rather than risk a stuck
+    // session-level lock across different pool checkouts.
+    logger.error(
+      { key },
+      "advisory lock: $transaction unavailable — refusing to run without a pinned connection"
+    );
     return { acquired: false };
   }
-  if (state === "unsupported") {
-    return { acquired: true, result: await fn() };
-  }
-  try {
-    return { acquired: true, result: await fn() };
-  } finally {
-    await release(prisma, key);
-  }
+
+  return (await prisma.$transaction(
+    async (tx) => {
+      const state = await tryAcquireXact(tx, key);
+      if (state !== "acquired") {
+        return { acquired: false };
+      }
+      return { acquired: true, result: await fn() };
+    },
+    { maxWait: LOCK_TX_MAX_WAIT_MS, timeout: LOCK_TX_TIMEOUT_MS }
+  )) as AdvisoryLockResult<T>;
 }

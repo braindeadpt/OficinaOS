@@ -45,6 +45,14 @@ const mockApp = {
   prisma: {
     $queryRaw: mockQueryRaw,
     $executeRaw: mockExecuteRaw,
+    $transaction: vi.fn(
+      async (
+        fn: (tx: {
+          $queryRaw: typeof mockQueryRaw;
+          $executeRaw: typeof mockExecuteRaw;
+        }) => unknown
+      ) => fn({ $queryRaw: mockQueryRaw, $executeRaw: mockExecuteRaw })
+    ),
     shopSettings: { findUnique: mockFindShopSettings },
   },
 } as any;
@@ -64,7 +72,7 @@ const jobSelectSql = (): string | undefined =>
 function mockQueryRawSequence(rows: unknown[] | (() => unknown[])) {
   mockQueryRaw.mockImplementation((strings: TemplateStringsArray) => {
     const sql = strings.join("");
-    if (sql.includes("pg_try_advisory_lock")) {
+    if (sql.includes("pg_try_advisory")) {
       return Promise.resolve([{ locked: true }]);
     }
     const value = typeof rows === "function" ? rows() : rows;
@@ -283,7 +291,7 @@ describe("startPickupReminderScheduler", () => {
   it("logs a failing tick without crashing the scheduler", async () => {
     mockQueryRaw.mockImplementation((strings: TemplateStringsArray) => {
       const sql = strings.join("");
-      if (sql.includes("pg_try_advisory_lock")) {
+      if (sql.includes("pg_try_advisory")) {
         return Promise.resolve([{ locked: true }]);
       }
       return Promise.reject(new Error("db gone"));

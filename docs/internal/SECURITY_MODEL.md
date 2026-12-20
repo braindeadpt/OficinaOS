@@ -73,7 +73,7 @@ Cloud/Market atrás de Cloudflare Tunnel + Caddy (o Caddy publica 80/443 — `do
 - **Backups:** `BACKUP_REQUIRE_ENCRYPTION` default `true`. Instalações sem chave `age` devem definir explicitamente `BACKUP_REQUIRE_ENCRYPTION=false` (legado) ou configurar `BACKUP_AGE_PUBLIC_KEY`.
 - **SETUP_TOKEN:** aceite apenas via header `x-setup-token` (e body no POST); a query string da API já não é aceite. A SPA `/setup?token=` continua a ler o bookmark e a enviar o header.
 - **Postgres Docker:** defaults `oficinaos`/`oficinaos`. Volumes criados com `reparilo` devem manter as credenciais antigas no `.env` ou migrar.
-- **Multi-instância:** jobs periódicos (tasks, outbox, overdue, pickup, cleanup, trade-in docs) usam advisory locks PostgreSQL (`pg_try_advisory_lock`).
+- **Multi-instância:** jobs periódicos (tasks, outbox, overdue, pickup, cleanup, trade-in docs) usam advisory locks PostgreSQL (`pg_try_advisory_xact_lock` dentro de `$transaction` interativa — mesma ligação do pool; liberta no commit/rollback).
 
 ## 8. Questões em aberto
 
