@@ -38,34 +38,47 @@ export const createPartSchema = z.object({
   reorderLevel: z.number().int().min(0).optional(),
 });
 
-export const updatePartSchema = z.object({
-  code: itemCodeSchema.optional(),
-  name: z.string().min(1).max(120).optional(),
-  category: z
-    .enum([
-      PartCategory.SCREEN,
-      PartCategory.BATTERY,
-      PartCategory.CHARGING_PORT,
-      PartCategory.CAMERA,
-      PartCategory.SPEAKER,
-      PartCategory.MICROPHONE,
-      PartCategory.MOTHERBOARD,
-      PartCategory.HOUSING,
-      PartCategory.BUTTON,
-      PartCategory.OTHER,
-    ])
-    .optional(),
-  defaultPrice: z.number().min(0).max(99_999_999.99).optional(),
-  /** null limpa o custo; undefined deixa-o intocado. */
-  costPrice: z.number().min(0).max(99_999_999.99).nullable().optional(),
-  supplier: z.string().max(120).optional(),
-  /** null clears the link; undefined leaves it untouched. */
-  supplierId: z.string().nullable().optional(),
-  isActive: z.boolean().optional(),
-  listedOnline: z.boolean().optional(),
-  stockQuantity: z.number().int().min(0).optional(),
-  reorderLevel: z.number().int().min(0).optional(),
-});
+export const updatePartSchema = z
+  .object({
+    code: itemCodeSchema.optional(),
+    name: z.string().min(1).max(120).optional(),
+    category: z
+      .enum([
+        PartCategory.SCREEN,
+        PartCategory.BATTERY,
+        PartCategory.CHARGING_PORT,
+        PartCategory.CAMERA,
+        PartCategory.SPEAKER,
+        PartCategory.MICROPHONE,
+        PartCategory.MOTHERBOARD,
+        PartCategory.HOUSING,
+        PartCategory.BUTTON,
+        PartCategory.OTHER,
+      ])
+      .optional(),
+    defaultPrice: z.number().min(0).max(99_999_999.99).optional(),
+    /** null limpa o custo; undefined deixa-o intocado. */
+    costPrice: z.number().min(0).max(99_999_999.99).nullable().optional(),
+    supplier: z.string().max(120).optional(),
+    /** null clears the link; undefined leaves it untouched. */
+    supplierId: z.string().nullable().optional(),
+    isActive: z.boolean().optional(),
+    listedOnline: z.boolean().optional(),
+    /** Absolute counted quantity from a physical stock count. */
+    stockQuantity: z.number().int().min(0).optional(),
+    /**
+     * Stock observed when the count started. Required with `stockQuantity` so a
+     * concurrent sale cannot be overwritten: the server refuses if live stock
+     * no longer matches this baseline.
+     */
+    expectedStock: z.number().int().min(0).optional(),
+    reorderLevel: z.number().int().min(0).optional(),
+  })
+  .refine(
+    (value) =>
+      value.stockQuantity === undefined || value.expectedStock !== undefined,
+    { message: "validations.expected_stock_required", path: ["expectedStock"] }
+  );
 
 export const listPartsQuerySchema = z.object({
   cursor: z.string().optional(),

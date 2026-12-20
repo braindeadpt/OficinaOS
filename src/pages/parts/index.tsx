@@ -1172,6 +1172,12 @@ export default function PartsCatalogPage() {
         isActive: data.isActive,
         listedOnline: data.listedOnline,
         reorderLevel: data.reorderLevel,
+        ...(data.stockQuantity === undefined
+          ? {}
+          : {
+              stockQuantity: data.stockQuantity,
+              expectedStock: data.expectedStock ?? editingPart.stockQuantity,
+            }),
       });
       setEditingPart(null);
       showToast(t("part_updated_successfully"));

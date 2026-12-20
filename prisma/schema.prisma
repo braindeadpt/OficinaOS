@@ -162,6 +162,7 @@ enum AuditAction {
   INBOX_TOOL_CALL
   INBOX_MESSAGE_SENT
   MCP_READ
+  CASH_SESSION_REOPENED
 }
 
 enum QuoteStatus {

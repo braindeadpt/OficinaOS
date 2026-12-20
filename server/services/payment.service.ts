@@ -15,7 +15,11 @@ import {
 } from "../repositories/payment.repository.js";
 import { isJobInvoiceLocked } from "../utils/job-mutations.js";
 import { createAuditLog } from "./audit.service.js";
-import { computeReceiptMoney } from "./balance.service.js";
+import {
+  computeReceiptMoney,
+  eurosToCents,
+  sumEurosToCents,
+} from "./balance.service.js";
 import { resettleJobIssuanceLock } from "./invoicing.service.js";
 
 export interface JobBalance {
@@ -50,27 +54,28 @@ export function computeJobBalance(job: {
   partsUsed: { totalCost: { toNumber: () => number } }[];
   repairs: { price: { toNumber: () => number } }[];
 }): JobBalance {
-  const partsSum = job.partsUsed.reduce(
-    (s, p) => s + p.totalCost.toNumber(),
-    0
+  // Somar em cêntimos desde a origem — nunca acumular floats em euros.
+  const partsTotalCents = sumEurosToCents(
+    job.partsUsed.map((p) => p.totalCost.toNumber())
   );
-  const repairsSum = job.repairs.reduce((s, r) => s + r.price.toNumber(), 0);
-  const paidTotal = (job.payments ?? []).reduce(
-    (s, p) => s + p.amount.toNumber(),
-    0
+  const repairsTotalCents = sumEurosToCents(
+    job.repairs.map((r) => r.price.toNumber())
+  );
+  const paymentsTotalCents = sumEurosToCents(
+    (job.payments ?? []).map((p) => p.amount.toNumber())
   );
   // Uma única base com o recibo/tracking/ESC-POS — evita divergência quando
   // ainda só existe estimatedCost (linhas a zero).
   const money = computeReceiptMoney({
     creditNotes: job.creditNotes,
-    depositAmount: decimalOrNumber(job.depositAmount),
-    estimatedCost: decimalOrNumber(job.estimatedCost),
+    depositCents: eurosToCents(decimalOrNumber(job.depositAmount)),
+    estimatedCostCents: eurosToCents(decimalOrNumber(job.estimatedCost)),
     invoiceDiscountCents: job.invoiceDiscountCents,
-    partsTotal: partsSum,
-    paymentsTotal: paidTotal,
-    repairsTotal: repairsSum,
+    partsTotalCents,
+    paymentsTotalCents,
+    repairsTotalCents,
   });
-  return { balanceDue: money.balanceDue, paidTotal };
+  return { balanceDue: money.balanceDue, paidTotal: paymentsTotalCents / 100 };
 }
 
 // Payments are allowed on delivered jobs (customers often pay on pickup),

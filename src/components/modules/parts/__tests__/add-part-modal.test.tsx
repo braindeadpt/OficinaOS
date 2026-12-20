@@ -58,12 +58,15 @@ describe("AddPartModal", () => {
     );
   });
 
-  it("does not offer an opening stock field when editing", () => {
+  it("offers a counted stock field when editing and sends expectedStock", () => {
+    const onSubmit = vi.fn();
     render(
       <AddPartModal
         editingPart={
           {
             category: "SCREEN",
+            code: "SCR-1",
+            costPrice: null,
             defaultPrice: 10,
             id: "p1",
             isActive: true,
@@ -72,15 +75,25 @@ describe("AddPartModal", () => {
             reorderLevel: 1,
             stockQuantity: 3,
             supplier: null,
+            supplierId: null,
           } as never
         }
         onClose={vi.fn()}
-        onSubmit={vi.fn()}
+        onSubmit={onSubmit}
       />
     );
-    expect(screen.queryByLabelText("add_part_modal.initial_stock")).toBeNull();
-    expect(screen.getByLabelText("add_part_modal.reorder_level")).toHaveValue(
-      "1"
+    expect(screen.getByLabelText("add_part_modal.counted_stock")).toHaveValue(
+      "3"
+    );
+    fireEvent.change(screen.getByLabelText("add_part_modal.counted_stock"), {
+      target: { value: "4" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "save" }));
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        expectedStock: 3,
+        stockQuantity: 4,
+      })
     );
   });
   it.each(

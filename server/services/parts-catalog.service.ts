@@ -219,17 +219,18 @@ export async function update(
     }
   };
 
-  // Absolute stock edits must lock the row, re-read the live quantity, then
-  // set the target. Computing the delta from a pre-transaction snapshot let
-  // concurrent POS/job consumption drift the final balance away from the
-  // operator's count (and could drive stock negative via a stale delta).
+  // Physical count: absolute `stockQuantity` plus `expectedStock` (qty when
+  // counting started). Lock the row, refuse if live stock drifted (e.g. a
+  // concurrent POS sale), then write the counted target. Never overwrite a
+  // concurrent sale by applying a stale absolute count onto a moved balance.
   if (input.stockQuantity === undefined) {
+    const { expectedStock: _ignoredExpected, ...fieldsOnly } = normalizedInput;
     const updated =
       input.costPrice === undefined
-        ? await updatePart(prisma, id, normalizedInput)
+        ? await updatePart(prisma, id, fieldsOnly)
         : await prisma.$transaction(async (tx) => {
             const lockedCost = await readLockedCost(tx, id);
-            const row = await updatePart(tx, id, normalizedInput);
+            const row = await updatePart(tx, id, fieldsOnly);
             if (costInputChanged(lockedCost, input.costPrice)) {
               await createAuditLog(tx, {
                 action: AuditAction.COST_UPDATED,
@@ -251,7 +252,15 @@ export async function update(
   if (targetStock < 0) {
     throw new AppError("VALIDATION_ERROR");
   }
-  const { stockQuantity: _target, ...rest } = normalizedInput;
+  if (input.expectedStock === undefined) {
+    throw new AppError("VALIDATION_ERROR");
+  }
+  const expectedStock = input.expectedStock;
+  const {
+    stockQuantity: _target,
+    expectedStock: _expected,
+    ...rest
+  } = normalizedInput;
   const updated = await prisma.$transaction(async (tx) => {
     const lockedStock = await tx.$queryRaw<
       Array<{ stockQuantity: number | string }>
@@ -266,6 +275,9 @@ export async function update(
       typeof currentRaw === "string"
         ? Number.parseInt(currentRaw, 10)
         : Number(currentRaw ?? 0);
+    if (currentStock !== expectedStock) {
+      throw new AppError("STOCK_CHANGED");
+    }
     const stockDelta = targetStock - currentStock;
     const lockedCost =
       input.costPrice === undefined ? null : await readLockedCost(tx, id);

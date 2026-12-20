@@ -137,6 +137,7 @@ export const ERRORS = {
   // ── Business Logic ─────────────────────────────────────────────────────
   INVALID_CUSTOMER: { status: 400, message: "errors.invalid_customer" },
   INSUFFICIENT_STOCK: { status: 409, message: "errors.insufficient_stock" },
+  STOCK_CHANGED: { status: 409, message: "errors.stock_changed" },
   INVALID_PAYMENT_AMOUNT: {
     status: 400,
     message: "errors.invalid_payment_amount",

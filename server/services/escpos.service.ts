@@ -6,7 +6,11 @@ import { resolveShopTimezone } from "../../shared/timezones";
 import { assertNotDemoMode } from "../lib/demo.js";
 import { resolveDocumentLocale } from "../lib/document-locale.js";
 import { addCalendarDays } from "../utils/time-range.js";
-import { computeReceiptMoney } from "./balance.service.js";
+import {
+  computeReceiptMoney,
+  eurosToCents,
+  sumEurosToCents,
+} from "./balance.service.js";
 import {
   fmtMoneyPlain,
   type ReceiptStrings,
@@ -176,20 +180,18 @@ function jobCostsSection(
     return;
   }
   const payments = job.payments ?? [];
-  const partsTotal = (job.partsUsed ?? []).reduce(
-    (sum, p) => sum + toNum(p.totalCost),
-    0
-  );
-  const repairsTotal = job.repairs.reduce((sum, r) => sum + toNum(r.price), 0);
-  const paymentsTotal = payments.reduce((sum, p) => sum + toNum(p.amount), 0);
   const money = computeReceiptMoney({
     creditNotes: job.creditNotes,
-    depositAmount: job.depositAmount ? toNum(job.depositAmount) : 0,
-    estimatedCost: toNum(job.estimatedCost),
+    depositCents: eurosToCents(
+      job.depositAmount ? toNum(job.depositAmount) : 0
+    ),
+    estimatedCostCents: eurosToCents(toNum(job.estimatedCost)),
     invoiceDiscountCents: job.invoiceDiscountCents,
-    partsTotal,
-    paymentsTotal,
-    repairsTotal,
+    partsTotalCents: sumEurosToCents(
+      (job.partsUsed ?? []).map((p) => toNum(p.totalCost))
+    ),
+    paymentsTotalCents: sumEurosToCents(payments.map((p) => toNum(p.amount))),
+    repairsTotalCents: sumEurosToCents(job.repairs.map((r) => toNum(r.price))),
   });
 
   t.sep();
