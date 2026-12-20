@@ -1,29 +1,22 @@
+import { randomUUID } from "node:crypto";
 import type { PrismaClient } from "@generated/client";
 import { logger } from "../utils/logger.js";
 
 /**
- * PostgreSQL transaction-scoped advisory locks for multi-instance schedulers.
+ * Multi-instance scheduler mutual exclusion via a `scheduler_leases` row
+ * with TTL — not PostgreSQL session/xact advisory locks.
  *
- * Uses `pg_try_advisory_xact_lock` inside an interactive `$transaction` so
- * acquire + work share one pooled connection and the lock releases on
- * commit/rollback. Session-level `pg_try_advisory_lock` + a separate unlock
- * would race Prisma's pool (unlock on a different connection leaves the lock
- * stuck until that session drops).
+ * Acquire is a single atomic `INSERT … ON CONFLICT … WHERE expired`
+ * (no open transaction while `fn` runs). Release deletes only our
+ * `owner_id`. A heartbeat renews `expires_at` for long ticks.
  *
- * The only fail-open path is when `$queryRaw` is missing (unit-test mocks).
- * Real PostgreSQL errors fail closed so duplicate scheduler runs never
- * proceed without a lock.
+ * Fail-open only when `$queryRaw` is missing (unit-test mocks). Real
+ * database errors fail closed so duplicate scheduler runs never proceed.
  */
 
 export interface LockClient {
   $executeRaw?: PrismaClient["$executeRaw"];
   $queryRaw?: PrismaClient["$queryRaw"];
-  // Loose shape: Prisma's interactive `$transaction` overload is heavy; we
-  // only need a callback that receives a client with `$queryRaw`.
-  $transaction?: (
-    fn: (tx: LockClient) => Promise<unknown>,
-    options?: { maxWait?: number; timeout?: number }
-  ) => Promise<unknown>;
 }
 
 export type AdvisoryLockResult<T> =
@@ -43,69 +36,144 @@ export const AdvisoryLockKey = {
 export type AdvisoryLockKeyId =
   (typeof AdvisoryLockKey)[keyof typeof AdvisoryLockKey];
 
-/** Interactive tx must outlive the longest periodic job tick. */
-const LOCK_TX_MAX_WAIT_MS = 5000;
-const LOCK_TX_TIMEOUT_MS = 600_000;
+/** How long a lease stays valid without heartbeat renewal. */
+export const LEASE_TTL_MS = 60_000;
+/** Renew before expiry so long ticks keep ownership. */
+export const LEASE_HEARTBEAT_MS = 20_000;
 
-async function tryAcquireXact(
-  tx: LockClient,
-  key: number
-): Promise<"acquired" | "busy" | "error"> {
-  if (typeof tx.$queryRaw !== "function") {
-    return "error";
+type AcquireState =
+  | { status: "acquired"; ownerId: string }
+  | { status: "busy" }
+  | { status: "error" };
+
+async function tryAcquireLease(
+  prisma: LockClient,
+  key: number,
+  ownerId: string,
+  ttlMs: number
+): Promise<AcquireState> {
+  if (typeof prisma.$queryRaw !== "function") {
+    return { status: "error" };
+  }
+  const expiresAt = new Date(Date.now() + ttlMs);
+  try {
+    const rows = await prisma.$queryRaw<Array<{ owner_id: string }>>`
+      INSERT INTO "scheduler_leases" ("key", "owner_id", "acquired_at", "expires_at")
+      VALUES (${key}, ${ownerId}, NOW(), ${expiresAt})
+      ON CONFLICT ("key") DO UPDATE SET
+        "owner_id" = EXCLUDED."owner_id",
+        "acquired_at" = EXCLUDED."acquired_at",
+        "expires_at" = EXCLUDED."expires_at"
+      WHERE "scheduler_leases"."expires_at" <= NOW()
+      RETURNING "owner_id"
+    `;
+    const returned = rows[0]?.owner_id;
+    if (returned === ownerId) {
+      return { status: "acquired", ownerId };
+    }
+    // Empty RETURNING → row held by another owner and not yet expired.
+    return { status: "busy" };
+  } catch (err) {
+    logger.error(
+      { err, key, reason: "error" },
+      "scheduler lease acquire failed"
+    );
+    return { status: "error" };
+  }
+}
+
+async function renewLease(
+  prisma: LockClient,
+  key: number,
+  ownerId: string,
+  ttlMs: number
+): Promise<void> {
+  if (typeof prisma.$executeRaw !== "function") {
+    return;
+  }
+  const expiresAt = new Date(Date.now() + ttlMs);
+  try {
+    await prisma.$executeRaw`
+      UPDATE "scheduler_leases"
+      SET "expires_at" = ${expiresAt}
+      WHERE "key" = ${key} AND "owner_id" = ${ownerId}
+    `;
+  } catch (err) {
+    logger.warn(
+      { err, key, ownerId, reason: "error" },
+      "scheduler lease heartbeat failed"
+    );
+  }
+}
+
+async function releaseLease(
+  prisma: LockClient,
+  key: number,
+  ownerId: string
+): Promise<void> {
+  if (typeof prisma.$executeRaw !== "function") {
+    return;
   }
   try {
-    const rows = await tx.$queryRaw<Array<{ locked: boolean }>>`
-      SELECT pg_try_advisory_xact_lock(${key}) AS locked
+    await prisma.$executeRaw`
+      DELETE FROM "scheduler_leases"
+      WHERE "key" = ${key} AND "owner_id" = ${ownerId}
     `;
-    const locked = rows[0]?.locked;
-    if (typeof locked !== "boolean") {
-      logger.error(
-        { key, row: rows[0] },
-        "advisory lock: unexpected pg_try_advisory_xact_lock result"
-      );
-      return "error";
-    }
-    return locked ? "acquired" : "busy";
   } catch (err) {
-    logger.error({ err, key }, "advisory lock acquire failed");
-    return "error";
+    logger.warn(
+      { err, key, ownerId, reason: "error" },
+      "scheduler lease release failed"
+    );
   }
 }
 
 /**
- * Run `fn` only if this process acquires the named advisory lock.
+ * Run `fn` only if this process acquires the named scheduler lease.
  * Returns `{ acquired: false }` when another instance holds it, or when
- * the lock query fails (fail-closed).
+ * the lease query fails (fail-closed).
  */
 export async function withAdvisoryLock<T>(
   prisma: LockClient,
   key: number,
-  fn: () => Promise<T>
+  fn: () => Promise<T>,
+  options?: { ttlMs?: number; heartbeatMs?: number }
 ): Promise<AdvisoryLockResult<T>> {
   if (typeof prisma.$queryRaw !== "function") {
     // Unit-test mocks without raw SQL — single-process mode is fine.
     return { acquired: true, result: await fn() };
   }
 
-  if (typeof prisma.$transaction !== "function") {
-    // Cannot pin a pooled connection — refuse rather than risk a stuck
-    // session-level lock across different pool checkouts.
-    logger.error(
-      { key },
-      "advisory lock: $transaction unavailable — refusing to run without a pinned connection"
+  const ttlMs = options?.ttlMs ?? LEASE_TTL_MS;
+  const heartbeatMs = options?.heartbeatMs ?? LEASE_HEARTBEAT_MS;
+  const ownerId = randomUUID();
+  const state = await tryAcquireLease(prisma, key, ownerId, ttlMs);
+
+  if (state.status === "busy") {
+    logger.debug(
+      { key, reason: "busy" },
+      "scheduler lease busy — another instance holds it"
     );
     return { acquired: false };
   }
+  if (state.status === "error") {
+    // tryAcquireLease already logged the error (or unexpected path).
+    return { acquired: false };
+  }
 
-  return (await prisma.$transaction(
-    async (tx) => {
-      const state = await tryAcquireXact(tx, key);
-      if (state !== "acquired") {
-        return { acquired: false };
-      }
-      return { acquired: true, result: await fn() };
-    },
-    { maxWait: LOCK_TX_MAX_WAIT_MS, timeout: LOCK_TX_TIMEOUT_MS }
-  )) as AdvisoryLockResult<T>;
+  let heartbeat: ReturnType<typeof setInterval> | undefined;
+  if (heartbeatMs > 0 && typeof prisma.$executeRaw === "function") {
+    heartbeat = setInterval(() => {
+      renewLease(prisma, key, ownerId, ttlMs).catch(() => undefined);
+    }, heartbeatMs);
+    heartbeat.unref?.();
+  }
+
+  try {
+    return { acquired: true, result: await fn() };
+  } finally {
+    if (heartbeat !== undefined) {
+      clearInterval(heartbeat);
+    }
+    await releaseLease(prisma, key, ownerId);
+  }
 }

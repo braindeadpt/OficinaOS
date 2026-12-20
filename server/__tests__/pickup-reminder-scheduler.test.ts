@@ -62,22 +62,24 @@ import { startPickupReminderScheduler } from "../jobs/pickup-reminder-scheduler.
 const sqlOf = (call: unknown[]): string =>
   (call[0] as TemplateStringsArray).join("");
 
-/** Job eligibility SQL — skip the advisory-lock `$queryRaw` that runs first. */
+/** Job eligibility SQL — skip the scheduler-lease `$queryRaw` that runs first. */
 const jobSelectSql = (): string | undefined =>
   mockQueryRaw.mock.calls
     .map((call) => sqlOf(call))
     .find((sql) => sql.includes("j.status = 'DONE'"));
 
-/** Resolve advisory-lock probes with acquired=true; other SQL uses `rows`. */
+/** Resolve scheduler-lease INSERT with acquired=true; other SQL uses `rows`. */
 function mockQueryRawSequence(rows: unknown[] | (() => unknown[])) {
-  mockQueryRaw.mockImplementation((strings: TemplateStringsArray) => {
-    const sql = strings.join("");
-    if (sql.includes("pg_try_advisory")) {
-      return Promise.resolve([{ locked: true }]);
+  mockQueryRaw.mockImplementation(
+    (strings: TemplateStringsArray, ...values: unknown[]) => {
+      const sql = strings.join("");
+      if (sql.includes("scheduler_leases") && sql.includes("INSERT")) {
+        return Promise.resolve([{ owner_id: values[1] }]);
+      }
+      const value = typeof rows === "function" ? rows() : rows;
+      return Promise.resolve(value);
     }
-    const value = typeof rows === "function" ? rows() : rows;
-    return Promise.resolve(value);
-  });
+  );
 }
 
 describe("startPickupReminderScheduler", () => {
@@ -223,22 +225,29 @@ describe("startPickupReminderScheduler", () => {
         customerPhone: "+351",
       },
     ];
-    // Each tick: advisory lock acquired, then job select.
-    mockQueryRaw
-      .mockResolvedValueOnce([{ locked: true }])
-      .mockResolvedValueOnce(candidate)
-      .mockResolvedValueOnce([{ locked: true }])
-      .mockResolvedValueOnce([]);
+    // Each tick: lease INSERT acquired (echo owner_id), then job select.
+    let selects = 0;
+    mockQueryRaw.mockImplementation(
+      (strings: TemplateStringsArray, ...values: unknown[]) => {
+        const sql = strings.join("");
+        if (sql.includes("scheduler_leases") && sql.includes("INSERT")) {
+          return Promise.resolve([{ owner_id: values[1] }]);
+        }
+        selects += 1;
+        return Promise.resolve(selects === 1 ? candidate : []);
+      }
+    );
 
     const stop = startPickupReminderScheduler(mockApp);
+    try {
+      await vi.advanceTimersByTimeAsync(50);
+      expect(mocks.notify).toHaveBeenCalledTimes(1);
 
-    await vi.advanceTimersByTimeAsync(50);
-    expect(mocks.notify).toHaveBeenCalledTimes(1);
-
-    await vi.advanceTimersByTimeAsync(15 * 60 * 1000);
-    expect(mocks.notify).toHaveBeenCalledTimes(1);
-
-    stop();
+      await vi.advanceTimersByTimeAsync(15 * 60 * 1000);
+      expect(mocks.notify).toHaveBeenCalledTimes(1);
+    } finally {
+      stop();
+    }
   });
 
   it("logs a rejected notification and keeps processing the rest of the batch", async () => {
@@ -261,15 +270,17 @@ describe("startPickupReminderScheduler", () => {
       .mockResolvedValueOnce(undefined);
 
     const stop = startPickupReminderScheduler(mockApp);
-    await vi.advanceTimersByTimeAsync(50);
+    try {
+      await vi.advanceTimersByTimeAsync(50);
 
-    expect(mocks.notify).toHaveBeenCalledTimes(2);
-    expect(mockLog.warn).toHaveBeenCalledWith(
-      expect.objectContaining({ err: expect.any(Error) }),
-      "failed to send pickup reminder"
-    );
-
-    stop();
+      expect(mocks.notify).toHaveBeenCalledTimes(2);
+      expect(mockLog.warn).toHaveBeenCalledWith(
+        expect.objectContaining({ err: expect.any(Error) }),
+        "failed to send pickup reminder"
+      );
+    } finally {
+      stop();
+    }
   });
 
   it("skips the tick fail-closed when the advisory lock query fails", async () => {
@@ -289,23 +300,27 @@ describe("startPickupReminderScheduler", () => {
   });
 
   it("logs a failing tick without crashing the scheduler", async () => {
-    mockQueryRaw.mockImplementation((strings: TemplateStringsArray) => {
-      const sql = strings.join("");
-      if (sql.includes("pg_try_advisory")) {
-        return Promise.resolve([{ locked: true }]);
+    mockQueryRaw.mockImplementation(
+      (strings: TemplateStringsArray, ...values: unknown[]) => {
+        const sql = strings.join("");
+        if (sql.includes("scheduler_leases") && sql.includes("INSERT")) {
+          return Promise.resolve([{ owner_id: values[1] }]);
+        }
+        return Promise.reject(new Error("db gone"));
       }
-      return Promise.reject(new Error("db gone"));
-    });
-
-    const stop = startPickupReminderScheduler(mockApp);
-    await vi.advanceTimersByTimeAsync(50);
-
-    expect(mockLog.error).toHaveBeenCalledWith(
-      expect.any(Error),
-      "pickup reminder scheduler tick failed"
     );
 
-    stop();
+    const stop = startPickupReminderScheduler(mockApp);
+    try {
+      await vi.advanceTimersByTimeAsync(50);
+
+      expect(mockLog.error).toHaveBeenCalledWith(
+        expect.any(Error),
+        "pickup reminder scheduler tick failed"
+      );
+    } finally {
+      stop();
+    }
   });
 
   it("requires consent and a phone in the eligibility query so claims map to a sendable channel", async () => {

@@ -5,125 +5,190 @@ import {
   withAdvisoryLock,
 } from "../advisory-lock";
 
-vi.mock("../../utils/logger.js", () => ({
-  logger: { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() },
+const loggerMocks = vi.hoisted(() => ({
+  debug: vi.fn(),
+  error: vi.fn(),
+  warn: vi.fn(),
+  info: vi.fn(),
 }));
 
-describe("withAdvisoryLock", () => {
+vi.mock("../../utils/logger.js", () => ({
+  logger: loggerMocks,
+}));
+
+describe("withAdvisoryLock (lease table)", () => {
   const queryRaw = vi.fn();
   const executeRaw = vi.fn();
-  const transaction = vi.fn(
-    async (
-      fn: (tx: LockClient) => Promise<unknown>,
-      _options?: { maxWait?: number; timeout?: number }
-    ) => fn({ $queryRaw: queryRaw, $executeRaw: executeRaw })
-  );
   const prisma: LockClient = {
     $queryRaw: queryRaw,
     $executeRaw: executeRaw,
-    $transaction: transaction,
   };
 
   beforeEach(() => {
     queryRaw.mockReset();
     executeRaw.mockReset();
-    transaction.mockClear();
+    loggerMocks.debug.mockReset();
+    loggerMocks.error.mockReset();
+    loggerMocks.warn.mockReset();
   });
 
-  it("runs the work inside a pinned transaction when the lock is acquired", async () => {
-    queryRaw.mockResolvedValueOnce([{ locked: true }]);
+  /** Lease INSERT…RETURNING — echo the ownerId arg so acquire succeeds. */
+  function mockAcquireSuccess() {
+    queryRaw.mockImplementation(
+      (strings: TemplateStringsArray, ...values: unknown[]) => {
+        const sql = strings.join("");
+        if (sql.includes("INSERT") && sql.includes("scheduler_leases")) {
+          return Promise.resolve([{ owner_id: values[1] }]);
+        }
+        return Promise.resolve([]);
+      }
+    );
+    executeRaw.mockResolvedValue(1);
+  }
+
+  it("runs work and releases the lease when acquired", async () => {
+    mockAcquireSuccess();
     const work = vi.fn().mockResolvedValue("ok");
 
     const result = await withAdvisoryLock(
       prisma,
       AdvisoryLockKey.TASK_RECONCILE,
-      work
+      work,
+      { heartbeatMs: 0 }
     );
 
     expect(result).toEqual({ acquired: true, result: "ok" });
     expect(work).toHaveBeenCalledOnce();
-    expect(transaction).toHaveBeenCalledOnce();
-    expect(executeRaw).not.toHaveBeenCalled();
-    const sql = (queryRaw.mock.calls[0]?.[0] as TemplateStringsArray).join("");
-    expect(sql).toContain("pg_try_advisory_xact_lock");
+    expect(executeRaw).toHaveBeenCalledOnce();
+    const releaseSql = (
+      executeRaw.mock.calls[0]?.[0] as TemplateStringsArray
+    ).join("");
+    expect(releaseSql).toContain('DELETE FROM "scheduler_leases"');
+    expect(loggerMocks.error).not.toHaveBeenCalled();
   });
 
-  it("skips work when another instance holds the lock", async () => {
-    queryRaw.mockResolvedValueOnce([{ locked: false }]);
+  it("skips work when another instance holds the lease (busy, not error)", async () => {
+    queryRaw.mockResolvedValueOnce([]); // empty RETURNING → busy
     const work = vi.fn();
 
     const result = await withAdvisoryLock(
       prisma,
       AdvisoryLockKey.NOTIFICATION_OUTBOX,
-      work
+      work,
+      { heartbeatMs: 0 }
     );
 
     expect(result).toEqual({ acquired: false });
     expect(work).not.toHaveBeenCalled();
     expect(executeRaw).not.toHaveBeenCalled();
+    expect(loggerMocks.debug).toHaveBeenCalledWith(
+      expect.objectContaining({ reason: "busy" }),
+      expect.stringContaining("busy")
+    );
+    expect(loggerMocks.error).not.toHaveBeenCalled();
   });
 
-  it("fails closed when PostgreSQL rejects the lock query", async () => {
+  it("fails closed on real DB errors and logs reason error (not busy)", async () => {
     queryRaw.mockRejectedValueOnce(new Error("connection refused"));
     const work = vi.fn().mockResolvedValue(42);
 
     const result = await withAdvisoryLock(
       prisma,
       AdvisoryLockKey.CLEANUP,
-      work
+      work,
+      { heartbeatMs: 0 }
     );
 
     expect(result).toEqual({ acquired: false });
     expect(work).not.toHaveBeenCalled();
-  });
-
-  it("fails closed when $queryRaw returns an unexpected shape", async () => {
-    queryRaw.mockResolvedValueOnce([{ id: "job-1" }]);
-    const work = vi.fn().mockResolvedValue("ran");
-
-    const result = await withAdvisoryLock(
-      prisma,
-      AdvisoryLockKey.PICKUP_REMINDERS,
-      work
+    expect(loggerMocks.error).toHaveBeenCalledWith(
+      expect.objectContaining({ reason: "error", err: expect.any(Error) }),
+      expect.stringContaining("acquire failed")
     );
-
-    expect(result).toEqual({ acquired: false });
-    expect(work).not.toHaveBeenCalled();
+    expect(loggerMocks.debug).not.toHaveBeenCalledWith(
+      expect.objectContaining({ reason: "busy" }),
+      expect.anything()
+    );
   });
 
   it("fails open only when $queryRaw is missing (unit-test mocks)", async () => {
     const work = vi.fn().mockResolvedValue("solo");
     const result = await withAdvisoryLock(
-      { $executeRaw: executeRaw, $transaction: transaction },
+      { $executeRaw: executeRaw },
       AdvisoryLockKey.OVERDUE_ALERTS,
       work
     );
 
     expect(result).toEqual({ acquired: true, result: "solo" });
     expect(work).toHaveBeenCalledOnce();
-    expect(transaction).not.toHaveBeenCalled();
+    expect(executeRaw).not.toHaveBeenCalled();
   });
 
-  it("fails closed when $transaction is missing but $queryRaw exists", async () => {
-    const work = vi.fn().mockResolvedValue("ran");
-    const result = await withAdvisoryLock(
-      { $queryRaw: queryRaw, $executeRaw: executeRaw },
-      AdvisoryLockKey.CLEANUP,
-      work
-    );
-
-    expect(result).toEqual({ acquired: false });
-    expect(work).not.toHaveBeenCalled();
-    expect(queryRaw).not.toHaveBeenCalled();
-  });
-
-  it("propagates work failures (xact lock releases with the transaction)", async () => {
-    queryRaw.mockResolvedValueOnce([{ locked: true }]);
+  it("releases the lease even when work throws", async () => {
+    mockAcquireSuccess();
     const work = vi.fn().mockRejectedValue(new Error("boom"));
 
     await expect(
-      withAdvisoryLock(prisma, AdvisoryLockKey.OVERDUE_ALERTS, work)
+      withAdvisoryLock(prisma, AdvisoryLockKey.OVERDUE_ALERTS, work, {
+        heartbeatMs: 0,
+      })
     ).rejects.toThrow("boom");
-    expect(executeRaw).not.toHaveBeenCalled();
+    expect(executeRaw).toHaveBeenCalledOnce();
+  });
+
+  it("clears the heartbeat interval in finally", async () => {
+    mockAcquireSuccess();
+    vi.useFakeTimers();
+    try {
+      let resolveWork!: () => void;
+      const workDone = new Promise<void>((resolve) => {
+        resolveWork = resolve;
+      });
+      const work = vi.fn().mockImplementation(async () => {
+        await workDone;
+        return "done";
+      });
+
+      const pending = withAdvisoryLock(
+        prisma,
+        AdvisoryLockKey.PICKUP_REMINDERS,
+        work,
+        { heartbeatMs: 20, ttlMs: 1000 }
+      );
+
+      await vi.advanceTimersByTimeAsync(25);
+      // Heartbeat fired at least once (UPDATE).
+      expect(executeRaw.mock.calls.length).toBeGreaterThanOrEqual(1);
+
+      resolveWork();
+      await expect(pending).resolves.toEqual({
+        acquired: true,
+        result: "done",
+      });
+      // After finally: further ticks must not renew.
+      const callsAfter = executeRaw.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(100);
+      expect(executeRaw.mock.calls.length).toBe(callsAfter);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("two sequential acquires both succeed after release", async () => {
+    mockAcquireSuccess();
+    const first = await withAdvisoryLock(
+      prisma,
+      AdvisoryLockKey.CLEANUP,
+      async () => "a",
+      { heartbeatMs: 0 }
+    );
+    const second = await withAdvisoryLock(
+      prisma,
+      AdvisoryLockKey.CLEANUP,
+      async () => "b",
+      { heartbeatMs: 0 }
+    );
+    expect(first).toEqual({ acquired: true, result: "a" });
+    expect(second).toEqual({ acquired: true, result: "b" });
   });
 });
