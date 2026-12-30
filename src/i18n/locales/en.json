@@ -2672,7 +2672,7 @@
   "cloud_last_sync": "Last sync",
   "cloud_no_modules": "No Pro modules active. Modules are enabled on your cloud account.",
   "cloud_pair_failed": "Could not pair with the cloud.",
-  "cloud_pair_intro": "Paste the pairing code generated on your OficinaOS Cloud account (or provided during the beta) to connect this shop.",
+  "cloud_pair_intro": "Paste the pairing code generated on your OficinaOS Cloud account (or sent to you by our team) to connect this shop.",
   "cloud_pair_success": "Shop connected to OficinaOS Cloud.",
   "cloud_pairing_code": "Pairing code",
   "cloud_settings_desc": "Connect this installation to OficinaOS Cloud to enable Pro modules. Your data stays local — the cloud only checks which modules are active.",

@@ -2672,7 +2672,7 @@
   "cloud_last_sync": "Última sincronización",
   "cloud_no_modules": "No hay módulos Pro activos. Los módulos se habilitan en su cuenta de la nube.",
   "cloud_pair_failed": "No se pudo emparejar con la nube.",
-  "cloud_pair_intro": "Pegue el código de emparejamiento generado en su cuenta de OficinaOS Cloud (o proporcionado durante la versión beta) para conectar esta tienda.",
+  "cloud_pair_intro": "Pegue el código de emparejamiento generado en su cuenta de OficinaOS Cloud (o enviado por nuestro equipo) para conectar esta tienda.",
   "cloud_pair_success": "Tienda conectada a OficinaOS Cloud.",
   "cloud_pairing_code": "código de emparejamiento",
   "cloud_settings_desc": "Conecte esta instalación a OficinaOS Cloud para habilitar los módulos Pro. Sus datos permanecen locales — la nube solo comprueba qué módulos están activos.",
