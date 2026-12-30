@@ -55,7 +55,7 @@ to talk to it. Never paid code compiled into the public app.
 | `remarketing` | Automatic recontact of inactive customers via approved WhatsApp template — **also requires `whatsapp-bot`** (sending uses the shop's WhatsApp channel) | Notifications → Setup → WhatsApp |
 | `sms` | SMS through the shop's Android — connected **to the Cloud** (sms-gate server mode, multi-shop, works with the PC off) **or on the LAN** as fallback | Notifications → Setup → SMS |
 | `ai-inbox` ⚠️ *in development — not yet sold/activatable in production* | Unified WhatsApp/SMS inbox + AI assistant for the team (any LLM, in-app chat or MCP) — **contractable alone** | Messages + Settings → AI |
-| `ponto` ⚠️ *in beta — name and price TBD* | Time tracking via WhatsApp/SMS: printed fixed QR, commands (ENTRADA/PAUSA/VOLTEI/SAIDA/ESTADO), location proof within shop radius, records kept 5 years and printable worker information sheet | Settings → Cloud → Ponto section; `/ponto/qr` and `/ponto/info` sheets |
+| `ponto` — *Livro de Ponto, paid Pro add-on* | Time tracking via WhatsApp/SMS: printed fixed QR, commands (ENTRADA/PAUSA/VOLTEI/SAIDA/ESTADO), location proof within shop radius, records kept 5 years and printable worker information sheet | Settings → Cloud → Ponto section; `/ponto/qr` and `/ponto/info` sheets |
 
 (Since 2026-11-23 **all SMS is Pro** — including the Android gateway on the
 LAN, which went from "free core" to Pro transport/fallback. Free neither
@@ -214,7 +214,8 @@ reply), or `whatsapp-bot`/`sms` for the official channels.
 
 ## Time tracking (`ponto`)
 
-> **In beta** — commercial name and price TBD.
+> Sold as **Livro de Ponto**, a paid add-on to OficinaOS Pro, not part of the
+> 14-day trial. Prices: <https://oficinaos.app/precos/>.
 
 Digital time tracking for shop workers, no screen or tablet required: a
 **printed QR** (sticker) points to the Cloud's public page
